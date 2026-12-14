@@ -15,6 +15,7 @@ never reformatted wholesale under the task's name, so the autofix commit stays a
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import os
 import re
@@ -22,7 +23,7 @@ import shutil
 import sys
 import tomllib
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Set, Tuple
 
 from parrot.flows.dev_loop.procs import run_bounded
 from parrot.flows.dev_loop.sdd_coder.models import LintConfig, LintReport
@@ -211,6 +212,344 @@ async def _format_files(
             for start, end in reversed(ranges):
                 await _run([tool, "format", "--quiet", "--range", f"{start}-{end + 1}", path], cwd)
     return notes
+
+
+#: Ruff configuration file names in one directory, highest precedence first; ``pyproject.toml``
+#: only counts when it carries a ``[tool.ruff]`` table and always ranks last.
+_RUFF_CONFIG_NAMES = (".ruff.toml", "ruff.toml")
+
+#: Upper bound of a local ``extend`` chain; anything deeper is treated as a cycle.
+_MAX_EXTEND_DEPTH = 32
+
+
+def _within(path: Path, root: Path) -> bool:
+    """Whether the resolved ``path`` is ``root`` or lies below it."""
+    return path == root or root in path.parents
+
+
+def _read_ruff_table(path: Path, *, pyproject: bool) -> Tuple[Optional[dict], str]:
+    """Read the Ruff settings table of a TOML file.
+
+    Returns:
+        ``(table, error)``. ``(None, "")`` means a ``pyproject.toml`` without ``[tool.ruff]``.
+    """
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        return None, f"{path.name} is unreadable or malformed ({type(exc).__name__})"
+    if not pyproject:
+        return data, ""
+    tool = data.get("tool")
+    if not isinstance(tool, dict) or "ruff" not in tool:
+        return None, ""
+    table = tool["ruff"]
+    if not isinstance(table, dict):
+        return None, f"{path.name}: [tool.ruff] is not a table"
+    return table, ""
+
+
+def _check_extends(root: Path, config: Path, table: dict, seen: Set[Path], depth: int = 0) -> str:
+    """Validate the local ``extend`` chain of ``table``; return an error string or ``""``."""
+    extended = table.get("extend")
+    if extended is None:
+        return ""
+    if depth >= _MAX_EXTEND_DEPTH:
+        return f"{config.name}: extend chain is too deep"
+    if not isinstance(extended, str) or not extended or extended.startswith("~"):
+        return f"{config.name}: unsupported extend value"
+    try:
+        real = (config.parent / extended).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return f"{config.name}: extend target {extended!r} cannot be resolved"
+    if not _within(real, root):
+        return f"{config.name}: extend target {extended!r} is outside the checkout"
+    if real in seen:
+        return f"{config.name}: extend chain is cyclic"
+    if not real.is_file():
+        return f"{config.name}: extend target {extended!r} is not a file"
+    seen.add(real)
+    is_pyproject = real.name == "pyproject.toml"
+    sub, error = _read_ruff_table(real, pyproject=is_pyproject)
+    if error:
+        return error
+    if sub is None:
+        return f"{real.name}: extend target has no [tool.ruff] table"
+    return _check_extends(root, real, sub, seen, depth + 1)
+
+
+def _ruff_config(cwd: str, path: str) -> Tuple[Optional[str], str]:
+    """Resolve in-repository configuration; reject unsafe inheritance.
+
+    Searches from the parent of ``path`` up to the checkout root (inclusive). In one directory
+    ``.ruff.toml`` wins over ``ruff.toml``, which wins over a ``pyproject.toml`` with a
+    ``[tool.ruff]`` table; a pyproject without that table does not stop the upward search.
+    Configuration above the checkout (home, parents) is never consulted.
+
+    Args:
+        cwd: Checkout root.
+        path: The ``.py`` file (checkout-relative, or absolute inside the checkout).
+
+    Returns:
+        ``(config_path, error)``. ``(None, "")`` means no configuration exists (Ruff is not
+        configured); ``(None, error)`` means the configuration is unusable (malformed, cyclic,
+        outside the checkout or reached through a symlink escape); otherwise the absolute path
+        of the nearest valid configuration file.
+    """
+    try:
+        root = Path(cwd).resolve(strict=True)
+    except OSError:
+        return None, "checkout root is unavailable"
+    candidate = Path(path)
+    try:
+        target = (candidate if candidate.is_absolute() else root / candidate).resolve()
+    except (OSError, RuntimeError):
+        return None, f"path cannot be resolved: {path}"
+    if not _within(target, root):
+        return None, f"path is outside the checkout: {path}"
+    directory = target.parent
+    while True:
+        for name in (*_RUFF_CONFIG_NAMES, "pyproject.toml"):
+            config = directory / name
+            if not os.path.lexists(config):
+                continue
+            is_pyproject = name == "pyproject.toml"
+            try:
+                real = config.resolve(strict=True)
+            except (OSError, RuntimeError):
+                return None, f"{name} cannot be resolved"
+            if not _within(real, root):
+                return None, f"{name} resolves outside the checkout"
+            if not real.is_file():
+                return None, f"{name} is not a file"
+            table, error = _read_ruff_table(real, pyproject=is_pyproject)
+            if error:
+                return None, error
+            if table is None:
+                continue  # pyproject without [tool.ruff]: keep looking upward
+            error = _check_extends(root, real, table, {real})
+            if error:
+                return None, error
+            return str(config), ""
+        if directory == root:
+            return None, ""
+        directory = directory.parent
+
+
+#: One physical line with its terminator (``\r\n``, ``\n`` or a lone ``\r``, as Ruff counts them).
+_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)|[^\r\n]+")
+
+
+def _split_lines(text: str) -> List[str]:
+    """Split ``text`` into lines that keep their exact terminators (concatenation is lossless)."""
+    return _LINE_RE.findall(text)
+
+
+def _authorized_lines(ranges: Optional[List[Tuple[int, int]]], count: int) -> Optional[Set[int]]:
+    """1-based line numbers the ``ranges`` authorize; ``None`` for explicit full-file scope.
+
+    Malformed ranges authorize nothing. ``[]`` authorizes nothing.
+    """
+    if ranges is None:
+        return None
+    allowed: Set[int] = set()
+    for item in ranges:
+        if (
+            not isinstance(item, tuple)
+            or len(item) != 2
+            or not all(isinstance(v, int) and not isinstance(v, bool) for v in item)
+        ):
+            return set()
+        start, end = item
+        allowed.update(range(max(start, 1), min(end, count) + 1))
+    return allowed
+
+
+class _BadEdit(Exception):
+    """A Ruff edit that cannot be used; ``code`` is the skip reason code."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+def _position(value: Any, lines: List[str], starts: List[int], total: int) -> Tuple[int, int, int]:
+    """Convert a Ruff ``{row, column}`` (1-based, character columns) to ``(row, col, offset)``."""
+    if not isinstance(value, dict):
+        raise _BadEdit("tool_failed", "edit location is not an object")
+    row, col = value.get("row"), value.get("column")
+    if any(not isinstance(v, int) or isinstance(v, bool) for v in (row, col)):
+        raise _BadEdit("tool_failed", "edit location is not numeric")
+    count = len(lines)
+    if row == count + 1 and col == 1 and (not lines or lines[-1].endswith(("\n", "\r"))):
+        return row, col, total
+    if not 1 <= row <= count or col < 1:
+        raise _BadEdit("unsupported_file", f"edit position {row}:{col} is outside the file")
+    line = lines[row - 1]
+    content = len(line.rstrip("\r\n"))
+    if col > content + 1:
+        raise _BadEdit("unsupported_file", f"edit position {row}:{col} is not a character boundary")
+    return row, col, starts[row - 1] + col - 1
+
+
+def _required_lines(start: Tuple[int, int], end: Tuple[int, int], content: str, count: int) -> Optional[List[int]]:
+    """Original lines (1-based) an edit touches; ``None`` when its zero-width site is ambiguous.
+
+    Ends are exclusive: an end at ``(next_row, 1)`` does not consume ``next_row``, unless the
+    edit starts mid-line or its replacement lacks a final newline (then ``next_row`` is joined
+    onto the edit and counts). A zero-width insertion inside a line belongs to that line; one
+    at column 1 sits on a line boundary and needs BOTH neighbouring lines to be authorized.
+    """
+    (r1, c1), (r2, c2) = start, end
+    if (r1, c1) == (r2, c2):
+        if c1 > 1:
+            return [r1]
+        sides = [line for line in (r1 - 1, r1) if 1 <= line <= count]
+        return sides or None
+    last = r2
+    if c1 == 1 and c2 == 1 and r2 > r1 and (not content or content.endswith(("\n", "\r"))):
+        last = r2 - 1
+    return [line for line in range(r1, last + 1) if 1 <= line <= count]
+
+
+def _conflict(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+    """Whether two ``(start, end)`` offset spans overlap, or touch when one is zero-width."""
+    if a[0] == a[1] or b[0] == b[1]:
+        return a[0] <= b[1] and b[0] <= a[1]
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _apply_scoped_fixes(
+    source: str,
+    findings: List[dict],
+    ranges: Optional[List[Tuple[int, int]]],
+) -> Tuple[str, List[str]]:
+    """Apply complete safe non-overlapping fix groups; return candidate and skips.
+
+    Each finding's ``fix`` is one atomic group: every edit's full replaced range (exclusive end)
+    and zero-width insertion point must lie in ``ranges`` (original line numbers, 1-based
+    inclusive), else the whole group is rejected. Only ``applicability == "safe"`` fixes with
+    valid coordinates are candidates. Overlapping or conflicting groups are rejected (the
+    earlier one in the file wins); accepted edits are spliced from the end toward the start so
+    every other byte of ``source`` is kept exactly (Unicode, CRLF, missing final newline).
+    Ruff's rules for what is fixable (``--unfixable``) are applied by the caller's invocation.
+
+    Args:
+        source: Original file text, read without newline translation.
+        findings: Ruff ``--output-format json`` items.
+        ranges: Authorized original line ranges; ``None`` explicitly authorizes the whole file,
+            ``[]`` authorizes nothing.
+
+    Returns:
+        ``(candidate, skips)``. ``skips`` entries are ``"<reason-code> <detail>"``; the caller
+        prefixes the repository-relative path.
+    """
+    skips: List[str] = []
+    lines = _split_lines(source)
+    starts: List[int] = []
+    position = 0
+    for line in lines:
+        starts.append(position)
+        position += len(line)
+    allowed = _authorized_lines(ranges, len(lines))
+
+    groups: List[Tuple[int, int, str, List[Tuple[int, int, str]]]] = []
+    for index, item in enumerate(findings):
+        fix = item.get("fix") if isinstance(item, dict) else None
+        code = item.get("code") if isinstance(item, dict) else None
+        label = f"{code or 'finding'}#{index}"
+        if not isinstance(item, dict):
+            skips.append(f"tool_failed {label}: finding is not an object")
+            continue
+        if fix is None:
+            continue
+        if not isinstance(fix, dict):
+            skips.append(f"tool_failed {label}: fix is not an object")
+            continue
+        if fix.get("applicability") != "safe":
+            continue  # unsafe / display-only fixes are never candidates
+        raw_edits = fix.get("edits")
+        if not isinstance(raw_edits, list) or not raw_edits:
+            skips.append(f"tool_failed {label}: fix has no edits")
+            continue
+        edits: List[Tuple[int, int, str]] = []
+        rejected = ""
+        try:
+            for raw in raw_edits:
+                if not isinstance(raw, dict) or not isinstance(raw.get("content"), str):
+                    raise _BadEdit("tool_failed", "edit is malformed")
+                content = raw["content"]
+                s_row, s_col, s_off = _position(raw.get("location"), lines, starts, len(source))
+                e_row, e_col, e_off = _position(raw.get("end_location"), lines, starts, len(source))
+                if e_off < s_off:
+                    raise _BadEdit("unsupported_file", "edit ends before it starts")
+                if allowed is not None:
+                    required = _required_lines((s_row, s_col), (e_row, e_col), content, len(lines))
+                    if required is None or any(line not in allowed for line in required):
+                        raise _BadEdit("out_of_scope", f"edit at {s_row}:{s_col} is outside the authorized lines")
+                edits.append((s_off, e_off, content))
+        except _BadEdit as exc:
+            rejected = f"{exc.code} {label}: {exc.detail}"
+        if rejected:
+            skips.append(rejected)
+            continue
+        spans = [(s, e) for s, e, _ in edits]
+        if any(_conflict(spans[i], spans[j]) for i in range(len(spans)) for j in range(i + 1, len(spans))):
+            skips.append(f"conflicting_fixes {label}: edits of one fix overlap")
+            continue
+        groups.append((min(s for s, _ in spans), index, label, edits))
+
+    accepted: List[Tuple[int, int, str]] = []
+    for _first, _index, label, edits in sorted(groups):
+        if any(_conflict((s, e), (a, b)) for s, e, _ in edits for a, b, _ in accepted):
+            skips.append(f"conflicting_fixes {label}: overlaps another fix")
+            continue
+        accepted.extend(edits)
+
+    candidate = source
+    for s_off, e_off, content in sorted(accepted, key=lambda edit: (edit[0], edit[1]), reverse=True):
+        candidate = candidate[:s_off] + content + candidate[e_off:]
+    return candidate, skips
+
+
+def _changes_within_scope(
+    before: str,
+    after: str,
+    ranges: Optional[List[Tuple[int, int]]],
+) -> bool:
+    """Verify every edit of ``after`` against ``before``; ``None`` is authorized full-file scope.
+
+    The whole candidate is diffed line by line against the original (heuristic junk matching
+    disabled) and each replaced or deleted ORIGINAL line must lie in ``ranges``. An insertion
+    sits on a boundary between two original lines and is accepted only when every neighbouring
+    original line is authorized (an ambiguous site is never authorized). Terminators take part
+    in the comparison, so CRLF conversion or a changed final newline modifies its line.
+
+    Args:
+        before: Original text, read without newline translation.
+        after: Candidate text.
+        ranges: Authorized original line ranges (1-based, inclusive). ``None`` authorizes the
+            whole file and must only be passed when the caller explicitly allows it; ``[]``
+            authorizes nothing.
+
+    Returns:
+        ``True`` when the candidate changes nothing outside the authorized lines.
+    """
+    if before == after or ranges is None:
+        return True
+    old, new = _split_lines(before), _split_lines(after)
+    allowed = _authorized_lines(ranges, len(old)) or set()
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "insert":
+            sides = [line for line in (i1, i1 + 1) if 1 <= line <= len(old)]
+            if not sides or any(line not in allowed for line in sides):
+                return False
+        elif any(line not in allowed for line in range(i1 + 1, i2 + 1)):
+            return False
+    return True
 
 
 async def run_lint_pass(

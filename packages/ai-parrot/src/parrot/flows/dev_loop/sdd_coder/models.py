@@ -192,18 +192,21 @@ class LintConfig(BaseModel):
     """Engine-owned per-task lint pass, run at the merge boundary instead of by the coder LLM.
 
     Attributes:
-        autofix: Run ``ruff check --fix`` + the formatter on the task's changed ``.py`` files
-            and commit the result on the attempt branch before merging.
+        autofix: Apply Ruff fixes + the formatter to the task's changed ``.py`` files and commit
+            the result on the attempt branch before merging. Ruff fixes require an explicit
+            in-repository Ruff configuration and a verified scope (the lines the delivery owns);
+            without them nothing is written and the reason is listed in ``LintReport.skipped``.
         formatter: ``auto`` picks black when the repo's ``pyproject.toml`` has ``[tool.black]``,
             ``ruff format`` when it has ruff format settings, and no formatter otherwise (so a
             repo with no declared style is never reformatted to a default line length).
         error_select: Correctness rules (syntax errors, undefined names) reported separately as
             ``LintReport.errors`` so the orchestrator fixes them; everything else is residual
             style debt left for the full pass in ``/sdd-done``. Never blocks the merge.
-        format_scope: ``changed-lines`` formats only the task's changed hunks (black
-            ``--line-ranges`` / ``ruff format --range``) so an unclean base file is not reformatted
-            wholesale under the task's name; ``file`` restores whole-file formatting. Files the
-            task added are always formatted whole (FEAT-702).
+        format_scope: Scope of Ruff fixes AND formatting. ``changed-lines`` writes only inside the
+            task's changed hunks (every edit of a fix must lie within them; black
+            ``--line-ranges`` / ``ruff format --range`` are only hints) so an unclean base file is
+            not rewritten wholesale under the task's name; ``file`` restores whole-file processing
+            and is an engine-only opt-in. Files the task added are always processed whole (FEAT-702).
         autofix_unfixable: Ruff rule codes the autofix passes as ``--unfixable``; ruff adds them to
             the repository's own ``lint.unfixable`` and never fixes them, but they are still reported
             as findings. ``F401`` by default: in an ordinary module ruff's safe fix deletes
@@ -227,6 +230,8 @@ class LintReport(BaseModel):
     residual_count: int = 0
     residual: List[str] = Field(default_factory=list)
     tool_error: str = ""
+    #: Entries ``"<repo-relative-path>: <reason-code> <detail>"``; ``"."`` for pass-level skips.
+    skipped: List[str] = Field(default_factory=list)
 
 
 def _caller_stacklevel() -> int:

@@ -9,8 +9,16 @@ from pathlib import Path
 import pytest
 
 from parrot.flows.dev_loop.sdd_coder.engine import SddCoderEngine
-from parrot.flows.dev_loop.sdd_coder.lint import detect_formatter, parse_unified_hunks, resolve_bin, run_lint_pass
-from parrot.flows.dev_loop.sdd_coder.models import LintConfig, RosterConfig, RosterSeat
+from parrot.flows.dev_loop.sdd_coder.lint import (
+    _apply_scoped_fixes,
+    _changes_within_scope,
+    _ruff_config,
+    detect_formatter,
+    parse_unified_hunks,
+    resolve_bin,
+    run_lint_pass,
+)
+from parrot.flows.dev_loop.sdd_coder.models import LintConfig, LintReport, RosterConfig, RosterSeat
 
 pytestmark = pytest.mark.skipif(resolve_bin("ruff") is None, reason="ruff not installed")
 
@@ -253,6 +261,297 @@ async def test_unusable_diff_base_falls_back_to_whole_file(tmp_path):
     assert report.fixed_files == ["t.py"] and report.commit
     assert "line ranges unavailable for t.py" in report.tool_error
     assert (repo / "t.py").read_text() == 'y = {"b": 2}\nx = {"a": 1}\n'
+
+
+def _real_findings(tmp_path: Path, source: str, rules: str, extra: str = "") -> list[dict]:
+    """Findings produced by the installed Ruff (real JSON shape), written without newline translation."""
+    import subprocess
+
+    work = tmp_path / "ruff-probe"
+    work.mkdir(exist_ok=True)
+    (work / "a.py").write_bytes(source.encode("utf-8"))
+    (work / "ruff.toml").write_text(f'{extra}\n[lint]\nselect = ["{rules}"]\n')
+    proc = subprocess.run(
+        [resolve_bin("ruff"), "check", "--no-fix", "--output-format", "json", "--config", "ruff.toml", "a.py"],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return json.loads(proc.stdout or "[]")
+
+
+def _edit(content: str, start: tuple[int, int], end: tuple[int, int]) -> dict:
+    return {
+        "content": content,
+        "location": {"row": start[0], "column": start[1]},
+        "end_location": {"row": end[0], "column": end[1]},
+    }
+
+
+def _fix(*edits: dict, applicability: str = "safe", code: str = "X1") -> dict:
+    return {"code": code, "fix": {"applicability": applicability, "message": "m", "edits": list(edits)}}
+
+
+_UTC_SOURCE = 'import datetime\nx = datetime.timezone.utc\nu = "é"; v = datetime.timezone.utc\n'
+
+
+def test_scoped_fix_group_is_atomic(tmp_path: Path) -> None:
+    """One external import edit rejects the whole fix, not an independent fix."""
+    findings = _real_findings(tmp_path, _UTC_SOURCE, "UP017", 'target-version = "py312"')
+    assert len(findings) == 2 and all(len(f["fix"]["edits"]) == 2 for f in findings)
+
+    # Both fixes also rewrite line 1 (`import datetime`), which is outside the owned line 2.
+    candidate, skips = _apply_scoped_fixes(_UTC_SOURCE, findings, [(2, 2)])
+    assert candidate == _UTC_SOURCE
+    assert len(skips) == 2 and all(s.startswith("out_of_scope") for s in skips)
+
+    # With line 1 owned too, the first fix applies; the second overlaps its import edit.
+    candidate, skips = _apply_scoped_fixes(_UTC_SOURCE, findings, [(1, 3)])
+    assert candidate == 'import datetime\nx = datetime.UTC\nu = "é"; v = datetime.timezone.utc\n'
+    assert len(skips) == 1 and skips[0].startswith("conflicting_fixes")
+
+
+def test_independent_in_scope_fix_survives(tmp_path: Path) -> None:
+    source = "from typing import List\ndef f(x: List[int]): ...\ndef g(y: List[str]): ...\n"
+    findings = _real_findings(tmp_path, source, "UP006")
+    assert len(findings) == 2
+    candidate, skips = _apply_scoped_fixes(source, findings, [(3, 3)])
+    assert candidate == "from typing import List\ndef f(x: List[int]): ...\ndef g(y: list[str]): ...\n"
+    assert len(skips) == 1 and skips[0].startswith("out_of_scope")
+
+
+def test_unicode_columns_are_characters_and_bytes_are_kept(tmp_path: Path) -> None:
+    """Ruff columns count characters; Unicode before the edit must not shift it."""
+    findings = _real_findings(tmp_path, _UTC_SOURCE, "UP017", 'target-version = "py312"')
+    candidate, _skips = _apply_scoped_fixes(_UTC_SOURCE, findings[1:], [(1, 3)])
+    assert candidate == 'import datetime\nx = datetime.timezone.utc\nu = "é"; v = datetime.UTC\n'
+
+
+_FOUR = "one\ntwo\nthree\nfour\n"
+
+
+@pytest.mark.parametrize(
+    ("source", "finding", "ranges", "expected"),
+    [
+        # Exclusive end: (2,1)-(3,1) removes line 2 only; it does not consume line 3.
+        (_FOUR, _fix(_edit("", (2, 1), (3, 1))), [(2, 2)], "one\nthree\nfour\n"),
+        (_FOUR, _fix(_edit("", (2, 1), (3, 1))), [(3, 3)], _FOUR),
+        # Starting mid-line and ending at column 1 joins the next line: both must be owned.
+        (_FOUR, _fix(_edit("", (2, 2), (3, 1))), [(2, 2)], _FOUR),
+        (_FOUR, _fix(_edit("", (2, 2), (3, 1))), [(2, 3)], "one\ntthree\nfour\n"),
+        # Zero-width insertion inside a line belongs to that line.
+        (_FOUR, _fix(_edit("X", (2, 3), (2, 3))), [(2, 2)], "one\ntwXo\nthree\nfour\n"),
+        (_FOUR, _fix(_edit("X", (2, 3), (2, 3))), [(3, 3)], _FOUR),
+        # Insertion on a boundary needs both neighbours; one side is ambiguous.
+        (_FOUR, _fix(_edit("X\n", (2, 1), (2, 1))), [(2, 2)], _FOUR),
+        (_FOUR, _fix(_edit("X\n", (2, 1), (2, 1))), [(1, 2)], "one\nX\ntwo\nthree\nfour\n"),
+        # File start and EOF have a single neighbour.
+        (_FOUR, _fix(_edit("X\n", (1, 1), (1, 1))), [(1, 1)], "X\n" + _FOUR),
+        (_FOUR, _fix(_edit("X\n", (5, 1), (5, 1))), [(4, 4)], _FOUR + "X\n"),
+        (_FOUR, _fix(_edit("X\n", (5, 1), (5, 1))), [(3, 3)], _FOUR),
+        # Explicit full-file scope vs none.
+        (_FOUR, _fix(_edit("X", (3, 1), (3, 2))), None, "one\ntwo\nXhree\nfour\n"),
+        (_FOUR, _fix(_edit("X", (3, 1), (3, 2))), [], _FOUR),
+        # CRLF and a missing final newline are preserved byte for byte.
+        ("a\r\nbb\r\nccc", _fix(_edit("X", (2, 2), (2, 3))), [(2, 2)], "a\r\nbX\r\nccc"),
+        ("a\r\nbb\r\nccc", _fix(_edit("Z", (3, 3), (3, 4))), [(3, 3)], "a\r\nbb\r\ncc" + "Z"),
+        # Unicode content in untouched lines.
+        ("é\nñ\nü\n", _fix(_edit("n", (2, 1), (2, 2))), [(2, 2)], "é\nn\nü\n"),
+    ],
+)
+def test_scope_preserves_original_bytes(source: str, finding: dict, ranges, expected: str) -> None:
+    """Unicode, CRLF and no-final-newline retain untouched original content."""
+    candidate, _skips = _apply_scoped_fixes(source, [finding], ranges)
+    assert candidate == expected
+
+
+def test_unsafe_malformed_and_invalid_fixes_are_never_applied() -> None:
+    source = _FOUR
+    unsafe = _fix(_edit("X", (1, 1), (1, 2)), applicability="unsafe")
+    display = _fix(_edit("X", (1, 1), (1, 2)), applicability="display_only")
+    no_fix = {"code": "E1", "fix": None}
+    candidate, skips = _apply_scoped_fixes(source, [unsafe, display, no_fix], None)
+    assert candidate == source and skips == []
+
+    bad_findings = [
+        _fix(_edit("X", (9, 1), (9, 2))),  # row outside the file
+        _fix(_edit("X", (1, 9), (1, 10))),  # column beyond the line
+        _fix(_edit("X", (2, 1), (1, 1))),  # ends before it starts
+        {"code": "E1", "fix": {"applicability": "safe", "edits": []}},
+        {"code": "E1", "fix": {"applicability": "safe", "edits": [{"content": 1}]}},
+        {"code": "E1", "fix": "nope"},
+        "not-a-dict",
+    ]
+    candidate, skips = _apply_scoped_fixes(source, bad_findings, None)
+    assert candidate == source
+    assert [s.split()[0] for s in skips] == [
+        "unsupported_file",
+        "unsupported_file",
+        "unsupported_file",
+        "tool_failed",
+        "tool_failed",
+        "tool_failed",
+        "tool_failed",
+    ]
+
+
+def test_overlapping_and_internally_conflicting_groups_are_rejected() -> None:
+    first = _fix(_edit("AA", (1, 1), (1, 3)), code="R1")
+    second = _fix(_edit("BB", (1, 2), (1, 4)), code="R2")
+    disjoint = _fix(_edit("CC", (3, 1), (3, 3)), code="R3")
+    candidate, skips = _apply_scoped_fixes(_FOUR, [second, first, disjoint], None)
+    assert candidate == "AAe\ntwo\nCCree\nfour\n"
+    assert len(skips) == 1 and skips[0].startswith("conflicting_fixes R2")
+
+    internal = _fix(_edit("A", (1, 1), (1, 3)), _edit("B", (1, 2), (1, 3)))
+    candidate, skips = _apply_scoped_fixes(_FOUR, [internal], None)
+    assert candidate == _FOUR and skips and skips[0].startswith("conflicting_fixes")
+
+
+def test_changes_within_scope_validates_original_side_ranges() -> None:
+    before = "a\nb\nc\nd\n"
+    assert _changes_within_scope(before, before, [])
+    assert _changes_within_scope(before, "a\nB\nc\nd\n", [(2, 2)])
+    assert not _changes_within_scope(before, "a\nB\nc\nd\n", [(3, 3)])
+    assert not _changes_within_scope(before, "a\nB\nC\nd\n", [(2, 2)])
+    assert not _changes_within_scope(before, "a\nB\nc\nd\n", [])
+    assert _changes_within_scope(before, "x\ny\nz\nw\n", None)
+    # deletions of untouched lines
+    assert _changes_within_scope(before, "a\nc\nd\n", [(2, 2)])
+    assert not _changes_within_scope(before, "a\nb\nd\n", [(2, 2)])
+    # insertion: boundary neighbours must both be owned
+    assert _changes_within_scope(before, "a\nb\nNEW\nc\nd\n", [(2, 3)])
+    assert not _changes_within_scope(before, "a\nb\nNEW\nc\nd\n", [(2, 2)])
+    assert _changes_within_scope(before, before + "e\n", [(4, 4)])
+    assert not _changes_within_scope(before, "NEW\n" + before, [(2, 4)])
+    assert not _changes_within_scope("", "x\n", [(1, 1)])
+    # malformed ranges authorize nothing
+    assert not _changes_within_scope(before, "a\nB\nc\nd\n", [("2", 2)])  # type: ignore[list-item]
+
+
+def test_changes_within_scope_sees_terminator_and_unicode_changes() -> None:
+    assert not _changes_within_scope("a\r\nb\r\n", "a\nb\n", [(1, 1)])  # CRLF -> LF touches line 2
+    assert _changes_within_scope("a\r\nb\r\n", "a\nb\n", [(1, 2)])
+    assert not _changes_within_scope("a\nb", "a\nb\n", [(1, 1)])  # added final newline modifies line 2
+    assert _changes_within_scope("a\nb", "a\nb\n", [(2, 2)])
+    assert _changes_within_scope("é\nñ\n", "é\nn\n", [(2, 2)])
+    assert not _changes_within_scope("é\nñ\n", "e\nñ\n", [(2, 2)])
+
+
+def test_ruff_config_precedence_and_extend(tmp_path: Path) -> None:
+    """Nearest declared local configuration wins and unsafe chains fail closed."""
+    root = tmp_path / "repo"
+    (root / "pkg" / "sub").mkdir(parents=True)
+    (tmp_path / "ruff.toml").write_text("[lint]\nselect = ['E']\n")  # above the checkout: never used
+
+    # nothing declared anywhere inside the checkout -> not configured, never the parent's file
+    assert _ruff_config(str(root), "pkg/sub/a.py") == (None, "")
+
+    # a pyproject without [tool.ruff] does not stop the upward search
+    (root / "pyproject.toml").write_text("[tool.ruff.lint]\nselect = ['F']\n")
+    (root / "pkg" / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    assert _ruff_config(str(root), "pkg/sub/a.py") == (str(root / "pyproject.toml"), "")
+
+    # precedence inside one directory: .ruff.toml > ruff.toml > pyproject.toml
+    (root / "ruff.toml").write_text("[lint]\nselect = ['W']\n")
+    assert _ruff_config(str(root), "pkg/sub/a.py")[0] == str(root / "ruff.toml")
+    (root / ".ruff.toml").write_text("[lint]\nselect = ['B']\n")
+    assert _ruff_config(str(root), "pkg/sub/a.py")[0] == str(root / ".ruff.toml")
+
+    # a nearer nested configuration wins
+    (root / "pkg" / "sub" / "ruff.toml").write_text("[lint]\nselect = ['I']\n")
+    assert _ruff_config(str(root), "pkg/sub/a.py")[0] == str(root / "pkg" / "sub" / "ruff.toml")
+    assert _ruff_config(str(root), "pkg/b.py")[0] == str(root / ".ruff.toml")
+
+    # safe local extend chain
+    (root / "base.toml").write_text("[lint]\nselect = ['E']\n")
+    (root / "pkg" / "sub" / "ruff.toml").write_text("extend = '../../base.toml'\n")
+    assert _ruff_config(str(root), "pkg/sub/a.py")[0] == str(root / "pkg" / "sub" / "ruff.toml")
+
+
+def test_ruff_config_rejects_unsafe_configuration(tmp_path: Path) -> None:
+    def fresh(name: str) -> Path:
+        repo = tmp_path / name
+        repo.mkdir()
+        return repo
+
+    # malformed
+    repo = fresh("malformed")
+    (repo / "ruff.toml").write_text("this is [not toml")
+    path, error = _ruff_config(str(repo), "a.py")
+    assert path is None and error
+
+    # malformed pyproject: cannot prove there is no table, so fail closed
+    repo = fresh("bad-pyproject")
+    (repo / "pyproject.toml").write_text("[tool.ruff\n")
+    path, error = _ruff_config(str(repo), "a.py")
+    assert path is None and error
+
+    # [tool.ruff] that is not a table
+    repo = fresh("not-table")
+    (repo / "pyproject.toml").write_text("[tool]\nruff = 3\n")
+    path, error = _ruff_config(str(repo), "a.py")
+    assert path is None and error
+
+    # cycle
+    repo = fresh("cycle")
+    (repo / "ruff.toml").write_text("extend = 'other.toml'\n")
+    (repo / "other.toml").write_text("extend = 'ruff.toml'\n")
+    path, error = _ruff_config(str(repo), "a.py")
+    assert path is None and "cyclic" in error
+
+    # extend outside the checkout
+    repo = fresh("outside")
+    (tmp_path / "shared.toml").write_text("[lint]\nselect = ['E']\n")
+    (repo / "ruff.toml").write_text("extend = '../shared.toml'\n")
+    path, error = _ruff_config(str(repo), "a.py")
+    assert path is None and "outside" in error
+
+    # missing extend target and non-string extend
+    repo = fresh("missing")
+    (repo / "ruff.toml").write_text("extend = 'nope.toml'\n")
+    assert _ruff_config(str(repo), "a.py")[0] is None
+    (repo / "ruff.toml").write_text("extend = 3\n")
+    assert _ruff_config(str(repo), "a.py")[0] is None
+
+    # symlinked configuration and symlinked extend target escaping the checkout
+    repo = fresh("symlink")
+    (repo / "ruff.toml").symlink_to(tmp_path / "shared.toml")
+    path, error = _ruff_config(str(repo), "a.py")
+    assert path is None and "outside" in error
+    repo = fresh("symlink-extend")
+    (repo / "link.toml").symlink_to(tmp_path / "shared.toml")
+    (repo / "ruff.toml").write_text("extend = 'link.toml'\n")
+    assert _ruff_config(str(repo), "a.py")[0] is None
+
+    # a source path escaping the checkout
+    repo = fresh("traversal")
+    (repo / "ruff.toml").write_text("[lint]\nselect = ['E']\n")
+    assert _ruff_config(str(repo), "../x.py")[0] is None
+    assert _ruff_config(str(repo), str(tmp_path / "x.py"))[0] is None
+
+
+def test_lint_report_skipped_defaults_are_independent() -> None:
+    """Each report has a separate empty skip list and preserves old fields."""
+    first, second = LintReport(), LintReport()
+    first.skipped.append("a.py: out_of_scope x")
+    assert second.skipped == [] and first.skipped == ["a.py: out_of_scope x"]
+    dumped = LintReport(formatter="black", fixed_files=["a.py"], commit="abc", tool_error="e").model_dump()
+    assert dumped == {
+        "formatter": "black",
+        "fixed_files": ["a.py"],
+        "commit": "abc",
+        "errors": [],
+        "residual_count": 0,
+        "residual": [],
+        "tool_error": "e",
+        "skipped": [],
+    }
+    assert LintReport.model_validate({"formatter": "none"}).skipped == []
+    config = LintConfig()
+    assert (config.autofix, config.formatter, config.format_scope) == (True, "auto", "changed-lines")
+    assert config.error_select == ["E9", "F63", "F7", "F82"] and config.autofix_unfixable == ["F401"]
 
 
 async def test_file_added_by_the_task_is_formatted_whole(tmp_path):
