@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, Field
 from navconfig.logging import logging
 from .abstract import AbstractTool, AbstractToolArgsSchema, ToolResult
+from .sources import SOURCE_DOCUMENTS_KEY, source_documents_from_results
 from ..stores import AbstractStore, supported_stores
 from ..models.stores import StoreConfig, SearchResult
 
@@ -244,6 +245,10 @@ class VectorStoreSearchTool(AbstractTool):
                 # Format results
                 formatted_results = self._format_results(search_results)
 
+                # One source per distinct chunk — the same conversion the
+                # bot's vector context uses, so both merge without duplicates.
+                source_documents = source_documents_from_results(search_results)
+
                 return ToolResult(
                     success=True,
                     status="success",
@@ -254,7 +259,8 @@ class VectorStoreSearchTool(AbstractTool):
                         "search_type": "mmr" if use_mmr else "similarity",
                         "vector_store": self.store_config.vector_store,
                         "table": self.store_config.table,
-                    }
+                        SOURCE_DOCUMENTS_KEY: [doc.to_dict() for doc in source_documents],
+                    },
                 )
 
         except Exception as e:
