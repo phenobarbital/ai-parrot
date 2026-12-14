@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
@@ -440,13 +441,141 @@ def test_prepare_shell_prefix_copies_runtime_into_session(
 
     prefix_path = Path(environment["CLAUDE_CODE_SHELL_PREFIX"])
     scripts = Path(native.__file__).resolve().parent
-    for name in ("shell_prefix.py", "worktree_environment.py"):
+    for name in ("shell_prefix.py", "worktree_environment.py", "native_claude_sandbox.py"):
         copy = prefix_path.parent / name
         assert copy.read_bytes() == (scripts / name).read_bytes()
         assert copy.stat().st_mode & 0o777 == 0o400
     stub = prefix_path.read_text()
     assert str(prefix_path.parent / "shell_prefix.py") in stub
     assert str(scripts) not in stub
+
+
+def test_native_shell_prefix_policy_covers_coder_hooks_and_leaves_mcp_alone(
+    linked: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A native policy knows the coder's frontmatter hook and neither reads nor snapshots the MCP configuration."""
+    feature, main = linked
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    agents = feature / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "sdd-worker.md").write_text("---\nhooks:\n  PreToolUse:\n    command: 'worker-guard'\n---\n")
+    (agents / "sdd-coder.md").write_text("---\nhooks:\n  PreToolUse:\n    command: 'coder-guard'\n---\n")
+    (main / ".mcp.json").symlink_to(main / "absent.json")  # legacy refuses a symlinked source
+
+    environment = native.prepare_shell_prefix(feature, {}, "native", rtk=True)
+
+    policy_path = Path(environment["PARROT_SDD_SHELL_PREFIX_POLICY"])
+    document = json.loads(policy_path.read_text())
+    assert document["mode"] == "native"
+    assert document["hook_commands"] == ["worker-guard", "coder-guard"]
+    assert document["mcp_argv"] == []
+    assert not policy_path.with_name("mcp.json").exists()
+    assert "no MCP servers" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("command", "redirect"),
+    [
+        ('printf %s "$PYTHONPATH"', " < /dev/null"),
+        ('printf %s "$PYTHONPATH" | cat', " < /dev/null"),
+        ("cat <<EOF | tr -d '\\n'\n$PYTHONPATH\nEOF", ""),
+        ('read -r _ < packages/x/line; printf %s "$PYTHONPATH"', ""),
+    ],
+)
+def test_native_prefix_runtime_sets_task_pythonpath(
+    linked: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, command: str, redirect: str
+) -> None:
+    """The session copy gives a sub-worktree command that worktree's imports, for every preamble shape."""
+    feature, main = linked
+    pool = main / ".parrot" / "worktrees" / "pool"
+    (pool / "packages" / "x" / "src").mkdir(parents=True)
+    (pool / "packages" / "x" / "line").write_text("line\n")
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    session = {
+        "PATH": os.environ["PATH"],
+        "PARROT_SANDBOX_RTK": "0",
+        "PYTHONPATH": str(feature / "packages" / "x" / "src"),
+        **native.native_root_env(feature),
+        **native.prepare_shell_prefix(feature, {}, "native", rtk=True),
+    }
+    preamble = f"true && eval {shlex.quote(f'cd {pool} && {command}')}{redirect} && pwd -P >| {tmp_path}/cwd"
+
+    result = subprocess.run(
+        [session["CLAUDE_CODE_SHELL_PREFIX"], preamble],
+        env=session,
+        cwd=feature,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (result.returncode, result.stderr) == (0, "")
+    assert result.stdout == native.native_command_environment(pool, session)["PYTHONPATH"]
+    assert result.stdout.split(os.pathsep)[0] == str(pool / "packages" / "x" / "src")
+
+
+def _launch_native(
+    feature: Path, monkeypatch: pytest.MonkeyPatch, *, version: tuple[int, int, int] | None, degraded: bool = False
+) -> tuple[list[str], dict[str, str]]:
+    """Run a ``required`` launch up to exec and return the Claude argv and environment."""
+    execs: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(native.shutil, "which", lambda name, **_kwargs: "/usr/bin/claude" if name == "claude" else None)
+    monkeypatch.setattr(native, "resolve_sandbox_mode", lambda root: "required")
+    monkeypatch.setattr(native, "plan_native_launch", lambda *args, **kwargs: ("required", degraded, "why", {}))
+    monkeypatch.setattr(native, "_claude_version", lambda claude: version)
+    monkeypatch.setattr(native, "_allocate_session_cache", lambda: feature / "cache")
+    monkeypatch.setattr(native.os, "chdir", lambda cwd: None)
+    monkeypatch.setattr(native.os, "execvpe", lambda file, args, env: execs.append((args, env)))
+    assert native.launch_worker([], cwd=feature, base_env={"PATH": "/usr/bin"}) == 1
+    return execs[0]
+
+
+def test_launch_worker_native_uses_the_prefix(
+    linked: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A qualified CLI gets a native policy; MCP loading stays Claude's own."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    command, env = _launch_native(linked[0], monkeypatch, version=native.MIN_NATIVE_PREFIX_CLAUDE_VERSION)
+    document = json.loads(Path(env["PARROT_SDD_SHELL_PREFIX_POLICY"]).read_text())
+    assert (document["mode"], document["rtk"]) == ("native", True)
+    assert Path(env["CLAUDE_CODE_SHELL_PREFIX"]).is_file()
+    assert "--mcp-config" not in command and "--strict-mcp-config" not in command
+
+
+@pytest.mark.parametrize(
+    ("version", "state", "reason"),
+    [
+        ((2, 1, 346), "state", "the native prefix needs >= 2.1.347"),
+        (None, "state", "Claude Code unknown"),
+        ((2, 1, 347), "main", "writable by the session"),
+    ],
+)
+def test_launch_worker_native_starts_without_an_unavailable_prefix(
+    linked: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    version: tuple[int, int, int] | None,
+    state: str,
+    reason: str,
+) -> None:
+    """The native sandbox is the boundary, so a missing prefix costs a warning and never the launch."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / state))
+    _command, env = _launch_native(linked[0], monkeypatch, version=version)
+    assert not {key for key in env if "SHELL_PREFIX" in key}
+    err = capsys.readouterr().err
+    assert "WARNING native shell prefix unavailable" in err and reason in err
+
+
+def test_launch_worker_degraded_never_gets_the_prefix(
+    linked: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Without the native sandbox the hook's banner and checks stay in charge."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    _command, env = _launch_native(
+        linked[0], monkeypatch, version=native.MIN_NATIVE_PREFIX_CLAUDE_VERSION, degraded=True
+    )
+    assert not {key for key in env if "SHELL_PREFIX" in key}
 
 
 def test_prefix_stub_runs_passthrough_from_session_copy(

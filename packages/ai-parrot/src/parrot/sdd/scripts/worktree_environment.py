@@ -921,7 +921,9 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
         env = native.native_command_environment(task_cwd)
         diff = {key: value for key, value in env.items() if os.environ.get(key) != value}
         explicit = bool(tool_input.get("timeout") or tool_input.get("run_in_background"))
-        if not diff and not explicit:
+        # A native shell prefix sets the task worktree's environment itself, below auto-mode review.
+        prefixed = prefix_policy is not None and prefix_policy.mode == "native" and not degraded
+        if not explicit and (not diff or prefixed):
             return command
         shell = bounded_shell_argv(command, tool_input) if explicit else ["/bin/bash", "-c", command]
         assignments = _environment_assignments(diff, native._native_roots(task_cwd)[0])
