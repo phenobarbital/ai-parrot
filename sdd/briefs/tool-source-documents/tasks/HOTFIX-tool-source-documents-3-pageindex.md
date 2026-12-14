@@ -169,4 +169,4 @@ Delivered: `pageindex/source_documents.py`, `PageIndexToolkit._post_execute` + `
 
 Validation on the merged tree: new tests 7, `test_read_tools` 10, plus the suites of tasks 1 and 2, all pass; ruff clean.
 
-Known weakness (ledger): when a result bound is set, `retrieve` counts kept sections by counting `\n\n## ` in the bounded text; a node body can contain such lines, so a source may be attached for a section the bound dropped.
+Review (independent code-reviewer, neutral brief) found two IMPORTANT defects in the delivery, both fixed in the `fix(...) HOTFIX-tool-source-documents-3 review fixes` commit with regression tests: (1) bounded `retrieve` re-parsed the text to count kept sections, so a `## ` heading inside a kept body attached a source for a dropped section; it now uses the shared `_whole_parts_kept` rule; (2) the per-call node ContextVar was not cleared at the start of `retrieve`, so a library call could leak nodes into a later empty tool call. Coder feedback for these (kimi-k3, attempt 293a47cf…) was NOT recorded: the execution was already closed. Ledger issue:29ff4d4186de (1) is fixed by that commit and can be closed after the merge.
