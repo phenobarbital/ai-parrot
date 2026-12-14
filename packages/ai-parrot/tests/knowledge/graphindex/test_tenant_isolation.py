@@ -13,9 +13,11 @@ import asyncpg
 import pytest
 
 from parrot.knowledge.graphindex.backends import create_graph_persistence
+from parrot.knowledge.graphindex.crossing import EntityCondition, EntityQuery
 from parrot.knowledge.graphindex.factory import build_graph_memory_toolkit, make_stub_tenant_context
 from parrot.knowledge.graphindex.pg_schema import create_pg_pool, resolve_pg_settings, tenant_schema_name
-from parrot.knowledge.graphindex.schema import NodeKind, UniversalNode
+from parrot.knowledge.graphindex.protocols import EntityCrossingPersistence
+from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
 
 DSN = os.environ.get("GRAPHINDEX_PG_DSN")
 
@@ -29,10 +31,29 @@ def _node(title: str) -> UniversalNode:
     """Build the shared-id node used by the isolation probe."""
     return UniversalNode(
         node_id="person:steven",
-        kind=NodeKind.CONCEPT,
+        kind=NodeKind.DOCUMENT,
         title=title,
         source_uri="tenant-test://person/steven",
     )
+
+
+def _email(title: str, body: str) -> UniversalNode:
+    """Build the shared-id email used by every isolation search leg."""
+    return UniversalNode(
+        node_id="email:shared",
+        kind=NodeKind.CONCEPT,
+        title=title,
+        source_uri="tenant-test://email/shared",
+        body=body,
+        domain_tags={"entity_type": "email"},
+    )
+
+
+def _vector(position: int) -> list[float]:
+    """Return a configured-size probe vector with one active position."""
+    vector = [0.0] * resolve_pg_settings().embedding_dim
+    vector[position] = 1.0
+    return vector
 
 
 @pytest.fixture
@@ -89,7 +110,7 @@ async def test_isolation_needs_postgres(tmp_path: Any) -> None:
 
 
 async def test_two_tenants_one_pool(shared_pool: tuple[asyncpg.Pool, set[str]]) -> None:
-    """Equal node ids remain independent in two tenant schemas on one pool."""
+    """Equal node ids, text, vectors, and relations remain independent in two tenant schemas on one pool."""
     pool, schemas = shared_pool
     tenant_a = _tenant_id("alpha")
     tenant_b = _tenant_id("beta")
@@ -99,13 +120,48 @@ async def test_two_tenants_one_pool(shared_pool: tuple[asyncpg.Pool, set[str]]) 
     persistence_a = await create_graph_persistence("postgres", pool=pool, tenant_id=tenant_a)
     persistence_b = await create_graph_persistence("postgres", pool=pool, tenant_id=tenant_b)
 
-    await persistence_a.persist_graph(ctx_a, [_node("Steven Alpha")], [])
-    await persistence_b.persist_graph(ctx_b, [_node("Steven Beta")], [])
+    email_a = _email("Pokemon Alpha", "Steven talked about Pokemon")
+    email_b = _email("Pikachu Beta", "Steven talked about Pikachu")
+    relation = UniversalEdge(source_id="email:shared", target_id="person:steven", kind=EdgeKind.REFERENCES)
+    await persistence_a.persist_graph(ctx_a, [_node("Steven Alpha"), email_a], [relation])
+    await persistence_b.persist_graph(ctx_b, [_node("Steven Beta"), email_b], [relation])
 
     nodes_a, _ = await persistence_a.load_graph(ctx_a)
     nodes_b, _ = await persistence_b.load_graph(ctx_b)
-    assert [(node.node_id, node.title) for node in nodes_a] == [("person:steven", "Steven Alpha")]
-    assert [(node.node_id, node.title) for node in nodes_b] == [("person:steven", "Steven Beta")]
+    assert sorted((node.node_id, node.title) for node in nodes_a) == [
+        ("email:shared", "Pokemon Alpha"),
+        ("person:steven", "Steven Alpha"),
+    ]
+    assert sorted((node.node_id, node.title) for node in nodes_b) == [
+        ("email:shared", "Pikachu Beta"),
+        ("person:steven", "Steven Beta"),
+    ]
+
+    text_a = await persistence_a.hybrid_retrieve(ctx_a, fts_terms="Pokemon")
+    text_b = await persistence_b.hybrid_retrieve(ctx_b, fts_terms="Pikachu")
+    assert [hit.title for hit in text_a] == ["Pokemon Alpha"]
+    assert [hit.title for hit in text_b] == ["Pikachu Beta"]
+    assert await persistence_a.hybrid_retrieve(ctx_a, fts_terms="Pikachu") == []
+    assert await persistence_b.hybrid_retrieve(ctx_b, fts_terms="Pokemon") == []
+
+    vector = _vector(0)
+    await persistence_a.upsert_embeddings(ctx_a, {"email:shared": vector}, model="tenant-test", nodes=[email_a])
+    await persistence_b.upsert_embeddings(ctx_b, {"email:shared": vector}, model="tenant-test", nodes=[email_b])
+    vector_a = await persistence_a.hybrid_retrieve(ctx_a, query_embedding=vector, model="tenant-test")
+    vector_b = await persistence_b.hybrid_retrieve(ctx_b, query_embedding=vector, model="tenant-test")
+    assert [hit.title for hit in vector_a] == ["Pokemon Alpha"]
+    assert [hit.title for hit in vector_b] == ["Pikachu Beta"]
+
+    assert isinstance(persistence_a, EntityCrossingPersistence)
+    assert isinstance(persistence_b, EntityCrossingPersistence)
+    query = EntityQuery(
+        entities=[EntityCondition(any_of=["person:steven"], relation=EdgeKind.REFERENCES)],
+        attributes={"entity_type": "email"},
+    )
+    crossing_a = await persistence_a.find_by_entities(ctx_a, query)
+    crossing_b = await persistence_b.find_by_entities(ctx_b, query)
+    assert (crossing_a.total, [hit.node.title for hit in crossing_a.hits]) == (1, ["Pokemon Alpha"])
+    assert (crossing_b.total, [hit.node.title for hit in crossing_b.hits]) == (1, ["Pikachu Beta"])
 
     await persistence_a.close()
     async with pool.acquire() as conn:
