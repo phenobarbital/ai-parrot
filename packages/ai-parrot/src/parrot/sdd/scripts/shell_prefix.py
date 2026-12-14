@@ -21,16 +21,23 @@ from pathlib import Path
 from typing import Literal, NoReturn, Sequence
 
 if __package__:
-    from .worktree_environment import protected_argv, rtk_rewrite
+    from .worktree_environment import _load_native_sandbox, protected_argv, rtk_rewrite
 else:  # run as a script: this file's directory is sys.path[0]
-    from worktree_environment import protected_argv, rtk_rewrite
+    from worktree_environment import _load_native_sandbox, protected_argv, rtk_rewrite
 
 
 POLICY_ENV = "PARROT_SDD_SHELL_PREFIX_POLICY"
 TOKEN_ENV = "PARROT_SDD_SHELL_PREFIX_TOKEN"
 _POLICY_KEYS = {"schema_version", "mode", "worktree", "hook_commands", "mcp_argv", "rtk"}
 # The alternatives must stay disjoint (only ``\\.`` may consume a backslash), or matching backtracks exponentially.
-_EVAL_PAYLOAD = re.compile(r""" && eval (?P<word>(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"<\\])+?) < /dev/null""")
+# Claude Code redirects stdin from /dev/null unless the command supplies its own (a heredoc or a ``<`` redirect); then
+# its cwd probe follows the word directly (measured on 2.1.347). A bare ``$`` is refused: it would start a ``$'…'``
+# word, which Bash decodes differently from ``shlex``.
+_EVAL_PAYLOAD = re.compile(
+    r""" && eval (?P<word>(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"<\\$])+?)(?: < /dev/null|(?= && pwd -P >\| ))"""
+)
+#: An ``eval`` word tells a Bash preamble from a hook or an MCP server command.
+_EVAL_WORD = re.compile(r"(?:^|\s)eval\s")
 
 
 @dataclass(frozen=True)
@@ -155,6 +162,53 @@ def decide(arg: str, policy: PrefixPolicy, cwd: Path) -> PrefixDecision:
     return PrefixDecision("run", shell_argv)
 
 
+def _eval_payload(arg: str) -> tuple[re.Match[str], str] | None:
+    """Find the one user command inside a Claude Bash preamble.
+
+    Args:
+        arg: Claude Code's complete command string.
+
+    Returns:
+        The match of the quoted word and the command it decodes to, or ``None`` when there is not exactly one
+        supported payload (a hook, an MCP server, or an unknown preamble).
+    """
+    matches = tuple(_EVAL_PAYLOAD.finditer(arg))
+    if len(matches) != 1:
+        return None
+    try:
+        parsed = shlex.split(matches[0].group("word"), posix=True)
+    except ValueError:
+        return None
+    return (matches[0], parsed[0]) if len(parsed) == 1 else None
+
+
+def task_environment(arg: str, cwd: Path) -> dict[str, str]:
+    """Return the variables a native Bash command needs for the worktree it runs in.
+
+    A seat selects its sub-worktree with a leading ``cd <path> &&``. Setting that worktree's ``PYTHONPATH`` here,
+    after auto mode has reviewed the command, spares the hook from rewriting it.
+
+    Args:
+        arg: Claude Code's complete command string.
+        cwd: The session's current directory.
+
+    Returns:
+        The variables to set. Empty, with a warning on stderr, when the Bash preamble is not recognised or its worktree
+        cannot be resolved: the native sandbox is the boundary here, so the command still runs.
+    """
+    payload = _eval_payload(arg)
+    if payload is None:
+        if _EVAL_WORD.search(arg):
+            _warn("unrecognised Claude Code preamble; PYTHONPATH was not adjusted to the command's worktree")
+        return {}
+    native = _load_native_sandbox()
+    try:
+        return native.native_command_environment(native.native_task_cwd(cwd, payload[1]))
+    except (OSError, RuntimeError, ValueError) as exc:
+        _warn(f"PYTHONPATH was not adjusted to the command's worktree ({exc})")
+        return {}
+
+
 def rtk_payload(arg: str) -> str:
     """Rewrite the one Claude Bash ``eval`` payload when RTK has an equivalent command.
 
@@ -165,20 +219,23 @@ def rtk_payload(arg: str) -> str:
         The preamble with only its eval word replaced, or the original bytes when it does not have
         exactly one supported payload or RTK cannot improve it.
     """
-    matches = tuple(_EVAL_PAYLOAD.finditer(arg))
-    if len(matches) != 1:
+    payload = _eval_payload(arg)
+    if payload is None:
         return arg
-    match = matches[0]
-    try:
-        parsed = shlex.split(match.group("word"), posix=True)
-    except ValueError:
-        return arg
-    if len(parsed) != 1:
-        return arg
-    rewritten = rtk_rewrite(parsed[0])
-    if rewritten is None or rewritten == parsed[0]:
+    match, command = payload
+    rewritten = rtk_rewrite(command)
+    if rewritten is None or rewritten == command:
         return arg
     return f"{arg[:match.start('word')]}{shlex.quote(rewritten)}{arg[match.end('word') :]}"
+
+
+def _warn(reason: str) -> None:
+    """Report a prefix problem on the command's stderr.
+
+    Args:
+        reason: The explanation.
+    """
+    print(f"sdd shell prefix: {reason}", file=sys.stderr)
 
 
 def _fail(reason: str) -> NoReturn:
@@ -187,7 +244,7 @@ def _fail(reason: str) -> NoReturn:
     Args:
         reason: The failure explanation.
     """
-    print(f"sdd shell prefix: {reason}", file=sys.stderr)
+    _warn(reason)
     raise SystemExit(2)
 
 
@@ -211,6 +268,8 @@ def main(argv: Sequence[str] | None = None) -> NoReturn:
             if rewritten != arguments[0]:
                 decision = decide(rewritten, policy, Path.cwd())
         environment = os.environ.copy()
+        if decision.kind == "run":
+            environment.update(task_environment(arguments[0], Path.cwd()))
         # The token is the hook's proof that it ran through this prefix; MCP servers have no use for it.
         if decision.kind == "passthrough" and arguments[0] in policy.hook_commands:
             environment[TOKEN_ENV] = token
