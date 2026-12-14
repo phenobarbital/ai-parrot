@@ -44,9 +44,7 @@ def main(argv: list[str] | None = None) -> int:
         click.echo(f"error: cannot resolve base {args.base!r}: {base_err.strip()}", err=True)
         return 2
     base_commit = base_out.strip()
-    rc, mb_out, mb_err = asyncio.run(
-        run_bounded(["git", "merge-base", base_commit, "HEAD"], cwd=str(worktree))
-    )
+    rc, mb_out, mb_err = asyncio.run(run_bounded(["git", "merge-base", base_commit, "HEAD"], cwd=str(worktree)))
     if rc != 0:
         click.echo(f"error: cannot resolve merge-base: {mb_err.strip()}", err=True)
         return 2
