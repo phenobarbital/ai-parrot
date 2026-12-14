@@ -12,6 +12,7 @@ swallowed *genuine* failures while ``simulate`` still told the model
 register when possible, say so only when true, and never let a catalog
 problem break the analysis itself.
 """
+
 import pandas as pd
 import pytest
 from parrot_tools.whatif import DerivedMetric, WhatIfAction
@@ -100,9 +101,7 @@ def scenario_id(described: str) -> str:
 
 async def run_simulation(toolkit: WhatIfToolkit) -> str:
     """Drive one scenario through describe -> add_actions -> simulate."""
-    sid = scenario_id(
-        await toolkit.describe_scenario("clients", "registration probe", [EBITDA])
-    )
+    sid = scenario_id(await toolkit.describe_scenario("clients", "registration probe", [EBITDA]))
     await toolkit.add_actions(sid, [BUMP_ACME])
     return await toolkit.simulate(sid, max_actions=1)
 
@@ -158,10 +157,14 @@ async def test_quick_impact_reports_the_dataset_it_registered(clients_df):
             "min_pct": 15,
             "max_pct": 15,
         },
+        output_format="structured",
     )
 
-    assert "whatif_quick_scale_entity_result" in manager.stored
-    assert "whatif_quick_scale_entity_result" in output
+    result_dataset = output["result_dataset"]
+    assert output["scenario_id"].startswith("sc_")
+    assert output["run_id"]
+    assert result_dataset in manager.stored
+    assert result_dataset.endswith("_result") and "_r1_" in result_dataset
 
 
 @pytest.mark.asyncio

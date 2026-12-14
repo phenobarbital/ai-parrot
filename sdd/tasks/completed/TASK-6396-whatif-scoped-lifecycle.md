@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1021 — What-If Scenario Evolution — P0/P1/P2/P3
 **Spec**: `sdd/specs/whatif-scenario-evolution.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (3–4h)
 **Depends-on**: TASK-6395
@@ -30,6 +30,8 @@ Own nine current/planned methods (the tenth, analyze_scenario, arrives in M8), s
 |---|---|---|
 | `packages/ai-parrot-tools/src/parrot_tools/whatif_toolkit.py` | MODIFY | ScenarioState and toolkit public/state APIs |
 | `packages/ai-parrot-tools/tests/test_whatif_lifecycle.py` | CREATE | Behavioral tests and independent oracles |
+| `packages/ai-parrot-tools/tests/test_whatif_result_registration.py` | MODIFY | Update existing assertion to the run-unique result name (orchestrator-approved scope extension) |
+| `packages/ai-parrot-tools/tests/test_whatif_integration.py` | MODIFY | Update registered tool list to nine names (orchestrator-approved scope extension) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -287,3 +289,17 @@ async def test_curated_discovery_revocation_and_version_identity() -> None:
 4. Complete all blueprint behavior and run Validation Commands with the activated shared environment and appropriate package PYTHONPATH in the worktree. Store logs under artifacts/logs/FEAT-1021/.
 5. Commit implementation files only, then use `parrot sdd task finalize` with real TaskCompletionEvidence and the exact implementation HEAD. The finalizer owns the Completion Note and active-to-completed move; do not manually move the task or claim unrun checks.
 6. Commit only the resulting per-spec SDD state. Product implementation and validation remain future work at task-generation time.
+
+## Completion Note
+
+- Task: TASK-6396
+- Feature: whatif-scenario-evolution
+- Implementation SHA: d93490b38c90801620f1ed321b9e774bcc2d898f
+- Closed at (UTC): 2026-12-13T01:38:02+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (first empty, hook blocked Bash) · Duration: 1288s · Tokens: n/a |

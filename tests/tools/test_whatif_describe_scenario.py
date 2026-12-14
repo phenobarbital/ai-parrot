@@ -89,9 +89,9 @@ class TestDescribeScenario:
         r2 = await toolkit_with_dm.describe_scenario(
             df_name="test", scenario_description="second"
         )
-        assert "sc_1" in r1
-        assert "sc_2" in r2
-        assert len(toolkit_with_dm._scenarios) == 2
+        first, second = toolkit_with_dm._scenarios
+        assert first in r1 and first not in r2
+        assert second in r2 and second not in r1
 
     @pytest.mark.asyncio
     async def test_suggested_actions_included(self, toolkit_with_dm):
