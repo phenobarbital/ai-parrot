@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -53,6 +54,7 @@ def _fake_parrot(path: Path) -> Path:
         'printf "CALL\\n" >> "$FAKE_PARROT_LOG"\n'
         'for a in "$@"; do printf "%s\\n" "$a" >> "$FAKE_PARROT_LOG"; done\n'
         'echo "banner line before the report"\n'
+        'sleep "${FAKE_PARROT_SLEEP:-0}"\n'
         'cat "$FAKE_PARROT_OUT"\n'
         'exit "${FAKE_PARROT_RC:-0}"\n',
     )
@@ -120,8 +122,10 @@ def _repo(
     return repo, env
 
 
-def _run(repo: Path, env: dict[str, str], *, agent: str = "sdd-worker") -> subprocess.CompletedProcess[str]:
-    payload = json.dumps({"agent_type": agent, "cwd": str(repo)})
+def _run(
+    repo: Path, env: dict[str, str], *, agent: str = "sdd-worker", cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
+    payload = json.dumps({"agent_type": agent, "cwd": str(cwd or repo)})
     return subprocess.run(
         ["bash", str(HOOK)], input=payload, env=env, capture_output=True, text=True, timeout=120
     )
@@ -164,6 +168,47 @@ def test_hook_uses_flow_base_and_deadline(tmp_path: Path) -> None:
     ]
     _assert_untouched(repo, env, head)
     assert "completed" in _message(result)
+
+
+def test_hook_from_a_subdirectory_targets_the_checkout_root(tmp_path: Path) -> None:
+    """Changed paths are root-relative: a payload cwd below the root must not become the lint root."""
+    repo, env = _repo(tmp_path, "[project]\nname = 'x'\n")
+    _executable(
+        tmp_path / "bin" / "pylint",
+        '#!/usr/bin/env bash\necho "$PWD $*" > "$FAKE_PYLINT_LOG"\necho "Your code has been rated at 9.50/10"\n',
+    )
+    env["FAKE_PYLINT_LOG"] = str(tmp_path / "pylint.log")
+    subdir = repo / "pkg"
+    subdir.mkdir()
+
+    result = _run(repo, env, cwd=subdir)
+
+    assert result.returncode == 0
+    assert [c[3:5] for c in _calls(env)] == [["--worktree", str(repo)]]
+    pylint_call = Path(env["FAKE_PYLINT_LOG"]).read_text()
+    assert pylint_call.startswith(f"{repo} ") and "mod.py" in pylint_call
+
+
+def test_hook_hung_cli_is_killed_and_reported(tmp_path: Path) -> None:
+    """A CLI that hangs before its own deadline applies is killed by the outer cap, never waited for."""
+    repo, env = _repo(tmp_path, "[project]\nname = 'x'\n")
+    real_timeout = shutil.which("timeout")
+    assert real_timeout, "coreutils timeout is required by the hook"
+    # Same call shape as production (`timeout -k <grace> <cap> parrot ...`) with the cap shortened to 1 s.
+    _executable(
+        tmp_path / "bin" / "timeout",
+        f'#!/usr/bin/env bash\n[[ "$1" == "-k" ]] && exec {real_timeout} -k 1 1 "${{@:4}}"\nexec {real_timeout} "$@"\n',
+    )
+    env["FAKE_PARROT_SLEEP"] = "20"
+    head = _git(repo, "rev-parse", "HEAD")
+
+    result = _run(repo, env)
+
+    assert result.returncode == 0
+    assert len(_calls(env)) == 1, "exactly one CLI invocation, no retry"
+    _assert_untouched(repo, env, head)
+    message = _message(result)
+    assert "not performed" in message and "timed out" in message
 
 
 def test_hook_brief_index_resolves_base(tmp_path: Path) -> None:
@@ -323,10 +368,15 @@ def test_hook_runs_pylint_read_only_with_cap(tmp_path: Path) -> None:
 
 
 def test_hook_budget_is_unchanged() -> None:
-    """120 s lint deadline + 150 s pylint cap stay under the 300 s hook timeout; no direct writers."""
+    """Outer lint cap (over the 120 s deadline) + 150 s pylint cap stay under the 300 s hook timeout."""
     text = HOOK.read_text()
     assert "--deadline-s 120" in text
     assert "timeout 150" in text
+    lint_cap = re.search(r'timeout -k (\d+) (\d+) "\$PARROT"', text)
+    assert lint_cap, "the lint call needs an outer timeout"
+    grace, cap = map(int, lint_cap.groups())
+    assert cap > 120, "the engine's own deadline must be able to report first"
+    assert grace + cap + 150 < 300
     for forbidden in ("git add", "git commit", '"$BLACK"', "ruff", "HEAD~1", "origin/HEAD"):
         assert forbidden not in text.replace("git commit-tree", ""), forbidden
 

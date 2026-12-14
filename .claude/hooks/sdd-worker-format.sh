@@ -20,7 +20,8 @@
 # skipped: there is no repository-default, remote-default, parent-commit or
 # direct formatter fallback. pylint still runs read-only.
 #
-# Budget: 120 s lint deadline + 150 s pylint cap stay under the 300 s hook timeout.
+# Budget: 140 s lint cap (the 120 s engine deadline plus startup), 5 s kill grace and the 150 s pylint
+# cap add up to 295 s, under the 300 s hook timeout.
 #
 # Never blocks: always exits 0, so a formatting problem cannot trap the worker.
 # Skip with PARROT_SKIP_SDD_FORMAT=1.
@@ -59,6 +60,8 @@ esac
 
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 COMMON_ROOT=$(cd "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)
+# Git prints root-relative paths: work from the checkout root whatever subdirectory the payload names.
+cd "$ROOT" || exit 0
 
 # --- Resolve a tool: PATH first, then the venv chain -----------------------
 # A worktree has no .venv of its own and a worker PATH often lacks the shared one.
@@ -123,7 +126,9 @@ if [[ -n "$BASE_REF" ]]; then
         SUMMARY="lint skipped: the parrot CLI was not found."
     else
         ERR_FILE=$(mktemp 2>/dev/null || echo /dev/null)
-        LINT_OUT=$("$PARROT" sdd lint apply --worktree "$CWD" --base "$BASE_REF" --deadline-s 120 2>"$ERR_FILE")
+        # The outer cap covers what --deadline-s cannot: interpreter startup, config load, a hang before the pass.
+        LINT_OUT=$(timeout -k 5 140 "$PARROT" sdd lint apply --worktree "$ROOT" --base "$BASE_REF" \
+            --deadline-s 120 2>"$ERR_FILE")
         LINT_RC=$?
         [[ "$ERR_FILE" != "/dev/null" ]] && { [[ -s "$ERR_FILE" ]] && head -n 20 "$ERR_FILE" >&2; rm -f "$ERR_FILE"; }
 
@@ -143,6 +148,7 @@ if [[ -n "$BASE_REF" ]]; then
             [[ -n "$SKIP_LINES" ]] && { note "lint skipped entries:"; printf '  %s\n' "$SKIP_LINES" >&2; }
         fi
 
+        (( LINT_RC == 124 || LINT_RC == 137 )) && FAILURES="timed out after 140s"
         if (( LINT_RC == 2 )) || (( PARSED == 0 )) || [[ -n "$FAILURES" ]]; then
             note "lint pass NOT performed (exit ${LINT_RC}):"
             [[ -n "$FAILURES" ]] && printf '  %s\n' "$FAILURES" >&2
@@ -183,7 +189,7 @@ elif PYLINT=$(find_tool pylint); then
     (( ${#FILES[@]} > 40 )) && note "pylint: limiting to the first 40 of ${#FILES[@]} files."
 
     RC_ARG=()
-    [[ -f "$CWD/.pylintrc" ]] && RC_ARG=(--rcfile "$CWD/.pylintrc")
+    [[ -f "$ROOT/.pylintrc" ]] && RC_ARG=(--rcfile "$ROOT/.pylintrc")
     PYLINT_OUT=$(timeout 150 "$PYLINT" "${RC_ARG[@]}" --jobs=4 --score=y \
         --output-format=text "${LINT_FILES[@]}" 2>&1)
     PYLINT_RC=$?
