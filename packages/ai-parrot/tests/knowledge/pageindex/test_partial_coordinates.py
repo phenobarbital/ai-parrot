@@ -19,7 +19,6 @@ from parrot.knowledge.pageindex.segments import (
     split_blocks_with_spans,
 )
 
-
 @pytest.fixture(autouse=True)
 def _stub_tiktoken(monkeypatch):
     monkeypatch.setattr("parrot.knowledge.pageindex.utils.count_tokens", lambda t, model="gpt-4o": max(1, len(t)))
