@@ -174,7 +174,7 @@ The area has been quiet since October, so this is not a recent regression. *Evid
 3. Topics come from extraction, so an email without its topic edge is missed. The text condition covers emails that
    name the term; only the vector search can suggest those that do not ("Pikachu").
 
-#### Backends *(SQLite scope pending the owner's confirmation)*
+#### Backends
 
 What each backend would offer once this feature is done:
 
@@ -286,6 +286,9 @@ the parts still to be designed.
 - [x] **What makes two attachments the same one?** — *Resolved by the owner (2026-12-14)*: Only the checksum. The file name does not identify an attachment.
   *Resolves claims*: C14
 
+- [x] **Is SQLite a supported backend for this feature?** — *Resolved by the owner (2026-12-14)*: Yes, with the capabilities in the Backends table: no vectors and no version history.
+  *Resolves claims*: C13
+
 - [x] **Is entity crossing a standalone tool or part of the toolkit?** — *Resolved by the owner (2026-12-14)*: a
   method of `GraphIndexToolkit`.
   *Resolves claims*: C6
@@ -298,9 +301,6 @@ the parts still to be designed.
   *Suggestion*: `graphindex_<readable tenant name>_<short hash of the tenant id>`. The hash keeps apart tenants whose
   names look alike once cleaned. Isolation is opt-in per deployment. The shared schema stays as it is, and a tenant that
   switches is ingested again: copying is not safe, because ids already overwritten cannot be recovered.
-- [ ] **Is SQLite a supported backend for this feature?** — *Owner*: Jesus Lara
-  *Blocks claims*: C13
-  *Plausible answers*: a) yes, with the capabilities in the Backends table (recommended) · b) Postgres only
 - [ ] **Do attributes stay in the existing `domain_tags`?** — *Owner*: spec
   *Blocks claims*: C1
   *Plausible answers*: a) yes, with an index; it works the same in both backends (recommended) · b) in a new column, apart from internal tags
