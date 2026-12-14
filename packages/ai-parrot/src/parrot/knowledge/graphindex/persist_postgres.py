@@ -6,15 +6,14 @@
 exactly (duck-typed, same as the SQLite sibling) so ``GraphPublisher`` and
 the builder pipeline work unchanged.
 
-Writes are bitemporal and append-only from day one (spec D1/D2): a
-correction to an existing node closes the current ``node_versions`` row's
-``validity`` range and inserts a new row in the same transaction — content
-columns are NEVER ``UPDATE``d. Reads in this module are current-time only
-(``upper_inf(validity)``); the temporal contract (``as_of``/``history``/
-``diff``) is added by TASK-2767 in the same file.
+Writes are bitemporal and append-only (spec D1/D2): a correction truncates
+the version covering its source date and inserts a new row in that temporal
+slot in the same transaction — content columns are NEVER ``UPDATE``d. The
+default read path is current-time (``upper_inf(validity)``); ``as_of``,
+``history`` and ``diff`` expose the temporal contract.
 
-Two schema fields on ``UniversalNode`` (``parent_id``, ``embedding_ref``)
-have no dedicated column in the shared ``graphindex.*`` schema (spec §2 DDL
+Three schema fields on ``UniversalNode`` (``parent_id``, ``embedding_ref``,
+``source_date``) have no dedicated column in the shared ``graphindex.*`` schema (spec §2 DDL
 — Module 1 intentionally keeps the identity/state tables lean). They round
 -trip through a private ``"_pg_extra"`` key nested inside the existing
 ``node_versions.domain_tags`` jsonb column instead of widening the schema
@@ -80,12 +79,13 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import asyncpg
 import orjson
 from pydantic import BaseModel, Field
 
+from parrot.knowledge.graphindex.crossing import fts_document
 from parrot.knowledge.graphindex.pg_schema import (
     create_pg_pool,
     ensure_schema,
@@ -156,9 +156,19 @@ class HybridCandidate(BaseModel):
     snippet: str = ""
 
 
-#: Private key nesting ``parent_id``/``embedding_ref`` inside the
-#: ``node_versions.domain_tags`` jsonb blob (see module docstring).
+#: Private key nesting source dates and node-only fields inside each
+#: versioned row's ``domain_tags`` jsonb blob (see module docstring).
 _PG_EXTRA_KEY = "_pg_extra"
+
+#: One entry per touched row: (row id, lower before, upper before, lower after, upper after). "Before" is
+#: ``(None, None)`` for a row that the write created.
+Undo = list[tuple[int, Optional[datetime], Optional[datetime], Optional[datetime], Optional[datetime]]]
+
+#: table -> (primary key, columns that identify the item, columns compared to detect a no-op)
+_VERSIONED: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "node_versions": ("version_id", ("concept_id",), "content_hash"),
+    "edges": ("edge_id", ("src", "dst", "rel"), "provenance, confidence, assertion, evidence_ref, domain_tags"),
+}
 
 
 def _edge_key(source_id: str, target_id: str, kind: str) -> str:
@@ -173,17 +183,54 @@ def _assertion_json(item: UniversalNode | UniversalEdge) -> Optional[str]:
     return orjson.dumps(item.assertion.model_dump(exclude_none=True)).decode()
 
 
+def _tags_json(tags: dict[str, Any], item: UniversalNode | UniversalEdge, **extra: Optional[str]) -> Optional[str]:
+    """Serialize tags with source-date and private fields.
+
+    Args:
+        tags: Public domain tags.
+        item: Node or edge that owns the tags.
+        **extra: Optional private values stored under ``_PG_EXTRA_KEY``.
+
+    Returns:
+        Serialized JSON, or ``None`` when no public or private tags exist.
+    """
+    private = {key: value for key, value in extra.items() if value is not None}
+    if item.source_date is not None:
+        private["source_date"] = item.source_date.isoformat()
+    tags = {**tags, _PG_EXTRA_KEY: private} if private else tags
+    return orjson.dumps(tags).decode() if tags else None
+
+
+def _same_slot(
+    covering: Optional[asyncpg.Record], end: Optional[datetime], when: Optional[datetime], at: datetime
+) -> bool:
+    """Tell whether a new version would take exactly an existing row's slot.
+
+    Args:
+        covering: Existing row covering the effective date, if any.
+        end: End of the new validity range.
+        when: Requested source date, or ``None`` for ingestion time.
+        at: Effective source date after future-date clamping.
+
+    Returns:
+        Whether ``covering`` already occupies the same temporal slot.
+    """
+    if covering is None or covering["up"] != end:
+        return False
+    return when is None or when > at or covering["lo"] == at
+
+
 def _node_content_hash(node: UniversalNode) -> str:
     """Compute the stable no-op-detection hash for a node's persisted fields.
 
     Covers every field ``_upsert_node`` actually writes to
     ``node_versions`` — title/summary/content_ref alone under-hashes: a
     node written with identical title/summary/content_ref but changed
-    ``domain_tags``/``parent_id``/``embedding_ref``/``provenance``/
-    ``assertion`` would otherwise be treated as a no-op and silently
-    dropped (a real gap for ``apply_update``/durable agent-memory writes,
-    where metadata-only edits are common — e.g. ``tag_node``,
-    ``attach_summary``'s provenance stamping).
+    ``domain_tags``/``parent_id``/``provenance``/``assertion`` would
+    otherwise be treated as a no-op and silently dropped. ``body`` is
+    included when present. ``embedding_ref`` is deliberately omitted:
+    vectors are versioned separately, and omitting it keeps hashes of
+    rows written before source-dated persistence stable.
 
     Args:
         node: The node whose persisted-field snapshot to hash.
@@ -191,19 +238,19 @@ def _node_content_hash(node: UniversalNode) -> str:
     Returns:
         A hex sha1 digest.
     """
-    raw = "|".join(
-        [
-            node.title,
-            node.summary or "",
-            node.content_ref or "",
-            node.provenance.value,
-            str(node.parent_id or ""),
-            str(node.embedding_ref or ""),
-            orjson.dumps(node.domain_tags, option=orjson.OPT_SORT_KEYS).decode(),
-            _assertion_json(node) or "",
-        ]
-    ).encode("utf-8")
-    return hashlib.sha1(raw).hexdigest()
+    parts = [
+        node.title,
+        node.summary or "",
+        node.content_ref or "",
+        node.provenance.value,
+        str(node.parent_id or ""),
+        "",  # place of embedding_ref: rows without one keep their hash
+        orjson.dumps(node.domain_tags, option=orjson.OPT_SORT_KEYS).decode(),
+        _assertion_json(node) or "",
+    ]
+    if node.body:
+        parts.append(node.body)
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()
 
 
 class PostgresPersistence:
@@ -319,146 +366,260 @@ class PostgresPersistence:
                 indexed_at,
             )
 
-    async def _upsert_node(self, conn: asyncpg.Connection, ctx: TenantContext, node: UniversalNode) -> None:
-        """Upsert one node's identity row and (append-only) state row.
+    async def _slot(
+        self,
+        conn: asyncpg.Connection,
+        table: Literal["node_versions", "edges"],
+        key: tuple[str, ...],
+        when: Optional[datetime],
+    ) -> tuple[datetime, Optional[datetime], Optional[asyncpg.Record]]:
+        """Find the temporal slot in which to place a version.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            table: Versioned table to inspect.
+            key: Values identifying the versioned item.
+            when: Requested source date, or ``None`` for ingestion time.
+
+        Returns:
+            Effective date, range end, and the row covering that date, if any.
+        """
+        pk, columns, compared = _VERSIONED[table]
+        where = " AND ".join(f"{column} = ${i}" for i, column in enumerate(columns, 1))
+        at_ph = f"${len(columns) + 1}"
+        at = await conn.fetchval("SELECT least(coalesce($1::timestamptz, now()), now())", when)
+        covering = await conn.fetchrow(
+            f"""
+            SELECT {pk} AS row_id, lower(validity) AS lo, upper(validity) AS up, {compared}
+            FROM {self._schema}.{table} WHERE {where} AND validity @> {at_ph}::timestamptz
+            """,
+            *key,
+            at,
+        )
+        end = await conn.fetchval(
+            f"SELECT min(lower(validity)) FROM {self._schema}.{table} WHERE {where} AND lower(validity) > {at_ph}",
+            *key,
+            at,
+        )
+        return at, end, covering
+
+    async def _truncate(
+        self, conn: asyncpg.Connection, table: str, row: asyncpg.Record, at: datetime, undo: Undo
+    ) -> None:
+        """End a versioned row at a given date and record the range change.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            table: Versioned table containing the row.
+            row: Row and original range returned by ``_slot`` or ``_close_current``.
+            at: New upper bound.
+            undo: Range changes to append to.
+        """
+        pk = _VERSIONED[table][0]
+        after = await conn.fetchrow(
+            f"""
+            UPDATE {self._schema}.{table}
+            SET validity = tstzrange(lower(validity), greatest(lower(validity), $2))
+            WHERE {pk} = $1
+            RETURNING lower(validity) AS lo, upper(validity) AS up
+            """,
+            row["row_id"],
+            at,
+        )
+        undo.append((row["row_id"], row["lo"], row["up"], after["lo"], after["up"]))
+
+    async def _close_current(
+        self, conn: asyncpg.Connection, table: str, condition: str, *args: Any
+    ) -> list[tuple[tuple[str, ...], Undo]]:
+        """Close current rows matching a trusted SQL condition.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            table: Versioned table to update.
+            condition: Internally supplied SQL predicate with parameter placeholders.
+            *args: Values for the predicate placeholders.
+
+        Returns:
+            Each closed item's identity key and recorded range change.
+        """
+        pk, columns, _ = _VERSIONED[table]
+        names = ", ".join(columns)
+        rows = await conn.fetch(
+            f"""
+            SELECT {pk} AS row_id, lower(validity) AS lo, upper(validity) AS up, {names}
+            FROM {self._schema}.{table} WHERE upper_inf(validity) AND ({condition}) ORDER BY {names}
+            """,
+            *args,
+        )
+        now = await conn.fetchval("SELECT now()")
+        closed: list[tuple[tuple[str, ...], Undo]] = []
+        for row in rows:
+            undo: Undo = []
+            await self._truncate(conn, table, row, now, undo)
+            closed.append((tuple(row[column] for column in columns), undo))
+        return closed
+
+    async def _upsert_node(self, conn: asyncpg.Connection, ctx: TenantContext, node: UniversalNode) -> Undo:
+        """Write one node version at its source date.
 
         Args:
             conn: Open connection (within the caller's transaction).
             ctx: Tenant context.
             node: The node to persist.
+
+        Returns:
+            Range changes made by the write, or an empty list for a no-op.
         """
         namespace = self._node_namespace(ctx, node)
         regconfig = resolve_regconfig(namespace)
-
+        # The no-op update locks the identity row: two writers of one node wait here instead of racing on its ranges.
         await conn.execute(
             f"""
             INSERT INTO {self._schema}.nodes (concept_id, namespace, category, lang)
             VALUES ($1, $2, $3, $4)
-            ON CONFLICT (concept_id) DO UPDATE
-                SET namespace = EXCLUDED.namespace, category = EXCLUDED.category, lang = EXCLUDED.lang
+            ON CONFLICT (concept_id) DO UPDATE SET concept_id = EXCLUDED.concept_id
             """,
             node.node_id,
             namespace,
             node.kind.value,
             regconfig,
         )
-
-        content_hash = _node_content_hash(node)
-        current = await conn.fetchrow(
-            f"""
-            SELECT version_id, content_hash FROM {self._schema}.node_versions
-            WHERE concept_id = $1 AND upper_inf(validity)
-            """,
-            node.node_id,
-        )
-        if current is not None and current["content_hash"] == content_hash:
-            return  # no-op: identical content
-
-        if current is not None:
+        at, end, covering = await self._slot(conn, "node_versions", (node.node_id,), node.source_date)
+        if end is None:  # only the current version decides the identity fields
             await conn.execute(
-                f"""
-                UPDATE {self._schema}.node_versions
-                SET validity = tstzrange(lower(validity), now())
-                WHERE version_id = $1
-                """,
-                current["version_id"],
+                f"UPDATE {self._schema}.nodes SET namespace = $2, category = $3, lang = $4 WHERE concept_id = $1",
+                node.node_id,
+                namespace,
+                node.kind.value,
+                regconfig,
             )
-
-        extra: dict[str, Any] = {}
-        if node.parent_id is not None:
-            extra["parent_id"] = node.parent_id
-        if node.embedding_ref is not None:
-            extra["embedding_ref"] = node.embedding_ref
-        domain_tags = dict(node.domain_tags)
-        if extra:
-            domain_tags[_PG_EXTRA_KEY] = extra
-        domain_tags_json = orjson.dumps(domain_tags).decode() if domain_tags else None
-
-        await conn.execute(
+        content_hash = _node_content_hash(node)
+        if _same_slot(covering, end, node.source_date, at) and covering["content_hash"] == content_hash:
+            return []
+        undo: Undo = []
+        if covering is not None:  # before the insert: the exclusion constraint is checked per statement
+            await self._truncate(conn, "node_versions", covering, at, undo)
+        version_id = await conn.fetchval(
             f"""
             INSERT INTO {self._schema}.node_versions
-                (concept_id, title, summary, body, body_ref, source_id,
-                 content_hash, fts, provenance, assertion, domain_tags)
-            VALUES (
-                $1, $2, $3, $4, $5, $6, $7,
-                to_tsvector($8::regconfig, $2 || ' ' || coalesce($3, '') || ' ' || coalesce($4, '')),
-                $9, $10::jsonb, $11::jsonb
-            )
+                (concept_id, title, summary, body, body_ref, source_id, content_hash, fts, provenance, assertion,
+                 domain_tags, validity)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, to_tsvector($8::regconfig, $9), $10, $11::jsonb, $12::jsonb,
+                    tstzrange($13, $14))
+            RETURNING version_id
             """,
             node.node_id,
             node.title,
             node.summary or "",
-            None,  # body — graph plane stores content on disk via body_ref (wiki plane sets body, TASK-2768)
+            node.body,
             node.content_ref,
             node.source_uri,
             content_hash,
             regconfig,
+            fts_document(node.title, node.summary, node.body),
             node.provenance.value,
             _assertion_json(node),
-            domain_tags_json,
+            _tags_json(node.domain_tags, node, parent_id=node.parent_id, embedding_ref=node.embedding_ref),
+            at,
+            end,
+        )
+        undo.append((version_id, None, None, at, end))
+        if covering is not None:
+            await self._copy_vectors(conn, covering["row_id"], version_id)
+        return undo
+
+    async def _copy_vectors(self, conn: asyncpg.Connection, old_id: int, new_id: int) -> None:
+        """Copy vectors when old and new versions contain identical text.
+
+        Args:
+            conn: Open connection within the caller's transaction.
+            old_id: Version whose vectors may be reused.
+            new_id: Newly inserted version receiving reusable vectors.
+        """
+        await conn.execute(
+            f"""
+            INSERT INTO {self._schema}.embeddings (concept_id, version_id, model, embedding)
+            SELECT new.concept_id, new.version_id, emb.model, emb.embedding
+            FROM {self._schema}.node_versions new
+            JOIN {self._schema}.node_versions old ON old.version_id = $1
+            JOIN {self._schema}.embeddings emb ON emb.version_id = old.version_id
+            WHERE new.version_id = $2
+              AND (old.title, old.summary, old.body) IS NOT DISTINCT FROM (new.title, new.summary, new.body)
+            """,
+            old_id,
+            new_id,
         )
 
     async def _upsert_edge(
-        self,
-        conn: asyncpg.Connection,
-        edge: UniversalEdge,
-        *,
-        source_id: Optional[str] = None,
-    ) -> None:
-        """Upsert one edge (close-and-insert on change, no-op when identical).
+        self, conn: asyncpg.Connection, edge: UniversalEdge, *, source_id: Optional[str] = None
+    ) -> Undo:
+        """Write one edge version at its source date.
 
         Args:
             conn: Open connection (within the caller's transaction).
             edge: The edge to persist.
-            source_id: Optional document/source scoping stamp (set by
-                ``replace_document_slice``; ``None`` for plain ``persist_graph``).
+            source_id: Document that owns the edge when replacing a slice.
+
+        Returns:
+            Range changes made by the write, or an empty list for a no-op.
         """
-        evidence_ref = edge.domain_tags.get("evidence_ref")
-        assertion_json = _assertion_json(edge)
-        evidence_json = orjson.dumps(evidence_ref).decode() if evidence_ref is not None else None
-
-        current = await conn.fetchrow(
-            f"""
-            SELECT edge_id, provenance, confidence, assertion, evidence_ref
-            FROM {self._schema}.edges
-            WHERE src = $1 AND dst = $2 AND rel = $3 AND upper_inf(validity)
-            """,
-            edge.source_id,
-            edge.target_id,
-            edge.kind.value,
-        )
-        if current is not None:
-            same = (
-                current["provenance"] == edge.provenance.value
-                and current["confidence"] == edge.confidence
-                and current["assertion"] == assertion_json
-                and current["evidence_ref"] == evidence_json
-            )
-            if same:
-                return  # no-op: identical content
-            await conn.execute(
-                f"""
-                UPDATE {self._schema}.edges
-                SET validity = tstzrange(lower(validity), now())
-                WHERE edge_id = $1
-                """,
-                current["edge_id"],
-            )
-
-        await conn.execute(
+        key = (edge.source_id, edge.target_id, edge.kind.value)
+        tags = dict(edge.domain_tags)
+        evidence = tags.pop("evidence_ref", None)
+        at, end, covering = await self._slot(conn, "edges", key, edge.source_date)
+        if _same_slot(covering, end, edge.source_date, at) and self._same_edge(covering, edge, tags, evidence):
+            return []
+        undo: Undo = []
+        if covering is not None:
+            await self._truncate(conn, "edges", covering, at, undo)
+        edge_id = await conn.fetchval(
             f"""
             INSERT INTO {self._schema}.edges
-                (src, dst, rel, provenance, confidence, assertion, evidence_ref, source_id)
-            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
+                (src, dst, rel, provenance, confidence, assertion, evidence_ref, source_id, domain_tags, validity)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8, $9::jsonb, tstzrange($10, $11))
+            RETURNING edge_id
             """,
-            edge.source_id,
-            edge.target_id,
-            edge.kind.value,
+            *key,
             edge.provenance.value,
             edge.confidence,
-            assertion_json,
-            evidence_json,
+            _assertion_json(edge),
+            orjson.dumps(evidence).decode() if evidence is not None else None,
             source_id,
+            _tags_json(tags, edge),
+            at,
+            end,
+        )
+        undo.append((edge_id, None, None, at, end))
+        return undo
+
+    @staticmethod
+    def _same_edge(row: asyncpg.Record, edge: UniversalEdge, tags: dict[str, Any], evidence: Any) -> bool:
+        """Compare a stored edge with a new edge by value.
+
+        Args:
+            row: Stored edge row returned by ``_slot``.
+            edge: New edge model.
+            tags: Public tags with evidence removed.
+            evidence: Evidence value split into its dedicated column.
+
+        Returns:
+            Whether every persisted edge value is unchanged.
+        """
+
+        def load(text: Optional[str]) -> Any:
+            return orjson.loads(text) if text else None
+
+        stored = load(row["domain_tags"]) or {}
+        stored.pop(_PG_EXTRA_KEY, None)
+        both = (row["confidence"], edge.confidence)
+        # The column is a 4-byte float: 0.83 comes back as 0.8299999833106995.
+        same_confidence = both == (None, None) or (None not in both and math.isclose(*both, rel_tol=1e-6))
+        return (
+            same_confidence
+            and row["provenance"] == edge.provenance.value
+            and load(row["assertion"]) == load(_assertion_json(edge))
+            and load(row["evidence_ref"]) == evidence
+            and stored == orjson.loads(orjson.dumps(tags))
         )
 
     # ------------------------------------------------------------------
@@ -481,6 +642,8 @@ class PostgresPersistence:
                 source_uri=row["source_id"] or "",
                 content_ref=row["body_ref"],
                 summary=row["summary"],
+                body=row["body"],
+                source_date=extra.get("source_date"),
                 embedding_ref=extra.get("embedding_ref"),
                 domain_tags=raw_tags,
                 parent_id=extra.get("parent_id"),
@@ -502,7 +665,8 @@ class PostgresPersistence:
             assertion = None
             if row["assertion"]:
                 assertion = AssertionMeta(**orjson.loads(row["assertion"]))
-            domain_tags: dict[str, Any] = {}
+            domain_tags: dict[str, Any] = orjson.loads(row["domain_tags"]) if row["domain_tags"] else {}
+            extra = domain_tags.pop(_PG_EXTRA_KEY, {})
             if row["evidence_ref"]:
                 domain_tags["evidence_ref"] = orjson.loads(row["evidence_ref"])
             return UniversalEdge(
@@ -513,6 +677,7 @@ class PostgresPersistence:
                 confidence=row["confidence"],
                 assertion=assertion,
                 domain_tags=domain_tags,
+                source_date=extra.get("source_date"),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -550,9 +715,9 @@ class PostgresPersistence:
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await self._upsert_files(conn, nodes)
-                for node in nodes:
+                for node in sorted(nodes, key=lambda n: n.node_id):
                     await self._upsert_node(conn, ctx, node)
-                for edge in edges:
+                for edge in sorted(edges, key=lambda e: (e.source_id, e.target_id, e.kind.value)):
                     await self._upsert_edge(conn, edge)
 
         logger.info(
@@ -608,44 +773,32 @@ class PostgresPersistence:
                     document_uri,
                 )
                 old_ids = [r["concept_id"] for r in old_rows]
-                await conn.execute(
-                    f"""
-                    UPDATE {self._schema}.node_versions
-                    SET validity = tstzrange(lower(validity), now())
-                    WHERE source_id = $1 AND upper_inf(validity)
-                      AND source_id NOT LIKE 'odoo-model://%'
-                    """,
-                    document_uri,
-                )
-                await conn.execute(
-                    f"""
-                    UPDATE {self._schema}.edges
-                    SET validity = tstzrange(lower(validity), now())
-                    WHERE source_id = $1 AND upper_inf(validity)
-                    """,
-                    document_uri,
-                )
 
                 await self._upsert_files(conn, nodes)
-                for node in nodes:
+                for node in sorted(nodes, key=lambda n: n.node_id):
                     await self._upsert_node(conn, ctx, node)
 
-                new_ids = {n.node_id for n in nodes}
-                removed_ids = [cid for cid in old_ids if cid not in new_ids]
-                if removed_ids:
-                    await conn.execute(
-                        f"""
-                        UPDATE {self._schema}.edges
-                        SET validity = tstzrange(lower(validity), now())
-                        WHERE (src = ANY($1::text[]) OR dst = ANY($1::text[])) AND upper_inf(validity)
-                        """,
-                        removed_ids,
-                    )
+                removed_ids = sorted(set(old_ids) - {n.node_id for n in nodes})
+                await self._close_current(conn, "node_versions", "concept_id = ANY($1::text[])", removed_ids)
+                keys = [(e.source_id, e.target_id, e.kind.value) for e in edges]
+                await self._close_current(
+                    conn,
+                    "edges",
+                    """
+                    src = ANY($1::text[]) OR dst = ANY($1::text[]) OR (source_id = $2 AND NOT EXISTS (
+                        SELECT 1 FROM unnest($3::text[], $4::text[], $5::text[]) AS kept(s, d, r)
+                        WHERE (kept.s, kept.d, kept.r) = (src, dst, rel)))
+                    """,
+                    removed_ids,
+                    document_uri,
+                    [key[0] for key in keys],
+                    [key[1] for key in keys],
+                    [key[2] for key in keys],
+                )
 
                 node_uri_by_id = {n.node_id: n.source_uri for n in nodes}
-                for edge in edges:
-                    src_uri = node_uri_by_id.get(edge.source_id)
-                    await self._upsert_edge(conn, edge, source_id=src_uri)
+                for edge in sorted(edges, key=lambda e: (e.source_id, e.target_id, e.kind.value)):
+                    await self._upsert_edge(conn, edge, source_id=node_uri_by_id.get(edge.source_id))
 
         logger.info(
             "PostgresPersistence.replace_document_slice: %s -> %d nodes, %d edges",
@@ -726,7 +879,7 @@ class PostgresPersistence:
         edges: list[UniversalEdge] = []
         async with pool.acquire() as conn:
             node_rows = await conn.fetch(f"""
-                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body_ref,
+                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body, nv.body_ref,
                        nv.source_id, nv.provenance, nv.assertion, nv.domain_tags
                 FROM {self._schema}.nodes n
                 JOIN {self._schema}.node_versions nv ON nv.concept_id = n.concept_id
@@ -738,7 +891,7 @@ class PostgresPersistence:
                     nodes.append(node)
 
             edge_rows = await conn.fetch(f"""
-                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref
+                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref, domain_tags
                 FROM {self._schema}.edges
                 WHERE upper_inf(validity)
                 """)
@@ -1222,7 +1375,7 @@ class PostgresPersistence:
         async with pool.acquire() as conn:
             node_rows = await conn.fetch(
                 f"""
-                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body_ref,
+                SELECT n.concept_id, n.category, nv.title, nv.summary, nv.body, nv.body_ref,
                        nv.source_id, nv.provenance, nv.assertion, nv.domain_tags
                 FROM {self._schema}.nodes n
                 JOIN {self._schema}.node_versions nv ON nv.concept_id = n.concept_id
@@ -1237,7 +1390,7 @@ class PostgresPersistence:
 
             edge_rows = await conn.fetch(
                 f"""
-                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref
+                SELECT src, dst, rel, provenance, confidence, assertion, evidence_ref, domain_tags
                 FROM {self._schema}.edges
                 WHERE validity @> $1::timestamptz
                 """,
@@ -1269,7 +1422,7 @@ class PostgresPersistence:
                        upper(validity) AS valid_to, tx_from, title, summary,
                        body, body_ref, provenance, derived
                 FROM {self._schema}.node_versions
-                WHERE concept_id = $1
+                WHERE concept_id = $1 AND NOT isempty(validity)
                 ORDER BY lower(validity), version_id
                 """,
                 concept_id,
