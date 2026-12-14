@@ -44,14 +44,14 @@
       "feature_id": "FEAT-1024",
       "feature": "dream-brain-tech-debt",
       "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:08:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6405-distill-explicit-privacy-decision.md"
     },
@@ -62,7 +62,7 @@
       "feature_id": "FEAT-1024",
       "feature": "dream-brain-tech-debt",
       "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -71,7 +71,7 @@
       "parallel": true,
       "parallelism_notes": "edits packages/ai-parrot/tests/memory/dream/test_service.py, which TASK-6405 also edits",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:08:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6406-forget-derived-reports-failures.md"
     },
@@ -82,7 +82,7 @@
       "feature_id": "FEAT-1024",
       "feature": "dream-brain-tech-debt",
       "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -92,7 +92,7 @@
       "parallel": true,
       "parallelism_notes": "documents the DistilledKnowledge contract from TASK-6405 (models.py) and the forget_derived error from TASK-6406 (service.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:08:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6407-document-brain-fail-closed.md"
     }
