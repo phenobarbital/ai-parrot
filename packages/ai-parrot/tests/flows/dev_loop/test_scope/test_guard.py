@@ -118,6 +118,83 @@ def test_guard_bash_allows_compound_broad_runner_commands(tmp_path, with_plan):
     assert rewritten is None
 
 
+# --- A lone runner wrapped the way native coders write it (issue:23a424623807) ---
+_BROAD = "pytest packages/ai-parrot/tests"
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "cd {wt} && pytest",
+        "cd {wt} && {broad}",
+        "cd {wt} && source /venv/bin/activate && {broad} 2>&1 | tail -20",
+        "cd {wt} && . .venv/bin/activate && PYTHONPATH=packages/ai-parrot/src {broad} -q | head -n 5",
+        "source .venv/bin/activate && {broad}",
+        "{broad} 2>&1",
+    ],
+)
+def test_guard_bash_recognises_wrapped_lone_runner(tmp_path, with_plan, template):
+    with_plan(_plan(("pytest", "a.py")))
+    outcome, rewritten = guard_bash(template.format(wt=tmp_path, broad=_BROAD), worktree=tmp_path)
+    assert outcome.action == "verdict"
+    # The seat resends the rewritten text in auto mode: it must come back unchanged.
+    assert guard_bash(rewritten, worktree=tmp_path) == (guard_mod.GuardOutcome(action="allow"), None)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "cd {wt}/packages && pytest tests",
+        "cd . && {broad}",
+        "cd {wt}; pytest",
+        "cd {wt} && {broad} && git status",
+        "cd {wt} && {broad} || true",
+        "cd {wt} && {broad} | grep x",
+        "cd {wt} && {broad} | tail -5 && git status",
+        "cd {wt} && {broad} > out.txt",
+        "cd {wt} && source ~/venv/bin/activate && pytest",
+        "cd {wt} && source ./setup.sh && pytest",
+        "cd {wt} && git status",
+        "cd {wt} && ",
+        "{broad} | ",
+    ],
+)
+def test_guard_bash_leaves_real_compounds_alone(tmp_path, with_plan, template):
+    with_plan(_plan(("pytest", "a.py")))
+    outcome, rewritten = guard_bash(template.format(wt=tmp_path, broad=_BROAD), worktree=tmp_path)
+    assert outcome.action == "allow" and rewritten is None
+
+
+def test_guard_bash_blocks_wrapped_runner_with_empty_plan(tmp_path, with_plan):
+    with_plan(_plan())
+    outcome, rewritten = guard_bash(f"cd {tmp_path} && {_BROAD} 2>&1 | tail -5", worktree=tmp_path)
+    assert outcome.action == "block"
+    assert outcome.message == guard_mod.BLOCK_MESSAGE
+    assert rewritten is None
+
+
+def test_guard_bash_keeps_activation_in_verdict_command(tmp_path, with_plan):
+    with_plan(_plan(("pytest", "a.py")))
+    outcome, rewritten = guard_bash(
+        f"cd {tmp_path} && source /venv/bin/activate && {_BROAD} 2>&1 | tail -20", worktree=tmp_path
+    )
+    assert outcome.action == "verdict"
+    assert rewritten == (
+        f"cd {tmp_path} && source /venv/bin/activate && "
+        f"python scripts/sdd/select_tests.py --tier task --run --verdict --worktree {tmp_path}"
+    )
+    assert "tail" not in rewritten
+
+
+def test_guard_bash_allows_wrapped_narrow_command(tmp_path, with_plan):
+    with_plan(_plan(("pytest", "a.py")))
+    outcome, rewritten = guard_bash(
+        f"cd {tmp_path} && pytest packages/ai-parrot/tests/test_x.py 2>&1 | tail -5", worktree=tmp_path
+    )
+    assert outcome.action == "allow"
+    assert rewritten is None
+
+
 def test_absolute_path_to_a_broad_directory_uses_verdict(tmp_path, with_plan):
     with_plan(_plan(("pytest", "a.py")))
     broad_abs = str(tmp_path / "packages" / "ai-parrot" / "tests")

@@ -937,6 +937,22 @@ def test_native_hook_uses_cd_prefix_task_cwd(tmp_path: Path, monkeypatch: pytest
     assert shlex.split(policy.derived_pythonpath_assignment(task))[0] in command
 
 
+def test_native_hook_blocks_broad_pytest_behind_cd_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real guard sees through the ``cd <task worktree> &&`` every native coder command starts with."""
+    feature, task, _main = _native_hook_worktrees(tmp_path)
+    # The hook loads the kernel as `test_scope.guard`, a different module object from `parrot.…test_scope.guard`.
+    kernel = sys.modules[policy._load_guard_bash().__module__]
+    monkeypatch.setattr(kernel, "_task_plan", lambda worktree: SimpleNamespace(invocations=()))
+    response = policy.hook_response(
+        {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": f"cd {task} && pytest"}},
+        backend="claude-native",
+    )
+    output = response["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert kernel.BLOCK_MESSAGE in output["permissionDecisionReason"]
+    assert "updatedInput" not in output
+
+
 def test_native_hook_prepends_degraded_banner_only_with_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     feature, _task, _main = _native_hook_worktrees(tmp_path)
     payload = {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": "true"}}
