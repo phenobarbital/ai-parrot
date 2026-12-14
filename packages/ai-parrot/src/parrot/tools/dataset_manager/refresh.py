@@ -19,19 +19,32 @@ Stable error codes recorded here (spec §2, no new public enum):
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
+import uuid
+import weakref
+from datetime import datetime, timezone
 from io import BytesIO
-from datetime import datetime
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TYPE_CHECKING
 
 import pandas as pd
 from pandas.api.types import infer_dtype
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+import redis.asyncio as aioredis
 
 from parrot.tools.dataset_manager.computed import (
     _builtin_concatenate,
     _builtin_math_operation,
     get_computed_function,
 )
+from parrot.tools.dataset_manager.sources.authorizing import AuthorizingDataSource
+from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+from parrot.tools.dataset_manager.sources.sql import SQLQuerySource
+from parrot.tools.dataset_manager.sources.table import TableSource
+
+if TYPE_CHECKING:
+    from parrot.tools.dataset_manager.tool import DatasetEntry, DatasetManager
 
 # Stable §2 error codes carried by ``DatasetRefreshError.code``. Recorded as
 # data, not as a new public enum or API.
@@ -435,3 +448,695 @@ def _prepare_candidate(candidate: _CandidateInput) -> _PreparedCandidate:
         column_types=_categorize_columns(read_back),
         dtypes={column: str(dtype) for column, dtype in read_back.dtypes.items()},
     )
+
+
+_REGISTER_SCRIPT = """
+local control = KEYS[1]
+local lease = KEYS[2]
+local payload = KEYS[3]
+local descriptor = ARGV[1]
+local generation = ARGV[2]
+local policy = ARGV[3]
+local mode = ARGV[4]
+local interval = ARGV[5]
+local due = ARGV[6]
+
+if redis.call('EXISTS', control) == 0 or redis.call('HGET', control, 'retired') == '1' then
+    local old_attempt_token = redis.call('HGET', control, 'attempt_token')
+    if old_attempt_token and old_attempt_token ~= '' and redis.call('GET', lease) == old_attempt_token then
+        redis.call('DEL', lease)
+    end
+    redis.call('DEL', payload)
+    redis.call('HSET', control,
+        'descriptor_hash', descriptor,
+        'generation', generation,
+        'config_revision', '1',
+        'sequence', '0',
+        'policy', policy,
+        'mode', mode,
+        'interval_seconds', interval,
+        'due_at', due,
+        'last_attempt_at', '',
+        'last_success_at', '',
+        'attempt_token', '',
+        'activity', 'idle',
+        'error_code', '',
+        'last_error', '',
+        'current_version', '',
+        'snapshot_meta', '',
+        'retired', '0')
+elseif redis.call('HGET', control, 'descriptor_hash') ~= descriptor then
+    return {'__conflict__'}
+end
+return redis.call('HGETALL', control)
+"""
+
+_SET_POLICY_SCRIPT = """
+local control = KEYS[1]
+local lease = KEYS[2]
+if redis.call('EXISTS', control) == 0 or redis.call('HGET', control, 'retired') == '1' then
+    return {'__missing__'}
+end
+if redis.call('HGET', control, 'generation') ~= ARGV[1] then
+    return {'__superseded__'}
+end
+local attempt_token = redis.call('HGET', control, 'attempt_token')
+if attempt_token ~= '' and redis.call('GET', lease) == attempt_token then
+    redis.call('DEL', lease)
+end
+redis.call('HINCRBY', control, 'config_revision', 1)
+redis.call('HSET', control,
+    'policy', ARGV[2],
+    'mode', ARGV[3],
+    'interval_seconds', ARGV[4],
+    'due_at', ARGV[5],
+    'attempt_token', '',
+    'activity', 'idle')
+return redis.call('HGETALL', control)
+"""
+
+_CLAIM_SCRIPT = """
+local control = KEYS[1]
+local lease = KEYS[2]
+if redis.call('EXISTS', control) == 0 or redis.call('HGET', control, 'retired') == '1' then
+    return {'missing'}
+end
+if redis.call('HGET', control, 'generation') ~= ARGV[1] then
+    return {'superseded'}
+end
+local mode = redis.call('HGET', control, 'mode')
+local due = redis.call('HGET', control, 'due_at')
+if ARGV[5] == '1' then
+    if mode ~= 'interval' or due == '' or tonumber(due) > tonumber(ARGV[3]) then
+        return {'not_due'}
+    end
+end
+if not redis.call('SET', lease, ARGV[2], 'NX', 'PX', ARGV[4]) then
+    return {'busy'}
+end
+if mode == 'interval' then
+    local interval = tonumber(redis.call('HGET', control, 'interval_seconds'))
+    redis.call('HSET', control, 'due_at', tostring(tonumber(ARGV[3]) + interval))
+end
+redis.call('HSET', control,
+    'last_attempt_at', ARGV[3],
+    'attempt_token', ARGV[2],
+    'activity', 'running',
+    'error_code', '',
+    'last_error', '')
+return {
+    'claimed',
+    redis.call('HGET', control, 'generation'),
+    redis.call('HGET', control, 'config_revision'),
+    redis.call('HGET', control, 'sequence'),
+    redis.call('HGET', control, 'policy')
+}
+"""
+
+_PUBLISH_SCRIPT = """
+local control = KEYS[1]
+local lease = KEYS[2]
+local payload = KEYS[3]
+if redis.call('EXISTS', control) == 0 or redis.call('HGET', control, 'retired') == '1' then
+    return {'missing'}
+end
+if redis.call('GET', lease) ~= ARGV[1] then
+    return {'lost'}
+end
+if redis.call('HGET', control, 'generation') ~= ARGV[2]
+    or redis.call('HGET', control, 'config_revision') ~= ARGV[3]
+    or redis.call('HGET', control, 'sequence') ~= ARGV[4]
+    or redis.call('HGET', control, 'attempt_token') ~= ARGV[1] then
+    return {'superseded'}
+end
+local sequence = tonumber(ARGV[4]) + 1
+local version = ARGV[2] .. ':' .. tostring(sequence)
+redis.call('SET', payload, ARGV[5])
+redis.call('HSET', control,
+    'sequence', tostring(sequence),
+    'current_version', version,
+    'snapshot_meta', ARGV[6],
+    'last_success_at', ARGV[7],
+    'attempt_token', '',
+    'activity', 'idle',
+    'error_code', '',
+    'last_error', '')
+redis.call('DEL', lease)
+return {'published', version}
+"""
+
+_RELEASE_SCRIPT = """
+local control = KEYS[1]
+local lease = KEYS[2]
+if redis.call('GET', lease) ~= ARGV[1] then
+    return 0
+end
+if redis.call('EXISTS', control) == 0
+    or redis.call('HGET', control, 'retired') == '1'
+    or redis.call('HGET', control, 'generation') ~= ARGV[2]
+    or redis.call('HGET', control, 'config_revision') ~= ARGV[3]
+    or redis.call('HGET', control, 'attempt_token') ~= ARGV[1] then
+    return 0
+end
+redis.call('DEL', lease)
+if redis.call('HGET', control, 'activity') == 'running' then
+    redis.call('HSET', control, 'activity', 'idle', 'attempt_token', '')
+end
+return 1
+"""
+
+_RETIRE_SCRIPT = """
+local control = KEYS[1]
+local lease = KEYS[2]
+local payload = KEYS[3]
+if redis.call('EXISTS', control) == 0 or redis.call('HGET', control, 'retired') == '1' then
+    return 0
+end
+if redis.call('HGET', control, 'generation') ~= ARGV[1] then
+    return 0
+end
+local attempt_token = redis.call('HGET', control, 'attempt_token')
+if attempt_token ~= '' and redis.call('GET', lease) == attempt_token then
+    redis.call('DEL', lease)
+end
+redis.call('HINCRBY', control, 'config_revision', 1)
+redis.call('HSET', control,
+    'retired', '1',
+    'attempt_token', '',
+    'activity', 'idle',
+    'due_at', '',
+    'current_version', '',
+    'snapshot_meta', '')
+redis.call('DEL', payload)
+return 1
+"""
+
+
+def _text(value: Any) -> str:
+    """Normalize a Redis scalar from a binary client."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
+    return str(value)
+
+
+def _hash_result(values: list[Any]) -> dict[str, str]:
+    """Convert a flat Redis ``HGETALL`` result into text fields."""
+    if len(values) % 2:
+        raise DatasetRefreshError("refresh_unavailable", "refresh control record is invalid")
+    return {_text(values[index]): _text(values[index + 1]) for index in range(0, len(values), 2)}
+
+
+def _timestamp(value: str | None) -> datetime | None:
+    """Convert a stored UTC timestamp to an aware datetime."""
+    if not value:
+        return None
+    return datetime.fromtimestamp(float(value), timezone.utc)
+
+
+class _RefreshClaim:
+    """Unique lease plus the fences observed when it was acquired."""
+
+    def __init__(
+        self,
+        *,
+        identity: str,
+        token: str,
+        generation: str,
+        config_revision: int,
+        sequence: int,
+        policy: DatasetRefreshPolicy,
+    ) -> None:
+        self.identity = identity
+        self.token = token
+        self.generation = generation
+        self.config_revision = config_revision
+        self.sequence = sequence
+        self.policy = policy
+
+
+class _RefreshBinding:
+    """Private attachment shared by an entry and its owning service."""
+
+    def __init__(
+        self,
+        *,
+        service: DatasetRefreshService,
+        identity: str,
+        owner: DatasetManager,
+        entry: DatasetEntry,
+        config: DatasetRefreshConfig,
+        descriptor_hash: str,
+        generation: str,
+        config_revision: int,
+    ) -> None:
+        self.service = service
+        self.identity = identity
+        self.owner_ref: weakref.ReferenceType[DatasetManager] = weakref.ref(owner)
+        self.entry_ref: weakref.ReferenceType[DatasetEntry] = weakref.ref(entry)
+        self.config = config
+        self.descriptor_hash = descriptor_hash
+        self.generation = generation
+        self.config_revision = config_revision
+
+    @property
+    def owner(self) -> DatasetManager | None:
+        """Return the live owner manager, if it still exists."""
+        return self.owner_ref()
+
+    @property
+    def entry(self) -> DatasetEntry | None:
+        """Return the exact registered entry, if it still exists."""
+        return self.entry_ref()
+
+
+class DatasetRefreshService:
+    """Application-owned refresh service with fenced version publication."""
+
+    def __init__(self, redis: aioredis.Redis, *, namespace: str, max_concurrency: int = 4) -> None:
+        """Borrow binary Redis; validate limits and allocate no background work."""
+        if not isinstance(namespace, str) or not namespace.strip():
+            raise ValueError("namespace must be a non-empty string")
+        if isinstance(max_concurrency, bool) or not isinstance(max_concurrency, int) or max_concurrency <= 0:
+            raise ValueError("max_concurrency must be a positive integer")
+        connection_pool = getattr(redis, "connection_pool", None)
+        connection_kwargs = getattr(connection_pool, "connection_kwargs", {})
+        if connection_kwargs.get("decode_responses"):
+            raise ValueError("DatasetRefreshService requires a binary Redis client")
+
+        self.logger = logging.getLogger(__name__)
+        self._redis = redis
+        self._namespace = namespace.strip()
+        self._max_concurrency = max_concurrency
+        self._bindings: dict[str, _RefreshBinding] = {}
+        self._clock = lambda: datetime.now(timezone.utc)
+
+    def _now(self) -> datetime:
+        """Return an aware UTC time from the injectable private clock."""
+        value = self._clock()
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @staticmethod
+    def _keys(identity: str) -> tuple[str, str, str]:
+        """Return colocated control, lease and payload keys for an opaque identity."""
+        prefix = f"dataset-refresh:v1:{{{identity}}}"
+        return f"{prefix}:control", f"{prefix}:lease", f"{prefix}:payload"
+
+    @staticmethod
+    def _computed_definitions(entry: DatasetEntry) -> list[dict[str, Any]]:
+        """Validate and serialize deterministic computed-column definitions."""
+        expected = {
+            "math_operation": _builtin_math_operation,
+            "concatenate": _builtin_concatenate,
+        }
+        definitions: list[dict[str, Any]] = []
+        for value in entry._computed_columns:
+            if hasattr(value, "model_dump"):
+                definition = value.model_dump(mode="json")
+            elif isinstance(value, dict):
+                definition = dict(value)
+            else:
+                raise DatasetRefreshError(
+                    "refresh_config_conflict", "refresh computed-column definition is invalid"
+                )
+            function_name = definition.get("func")
+            if function_name not in expected or get_computed_function(function_name) is not expected[function_name]:
+                # shortcut: v1 accepts only the two intact deterministic built-ins.
+                raise DatasetRefreshError(
+                    "refresh_config_conflict", "refresh computed function is not supported"
+                )
+            try:
+                json.dumps(definition, sort_keys=True, separators=(",", ":"))
+            except (TypeError, ValueError) as exc:
+                raise DatasetRefreshError(
+                    "refresh_config_conflict", "refresh computed-column definition is not deterministic"
+                ) from exc
+            definitions.append(definition)
+        return definitions
+
+    @staticmethod
+    def _validate_source(manager: DatasetManager, entry: DatasetEntry, config: DatasetRefreshConfig) -> dict[str, Any]:
+        """Validate exact source eligibility and return its safe identity descriptor."""
+        if any(
+            value is not None
+            for value in (
+                getattr(manager, "_policy_guard", None),
+                getattr(manager, "_dataplane_guard", None),
+                getattr(manager, "data_catalog", None),
+            )
+        ):
+            raise DatasetRefreshError(
+                "refresh_unsupported_source", "request-dependent dataset guards cannot be refreshed"
+            )
+
+        source = entry.source
+        if isinstance(source, AuthorizingDataSource) or type(source) not in {
+            SQLQuerySource,
+            TableSource,
+            QuerySlugSource,
+        }:
+            raise DatasetRefreshError(
+                "refresh_unsupported_source",
+                "refresh requires a lazy add_sql_source, add_table_source or add_query entry",
+            )
+        if getattr(source, "catalog_confined", False):
+            raise DatasetRefreshError(
+                "refresh_unsupported_source", "catalog-confined sources cannot produce shared refresh snapshots"
+            )
+        if entry._df is not None:
+            raise DatasetRefreshError("refresh_config_conflict", "refresh requires an unloaded lazy dataset")
+
+        recipe = config.recipe
+        permanent_filter = dict(getattr(source, "_permanent_filter", {}) or {})
+        reserved_filters = sorted(key for key in permanent_filter if key in RESERVED_CONDITION_KEYS)
+        if reserved_filters:
+            raise DatasetRefreshError(
+                "refresh_config_conflict", "refresh source filter contains reserved execution keys"
+            )
+        try:
+            json.dumps(permanent_filter, sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError) as exc:
+            raise DatasetRefreshError("refresh_config_conflict", "refresh source filters are not deterministic") from exc
+
+        source_descriptor: dict[str, Any] = {
+            "class": f"{type(source).__module__}.{type(source).__qualname__}",
+            "permanent_filter": permanent_filter,
+        }
+        if type(source) is SQLQuerySource:
+            if recipe.sql is not None:
+                raise DatasetRefreshError(
+                    "refresh_config_conflict", "SQL source refresh uses its registered template, not recipe.sql"
+                )
+            try:
+                required = set(source._extract_params())
+            except ValueError as exc:
+                raise DatasetRefreshError("refresh_config_conflict", "SQL source template is invalid") from exc
+            missing = sorted(required - set(recipe.conditions))
+            if missing:
+                raise DatasetRefreshError(
+                    "refresh_config_conflict", "refresh recipe does not provide every SQL template parameter"
+                )
+            try:
+                escaped = {key: source._escape_value(recipe.conditions[key]) for key in required}
+                source.sql.format(**escaped)
+            except (KeyError, IndexError, TypeError, ValueError) as exc:
+                raise DatasetRefreshError(
+                    "refresh_config_conflict", "refresh SQL template parameters are invalid"
+                ) from exc
+            source_descriptor.update(driver=source.driver, sql=source.sql)
+        elif type(source) is TableSource:
+            if not recipe.sql or not recipe.sql.strip():
+                raise DatasetRefreshError("refresh_config_conflict", "table refresh requires fixed recipe SQL")
+            if recipe.conditions:
+                raise DatasetRefreshError("refresh_config_conflict", "table refresh does not accept conditions")
+            lowered_sql = recipe.sql.casefold()
+            if source.table.casefold() not in lowered_sql and source.short_table_name.casefold() not in lowered_sql:
+                raise DatasetRefreshError("refresh_config_conflict", "table refresh SQL does not reference its source")
+            try:
+                source._validate_column_access(recipe.sql)
+            except ValueError as exc:
+                raise DatasetRefreshError("refresh_config_conflict", "table refresh SQL violates source columns") from exc
+            source_descriptor.update(
+                driver=source.driver,
+                table=source.table,
+                allowed_columns=source.allowed_columns,
+            )
+        else:
+            if recipe.sql is not None:
+                raise DatasetRefreshError("refresh_config_conflict", "query refresh does not accept recipe SQL")
+            if source.is_multiquery:
+                raise DatasetRefreshError("refresh_unsupported_source", "multi-query sources cannot be refreshed")
+            if (
+                source._principal is not None
+                or source._definition is not None
+                or source.require_filterable
+            ):
+                raise DatasetRefreshError(
+                    "refresh_unsupported_source", "request-dependent query sources cannot be refreshed"
+                )
+            conflicts = {
+                key
+                for key in recipe.conditions.keys() & permanent_filter.keys()
+                if recipe.conditions[key] != permanent_filter[key]
+            }
+            if conflicts:
+                raise DatasetRefreshError("refresh_config_conflict", "refresh conditions conflict with source filters")
+            source_descriptor.update(slug=source.slug, tenant=source.tenant)
+        return source_descriptor
+
+    def _descriptor(
+        self,
+        manager: DatasetManager,
+        entry: DatasetEntry,
+        name: str,
+        config: DatasetRefreshConfig,
+    ) -> tuple[str, str]:
+        """Hash every trusted identity input without exposing recipe material in keys."""
+        source_descriptor = self._validate_source(manager, entry, config)
+        descriptor = {
+            "namespace": self._namespace,
+            "name": name,
+            "source": source_descriptor,
+            "recipe": config.recipe.model_dump(mode="json"),
+            "computed_columns": self._computed_definitions(entry),
+        }
+        try:
+            serialized = json.dumps(descriptor, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise DatasetRefreshError("refresh_config_conflict", "refresh identity is not deterministic") from exc
+        digest = hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+        return digest, digest
+
+    async def _eval(self, script: str, keys: tuple[str, ...], *arguments: Any) -> Any:
+        """Run one atomic Redis script and redact all backend failures."""
+        try:
+            return await self._redis.eval(script, len(keys), *keys, *arguments)
+        except DatasetRefreshError:
+            raise
+        except Exception as exc:
+            self.logger.warning("Dataset refresh control store is unavailable")
+            raise DatasetRefreshError("refresh_unavailable", "dataset refresh store is unavailable") from exc
+
+    async def _register(
+        self,
+        identity: str,
+        descriptor_hash: str,
+        config: DatasetRefreshConfig,
+    ) -> dict[str, str]:
+        """Atomically create or join one durable control record."""
+        now = self._now().timestamp()
+        due = str(now) if config.policy.mode == "interval" else ""
+        interval = str(config.policy.interval_seconds or 0)
+        values = await self._eval(
+            _REGISTER_SCRIPT,
+            self._keys(identity),
+            descriptor_hash,
+            uuid.uuid4().hex,
+            config.policy.model_dump_json(),
+            config.policy.mode,
+            interval,
+            due,
+        )
+        if values and _text(values[0]) == "__conflict__":
+            raise DatasetRefreshError("refresh_config_conflict", "refresh identity conflicts with stored control")
+        return _hash_result(values)
+
+    async def bind(self, manager: DatasetManager, name: str, config: DatasetRefreshConfig) -> None:
+        """Join/register a trusted lazy source, leaving the entry unchanged on failure."""
+        entry = getattr(manager, "_datasets", {}).get(name)
+        if entry is None:
+            raise DatasetRefreshError("refresh_not_configured", "dataset is not registered")
+        identity, descriptor_hash = self._descriptor(manager, entry, name, config)
+
+        attached = getattr(entry, "_refresh_binding", None)
+        if attached is not None and (
+            not isinstance(attached, _RefreshBinding)
+            or attached.service is not self
+            or attached.identity != identity
+            or attached.owner is not manager
+        ):
+            raise DatasetRefreshError("refresh_config_conflict", "dataset already has a different refresh binding")
+
+        control = await self._register(identity, descriptor_hash, config)
+        try:
+            stored_policy = DatasetRefreshPolicy.model_validate_json(control["policy"])
+            generation = control["generation"]
+            config_revision = int(control["config_revision"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DatasetRefreshError("refresh_unavailable", "refresh control record is invalid") from exc
+
+        stored_config = config.model_copy(update={"policy": stored_policy})
+        binding = _RefreshBinding(
+            service=self,
+            identity=identity,
+            owner=manager,
+            entry=entry,
+            config=stored_config,
+            descriptor_hash=descriptor_hash,
+            generation=generation,
+            config_revision=config_revision,
+        )
+        self._bindings[identity] = binding
+        entry._refresh_binding = binding
+
+    def _owned_binding(self, manager: DatasetManager, name: str) -> _RefreshBinding:
+        """Return an exact live owner binding or fail without touching Redis."""
+        entry = getattr(manager, "_datasets", {}).get(name)
+        attached = getattr(entry, "_refresh_binding", None) if entry is not None else None
+        if not isinstance(attached, _RefreshBinding) or attached.service is not self:
+            raise DatasetRefreshError("refresh_not_configured", "dataset refresh is not configured")
+        registered = self._bindings.get(attached.identity)
+        if registered is not attached or attached.owner is not manager or attached.entry is not entry:
+            raise DatasetRefreshError("refresh_config_conflict", "only the current refresh owner may change it")
+        return attached
+
+    async def unbind(self, manager: DatasetManager, name: str) -> None:
+        """Fence owner attempts and retire shared records before detaching locally."""
+        binding = self._owned_binding(manager, name)
+        retired = await self._eval(
+            _RETIRE_SCRIPT,
+            self._keys(binding.identity),
+            binding.generation,
+        )
+        if int(retired) != 1:
+            raise DatasetRefreshError("refresh_superseded", "refresh binding was replaced or already retired")
+
+        entry = binding.entry
+        if entry is not None and getattr(entry, "_refresh_binding", None) is binding:
+            delattr(entry, "_refresh_binding")
+            entry._frame = None
+            entry._frame_types = None
+            entry._frame_slots.clear()
+        if self._bindings.get(binding.identity) is binding:
+            del self._bindings[binding.identity]
+
+    async def set_policy(
+        self,
+        manager: DatasetManager,
+        name: str,
+        policy: DatasetRefreshPolicy,
+    ) -> DatasetRefreshStatus:
+        """Atomically revise owner policy and next due time, fencing older work."""
+        binding = self._owned_binding(manager, name)
+        due = str(self._now().timestamp()) if policy.mode == "interval" else ""
+        values = await self._eval(
+            _SET_POLICY_SCRIPT,
+            self._keys(binding.identity)[:2],
+            binding.generation,
+            policy.model_dump_json(),
+            policy.mode,
+            str(policy.interval_seconds or 0),
+            due,
+        )
+        marker = _text(values[0]) if values else "__missing__"
+        if marker in {"__missing__", "__superseded__"}:
+            raise DatasetRefreshError("refresh_superseded", "refresh binding was replaced or retired")
+        control = _hash_result(values)
+        binding.config = binding.config.model_copy(update={"policy": policy})
+        binding.config_revision = int(control["config_revision"])
+        return self._status(control)
+
+    def _status(self, control: dict[str, str]) -> DatasetRefreshStatus:
+        """Build safe status from a durable control record."""
+        policy = DatasetRefreshPolicy.model_validate_json(control["policy"])
+        last_success = _timestamp(control.get("last_success_at"))
+        age = None if last_success is None else max(0.0, (self._now() - last_success).total_seconds())
+        freshness: Literal["unloaded", "fresh", "stale", "expired"] = "unloaded"
+        if age is not None:
+            if age > policy.max_stale_seconds:
+                freshness = "expired"
+            elif policy.mode == "interval" and age > (policy.interval_seconds or 0) + policy.timeout_seconds:
+                freshness = "stale"
+            else:
+                freshness = "fresh"
+        current_version = control.get("current_version") or None
+        return DatasetRefreshStatus(
+            policy=policy,
+            version=current_version,
+            latest_version=current_version,
+            last_attempt_at=_timestamp(control.get("last_attempt_at")),
+            last_success_at=last_success,
+            next_attempt_at=_timestamp(control.get("due_at")),
+            age_seconds=age,
+            freshness=freshness,
+            activity=control.get("activity", "idle"),
+            error_code=control.get("error_code") or None,
+            last_error=control.get("last_error") or None,
+        )
+
+    async def _claim(self, identity: str, *, automatic: bool = False) -> _RefreshClaim | None:
+        """Atomically acquire a unique lease and capture publication fences."""
+        binding = self._bindings.get(identity)
+        if binding is None:
+            raise DatasetRefreshError("refresh_not_configured", "dataset refresh is not configured")
+        token = uuid.uuid4().hex
+        now = self._now().timestamp()
+        ttl_ms = (binding.config.policy.timeout_seconds + 30) * 1000
+        result = await self._eval(
+            _CLAIM_SCRIPT,
+            self._keys(identity)[:2],
+            binding.generation,
+            token,
+            str(now),
+            str(ttl_ms),
+            "1" if automatic else "0",
+        )
+        marker = _text(result[0])
+        if marker in {"busy", "not_due"}:
+            return None
+        if marker in {"missing", "superseded"}:
+            raise DatasetRefreshError("refresh_superseded", "refresh binding was replaced or retired")
+        policy = DatasetRefreshPolicy.model_validate_json(_text(result[4]))
+        binding.config = binding.config.model_copy(update={"policy": policy})
+        binding.config_revision = int(_text(result[2]))
+        return _RefreshClaim(
+            identity=identity,
+            token=token,
+            generation=_text(result[1]),
+            config_revision=int(_text(result[2])),
+            sequence=int(_text(result[3])),
+            policy=policy,
+        )
+
+    async def _publish(
+        self,
+        claim: _RefreshClaim,
+        payload: bytes,
+        metadata: dict[str, Any],
+        *,
+        successful_at: datetime | None = None,
+    ) -> str:
+        """Publish one complete payload only while every claim fence still matches."""
+        completed = successful_at or self._now()
+        if completed.tzinfo is None:
+            completed = completed.replace(tzinfo=timezone.utc)
+        try:
+            serialized_metadata = json.dumps(metadata, sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError) as exc:
+            raise DatasetRefreshError("refresh_invalid_result", "refresh metadata is not serializable") from exc
+        result = await self._eval(
+            _PUBLISH_SCRIPT,
+            self._keys(claim.identity),
+            claim.token,
+            claim.generation,
+            str(claim.config_revision),
+            str(claim.sequence),
+            payload,
+            serialized_metadata,
+            str(completed.astimezone(timezone.utc).timestamp()),
+        )
+        if _text(result[0]) != "published":
+            raise DatasetRefreshError("refresh_superseded", "refresh attempt no longer owns publication")
+        return _text(result[1])
+
+    async def _release(self, claim: _RefreshClaim) -> bool:
+        """Release only the exact lease token and matching control revision."""
+        result = await self._eval(
+            _RELEASE_SCRIPT,
+            self._keys(claim.identity)[:2],
+            claim.token,
+            claim.generation,
+            str(claim.config_revision),
+        )
+        return int(result) == 1
