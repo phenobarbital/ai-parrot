@@ -84,6 +84,16 @@ class BrainRegistry:
         self._stores[tenant_id] = store
         return store
 
+    def find(self, tenant_id: str) -> BrainStore | None:
+        """Return the scope's store, or ``None`` when the scope does not exist. Creates nothing.
+
+        Raises:
+            ValueError: For an unsafe, reserved or escaping tenant id.
+        """
+        if not scope_dir(self.brain_root, tenant_id).is_dir():
+            return None
+        return self.get(tenant_id)
+
     def known_tenants(self) -> list[str]:
         """Tenant ids with a directory under ``brain_root/tenants``, sorted."""
         tenants_root = self.brain_root / TENANTS_DIRNAME

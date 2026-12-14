@@ -167,6 +167,42 @@ class BrainService:
             self.logger.warning("BrainService.search failed for tenant %r: %s", tenant_id, exc)
             return ""
 
+    async def list_pages(self, tenant_id: str, category: str | None = None) -> list[dict[str, Any]]:
+        """List the pages of an existing scope.
+
+        Args:
+            tenant_id: The tenant scope to read. An unknown one is not created.
+            category: Optional category filter.
+
+        Returns:
+            Page stubs without bodies; empty when the scope does not exist.
+
+        Raises:
+            ValueError: If the tenant id is invalid.
+        """
+        store = self._registry.find(tenant_id)
+        if store is None:
+            return []
+        return await store.list_pages(category=category)
+
+    async def read_page(self, tenant_id: str, page_id: str) -> dict[str, Any] | None:
+        """Read one page of an existing scope in full.
+
+        Args:
+            tenant_id: The tenant scope to read. An unknown one is not created.
+            page_id: The page to read.
+
+        Returns:
+            The page, or ``None`` when it or its scope does not exist.
+
+        Raises:
+            ValueError: If the tenant id is invalid.
+        """
+        store = self._registry.find(tenant_id)
+        if store is None:
+            return None
+        return await store.get_page(page_id)
+
     async def run_now(self, tenant_id: str | None = None) -> list[DreamCycleReport]:
         """Run a cycle now for one scope or all known scopes."""
         return await self._scheduler.run_now(tenant_id)
