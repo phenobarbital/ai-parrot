@@ -1190,11 +1190,7 @@ def _reads_for_unit_range(
             segment = segments_by_seq[seq]
             seg_gap = segment.text[p_seg_end:seg_start]
             unit_gap = unit.text[p_u_end:ov_u_start]
-            if (
-                p_seg_end <= seg_start
-                and not seg_gap.strip()
-                and unit_gap.replace("\r\n", "\n") == seg_gap
-            ):
+            if p_seg_end <= seg_start and not seg_gap.strip() and unit_gap.replace("\r\n", "\n") == seg_gap:
                 merged[-1] = (p_seq, p_seg_start, seg_end, p_u_start, ov_u_end)
                 continue
         merged.append(item)
@@ -1391,7 +1387,9 @@ def _build_draft_excerpt(
         if read.end <= read.start:
             continue
         segment = segments_by_seq[read.seq]
-        read_paragraph = paragraph if paragraph is not None else _paragraph_for_unit_range(unit, read_u_start, read_u_end)
+        read_paragraph = (
+            paragraph if paragraph is not None else _paragraph_for_unit_range(unit, read_u_start, read_u_end)
+        )
         cite_page = unit.page if unit.page is not None else segment.page
         reads.append(read)
         citations.append(
@@ -1439,9 +1437,13 @@ def _record_and_verify_ledger(
     """Record only final delivered reads in ``ReadLedger`` and verify every citation range."""
     delivered_reads = [read for excerpt in excerpts for read in excerpt.reads if read.end > read.start]
     total_chars = sum(read.end - read.start for read in delivered_reads)
-    active_ledger = ledger if ledger is not None else ReadLedger(
-        budget_chars=max(1, total_chars),
-        max_reads=max(1, len(excerpts)),
+    active_ledger = (
+        ledger
+        if ledger is not None
+        else ReadLedger(
+            budget_chars=max(1, total_chars),
+            max_reads=max(1, len(excerpts)),
+        )
     )
     if delivered_reads:
         active_ledger.record(
@@ -1753,7 +1755,9 @@ def _extract_range_with_context(
     page_unit = next((u for u in manifest.units if u.page == selection.page), None)
     if page_unit is None:
         paged_count = sum(1 for u in manifest.units if u.page is not None)
-        raise PartialSearchError("page_not_found", {"doc_id": manifest.doc_id, "page": selection.page, "pages": paged_count})
+        raise PartialSearchError(
+            "page_not_found", {"doc_id": manifest.doc_id, "page": selection.page, "pages": paged_count}
+        )
     prose_blocks = [b for b in page_unit.blocks if b.kind == "paragraph" and b.paragraph is not None]
     paragraph_count = len(prose_blocks)
 

@@ -40,7 +40,6 @@ from parrot.knowledge.pageindex.segments import (
     segment_pages,
 )
 
-
 def _read(seq: int = 0, start: int = 0, end: int = 4) -> SegmentRead:
     """A minimal delivered read of one segment."""
     return SegmentRead(
@@ -508,36 +507,56 @@ def test_exact_slice_strict_errors(tmp_path: Path) -> None:
         # Strict error codes: out-of-range, page_not_found, paragraph_not_found, invalid seq.
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=36, start=0, end=len(page36) + 1),
-                tree_name="lib", generation=4, options=opts,
+                manifest,
+                revision,
+                ExtractSelection(page=36, start=0, end=len(page36) + 1),
+                tree_name="lib",
+                generation=4,
+                options=opts,
             )
         assert exc.value.code == "invalid_range"
 
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=2, start=0, end=1),
-                tree_name="lib", generation=4, options=opts,
+                manifest,
+                revision,
+                ExtractSelection(page=2, start=0, end=1),
+                tree_name="lib",
+                generation=4,
+                options=opts,
             )
         assert exc.value.code == "invalid_range"
 
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=99),
-                tree_name="lib", generation=4, options=opts,
+                manifest,
+                revision,
+                ExtractSelection(page=99),
+                tree_name="lib",
+                generation=4,
+                options=opts,
             )
         assert exc.value.code == "page_not_found"
 
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=36, paragraph=4),
-                tree_name="lib", generation=4, options=opts,
+                manifest,
+                revision,
+                ExtractSelection(page=36, paragraph=4),
+                tree_name="lib",
+                generation=4,
+                options=opts,
             )
         assert exc.value.code == "paragraph_not_found"
 
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(seq=999),
-                tree_name="lib", generation=4, options=opts,
+                manifest,
+                revision,
+                ExtractSelection(seq=999),
+                tree_name="lib",
+                generation=4,
+                options=opts,
             )
         assert exc.value.code == "invalid_selection"
 
@@ -573,16 +592,24 @@ def test_exact_slice_strict_errors(tmp_path: Path) -> None:
         other_rev = revision.model_copy(update={"revision": "0" * 16})
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, other_rev, ExtractSelection(page=36, paragraph=3),
-                tree_name="lib", generation=4, options=opts,
+                manifest,
+                other_rev,
+                ExtractSelection(page=36, paragraph=3),
+                tree_name="lib",
+                generation=4,
+                options=opts,
             )
         assert exc.value.code == "revision_mismatch"
 
         tampered_manifest = manifest.model_copy(update={"manifest_id": "f" * 64})
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                tampered_manifest, revision, ExtractSelection(page=36, paragraph=3),
-                tree_name="lib", generation=4, options=opts,
+                tampered_manifest,
+                revision,
+                ExtractSelection(page=36, paragraph=3),
+                tree_name="lib",
+                generation=4,
+                options=opts,
             )
         assert exc.value.code == "source_map_mismatch"
 
@@ -696,8 +723,12 @@ def test_exact_citations_after_clipping(tmp_path: Path) -> None:
         assert crlf_ledger.covered("crlf-doc", crlf_rev.revision, 1) == [(0, 5)]
         # Framing neutralizes embedded </segment> tag on full segment 1.
         seg1_res = extract_range(
-            crlf_man, crlf_rev, ExtractSelection(seq=1),
-            tree_name="lib", generation=3, options=PartialOptions(max_chars=4000),
+            crlf_man,
+            crlf_rev,
+            ExtractSelection(seq=1),
+            tree_name="lib",
+            generation=3,
+            options=PartialOptions(max_chars=4000),
         )
         assert "</segment>" in seg1_res.text
         assert seg1_res.framed.count("</segment>") == 1  # only the real wrapper closing tag
@@ -728,14 +759,20 @@ def test_exact_citations_after_clipping(tmp_path: Path) -> None:
         )
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                bad_man, crlf_rev, ExtractSelection(page=5, start=0, end=len(crlf_page)),
-                tree_name="lib", generation=3, options=PartialOptions(max_chars=4000),
+                bad_man,
+                crlf_rev,
+                ExtractSelection(page=5, start=0, end=len(crlf_page)),
+                tree_name="lib",
+                generation=3,
+                options=PartialOptions(max_chars=4000),
             )
         assert exc.value.code == "source_map_mismatch"
 
         # URL hygiene and cost recomputation when private composition helper supplies source_url.
         assert _format_citation_url("https://example.org/book.pdf#old=1", 36) == "https://example.org/book.pdf#page=36"
-        assert _format_citation_url("https://example.org/book.pdf?v=2#a", 36) == "https://example.org/book.pdf?v=2#page=36"
+        assert (
+            _format_citation_url("https://example.org/book.pdf?v=2#a", 36) == "https://example.org/book.pdf?v=2#page=36"
+        )
         assert _format_citation_url("https://user:secret@example.org/book.pdf", 36) is None
         assert _format_citation_url("file:///etc/passwd", 36) is None
         assert _format_citation_url("/home/user/private.pdf", 36) is None
@@ -922,16 +959,26 @@ def test_budget_and_cursor_progress(tmp_path: Path) -> None:
         # Different generation
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=1),
-                tree_name="tree1", generation=11, options=PartialOptions(max_chars=500), cursor=part1.next_cursor,
+                manifest,
+                revision,
+                ExtractSelection(page=1),
+                tree_name="tree1",
+                generation=11,
+                options=PartialOptions(max_chars=500),
+                cursor=part1.next_cursor,
             )
         assert exc.value.code == "cursor_mismatch"
 
         # Different selection (page 2 instead of page 1)
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=2),
-                tree_name="tree1", generation=10, options=PartialOptions(max_chars=500), cursor=part1.next_cursor,
+                manifest,
+                revision,
+                ExtractSelection(page=2),
+                tree_name="tree1",
+                generation=10,
+                options=PartialOptions(max_chars=500),
+                cursor=part1.next_cursor,
             )
         assert exc.value.code == "cursor_mismatch"
 
@@ -939,8 +986,13 @@ def test_budget_and_cursor_progress(tmp_path: Path) -> None:
         rev_b, man_b = _build_fixture_doc([(1, page1 + "\n\nExtra."), (2, page2)], doc_id="doc-budget")
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                man_b, rev_b, ExtractSelection(page=1),
-                tree_name="tree1", generation=10, options=PartialOptions(max_chars=500), cursor=part1.next_cursor,
+                man_b,
+                rev_b,
+                ExtractSelection(page=1),
+                tree_name="tree1",
+                generation=10,
+                options=PartialOptions(max_chars=500),
+                cursor=part1.next_cursor,
             )
         assert exc.value.code == "cursor_mismatch"
 
@@ -948,8 +1000,13 @@ def test_budget_and_cursor_progress(tmp_path: Path) -> None:
         legacy_cursor = f"doc-budget@{revision.revision}#0+10"
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=1),
-                tree_name="tree1", generation=10, options=PartialOptions(max_chars=500), cursor=legacy_cursor,
+                manifest,
+                revision,
+                ExtractSelection(page=1),
+                tree_name="tree1",
+                generation=10,
+                options=PartialOptions(max_chars=500),
+                cursor=legacy_cursor,
             )
         assert exc.value.code == "cursor_mismatch"
 
@@ -959,12 +1016,19 @@ def test_budget_and_cursor_progress(tmp_path: Path) -> None:
         assert "Beta block" not in json.dumps(decoded)
         assert str(tmp_path) not in json.dumps(decoded)
         decoded_tampered = dict(decoded, pos=99)
-        tampered_b64 = base64.urlsafe_b64encode(json.dumps(decoded_tampered).encode("utf-8")).decode("ascii").rstrip("=")
+        tampered_b64 = (
+            base64.urlsafe_b64encode(json.dumps(decoded_tampered).encode("utf-8")).decode("ascii").rstrip("=")
+        )
         tampered_cursor = f"ps1:{tampered_b64}"
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=1),
-                tree_name="tree1", generation=10, options=PartialOptions(max_chars=500), cursor=tampered_cursor,
+                manifest,
+                revision,
+                ExtractSelection(page=1),
+                tree_name="tree1",
+                generation=10,
+                options=PartialOptions(max_chars=500),
+                cursor=tampered_cursor,
             )
         assert exc.value.code == "cursor_mismatch"
         assert "Beta block" not in str(exc.value)
@@ -974,8 +1038,13 @@ def test_budget_and_cursor_progress(tmp_path: Path) -> None:
         oversized_cursor = "ps1:" + ("A" * 9000)
         with pytest.raises(PartialSearchError) as exc:
             extract_range(
-                manifest, revision, ExtractSelection(page=1),
-                tree_name="tree1", generation=10, options=PartialOptions(max_chars=500), cursor=oversized_cursor,
+                manifest,
+                revision,
+                ExtractSelection(page=1),
+                tree_name="tree1",
+                generation=10,
+                options=PartialOptions(max_chars=500),
+                cursor=oversized_cursor,
             )
         assert exc.value.code == "cursor_mismatch"
         assert exc.value.details.get("limit") == 8192
