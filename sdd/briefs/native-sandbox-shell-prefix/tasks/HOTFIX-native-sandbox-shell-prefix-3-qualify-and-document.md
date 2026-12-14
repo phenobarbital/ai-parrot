@@ -2,7 +2,7 @@
 
 **Feature**: native-sandbox-shell-prefix — stop the native sandbox hook from rewriting Bash calls under auto mode
 **Spec**: `sdd/briefs/native-sandbox-shell-prefix.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: HOTFIX-native-sandbox-shell-prefix-2
@@ -86,4 +86,9 @@ the worker sandbox.
 
 ## Completion Note
 
-*(filled in when the task closes)*
+Run from a host session (Opus 5.5) on Claude Code 2.1.347, interactive auto mode, with a haiku `sdd-coder` subagent.
+Baseline: both counted calls refused. With the prefix: 0 of 5 ordinary calls refused, heredoc and pipe included, and
+imports resolved to the sub-worktree. All 3 calls with an explicit `timeout` were refused once, as designed; in the run
+where the coder could resend, both resends ran. Details: `sdd/state/BRIEF-native-sandbox-shell-prefix/prefix-qualification.md`.
+Validation: 467 passed over the five suites of the brief. The wider doc-contract suites gave 251 passed and 1 failed:
+`test_worker_notification_protocol_order`, which also fails on `origin/dev` @ cf9eab6789 and has an open ledger issue.
