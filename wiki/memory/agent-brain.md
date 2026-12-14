@@ -75,6 +75,9 @@ Distillation then applies the privacy rules:
 - The prompt forbids personal data. A group the model flags `personal_data: true` is **not
   archived**: no page is written, its episodes stay unconsolidated, and the report counts it in
   `groups_rejected_privacy`.
+- The decision must be explicit. A reply without `personal_data`, or with anything but `true` or
+  `false`, is refused: no page is written, the report counts the group in `groups_skipped`, and its
+  episodes are retried in a later cycle. The log names the invalid field, never the reply's text.
 - Without an LLM client, pages are built from `lesson_learned` only. A group with no lesson is
   skipped; raw `situation` / `action_taken` text is never copied. Nothing checks those lessons for
   personal data, so `DreamConfig(heuristic_distill=False)` turns this path off: a runner without a
@@ -148,8 +151,12 @@ user asks to be forgotten or data is retracted):
 
 ```python
 # `episodes` are the EpisodicMemory records being forgotten
-deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
+removed_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 ```
+
+It returns the ids that no longer exist, whether it deleted them or they were already gone. If a page
+cannot be deleted it raises `RuntimeError` naming the ids left, after trying all the others. Call it
+again to retry.
 
 A user's forget reaches the brain without calling it directly. `AgentMemoryToolkit.memory_forget`
 (and `wikitoolkit memory forget`) goes through `UnifiedMemoryManager.forget_user_knowledge`, which
@@ -200,7 +207,7 @@ another backend logs one WARNING and its derived pages are not removed.
 ## Gotchas
 
 - **Tool episodes come from the unified path**: every executed tool attempt becomes a `tool_execution` episode under the request's scope. Its situation is the tool's name (`Tool execution: <tool>`), never the user's question. The result summary and raw error message are not stored; a raised attempt retains only its exception class and classified error type, so text a tool echoes from its input cannot reach the episode. A raised attempt is a failure, a cancelled one is skipped, and the tool's arguments are not stored. Unverified conversation turns are excluded, so an agent that runs no tools and records no lessons gets an empty brain
-- **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified
+- **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified. A missing answer is refused, but a wrong `false` is not detected
 - **Forgetting deletes whole pages**: `forget_derived` and the drain delete a page even when other episodes contributed — another user's lesson distilled into the same page goes with it; the remaining sources are not re-distilled in Phase 1
 - **Collection limit**: 5000 episodes per scope per cycle — older eligible episodes can be starved if the backlog is large
 - **`flock` is single-host/Linux only**: The scheduler lease uses `fcntl.flock`; cross-host coordination requires external coordination
