@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-09T02:24:13Z",
-  "completed_at": "2026-12-09T13:26:20+00:00",
+  "completed_at": null,
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -34,7 +34,11 @@
           "packages/ai-parrot-integrations/tests/test_teams_channel.py",
           "packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py",
           "packages/ai-parrot-integrations/tests/test_telegram_integration.py",
-          "packages/ai-parrot/tests/human/test_hitl_bootstrap.py"
+          "packages/ai-parrot/tests/human/test_hitl_bootstrap.py",
+          "packages/ai-parrot/tests/human/test_decision_comments.py",
+          "packages/ai-parrot-integrations/tests/test_teams_hitl_comments.py",
+          "packages/ai-parrot-integrations/tests/test_telegram_hitl_comments.py",
+          "packages/ai-parrot-integrations/tests/test_hitl_telegram_voice.py"
         ],
         "settings": {
           "markers": ""
@@ -46,7 +50,7 @@
         ]
       }
     ],
-    "digest": "sha256:6e147e6ea12b2406a2ebd0adbcda8723a3ccf169a70d7b56054ae4b2173bcc28"
+    "digest": "sha256:87a0e0e0e7547323c93afaf7ab1993cb30e5e54917dc7cbd640e9778a0e90089"
   },
   "tasks": [
     {
@@ -149,6 +153,87 @@
       "completed_at": "2026-12-09T13:00:40+00:00",
       "file": "sdd/tasks/completed/TASK-6270-hitl-cli-comment-prompt.md",
       "verification": "verified"
+    },
+    {
+      "id": "TASK-6459",
+      "slug": "hitl-manager-comment-flow",
+      "title": "Manager comment flow — normalize, enforce, record, propagate and amend",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Phase-2 root: needs only phase-1 symbols already in dev (TASK-6266 comment_requirement/HitlCommentRequired/ResponseComment, TASK-6267 update_interaction(comment=)/register_comment_handler). Owns manager.py and test_decision_comments.py exclusively.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6459-hitl-manager-comment-flow.md"
+    },
+    {
+      "id": "TASK-6460",
+      "slug": "hitl-teams-comment-card",
+      "title": "Teams comment inputs, reject ShowCard, strict refusal reply and resolved reason",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6459"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6459: reads the '_prompt' snapshot 'comment' key and catches HitlCommentRequired raised by HumanInteractionManager.receive_response (manager.py), both created there. Owns hitl_cards.py, teams.py and test_teams_hitl_comments.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6460-hitl-teams-comment-card.md"
+    },
+    {
+      "id": "TASK-6461",
+      "slug": "hitl-telegram-reason-flow",
+      "title": "Telegram reason flow — prompt + Skip, strict hold, plain-text notice fallback",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6459"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6459: its soft path calls HumanInteractionManager.attach_comment (manager.py) through the CommentCallback that TASK-6459's startup() registers; end-to-end amendment test needs it. Owns telegram.py and test_telegram_hitl_comments.py; runs in parallel with TASK-6460 (disjoint files).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6461-hitl-telegram-reason-flow.md"
+    },
+    {
+      "id": "TASK-6462",
+      "slug": "hitl-decision-comments-docs",
+      "title": "Documentation — hitl-decision-comments, hitl-teams-channel, hitl-audit",
+      "feature_id": "FEAT-996",
+      "feature": "reject-reason-adaptive-card",
+      "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6266",
+        "TASK-6459",
+        "TASK-6460",
+        "TASK-6461"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents attach_comment (TASK-6459, manager.py), the Teams comment texts/ShowCard (TASK-6460, hitl_cards.py) and the Telegram prompt/hold (TASK-6461, telegram.py); last in the graph per docs.policy=required. Owns the three wiki pages. Also depends on TASK-6266 (done): both modify wiki/integrations/hitl-audit.md, where TASK-6266 added the hitl.response.commented catalogue row this task extends.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6462-hitl-decision-comments-docs.md"
     }
   ]
 }
