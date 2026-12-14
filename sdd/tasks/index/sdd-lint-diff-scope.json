@@ -61,7 +61,7 @@
       "feature_id": "FEAT-1025",
       "feature": "sdd-lint-diff-scope",
       "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -69,8 +69,9 @@
       "parallelism_notes": "Owns lint.py, models.py and test_lint.py only; creates pure candidate helpers and LintReport.skipped independently of TASK-6411's subprocess changes.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:22:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6412-lint-scope-primitives.md"
+      "completed_at": "2026-12-14T18:34:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6412-lint-scope-primitives.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6413",
