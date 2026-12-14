@@ -33,8 +33,13 @@ def _mail(mid: str, sender: str, body: str, date: str, file: str | None = None) 
 
 MAILBOX = [
     *(
-        _mail(f"p{i}", "Steven Smith <steven@x.com>", ("We sell Pokémon cards", "About POKEMON")[i % 2],
-              f"Mon, {5 + i:02d} Jan 2026 10:00:00 +0000", f"guide-{i}.bin" if i < 2 else None)
+        _mail(
+            f"p{i}",
+            "Steven Smith <steven@x.com>",
+            ("We sell Pokémon cards", "About POKEMON")[i % 2],
+            f"Mon, {5 + i:02d} Jan 2026 10:00:00 +0000",
+            f"guide-{i}.bin" if i < 2 else None,
+        )
         for i in range(5)
     ),
     _mail("june", "steven@x.com", "pokemon in june", "Mon, 01 Jun 2026 10:00:00 +0000"),
@@ -183,9 +188,7 @@ async def test_emails_that_share_a_file(persistence: Any) -> None:
     # Load the edges to verify file_names attribute
     nodes, edges = await persistence.load_graph(ctx)
     email_to_attachment_edges = [
-        e
-        for e in edges
-        if e.source_id in email_ids and e.target_id == attachment_id and e.kind.value == "contains"
+        e for e in edges if e.source_id in email_ids and e.target_id == attachment_id and e.kind.value == "contains"
     ]
     assert len(email_to_attachment_edges) == 2
     file_names = {tuple(e.domain_tags.get("file_names", [])) for e in email_to_attachment_edges}
