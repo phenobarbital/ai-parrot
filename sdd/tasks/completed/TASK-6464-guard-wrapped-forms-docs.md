@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1029 — Test-scope guard recognises a wrapped lone runner command
 **Spec**: `sdd/specs/test-scope-guard-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6463
@@ -125,10 +125,15 @@ Follow `sdd/templates/task.md` § Agent Instructions.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6464
+- Feature: test-scope-guard-fixes
+- Implementation SHA: 3e6dafd0ab1cbe499c9ab34402a4572f2558ed9d
+- Closed at (UTC): 2026-12-14T23:45:06+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 53.5s · Tokens: 273881/1368 |
