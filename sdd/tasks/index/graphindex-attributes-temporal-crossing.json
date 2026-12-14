@@ -1,0 +1,388 @@
+{
+  "feature": "graphindex-attributes-temporal-crossing",
+  "feature_id": "FEAT-1022",
+  "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-14T18:32:57Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/graphindex/test_schema.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_protocols.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_crossing.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_embed.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_embedder_adapter.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_builder.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_builder_protocols.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_builder_odoo.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_builder_loader_sources.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_loader_precedence.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_pg_schema.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_persistence_dispatch.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_tenant_isolation.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_persist_postgres.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_embeddings_postgres.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_hybrid_retrieve.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_temporal_postgres.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_commit_protocol_postgres.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_source_dates_postgres.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_postgres_conformance.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_persist_sqlite.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_persist_commit_protocol.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_sqlite_reader.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_graph_backends.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_email_extractor.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_email_graph.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_email_graph_docs.py",
+          "packages/ai-parrot/tests/knowledge/wiki/test_postgres_store.py",
+          "packages/ai-parrot-tools/tests/graphindex/test_toolkit.py",
+          "packages/ai-parrot-tools/tests/graphindex/test_toolkit_persistence.py",
+          "packages/ai-parrot-tools/tests/graphindex/test_toolkit_temporal.py",
+          "packages/ai-parrot-tools/tests/graphindex/test_toolkit_crossing.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:4a267450af6bbf61fc47492253389d5084feac70eaea76755159f5f3be60d054"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6430",
+      "slug": "graphindex-crossing-models-contracts",
+      "title": "Source date, body, crossing models and corrected protocols",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first task of the graph. Creates the models and protocol signatures that TASK-6431, TASK-6432, TASK-6435, TASK-6439, TASK-6441 and TASK-6442 import.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6430-graphindex-crossing-models-contracts.md"
+    },
+    {
+      "id": "TASK-6431",
+      "slug": "graphindex-conformance-cases",
+      "title": "Conformance cases for dates, crossing and vectors",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6430"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs EntityQuery, EntityCondition, UniversalNode.body and source_date from TASK-6430 (crossing.py, schema.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6431-graphindex-conformance-cases.md"
+    },
+    {
+      "id": "TASK-6432",
+      "slug": "graphindex-embedder-builder-handoff",
+      "title": "Any embedding provider, and vectors that reach the backend",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6430"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs UniversalNode.body and the upsert_embeddings(model=, nodes=) contract from TASK-6430 (schema.py, protocols.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6432-graphindex-embedder-builder-handoff.md"
+    },
+    {
+      "id": "TASK-6433",
+      "slug": "graphindex-pg-schema-v2",
+      "title": "Postgres schema version 2 and tenant schema names",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: touches only pg_schema.py and its test. Creates tenant_schema_name and the columns that TASK-6434, TASK-6436 and TASK-6437 use.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6433-graphindex-pg-schema-v2.md"
+    },
+    {
+      "id": "TASK-6434",
+      "slug": "graphindex-tenant-binding",
+      "title": "One Postgres schema per tenant, opt-in, over a shared pool",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6433"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs tenant_schema_name and the locked ensure_schema from TASK-6433 (pg_schema.py). First writer of persist_postgres.py; TASK-6435 to TASK-6438 follow in order.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6434-graphindex-tenant-binding.md"
+    },
+    {
+      "id": "TASK-6435",
+      "slug": "graphindex-pg-vectors-hybrid",
+      "title": "Postgres vectors and hybrid query follow the protocol",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6430",
+        "TASK-6431",
+        "TASK-6434"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs the protocol signatures and UniversalNode.body from TASK-6430 (protocols.py, schema.py), EMBEDDING_CASES from TASK-6431 (persistence_conformance.py) and `_ensure_pool(ctx)` from TASK-6434 (persist_postgres.py, same file).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6435-graphindex-pg-vectors-hybrid.md"
+    },
+    {
+      "id": "TASK-6436",
+      "slug": "graphindex-pg-source-dates",
+      "title": "Postgres places each version at its source date",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6435"
+      ],
+      "parallel": true,
+      "parallelism_notes": "same file as TASK-6435 (persist_postgres.py, test_postgres_conformance.py). Through it, needs the edges.domain_tags column of TASK-6433, fts_document and source_date of TASK-6430 and DATED_CASES of TASK-6431.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6436-graphindex-pg-source-dates.md"
+    },
+    {
+      "id": "TASK-6437",
+      "slug": "graphindex-pg-exact-revert",
+      "title": "Reverting a commit restores the exact previous ranges",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6436"
+      ],
+      "parallel": true,
+      "parallelism_notes": "same file as TASK-6436 (persist_postgres.py). Needs its Undo type, _VERSIONED, _close_current and the value returned by _upsert_node and _upsert_edge; and, through it, the commit_items.undo column of TASK-6433.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6437-graphindex-pg-exact-revert.md"
+    },
+    {
+      "id": "TASK-6438",
+      "slug": "graphindex-pg-entity-crossing",
+      "title": "Exhaustive entity crossing on Postgres",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6437"
+      ],
+      "parallel": true,
+      "parallelism_notes": "same file as TASK-6437 (persist_postgres.py). Through the chain, needs EntityQuery of TASK-6430, CROSSING_CASES of TASK-6431, edges.domain_tags and the GIN index of TASK-6433, test_tenant_isolation.py of TASK-6434 and the dates and bodies of TASK-6436.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6438-graphindex-pg-entity-crossing.md"
+    },
+    {
+      "id": "TASK-6439",
+      "slug": "graphindex-sqlite-dated-writes",
+      "title": "SQLite keeps the newest source date, the body and the edge attributes",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6430",
+        "TASK-6431"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs UniversalNode.body and source_date from TASK-6430 (schema.py) and DATED_CASES from TASK-6431 (persistence_conformance.py). Does not touch persist_postgres.py: runs next to the Postgres chain.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6439-graphindex-sqlite-dated-writes.md"
+    },
+    {
+      "id": "TASK-6440",
+      "slug": "graphindex-sqlite-entity-crossing",
+      "title": "Exhaustive entity crossing on SQLite",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6439"
+      ],
+      "parallel": true,
+      "parallelism_notes": "same file as TASK-6439 (persist_sqlite.py, test_graph_backends.py). Needs its valid_from, body and domain_tags columns and _utc_text; through it, EntityQuery of TASK-6430 and CROSSING_CASES of TASK-6431.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6440-graphindex-sqlite-entity-crossing.md"
+    },
+    {
+      "id": "TASK-6441",
+      "slug": "graphindex-toolkit-crossing-vectors",
+      "title": "The agent crosses entities and searches with vectors",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6432",
+        "TASK-6435",
+        "TASK-6440"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs GraphIndexEmbedder.model_key from TASK-6432 (embeddings/graphindex.py), the model and nodes arguments from TASK-6435 (persist_postgres.py) and SQLitePersistence.find_by_entities from TASK-6440 as a backend without a server to test on; the models come from TASK-6430 through them.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6441-graphindex-toolkit-crossing-vectors.md"
+    },
+    {
+      "id": "TASK-6442",
+      "slug": "graphindex-email-extractor",
+      "title": "Map the headers and the body of an email to the graph",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6430"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs UniversalNode.body and source_date from TASK-6430 (schema.py). Creates email_message.py; touches no backend, so it runs next to both chains.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6442-graphindex-email-extractor.md"
+    },
+    {
+      "id": "TASK-6443",
+      "slug": "graphindex-email-attachments",
+      "title": "One node for each attachment checksum, and one tree for each PDF",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6442"
+      ],
+      "parallel": true,
+      "parallelism_notes": "same file as TASK-6442 (email_message.py, test_email_extractor.py): extends its EmailExtractor.extract. The change in loader.py is one optional argument.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6443-graphindex-email-attachments.md"
+    },
+    {
+      "id": "TASK-6444",
+      "slug": "graphindex-email-reference-question",
+      "title": "From MIME messages to \"all the emails where Steven talked about Pokemon\"",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6438",
+        "TASK-6440",
+        "TASK-6443"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs PostgresPersistence.find_by_entities from TASK-6438 (persist_postgres.py), SQLitePersistence.find_by_entities from TASK-6440 (persist_sqlite.py) and the attachments of EmailExtractor from TASK-6443 (email_message.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6444-graphindex-email-reference-question.md"
+    },
+    {
+      "id": "TASK-6445",
+      "slug": "graphindex-attributes-docs",
+      "title": "Documentation — wiki/knowledge/graphindex.md, wiki/knowledge/graphindex/email-graph.md",
+      "feature_id": "FEAT-1022",
+      "feature": "graphindex-attributes-temporal-crossing",
+      "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6441",
+        "TASK-6444"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents find_by_entities, legs and the vector leg from TASK-6441 (toolkit.py), and EmailExtractor and the answer to the reference question that TASK-6444 proves (test_email_graph.py). The other symbols arrive through them.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6445-graphindex-attributes-docs.md"
+    }
+  ]
+}
