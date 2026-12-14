@@ -548,6 +548,15 @@ SCENARIOS: dict[str, Scenario] = {
     "worktree_sync": Scenario(
         prepare=_seed_base_fix, placeholders={"<FEAT-ID|KEY|name|path>": FEAT, "<sha>": "<head>"}
     ),
+    # FEAT-1025: the shared diff-scoped lint helper; a foreign repo has no roster, so it uses LintConfig defaults
+    "lint_scope": Scenario(
+        prepare=_seed_worktree,
+        expect_exit=_ANY_CLEAN,
+        placeholders={
+            "<task-base-sha>": "<head>",
+            "<each-task-owned-python-path>": "sdd/tasks/active/TASK-001-demo-task.md",
+        },
+    ),
     # present in the packaged scripts; markdown does not (yet) invoke them, so they are exercised only if it does
     "check_id_collisions": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),
     "check_task_state": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),

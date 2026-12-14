@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1025 - SDD autofix confined to the delivery diff
 **Spec**: `sdd/specs/sdd-lint-diff-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6411, TASK-6412
@@ -254,4 +254,15 @@ Preserve existing regression coverage and assert observable outputs/state, not i
 
 ## Completion Note
 
-Pending; populated by the task finalizer after implementation and validation.
+
+- Task: TASK-6413
+- Feature: sdd-lint-diff-scope
+- Implementation SHA: 6f6df023a1f80bbe42ff5ce4542eba7a9cbe08f1
+- Closed at (UTC): 2026-12-14T18:59:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 (attempt 1 kimi-k3 empty_delivery) · Duration: 1060s+200s · Tokens: n/a |

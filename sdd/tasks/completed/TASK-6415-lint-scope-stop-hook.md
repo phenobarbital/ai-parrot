@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1025 - SDD autofix confined to the delivery diff
 **Spec**: `sdd/specs/sdd-lint-diff-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6414
@@ -230,4 +230,15 @@ Preserve existing regression coverage and assert observable outputs/state, not i
 
 ## Completion Note
 
-Pending; populated by the task finalizer after implementation and validation.
+
+- Task: TASK-6415
+- Feature: sdd-lint-diff-scope
+- Implementation SHA: e8166c9ef2f4bc0fea9ec75261cb973c4be2b982
+- Closed at (UTC): 2026-12-14T22:21:14+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: native-sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a. Protected .claude hook applied from host (85b754e6c4). |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1025 - SDD autofix confined to the delivery diff
 **Spec**: `sdd/specs/sdd-lint-diff-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6414
@@ -686,4 +686,15 @@ Preserve existing regression coverage and assert observable outputs/state, not i
 
 ## Completion Note
 
-Pending; populated by the task finalizer after implementation and validation.
+
+- Task: TASK-6416
+- Feature: sdd-lint-diff-scope
+- Implementation SHA: e8166c9ef2f4bc0fea9ec75261cb973c4be2b982
+- Closed at (UTC): 2026-12-14T22:21:55+00:00
+- Fix commits: b0372b0c71520c76cbb326dea023894e23def08f
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: nova · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: n/a · Tokens: n/a. Host-only files applied from host (56864e2619, 01c2935aa5). |

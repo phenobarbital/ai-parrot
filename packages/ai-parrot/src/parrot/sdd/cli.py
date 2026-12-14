@@ -348,6 +348,10 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
             "Serve the Antigravity (agy) PreToolUse permission policy (--hook).",
         ),
     },
+    "lint": {
+        "check": ("lint_scope", ("check",), "Report diff-scoped lint without writes."),
+        "apply": ("lint_scope", ("apply",), "Apply and commit only verified owned lint edits."),
+    },
 }
 #: Packaged modules with a main() that are deliberately NOT mounted (C22: /sdd-insight does not ship).
 # `native_claude_sandbox.main()` serves the `launch-worker` script entry; its CLI is `parrot sdd launch worker`.
