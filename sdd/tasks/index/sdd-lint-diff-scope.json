@@ -144,7 +144,7 @@
       "feature_id": "FEAT-1025",
       "feature": "sdd-lint-diff-scope",
       "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -154,8 +154,9 @@
       "parallelism_notes": "Consumes TASK-6414's lint check/apply verbs and modifies its newly created test_lint_scope_contract.py, serializing that shared writer. Instruction sources/mirrors are disjoint from TASK-6415's hook; hook behavior is tested in that separate task.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:22:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6416-lint-scope-host-instructions.md"
+      "completed_at": "2026-12-14T22:21:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6416-lint-scope-host-instructions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6417",
