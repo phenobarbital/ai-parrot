@@ -15,6 +15,7 @@ import io
 import re
 import warnings
 from collections import OrderedDict
+from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -233,6 +234,20 @@ class DatasetInfo(BaseModel):
 GOVERNED_FRAME_SLOTS: int = 32  # FEAT-880: max subjects whose governed frames one entry keeps (LRU)
 
 
+@dataclass
+class _RefreshSnapshotHolder:
+    """Mutable operation pin shared with child tasks through a ContextVar."""
+
+    snapshots: Dict[Tuple[int, str], Any]
+    managers: Set[int]
+
+
+_refresh_snapshot_holder: ContextVar[Optional[_RefreshSnapshotHolder]] = ContextVar(
+    "dataset_manager_refresh_snapshot_holder", default=None
+)
+_UNSET_REFRESH_SNAPSHOT = object()
+
+
 class DatasetEntry:
     """Lifecycle wrapper around a DataSource.
 
@@ -337,7 +352,7 @@ class DatasetEntry:
         return getattr(self, "_refresh_binding", None)
 
     def _bound_snapshot(self) -> Any:
-        """Return the newest version this process holds for a bound entry, or None.
+        """Return the operation-pinned or newest process version of a bound entry.
 
         The decoded frame lives in the refresh service, once per process, so sessions that share this
         entry never copy it and one session's adoption cannot change another's data.
@@ -345,6 +360,10 @@ class DatasetEntry:
         binding = self._refresh_bound()
         if binding is None:
             return None
+        holder = _refresh_snapshot_holder.get()
+        key = (id(binding.service), binding.identity)
+        if holder is not None and key in holder.snapshots:
+            return holder.snapshots[key]
         return getattr(binding.service, "_snapshots", {}).get(binding.identity)
 
     def _refresh_local_status(self) -> Optional[DatasetRefreshStatus]:
@@ -359,7 +378,13 @@ class DatasetEntry:
             return None
         service = binding.service
         try:
-            return service._overlay(binding.identity, service._status(service._local_control(binding)))
+            control = service._local_control(binding)
+            snapshot = self._bound_snapshot()
+            control["current_version"] = "" if snapshot is None else snapshot.version
+            control["last_success_at"] = (
+                "" if snapshot is None or snapshot.last_success_at is None else str(snapshot.last_success_at.timestamp())
+            )
+            return service._overlay(binding.identity, service._status(control))
         except Exception:  # noqa: BLE001 - metadata must never fail because status is unavailable
             logger.warning("Refresh status of dataset '%s' is unavailable", self.name)
             return None
@@ -794,6 +819,7 @@ class DatasetManager(AbstractToolkit):
         "list_available",
         "replay_datasources",
         "load_catalog",
+        "refresh_snapshot_scope",
     )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
@@ -908,6 +934,8 @@ class DatasetManager(AbstractToolkit):
         self._datasets: Dict[str, DatasetEntry] = {}
         self._query_loader: Optional[Any] = None
         self._on_change_callback: Optional[Callable[[], None]] = None
+        self._last_change_notification_error: Optional[Exception] = None
+        self._refresh_seen_versions: Dict[str, str] = {}
         # FEAT-380 (TASK-1944): async — the REPL namespace lives in a worker
         # process now; every registered getter awaits a `snapshot()` round-trip.
         self._repl_locals_getter: Optional[Callable[[], Awaitable[Dict[str, Any]]]] = None
@@ -1047,13 +1075,110 @@ class DatasetManager(AbstractToolkit):
         self._evict_composites_of(name)
         if self.generate_guide:
             self.df_guide = self._generate_dataframe_guide()
+        self._last_change_notification_error = None
         self._notify_change()
+        if self._last_change_notification_error is not None:
+            raise RuntimeError(
+                f"Dataset '{name}' refresh could not synchronize its consumer"
+            ) from self._last_change_notification_error
+
+    @staticmethod
+    def _refresh_snapshot_key(binding: Any) -> Tuple[int, str]:
+        """Return the operation-holder key for a private refresh binding."""
+        return id(binding.service), binding.identity
+
+    def _bound_entries(self) -> List[Tuple[str, DatasetEntry, Any]]:
+        """Return the manager's currently refresh-bound entries and bindings."""
+        entries: List[Tuple[str, DatasetEntry, Any]] = []
+        for name, entry in list(self._datasets.items()):
+            binding = self._refresh_binding_of(entry)
+            if binding is not None:
+                entries.append((name, entry, binding))
+        return entries
+
+    def _pin_new_snapshot(
+        self,
+        holder: _RefreshSnapshotHolder,
+        name: str,
+        binding: Any,
+        snapshot: Any,
+    ) -> None:
+        """Advance one holder and invalidate manager state before recording adoption."""
+        key = self._refresh_snapshot_key(binding)
+        previous = holder.snapshots.get(key, _UNSET_REFRESH_SNAPSHOT)
+        holder.snapshots[key] = snapshot
+        if snapshot is None or self._refresh_seen_versions.get(name) == snapshot.version:
+            return
+        try:
+            self._on_bound_version_changed(name)
+        except Exception:
+            if previous is _UNSET_REFRESH_SNAPSHOT:
+                holder.snapshots.pop(key, None)
+            else:
+                holder.snapshots[key] = previous
+            raise
+        self._refresh_seen_versions[name] = snapshot.version
+
+    async def _adopt_refresh_snapshots(self, holder: _RefreshSnapshotHolder) -> None:
+        """Load process snapshots, pin them together, then invalidate newly seen versions."""
+        entries = self._bound_entries()
+        services: Dict[int, Any] = {}
+        for _name, _entry, binding in entries:
+            services[id(binding.service)] = binding.service
+        for service in services.values():
+            await service.adopt(self)
+
+        current: List[Tuple[str, Any, Any]] = [
+            (
+                name,
+                binding,
+                getattr(binding.service, "_snapshots", {}).get(binding.identity),
+            )
+            for name, _entry, binding in entries
+        ]
+        previous = {
+            self._refresh_snapshot_key(binding): holder.snapshots.get(
+                self._refresh_snapshot_key(binding), _UNSET_REFRESH_SNAPSHOT
+            )
+            for _name, binding, _snapshot in current
+        }
+        for _name, binding, snapshot in current:
+            holder.snapshots[self._refresh_snapshot_key(binding)] = snapshot
+        try:
+            for name, binding, snapshot in current:
+                self._pin_new_snapshot(holder, name, binding, snapshot)
+        except Exception:
+            for key, snapshot in previous.items():
+                if snapshot is _UNSET_REFRESH_SNAPSHOT:
+                    holder.snapshots.pop(key, None)
+                else:
+                    holder.snapshots[key] = snapshot
+            raise
+
+    @contextlib.asynccontextmanager
+    async def refresh_snapshot_scope(self) -> AsyncIterator[None]:
+        """Adopt and pin one operation; nested calls reuse it and every exit releases it."""
+        holder = _refresh_snapshot_holder.get()
+        token = None
+        if holder is None:
+            holder = _RefreshSnapshotHolder(snapshots={}, managers=set())
+            token = _refresh_snapshot_holder.set(holder)
+        try:
+            manager_key = id(self)
+            if manager_key not in holder.managers:
+                await self._adopt_refresh_snapshots(holder)
+                holder.managers.add(manager_key)
+            yield
+        finally:
+            if token is not None:
+                _refresh_snapshot_holder.reset(token)
 
     async def _adopt_bound(self, binding: Any) -> None:
         """Load newer complete versions into the process snapshot and invalidate derived state."""
-        changed = await binding.service.adopt(self)
-        for changed_name in changed:
-            self._on_bound_version_changed(changed_name)
+        if _refresh_snapshot_holder.get() is not None:
+            return
+        holder = _RefreshSnapshotHolder(snapshots={}, managers=set())
+        await self._adopt_refresh_snapshots(holder)
 
     async def _bound_frame(
         self,
@@ -1086,13 +1211,19 @@ class DatasetManager(AbstractToolkit):
             DatasetRefreshError: On a recipe mismatch or any refresh failure; no source is queried first.
         """
         self._check_bound_recipe(binding, sql, conditions)
-        await self._adopt_bound(binding)
+        holder = _refresh_snapshot_holder.get()
+        if holder is None:
+            await self._adopt_bound(binding)
         if force_refresh or entry._df is None:
             before = entry._bound_snapshot()
             await binding.service.refresh(self, name)
-            after = entry._bound_snapshot()
+            after = getattr(binding.service, "_snapshots", {}).get(binding.identity)
             if after is not None and (before is None or before.version != after.version):
-                self._on_bound_version_changed(name)
+                if holder is None:
+                    self._on_bound_version_changed(name)
+                    self._refresh_seen_versions[name] = after.version
+                else:
+                    self._pin_new_snapshot(holder, name, binding, after)
         frame = entry._df
         if frame is None:
             raise DatasetRefreshError("refresh_unavailable", "the published dataset version could not be loaded")
@@ -1146,11 +1277,6 @@ class DatasetManager(AbstractToolkit):
             )
         except DatasetRefreshError as exc:
             return await self._bound_error(resolved, entry, exc)
-        except Exception as exc:  # noqa: BLE001 - the envelope must never expose source or store details
-            self.logger.error("fetch_dataset '%s' failed unexpectedly (%s)", name, type(exc).__name__)
-            return await self._bound_error(
-                resolved, entry, DatasetRefreshError("refresh_fetch_failed", "unexpected refresh failure")
-            )
         return await self._finish_fetch(resolved, entry, df, {}, await self._refresh_status(entry))
 
     # ── FEAT-228: Data-plane authorization factory ────────────────
@@ -1225,10 +1351,12 @@ class DatasetManager(AbstractToolkit):
 
     def _notify_change(self) -> None:
         """Invoke the on-change callback if registered."""
+        self._last_change_notification_error = None
         if self._on_change_callback is not None:
             try:
                 self._on_change_callback()
             except Exception as exc:
+                self._last_change_notification_error = exc
                 self.logger.error(
                     "on_change callback failed (DataFrames may not sync to REPL): %s",
                     exc,
@@ -3755,6 +3883,16 @@ class DatasetManager(AbstractToolkit):
             version, attempt times, age, freshness, activity and sanitized error of the same
             version as the returned frame.
         """
+        if _refresh_snapshot_holder.get() is None:
+            async with self.refresh_snapshot_scope():
+                return await self.get_metadata(
+                    name,
+                    include_eda=include_eda,
+                    include_samples=include_samples,
+                    include_column_stats=include_column_stats,
+                    include_metrics_guide=include_metrics_guide,
+                    column=column,
+                )
         resolved_name = self._resolve_name(name)
         entry = self._datasets.get(resolved_name)
 
@@ -4208,6 +4346,14 @@ class DatasetManager(AbstractToolkit):
             python_variable/python_alias for use in python_repl_pandas. Managed datasets add ``refresh``
             and, on failure, ``error_code``.
         """
+        if _refresh_snapshot_holder.get() is None:
+            async with self.refresh_snapshot_scope():
+                return await self.fetch_dataset(
+                    name,
+                    sql=sql,
+                    conditions=conditions,
+                    force_refresh=force_refresh,
+                )
         # ── Resolve entry early to tailor param handling per source type ──
         resolved = self._resolve_name(name)
         entry = self._datasets.get(resolved)
