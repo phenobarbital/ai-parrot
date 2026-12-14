@@ -1,0 +1,96 @@
+{
+ "schema_version": "1.0",
+ "feat_id": "FEAT-1022",
+ "feature_slug": "graphindex-attributes-temporal-crossing",
+ "started_at": "2026-12-14T15:47:00Z",
+ "updated_at": "2026-12-14T16:30:00Z",
+ "source": {
+  "kind": "inline",
+  "jira_key": null,
+  "jira_url": null,
+  "file_path": null,
+  "raw_path": "sdd/state/FEAT-1022/source.md",
+  "fetched_at": "2026-12-14T15:47:00Z",
+  "summary_oneline": "GraphIndex attribute tree, temporal versioning and entity-crossing retrieval, with emails as use case"
+ },
+ "mode": "auto",
+ "detected_mode": "enrichment",
+ "phase": "proposal_drafted",
+ "phases": {
+  "source": {
+   "status": "completed",
+   "started_at": "2026-12-14T15:47:00Z",
+   "completed_at": "2026-12-14T15:47:00Z",
+   "duration_seconds": 0
+  },
+  "plan": {
+   "status": "completed",
+   "started_at": "2026-12-14T15:47:00Z",
+   "completed_at": "2026-12-14T15:48:00Z",
+   "queries_total": 17,
+   "approved_by_user": false,
+   "edited_by_user": false,
+   "plan_path": "sdd/state/FEAT-1022/research_plan.json"
+  },
+  "research": {
+   "status": "completed",
+   "queries_executed": 17,
+   "queries_skipped": 0,
+   "depth_reached": 1,
+   "files_read": 17,
+   "grep_calls": 20,
+   "git_calls": 8,
+   "truncated": false,
+   "truncation_reason": null,
+   "parallel": {
+    "enabled": false,
+    "fallback_reason": "narrow scope: one package, sequential research"
+   }
+  },
+  "synthesis": {
+   "status": "completed",
+   "synthesis_path": "sdd/state/FEAT-1022/synthesis.json",
+   "thinking_path": null,
+   "overall_confidence": "medium",
+   "claims_total": 12,
+   "claims_high_conf": 9,
+   "claims_medium_conf": 3,
+   "claims_low_conf": 0,
+   "unknowns_count": 4,
+   "lint_passed": true,
+   "lint_iterations": 1
+  },
+  "qa": {
+   "status": "completed",
+   "questions_total": 4,
+   "questions_answered": 4,
+   "skipped_reason": null
+  },
+  "output": {
+   "status": "completed",
+   "proposal_path": "sdd/proposals/graphindex-attributes-temporal-crossing.proposal.md",
+   "commit_sha": null,
+   "next_command_recommended": "sdd-spec",
+   "next_command_rationale": "The change sites are located, the owner decided the forks, and the remaining questions are design details."
+  }
+ },
+ "budget": {
+  "profile": "default",
+  "max_files_read": 40,
+  "max_grep_calls": 25,
+  "max_git_calls": 10,
+  "max_depth": 2,
+  "max_wall_seconds": 300
+ },
+ "consumed": {
+  "files_read": 17,
+  "grep_calls": 20,
+  "git_calls": 8,
+  "wall_seconds": 2580
+ },
+ "errors": [],
+ "resume_hint": {
+  "next_phase": "done",
+  "next_action": "/sdd-spec FEAT-1022"
+ }
+}

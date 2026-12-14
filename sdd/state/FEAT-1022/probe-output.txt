@@ -1,0 +1,59 @@
+persist: {'nodes_persisted': 8, 'edges_persisted': 9}
+
+### A. builder contract (dict)
+  builder call upsert_embeddings(ctx, embedder.vectors()) ->
+  EXCEPTION ValueError too many values to unpack (expected 2)
+
+### B. vector leg with an ai-parrot embedder
+  rows written with list of pairs: 8 | query vec type ndarray
+  knn only : [('topic:pokemon', ['knn']), ('mail:1', ['knn']), ('mail:5', ['knn']), ('mail:3', ['knn']), ('mail:2', ['knn'])]
+  knn + fts: [('topic:pokemon', ['fts', 'knn']), ('mail:1', ['fts', 'knn']), ('mail:2', ['fts', 'knn']), ('mail:3', ['fts', 'knn']), ('mail:5', ['knn']), ('person:maria', ['knn']), ('person:steven', ['knn']), ('mail:4', ['knn'])]
+
+### B2. numpy query vector
+  EXCEPTION ValueError The truth value of an array with more than one element is ambiguous. Use a.any() or a.all()
+
+### C. graph leg direction
+  seeds ['topic:pokemon'] -> ['topic:pokemon']
+  seeds ['person:steven'] -> ['person:steven']
+  seeds ['person:steven', 'topic:pokemon'] -> ['person:steven', 'topic:pokemon']
+  seeds ['mail:1'] -> ['mail:1', 'person:steven', 'topic:pokemon']
+
+### D. tenant isolation in one schema
+  acme searches 'secret' -> ['globex:mail:9']
+  acme load_graph contains globex node: True
+
+### E. backfill: the older mail is ingested last
+   NEW terms | valid_from 2026-12-14 -> 2026-12-14
+   OLD terms | valid_from 2026-12-14 -> None
+  current: OLD terms
+
+### F. re-ingest with only a new faiss position
+  versions of mail:4 after identical re-ingest: 2
+  mail:4 still in knn leg: False
+
+### G. body text not searchable
+  fts 'zorblax' -> []
+
+### H. edge attributes
+  role tag after reload: {}
+
+### I. exhaustive crossing vs ranked cut
+  exhaustive intersection: ['mail:1', 'mail:2']
+  >120 matches exist; hybrid limit=20 returns 20 with no total/truncated flag
+
+### J. two embedding models for one node
+  ids: ['mail:1', 'mail:1', 'topic:pokemon', 'person:steven', 'person:maria', 'mail:2', 'mail:1', 'mail:1', 'mail:3', 'mail:5'] | mail:1 rows: 4
+
+### K. two tenants use the same node id
+  acme now reads: globex Steven
+
+### L. two versions at the same instant
+  EXCEPTION ValidationError 1 validation error for NodeVersionRow valid_from Input should be a valid datetime [type=datetime_type, input_value=None, input_type=NoneType] For further inform
+
+### M. future-dated version
+  load_graph sees it: True | hybrid sees it: False
+
+### N. sender who is also in cc
+  edges stored: 1 of 2
+
+### O. HashingGraphEmbedder exposes vectors(): False
