@@ -757,15 +757,11 @@ class DatasetRefreshService:
             elif isinstance(value, dict):
                 definition = dict(value)
             else:
-                raise DatasetRefreshError(
-                    "refresh_config_conflict", "refresh computed-column definition is invalid"
-                )
+                raise DatasetRefreshError("refresh_config_conflict", "refresh computed-column definition is invalid")
             function_name = definition.get("func")
             if function_name not in expected or get_computed_function(function_name) is not expected[function_name]:
                 # shortcut: v1 accepts only the two intact deterministic built-ins.
-                raise DatasetRefreshError(
-                    "refresh_config_conflict", "refresh computed function is not supported"
-                )
+                raise DatasetRefreshError("refresh_config_conflict", "refresh computed function is not supported")
             try:
                 json.dumps(definition, sort_keys=True, separators=(",", ":"))
             except (TypeError, ValueError) as exc:
@@ -817,7 +813,9 @@ class DatasetRefreshService:
         try:
             json.dumps(permanent_filter, sort_keys=True, separators=(",", ":"))
         except (TypeError, ValueError) as exc:
-            raise DatasetRefreshError("refresh_config_conflict", "refresh source filters are not deterministic") from exc
+            raise DatasetRefreshError(
+                "refresh_config_conflict", "refresh source filters are not deterministic"
+            ) from exc
 
         source_descriptor: dict[str, Any] = {
             "class": f"{type(source).__module__}.{type(source).__qualname__}",
@@ -856,7 +854,9 @@ class DatasetRefreshService:
             try:
                 source._validate_column_access(recipe.sql)
             except ValueError as exc:
-                raise DatasetRefreshError("refresh_config_conflict", "table refresh SQL violates source columns") from exc
+                raise DatasetRefreshError(
+                    "refresh_config_conflict", "table refresh SQL violates source columns"
+                ) from exc
             source_descriptor.update(
                 driver=source.driver,
                 table=source.table,
@@ -867,11 +867,7 @@ class DatasetRefreshService:
                 raise DatasetRefreshError("refresh_config_conflict", "query refresh does not accept recipe SQL")
             if source.is_multiquery:
                 raise DatasetRefreshError("refresh_unsupported_source", "multi-query sources cannot be refreshed")
-            if (
-                source._principal is not None
-                or source._definition is not None
-                or source.require_filterable
-            ):
+            if source._principal is not None or source._definition is not None or source.require_filterable:
                 raise DatasetRefreshError(
                     "refresh_unsupported_source", "request-dependent query sources cannot be refreshed"
                 )

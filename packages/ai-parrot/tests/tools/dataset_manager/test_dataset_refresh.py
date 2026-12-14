@@ -621,7 +621,9 @@ async def _bind_real_service(
     return service, manager, identity
 
 
-async def _delete_identity(client: aioredis.Redis, service: refresh_module.DatasetRefreshService, identity: str) -> None:
+async def _delete_identity(
+    client: aioredis.Redis, service: refresh_module.DatasetRefreshService, identity: str
+) -> None:
     """Delete only the three test-owned keys for one opaque identity."""
     await client.delete(*service._keys(identity))
 
