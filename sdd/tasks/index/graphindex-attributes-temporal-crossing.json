@@ -334,7 +334,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -344,8 +344,9 @@
       "parallelism_notes": "same file as TASK-6442 (email_message.py, test_email_extractor.py): extends its EmailExtractor.extract. The change in loader.py is one optional argument.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6443-graphindex-email-attachments.md"
+      "completed_at": "2026-12-14T22:03:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6443-graphindex-email-attachments.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6444",

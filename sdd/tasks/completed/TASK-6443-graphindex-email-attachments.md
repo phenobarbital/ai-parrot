@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1022 — GraphIndex: source-dated versions, queryable attributes, working vectors and entity crossing
 **Spec**: `sdd/specs/graphindex-attributes-temporal-crossing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6442
@@ -352,10 +352,15 @@ Add one seed with attachments to `test_random_mutations_never_raise`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6443
+- Feature: graphindex-attributes-temporal-crossing
+- Implementation SHA: 0bc70fbc1861500c5a516f19586f3706aa4a086b
+- Closed at (UTC): 2026-12-14T22:03:54+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: agy · Backend: google_coding · Model: gemini-4-neon-high · Attempts: 1 · Duration: 332.64s · Tokens: 138280 in / 27063 out |
