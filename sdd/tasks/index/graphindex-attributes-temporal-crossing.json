@@ -272,7 +272,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -282,8 +282,9 @@
       "parallelism_notes": "same file as TASK-6439 (persist_sqlite.py, test_graph_backends.py). Needs its valid_from, body and domain_tags columns and _utc_text; through it, EntityQuery of TASK-6430 and CROSSING_CASES of TASK-6431.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6440-graphindex-sqlite-entity-crossing.md"
+      "completed_at": "2026-12-14T22:15:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6440-graphindex-sqlite-entity-crossing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6441",
