@@ -145,7 +145,7 @@ async def test_attempt_persistence_failure_prevents_distillation(
 
     async def distill(group: list[EpisodicMemory]) -> DistilledKnowledge:
         calls.append(group[0].episode_id)
-        return DistilledKnowledge(title="Never", body="Never", category="lesson", confidence=0.9)
+        return DistilledKnowledge(title="Never", body="Never", category="lesson", confidence=0.9, personal_data=False)
 
     async def fail(episode_ids: list[str], patch: dict[str, Any]) -> int:
         if failure == "raise":
@@ -180,7 +180,9 @@ async def test_fresh_member_makes_mixed_group_fresh(
 
     async def distill(group: list[EpisodicMemory]) -> DistilledKnowledge:
         calls.append([ep.situation for ep in group])
-        return DistilledKnowledge(title="Mixed", body="Mixed lesson", category="lesson", confidence=0.9)
+        return DistilledKnowledge(
+            title="Mixed", body="Mixed lesson", category="lesson", confidence=0.9, personal_data=False
+        )
 
     runner = _runner(backend, tmp_path)
     monkeypatch.setattr(runner, "_distill", distill)

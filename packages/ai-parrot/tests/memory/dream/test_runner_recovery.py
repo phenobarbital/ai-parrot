@@ -151,7 +151,11 @@ async def test_retry_retains_all_intents_and_partial_deletion_retries(
         nonlocal attempt
         attempt += 1
         return DistilledKnowledge(
-            title=f"Retry title {attempt}", body="Bounded batch procedure", category="lesson", confidence=0.9
+            title=f"Retry title {attempt}",
+            body="Bounded batch procedure",
+            category="lesson",
+            confidence=0.9,
+            personal_data=False,
         )
 
     async def fail_final_mark(episode_ids: list[str], page_id: str) -> int:
@@ -250,7 +254,11 @@ async def test_low_confidence_intent_uses_the_published_note_category(
 
     async def distill(group: list[EpisodicMemory]) -> DistilledKnowledge:
         return DistilledKnowledge(
-            title="  Uncertain batch  ", body="Try a smaller batch", category="lesson", confidence=0.1
+            title="  Uncertain batch  ",
+            body="Try a smaller batch",
+            category="lesson",
+            confidence=0.1,
+            personal_data=False,
         )
 
     monkeypatch.setattr(runner, "_distill", distill)
