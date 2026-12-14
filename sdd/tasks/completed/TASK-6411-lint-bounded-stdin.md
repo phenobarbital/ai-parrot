@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1025 - SDD autofix confined to the delivery diff
 **Spec**: `sdd/specs/sdd-lint-diff-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -199,4 +199,15 @@ Preserve existing regression coverage and assert observable outputs/state, not i
 
 ## Completion Note
 
-Pending; populated by the task finalizer after implementation and validation.
+
+- Task: TASK-6411
+- Feature: sdd-lint-diff-scope
+- Implementation SHA: 7d0ea9ab850b09a9a77ff4d7e05a340ff06ec592
+- Closed at (UTC): 2026-12-14T18:34:39+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 160.9s · Tokens: 780317 in / 7412 out |

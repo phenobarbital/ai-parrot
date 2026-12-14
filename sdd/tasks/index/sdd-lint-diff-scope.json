@@ -42,7 +42,7 @@
       "feature_id": "FEAT-1025",
       "feature": "sdd-lint-diff-scope",
       "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -50,8 +50,9 @@
       "parallelism_notes": "Independent procs.py and test_procs.py writes; existing subprocess lifecycle only, with no shared environment mutation.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:22:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6411-lint-bounded-stdin.md"
+      "completed_at": "2026-12-14T18:34:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6411-lint-bounded-stdin.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6412",
@@ -179,4 +180,3 @@
     }
   ]
 }
-
