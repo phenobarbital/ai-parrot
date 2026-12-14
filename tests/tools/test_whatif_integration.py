@@ -40,24 +40,26 @@ class TestToolkitWithDatasetManager:
             df_name="pokemon", scenario_description="test"
         )
         toolkit._dm.get_dataframe.assert_called_once_with("pokemon")
-        assert "sc_1" in result
+        (scenario_id,) = toolkit._scenarios
+        assert scenario_id in result
 
     @pytest.mark.asyncio
     async def test_result_registered_back_in_dm(self, toolkit):
         desc = await toolkit.describe_scenario(
-            df_name="pokemon", scenario_description="remove Belkin"
+            df_name="pokemon", scenario_description="remove Belkin", output_format="structured"
         )
+        scenario_id = desc["scenario_id"]
         await toolkit.add_actions(
-            scenario_id="sc_1",
+            scenario_id=scenario_id,
             actions=[WhatIfAction(
                 type="exclude_values", target="Project",
                 parameters={"column": "Project", "values": ["Belkin"]}
             )],
         )
-        await toolkit.simulate(scenario_id="sc_1")
+        await toolkit.simulate(scenario_id=scenario_id)
         toolkit._dm.add_dataframe.assert_called_once()
         call_kwargs = toolkit._dm.add_dataframe.call_args
-        assert "whatif_sc_1_result" in str(call_kwargs)
+        assert f"whatif_{scenario_id}_r" in str(call_kwargs)
 
 
 class TestFullWorkflow:
@@ -69,12 +71,13 @@ class TestFullWorkflow:
             scenario_description="remove Belkin project",
             derived_metrics=[DerivedMetric(name="ebitda", formula="Revenue - Expenses")],
         )
-        assert "sc_1" in desc
+        (first_id,) = toolkit._scenarios
+        assert first_id in desc
         assert "ebitda" in desc
 
         # Step 2: add actions
         act_result = await toolkit.add_actions(
-            scenario_id="sc_1",
+            scenario_id=first_id,
             actions=[WhatIfAction(
                 type="exclude_values", target="Project",
                 parameters={"column": "Project", "values": ["Belkin"]}
@@ -84,35 +87,37 @@ class TestFullWorkflow:
 
         # Step 3: set constraints
         const_result = await toolkit.set_constraints(
-            scenario_id="sc_1",
+            scenario_id=first_id,
             objectives=[WhatIfObjective(type="maximize", metric="Revenue")],
         )
         assert "Objectives: 1" in const_result
 
         # Step 4: simulate
-        sim_result = await toolkit.simulate(scenario_id="sc_1")
+        sim_result = await toolkit.simulate(scenario_id=first_id)
         assert "Revenue" in sim_result
 
         # Create second scenario
         desc2 = await toolkit.describe_scenario(
             df_name="pokemon",
             scenario_description="remove Flex project",
+            output_format="structured",
         )
+        second_id = desc2["scenario_id"]
         await toolkit.add_actions(
-            scenario_id="sc_2",
+            scenario_id=second_id,
             actions=[WhatIfAction(
                 type="exclude_values", target="Project",
                 parameters={"column": "Project", "values": ["Flex"]}
             )],
         )
-        await toolkit.simulate(scenario_id="sc_2")
+        await toolkit.simulate(scenario_id=second_id)
 
         # Step 5: compare
         compare_result = await toolkit.compare_scenarios(
-            scenario_ids=["sc_1", "sc_2"]
+            scenario_ids=[first_id, second_id]
         )
-        assert "sc_1" in compare_result
-        assert "sc_2" in compare_result
+        assert first_id in compare_result
+        assert second_id in compare_result
 
 
 class TestPokemonScenario:

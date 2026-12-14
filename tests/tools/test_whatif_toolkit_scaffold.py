@@ -1,5 +1,6 @@
 """Unit tests for TASK-452: WhatIfToolkit scaffold & ScenarioState model."""
-import pytest
+import re
+
 import pandas as pd
 from parrot_tools.whatif_toolkit import (
     WhatIfToolkit,
@@ -53,7 +54,7 @@ class TestScenarioState:
         )
         assert state.is_solved is False
 
-    def test_is_solved_true_with_result(self):
+    def test_is_solved_only_for_the_current_revision(self):
         state = ScenarioState(
             id="sc_1",
             description="test",
@@ -65,7 +66,11 @@ class TestScenarioState:
             constraints=[],
         )
         state.result = True  # Simplified stand-in
+        assert state.is_solved is False
+        state.solved_revision = state.definition_revision
         assert state.is_solved is True
+        state.definition_revision += 1  # an edit makes the result stale
+        assert state.is_solved is False
 
     def test_created_at_populated(self):
         state = ScenarioState(
@@ -86,10 +91,10 @@ class TestWhatIfToolkit:
         toolkit = WhatIfToolkit()
         assert toolkit is not None
 
-    def test_get_tools_returns_six(self):
+    def test_get_tools_returns_ten(self):
         toolkit = WhatIfToolkit()
         tools = toolkit.get_tools()
-        assert len(tools) == 6
+        assert len(tools) == 10
 
     def test_tool_names(self):
         toolkit = WhatIfToolkit()
@@ -101,6 +106,10 @@ class TestWhatIfToolkit:
             "simulate",
             "quick_impact",
             "compare_scenarios",
+            "get_scenario",
+            "clone_scenario",
+            "list_transformers",
+            "analyze_scenario",
         }
         assert set(names) == expected
 
@@ -108,8 +117,9 @@ class TestWhatIfToolkit:
         toolkit = WhatIfToolkit()
         id1 = toolkit._generate_id()
         id2 = toolkit._generate_id()
-        assert id1 == "sc_1"
-        assert id2 == "sc_2"
+        assert re.fullmatch(r"sc_[0-9a-f]{12}", id1)
+        assert re.fullmatch(r"sc_[0-9a-f]{12}", id2)
+        assert id1 != id2
 
 
 class TestInputSchemas:

@@ -3,7 +3,7 @@ import pytest
 import pandas as pd
 from unittest.mock import AsyncMock, MagicMock
 from parrot_tools.whatif_toolkit import (
-    WhatIfToolkit, ScenarioState,
+    WhatIfToolkit,
     WHATIF_TOOLKIT_SYSTEM_PROMPT, integrate_whatif_toolkit,
 )
 from parrot_tools.whatif import WhatIfAction
@@ -19,51 +19,43 @@ def sample_df():
 
 
 @pytest.fixture
-def toolkit_with_solved(sample_df):
-    """Toolkit with two solved scenarios using actual WhatIfDSL runs."""
+def toolkit(sample_df):
+    """Toolkit over a mocked catalog that serves and registers dataframes."""
     dm = MagicMock()
+    dm.get_dataframe = AsyncMock(return_value={'dataframe': sample_df})
     dm.add_dataframe = AsyncMock(return_value="ok")
-    toolkit = WhatIfToolkit(dataset_manager=dm)
-    return toolkit, sample_df
+    return WhatIfToolkit(dataset_manager=dm)
+
+
+async def _scenario_without(toolkit, project):
+    """Create a scenario that removes one project; return its id."""
+    created = await toolkit.describe_scenario(
+        df_name="test", scenario_description=f"remove {project}", output_format="structured"
+    )
+    await toolkit.add_actions(
+        scenario_id=created["scenario_id"],
+        actions=[WhatIfAction(type="exclude_values", target="Project",
+                               parameters={"column": "Project", "values": [project]})],
+    )
+    return created["scenario_id"]
 
 
 class TestCompareScenarios:
     @pytest.mark.asyncio
-    async def test_compare_two_solved_scenarios(self, toolkit_with_solved):
-        toolkit, df = toolkit_with_solved
-        # Create and solve two scenarios
-        toolkit._scenarios["sc_1"] = ScenarioState(
-            id="sc_1", description="remove A", df_name="test",
-            df=df, derived_metrics=[],
-            actions=[WhatIfAction(type="exclude_values", target="Project",
-                                   parameters={"column": "Project", "values": ["A"]})],
-            objectives=[], constraints=[]
-        )
-        toolkit._scenarios["sc_2"] = ScenarioState(
-            id="sc_2", description="remove B", df_name="test",
-            df=df, derived_metrics=[],
-            actions=[WhatIfAction(type="exclude_values", target="Project",
-                                   parameters={"column": "Project", "values": ["B"]})],
-            objectives=[], constraints=[]
-        )
-        # Solve both
-        await toolkit.simulate(scenario_id="sc_1")
-        await toolkit.simulate(scenario_id="sc_2")
+    async def test_compare_two_solved_scenarios(self, toolkit):
+        ids = [await _scenario_without(toolkit, project) for project in ("A", "B")]
+        for scenario_id in ids:
+            await toolkit.simulate(scenario_id=scenario_id)
 
-        result = await toolkit.compare_scenarios(scenario_ids=["sc_1", "sc_2"])
-        assert "sc_1" in result
-        assert "sc_2" in result
+        result = await toolkit.compare_scenarios(scenario_ids=ids)
+        assert ids[0] in result
+        assert ids[1] in result
 
     @pytest.mark.asyncio
-    async def test_error_unsolved_scenario(self, sample_df):
-        toolkit = WhatIfToolkit()
-        toolkit._scenarios["sc_1"] = ScenarioState(
-            id="sc_1", description="test", df_name="test",
-            df=sample_df, derived_metrics=[], actions=[],
-            objectives=[], constraints=[]
-        )
+    async def test_error_unsolved_scenario(self, toolkit):
+        ids = [await _scenario_without(toolkit, project) for project in ("A", "B")]
         with pytest.raises(ValueError, match="not been simulated"):
-            await toolkit.compare_scenarios(scenario_ids=["sc_1", "sc_2"])
+            await toolkit.compare_scenarios(scenario_ids=ids)
 
     @pytest.mark.asyncio
     async def test_error_nonexistent_scenario(self):
@@ -106,5 +98,5 @@ class TestIntegrateHelper:
 
         result = integrate_whatif_toolkit(agent)
         assert isinstance(result, WhatIfToolkit)
-        assert agent.tool_manager.register.call_count == 6
+        assert agent.tool_manager.register.call_count == 10
         agent.add_system_prompt.assert_called_once()
