@@ -94,6 +94,8 @@ filenames containing `%`, `?`, `#` or a backslash.
 
 ## Related
 
+- [Configure a Git agent for several repositories](multi-repo-git-agent.md) — setup guide
+  for several repositories, with this reviewer or a custom agent.
 - [Queued chat commands](queued-commands.md) — declaration, platform setup,
   job controls, and operational limits.
 - [JobManager](../flows/jobmanager.md) — local execution and Redis persistence.
@@ -300,21 +302,20 @@ agents:
     welcome_message: "GitHub Reviewer is online."
 ```
 
-The `GitHubWebhookHook` is added to your `HookManager` like any other hook:
+The webhook route is registered with `setup_webhook_route()`, in the synchronous
+part of the application setup (before aiohttp freezes its router):
 
 ```python
-from parrot.core.hooks import GitHubWebhookHook
-from parrot.core.hooks.models import GitHubWebhookConfig
+from parrot.bots.github_reviewer import GitHubReviewer
 
-hook = GitHubWebhookHook(GitHubWebhookConfig(
-    url="/api/v1/hooks/github",
-    secret_token=GITHUB_REVIEW_WEBHOOK_SECRET,
-    target_type="agent",
-    target_id="github_reviewer",
-))
-hook_manager.register(hook)
-hook.setup_routes(app)
+github_hook = GitHubReviewer.setup_webhook_route(app)
+auth.setup(app)
+auth.add_exclude_list(github_hook.url)  # GitHub signs deliveries; it sends no session
 ```
+
+Do not register a `GitHubWebhookHook` in a `HookManager` for this agent: the
+reviewer claims its repositories through the route above, and without that claim
+it ignores every delivery.
 
 ---
 
@@ -928,6 +929,9 @@ the refused call, so a caller can log the real cause instead of guessing:
 ---
 
 ## Watching multiple repositories
+
+This section is the reference. For a step-by-step setup, see
+[Configure a Git agent for several repositories](multi-repo-git-agent.md).
 
 One reviewer can watch a primary repository plus additional repositories
 reachable with the same credential. It builds a single `GitToolkit` and never
