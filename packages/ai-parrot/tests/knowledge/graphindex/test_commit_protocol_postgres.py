@@ -73,8 +73,7 @@ async def _range_snapshot(persistence: PostgresPersistence) -> tuple[list[tuple[
     """Return every non-empty node/edge range and the vectors attached to node ranges."""
     pool = await persistence._ensure_pool()
     async with pool.acquire() as conn:
-        nodes = await conn.fetch(
-            f"""
+        nodes = await conn.fetch(f"""
             SELECT nv.version_id, nv.concept_id, lower(nv.validity), upper(nv.validity),
                    coalesce((
                        SELECT jsonb_agg(jsonb_build_array(emb.model, emb.embedding::text) ORDER BY emb.model)
@@ -83,16 +82,13 @@ async def _range_snapshot(persistence: PostgresPersistence) -> tuple[list[tuple[
             FROM {persistence._schema}.node_versions nv
             WHERE NOT isempty(nv.validity)
             ORDER BY nv.concept_id, lower(nv.validity), nv.version_id
-            """
-        )
-        edges = await conn.fetch(
-            f"""
+            """)
+        edges = await conn.fetch(f"""
             SELECT edge_id, src, dst, rel, lower(validity), upper(validity)
             FROM {persistence._schema}.edges
             WHERE NOT isempty(validity)
             ORDER BY src, dst, rel, lower(validity), edge_id
-            """
-        )
+            """)
     return [tuple(row) for row in nodes], [tuple(row) for row in edges]
 
 
@@ -260,9 +256,9 @@ async def test_revert_restores_exact_ranges(publisher, persistence, ctx):
     target = make_node("target", title="target", source_date=_day(10))
     base_edge = make_edge("anchor", "target", source_date=_day(15))
     await persistence.persist_graph(ctx, [anchor, target], [base_edge])
-    assert await persistence.upsert_embeddings(
-        ctx, {anchor.node_id: _vector()}, model="exact-revert", nodes=[anchor]
-    ) == 1
+    assert (
+        await persistence.upsert_embeddings(ctx, {anchor.node_id: _vector()}, model="exact-revert", nodes=[anchor]) == 1
+    )
     expected = await _range_snapshot(persistence)
     rng = random.Random(3)
 
