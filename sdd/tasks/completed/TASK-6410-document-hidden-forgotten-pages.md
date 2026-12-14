@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1026 — brain reads honour a pending forget
 **Spec**: `sdd/specs/dream-service-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6408, TASK-6409
@@ -191,10 +191,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6410
+- Feature: dream-service-tech-debt
+- Implementation SHA: 276f866846c1404a66e3ed204a1b6bc8a2d392eb
+- Closed at (UTC): 2026-12-14T17:03:56+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 81s · Tokens: 517305 in / 1724 out |
