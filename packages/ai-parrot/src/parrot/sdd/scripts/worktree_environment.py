@@ -834,6 +834,25 @@ def _load_shell_prefix() -> Any:
     return shell_prefix
 
 
+def _environment_assignments(env: dict[str, str], root: Path) -> list[str]:
+    """Render ``env`` as shell words for an ``env`` command line.
+
+    ``PYTHONPATH`` is computed by the shell from ``root`` (see :func:`derived_pythonpath_assignment`): as a literal it
+    runs to ~10 KB for a sub-worktree, and after an auto-mode refusal the agent has to resend it verbatim.
+
+    Args:
+        env: The variables to assign.
+        root: The checkout root whose ``packages/*/src`` directories form ``PYTHONPATH``.
+
+    Returns:
+        One shell word per variable, in the order of ``env``.
+    """
+    return [
+        derived_pythonpath_assignment(root) if key == "PYTHONPATH" else shlex.quote(f"{key}={value}")
+        for key, value in env.items()
+    ]
+
+
 def _shell_prefix_policy() -> Any | None:
     """Return the validated, token-authenticated shell-prefix policy, or ``None`` without proof.
 
@@ -905,7 +924,8 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
         if not diff and not explicit:
             return command
         shell = bounded_shell_argv(command, tool_input) if explicit else ["/bin/bash", "-c", command]
-        return shlex.join(["env", *(f"{key}={value}" for key, value in diff.items()), *shell])
+        assignments = _environment_assignments(diff, native._native_roots(task_cwd)[0])
+        return " ".join(["env", *assignments, shlex.join(shell)])
     if backend == "bubblewrap" and prefix_policy and prefix_policy.mode == "legacy":
         if tool_input.get("timeout") or tool_input.get("run_in_background"):
             return shlex.join(bounded_shell_argv(command, tool_input))
@@ -913,12 +933,7 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
     shell = bounded_shell_argv(command, tool_input)
     if native:  # auto: the launcher did not run, so the full environment is needed in the native branch
         env = native.native_command_environment(task_cwd)
-        assignments = []
-        for key, value in env.items():
-            if key == "PYTHONPATH":
-                assignments.append(derived_pythonpath_assignment(native._native_roots(task_cwd)[0]))
-            else:
-                assignments.append(shlex.quote(f"{key}={value}"))
+        assignments = _environment_assignments(env, native._native_roots(task_cwd)[0])
         wrapped = f"env {' '.join(assignments)} {shlex.join(shell)}"
         # Guard, RTK and the bounded shell ran once above; only the sandbox wrapper differs per branch.
         root = repository_paths(cwd)[0]
