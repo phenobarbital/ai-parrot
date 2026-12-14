@@ -848,7 +848,8 @@ class SchedulerManager:
                     id=job_id,
                     name=f"{name}.{configured_name}",
                     kwargs={"manager_name": self.registered_name, "job_id": job_id},
-                    jobstore="local" if not coordinated else "default",
+                    jobstore="default",
+                    executor="default" if coordinated else "local",
                     replace_existing=True,
                 )
                 registered += 1
@@ -869,15 +870,19 @@ class SchedulerManager:
             The number of jobs and records removed.
         """
         removed = 0
-        # Remove from in-memory records
+        # Match by the record's own target_name, never by a name prefix: target
+        # "a" must not remove the jobs of a different target such as "a.b".
         for job_id, record in list(self._code_jobs.items()):
-            if record.target_name == name:
-                del self._code_jobs[job_id]
-                removed += 1
-        # Remove from scheduler
-        for job_id in list(self.scheduler.get_jobs()):
-            if job_id.name.startswith(f"{name}."):
-                self.scheduler.remove_job(job_id.id)
+            if record.target_name != name:
+                continue
+            del self._code_jobs[job_id]
+            removed += 1
+            try:
+                self.scheduler.remove_job(job_id)
+            except JobLookupError:
+                continue
+            except Exception as exc:  # noqa: BLE001 - e.g. scheduler already shut down
+                self.logger.debug("Could not remove job %s: %s", job_id, exc)
         return removed
 
     def define_listeners(self) -> None:
