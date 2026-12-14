@@ -14,6 +14,7 @@ Install only the extras you need:
 pip install ai-parrot-loaders[pdf]
 pip install ai-parrot-loaders[youtube]
 pip install ai-parrot-loaders[audio]
+pip install ai-parrot-loaders[audio,whisperx]  # + whisperx: see INSTALL.md (needs overrides)
 pip install ai-parrot-loaders[web]
 
 # Everything
@@ -26,7 +27,8 @@ pip install ai-parrot-loaders[all]
 |-------|-------------|
 | `pdf` | PDF loading with OCR support (PaddleOCR) |
 | `youtube` | YouTube transcript and video download |
-| `audio` | Audio transcription (WhisperX, pyannote) |
+| `audio` | Audio processing (av, resemblyzer, torch-audiomentations); no transcription model |
+| `whisperx` | WhisperX transcription — not in `all`; requires consumer overrides, see INSTALL.md |
 | `web` | HTML/web page loading |
 | `ebook` | Structured EPUB and MOBI e-book loading |
 | `documents` | PDF, DOCX, EPUB, and MOBI ingestion without OCR dependencies |
