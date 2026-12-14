@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1022 — GraphIndex: source-dated versions, queryable attributes, working vectors and entity crossing
 **Spec**: `sdd/specs/graphindex-attributes-temporal-crossing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6430, TASK-6431
@@ -407,10 +407,15 @@ async def test_revert_restores_body_and_dates(self, persistence, ctx): ...
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6439
+- Feature: graphindex-attributes-temporal-crossing
+- Implementation SHA: 0bc70fbc1861500c5a516f19586f3706aa4a086b
+- Closed at (UTC): 2026-12-14T22:03:51+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 370.77s · Tokens: n/a |

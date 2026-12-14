@@ -249,7 +249,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -260,8 +260,9 @@
       "parallelism_notes": "needs UniversalNode.body and source_date from TASK-6430 (schema.py) and DATED_CASES from TASK-6431 (persistence_conformance.py). Does not touch persist_postgres.py: runs next to the Postgres chain.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6439-graphindex-sqlite-dated-writes.md"
+      "completed_at": "2026-12-14T22:03:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6439-graphindex-sqlite-dated-writes.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6440",
