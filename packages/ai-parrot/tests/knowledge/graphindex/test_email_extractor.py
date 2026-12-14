@@ -239,9 +239,7 @@ _MALFORMED_MESSAGES = [
     ),
     pytest.param(
         b"Message-ID: <bad-addr@x.com>\r\n"
-        b"From: not-an-address, <has space@x.com>, "
-        + (b"a" * 330 + b"@x.com")
-        + b"\r\n\r\nHello",
+        b"From: not-an-address, <has space@x.com>, " + (b"a" * 330 + b"@x.com") + b"\r\n\r\nHello",
         id="bad-address",
     ),
     pytest.param(
