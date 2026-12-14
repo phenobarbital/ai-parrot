@@ -218,6 +218,7 @@ async def test_library_calls_and_model_value_unchanged(paged_toolkit, manager):
     assert isinstance(direct_text, str)
 
     via_tool, _ = await _call(manager, "pageindex_read_pages", {"tree_name": "t", "doc_id": "doc", "pages": "1"})
+
     # The model gets the same value as today. The tool path re-validates the
     # dumped ReadResult through the args schema, which drops None-valued
     # fields (e.g. ``section: None`` inside each segment address); compare
