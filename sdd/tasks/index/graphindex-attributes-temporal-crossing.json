@@ -232,7 +232,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -242,8 +242,9 @@
       "parallelism_notes": "same file as TASK-6437 (persist_postgres.py). Through the chain, needs EntityQuery of TASK-6430, CROSSING_CASES of TASK-6431, edges.domain_tags and the GIN index of TASK-6433, test_tenant_isolation.py of TASK-6434 and the dates and bodies of TASK-6436.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6438-graphindex-pg-entity-crossing.md"
+      "completed_at": "2026-12-14T22:47:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6438-graphindex-pg-entity-crossing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6439",
