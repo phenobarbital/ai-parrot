@@ -44,14 +44,14 @@
       "feature_id": "FEAT-1026",
       "feature": "dream-service-tech-debt",
       "spec": "sdd/specs/dream-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:51:22+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6408-admin-reads-create-no-scope.md"
     },
@@ -62,7 +62,7 @@
       "feature_id": "FEAT-1026",
       "feature": "dream-service-tech-debt",
       "spec": "sdd/specs/dream-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -71,7 +71,7 @@
       "parallel": true,
       "parallelism_notes": "filters BrainService.list_pages and read_page, which TASK-6408 adds; both edit service.py and toolkit.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:51:22+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6409-hide-forgotten-pages.md"
     },
@@ -82,7 +82,7 @@
       "feature_id": "FEAT-1026",
       "feature": "dream-service-tech-debt",
       "spec": "sdd/specs/dream-service-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -92,9 +92,10 @@
       "parallel": true,
       "parallelism_notes": "documents the administrator reads from TASK-6408 and the hidden pages from TASK-6409",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:51:22+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6410-document-hidden-forgotten-pages.md"
     }
   ]
 }
+
