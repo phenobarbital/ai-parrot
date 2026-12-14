@@ -1,0 +1,294 @@
+{
+  "feature": "datasetmanager-background-refresh",
+  "feature_id": "FEAT-1027",
+  "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-14T18:11:28.913257+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/tools/dataset_manager/test_dataset_refresh.py",
+          "packages/ai-parrot/tests/tools/dataset_manager/test_dataset_refresh_snapshots.py",
+          "packages/ai-parrot/tests/test_dataset_manager.py",
+          "packages/ai-parrot/tests/tools/dataset_manager/test_fetch_terminal_errors.py",
+          "packages/ai-parrot/tests/auth/test_datasetmanager_authz_integration.py",
+          "packages/ai-parrot/tests/tools/test_dataset_self_governed_source.py",
+          "packages/ai-parrot/tests/bots/test_pandasagent_dataset_router.py",
+          "packages/ai-parrot/tests/bots/test_pandasagent_dataset_router_stream.py",
+          "packages/ai-parrot-server/tests/scheduler/test_dataset_refresh.py",
+          "packages/ai-parrot-server/tests/scheduler/test_coordination.py",
+          "packages/ai-parrot-server/tests/scheduler/test_base_lifecycle.py",
+          "packages/ai-parrot-server/tests/scheduler/test_base_registry.py",
+          "packages/ai-parrot-server/tests/handlers/test_dataset_refresh_sessions.py",
+          "packages/ai-parrot-server/tests/handlers/test_datasets_clone.py",
+          "packages/ai-parrot-server/tests/handlers/test_semantic_dataset_session_isolation.py",
+          "packages/ai-parrot-server/tests/test_agenttalk_dataset_router.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f2bc60697947988d092ea5ad86aa8ce044454000bcca5b2c494432758b9070d7"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6418",
+      "slug": "dataset-refresh-contracts",
+      "title": "Define strict dataset refresh contracts",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: creates refresh models and their validation tests; no shared external state changes.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6418-dataset-refresh-contracts.md"
+    },
+    {
+      "id": "TASK-6419",
+      "slug": "scheduler-local-object-jobs",
+      "title": "Support process-local scheduler object jobs and owned removal",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: modifies scheduler/base.py and creates scheduler/test_dataset_refresh.py using the existing schedule decorator; no refresh service is imported.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6419-scheduler-local-object-jobs.md"
+    },
+    {
+      "id": "TASK-6420",
+      "slug": "dataset-refresh-candidate-validation",
+      "title": "Prepare and verify isolated refresh candidates",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6418"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes error/models from TASK-6418 and serializes edits to refresh.py and test_dataset_refresh.py created there.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6420-dataset-refresh-candidate-validation.md"
+    },
+    {
+      "id": "TASK-6421",
+      "slug": "dataset-refresh-binding-store",
+      "title": "Implement trusted bindings and fenced Redis control records",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6420"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes candidate/model definitions and serializes refresh.py and test_dataset_refresh.py after TASK-6420.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6421-dataset-refresh-binding-store.md"
+    },
+    {
+      "id": "TASK-6422",
+      "slug": "dataset-refresh-execution",
+      "title": "Execute bounded refresh attempts and adopt published versions",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6421"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Extends DatasetRefreshService and the shared service tests from TASK-6421; consumes its fenced claim/publication and trusted binding records.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6422-dataset-refresh-execution.md"
+    },
+    {
+      "id": "TASK-6423",
+      "slug": "dataset-refresh-toolkit-routing",
+      "title": "Route and protect bound datasets in toolkit APIs",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6422"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes DatasetRefreshService from TASK-6422 and serializes test_dataset_refresh.py changes after it. First writer to tool.py for this feature.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6423-dataset-refresh-toolkit-routing.md"
+    },
+    {
+      "id": "TASK-6424",
+      "slug": "dataset-refresh-snapshot-scope",
+      "title": "Pin mutable operation snapshots and invalidate dependent views",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6423"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes bound toolkit routing and entry bridge from TASK-6423; serializes the overlapping tool.py edits. Creates snapshot tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6424-dataset-refresh-snapshot-scope.md"
+    },
+    {
+      "id": "TASK-6425",
+      "slug": "dataset-refresh-agent-adoption",
+      "title": "Adopt refresh snapshots across PandasAgent ask operations",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6424"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes DatasetManager.refresh_snapshot_scope from TASK-6424 and extends its test_dataset_refresh_snapshots.py; first writer to bots/data.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6425-dataset-refresh-agent-adoption.md"
+    },
+    {
+      "id": "TASK-6426",
+      "slug": "dataset-refresh-stream-lifetime",
+      "title": "Preserve refresh pins through streaming steps and cancellation",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6425"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes private PandasAgent operation bookkeeping from TASK-6425 and serializes data.py plus test_dataset_refresh_snapshots.py edits after it.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6426-dataset-refresh-stream-lifetime.md"
+    },
+    {
+      "id": "TASK-6427",
+      "slug": "dataset-refresh-session-cloning",
+      "title": "Preserve refresh bindings in isolated REST session catalogs",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6424"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes bound snapshot getters and refresh_snapshot_scope from TASK-6424; modifies only handlers/datasets.py and creates test_dataset_refresh_sessions.py, independent of agent edits.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6427-dataset-refresh-session-cloning.md"
+    },
+    {
+      "id": "TASK-6428",
+      "slug": "dataset-refresh-scheduler-adapter",
+      "title": "Install the dataset refresh scheduler lifecycle adapter",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6419",
+        "TASK-6422"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes local registration/unregister and serializes scheduler test edits after TASK-6419; consumes run_due/close from DatasetRefreshService in TASK-6422.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6428-dataset-refresh-scheduler-adapter.md"
+    },
+    {
+      "id": "TASK-6429",
+      "slug": "dataset-refresh-documentation",
+      "title": "Documentation — wiki/tools/dataset-background-refresh.md",
+      "feature_id": "FEAT-1027",
+      "feature": "datasetmanager-background-refresh",
+      "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6418",
+        "TASK-6419",
+        "TASK-6421",
+        "TASK-6422",
+        "TASK-6423",
+        "TASK-6424",
+        "TASK-6425",
+        "TASK-6426",
+        "TASK-6427",
+        "TASK-6428"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents model contracts from TASK-6418, scheduler APIs from TASK-6419, service bind/policy from TASK-6421, execution from TASK-6422, toolkit APIs from TASK-6423, snapshot scope from TASK-6424, ask behavior from TASK-6425, ask_stream from TASK-6426, REST clone behavior from TASK-6427 and adapter install from TASK-6428. Each dependency supplies the documented contract/behavior; this is the final task.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6429-dataset-refresh-documentation.md"
+    }
+  ]
+}
