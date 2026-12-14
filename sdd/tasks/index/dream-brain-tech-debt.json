@@ -1,0 +1,100 @@
+{
+  "feature": "dream-brain-tech-debt",
+  "feature_id": "FEAT-1024",
+  "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-14T16:05:13+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/memory/dream/test_models.py",
+          "tests/memory/dream/test_runner.py",
+          "tests/memory/dream/test_brain.py",
+          "tests/memory/dream/test_integration.py",
+          "packages/ai-parrot/tests/memory/dream/test_runner_privacy.py",
+          "packages/ai-parrot/tests/memory/dream/test_runner_fairness.py",
+          "packages/ai-parrot/tests/memory/dream/test_runner_recovery.py",
+          "packages/ai-parrot/tests/memory/dream/test_service.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_brain_contract.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:be9af39b50ffe761c8455f087137cd31555af986fc4d5e5aeda269cf46d5aca6"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6405",
+      "slug": "distill-explicit-privacy-decision",
+      "title": "Refuse a distilled reply without an explicit privacy decision",
+      "feature_id": "FEAT-1024",
+      "feature": "dream-brain-tech-debt",
+      "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6405-distill-explicit-privacy-decision.md"
+    },
+    {
+      "id": "TASK-6406",
+      "slug": "forget-derived-reports-failures",
+      "title": "forget_derived reports pages it could not delete",
+      "feature_id": "FEAT-1024",
+      "feature": "dream-brain-tech-debt",
+      "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6405"
+      ],
+      "parallel": true,
+      "parallelism_notes": "edits packages/ai-parrot/tests/memory/dream/test_service.py, which TASK-6405 also edits",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6406-forget-derived-reports-failures.md"
+    },
+    {
+      "id": "TASK-6407",
+      "slug": "document-brain-fail-closed",
+      "title": "Documentation — wiki/memory/agent-brain.md, wiki/memory/dream-cycle.md",
+      "feature_id": "FEAT-1024",
+      "feature": "dream-brain-tech-debt",
+      "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6405",
+        "TASK-6406"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents the DistilledKnowledge contract from TASK-6405 (models.py) and the forget_derived error from TASK-6406 (service.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6407-document-brain-fail-closed.md"
+    }
+  ]
+}
