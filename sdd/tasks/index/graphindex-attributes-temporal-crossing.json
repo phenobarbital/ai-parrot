@@ -211,7 +211,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -221,8 +221,9 @@
       "parallelism_notes": "same file as TASK-6436 (persist_postgres.py). Needs its Undo type, _VERSIONED, _close_current and the value returned by _upsert_node and _upsert_edge; and, through it, the commit_items.undo column of TASK-6433.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6437-graphindex-pg-exact-revert.md"
+      "completed_at": "2026-12-14T22:38:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6437-graphindex-pg-exact-revert.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6438",
