@@ -101,7 +101,7 @@ Constraints support `scope="overall"` (default) and `scope="per_period"` (checke
 | 7 | `get_scenario` | `(scenario_id, revision=None)` | Returns structured definition snapshot, run summaries, and warnings for the current or a historical `revision` without re-running code or exposing raw rows. |
 | 8 | `clone_scenario` | `(scenario_id, description)` | Clones definition and immutable base reference into a new `scenario_id` at revision `1` (`solved=False`), re-verifying curated transforms in the current scope. |
 | 9 | `list_transformers` | `()` | Lists only host-authorized curated transforms for the current scope (`name`, `version`, `code_digest`/`digest`, `contract_digest`, `description`, `params_schema`, `requires_columns`/`aliases`, `writes_columns`, `output_dtypes`, `changes_rows`, `optimizable_params`). Never exposes code, paths, or callables. |
-| 10 | `analyze_scenario` | `(scenario_id, analysis, parameters, *, source="result", output_format="text")` | Runs `"sensitivity"`, `"monte_carlo"`, or `"threshold"` (also accepts `"montecarlo"`, `"breakeven"`, `"break_even"`) in `ScenarioRuntime` without publishing a new dataset. `parameter_bindings` require `source="base"`. |
+| 10 | `analyze_scenario` | `(scenario_id, analysis, parameters, *, source="result", output_format="text")` | Runs `"sensitivity"`, `"monte_carlo"`, or `"threshold"` (also accepts `"montecarlo"`, `"breakeven"`, `"break_even"`) in `ScenarioRuntime` without publishing a new dataset. `source="result"` varies the solved frame and applies no action again; `source="base"` varies the input and then runs the declared actions once per sample. `parameter_bindings` require `source="base"`. |
 
 Tools 1–6 and 10 accept `output_format="text"` (default, raises `WhatIfToolkitError` on error) or `output_format="structured"` (returns JSON dicts, with errors formatted as `{"status": "error", "error": {"code", "field", "message"}}`). Tools 7–9 always return structured JSON dicts/lists.
 
@@ -145,6 +145,7 @@ Host-only constructor dependencies on `WhatIfToolkit(...)` are **never** exposed
 3. **Explicit ranges and ratios**: non-degenerate percentage ranges without objectives/decisions raise `AMBIGUOUS_ACTION`; ratio metrics require an explicit `MetricDefinition(aggregation="ratio_of_sums", ...)` instead of summing row ratios.
 4. **Versioned IDs and result names**: scenario IDs are `sc_<12-hex>` and published datasets are `whatif_<scenario_id>_r<revision>_<run_id>_result` (including for `quick_impact`). Always read the returned IDs instead of hardcoding `sc_1` or `whatif_quick_*`.
 5. **Truthful feasibility**: `simulate` preserves infeasible `result_df` with `feasible=False`; `optimize` returns `result_df=None` when no feasible candidate exists; `algorithm="genetic"` is deprecated in favor of `"exhaustive"`.
+6. **No separate legacy cache**: `WhatIfTool.scenarios_cache` is now a read-only view of the solved scenarios the toolkit retains for the current scope, so it follows `RetentionPolicy` (quotas, TTL, `cleanup()`) instead of growing for the life of the process. Writing to the returned dict has no effect.
 
 ## Usage Examples
 
@@ -788,6 +789,19 @@ try:
 finally:
     await toolkit._close()
 ```
+
+**Choosing `source`** — the two sources answer different questions. Take a 30,000 payroll, a scenario that hires two people at 3,000 each, and a +10% variation of the `salary` column:
+
+| `source` | What runs per sample | Payroll |
+|---|---|---|
+| `"result"` (default) | The solved 36,000 frame is varied; no action is applied again. | 39,600 |
+| `"base"` | The 30,000 input is varied first, then the declared actions run once. | 39,000 |
+
+With `source="base"`:
+
+- Canonical and legacy actions both run. A legacy percentage *range* (`min_pct != max_pct`) has no single value to apply and fails with `AMBIGUOUS_ACTION`; use `source="result"` on the solved scenario instead.
+- Actions run with their declared parameters. Only a variable that is sampled or varied through `parameter_bindings` replaces one of them.
+- Sensitivity `base_value` is the unvaried *scenario* (36,000 above), so an impact never includes the effect of the actions themselves.
 
 ### 7. Wiring into `PandasAgent`
 

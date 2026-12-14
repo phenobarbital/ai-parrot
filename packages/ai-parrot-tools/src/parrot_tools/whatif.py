@@ -2579,10 +2579,21 @@ class WhatIfDSL:
 
     # ----- simulate -----
 
-    def _solve_simulate(self, max_actions: int, algorithm: str) -> ScenarioResult:
-        """Apply every fixed action in order to a copy; check constraints on the final state only."""
-        started = time.monotonic()
-        start_evaluations = self.optimizer.evaluations
+    def _apply_declared(
+        self, assignment: Mapping[str, Any], max_actions: Optional[int] = None
+    ) -> Tuple[pd.DataFrame, List[Action]]:
+        """Run the declared sequence once on a copy: fixed actions first, then legacy ones.
+
+        Args:
+            assignment: Decision values used to resolve action bindings.
+            max_actions: Cap on the legacy actions applied; ``None`` applies all of them.
+
+        Returns:
+            The resulting frame and the legacy actions that were applied.
+
+        Raises:
+            ValueError: ``AMBIGUOUS_ACTION`` when a legacy percentage range declares alternatives.
+        """
         groups: Dict[str, int] = {}
         for action in self.possible_actions:
             if action.alternative_group is not None:
@@ -2594,15 +2605,22 @@ class WhatIfDSL:
                 f"cannot be simulated ({ambiguous}); declare a single value, a decision or an objective"
             )
         # Every action is applied to copies first; nothing is published on failure.
-        frame = self._replay({})
+        frame = self._replay(assignment)
         legacy: List[Action] = []
         for action in self.possible_actions:
-            if len(legacy) >= max_actions:
+            if max_actions is not None and len(legacy) >= max_actions:
                 break
             tested = self._apply_action(action, frame)
             if not tested.empty:
                 legacy.append(action)
                 frame = tested
+        return frame, legacy
+
+    def _solve_simulate(self, max_actions: int, algorithm: str) -> ScenarioResult:
+        """Apply every fixed action in order to a copy; check constraints on the final state only."""
+        started = time.monotonic()
+        start_evaluations = self.optimizer.evaluations
+        frame, legacy = self._apply_declared({}, max_actions)
         candidate = self._candidate(frame, {}, self._fixed_as_actions() + legacy)
         return self._finalize(
             candidate,
@@ -2955,8 +2973,18 @@ class WhatIfTool(AbstractTool):
 
     def __init__(self):
         super().__init__(name="whatif_scenario", description=self._get_description())
-        self.scenarios_cache: Dict[str, ScenarioResult] = {}
         self._parent_agent = None  # Reference to PandasAgent
+
+    @property
+    def scenarios_cache(self) -> Dict[str, ScenarioResult]:
+        """Solved scenarios the toolkit still retains for the current scope.
+
+        The tool object is shared across sessions, so it keeps no results itself:
+        this is a fresh view over the toolkit state and therefore follows its
+        scope isolation, quotas, TTL and cleanup.
+        """
+        toolkit = getattr(self._parent_agent, "_whatif_toolkit", None)
+        return toolkit._solved_results() if toolkit is not None else {}
 
     def _get_description(self) -> str:
         return """
@@ -3075,9 +3103,6 @@ IMPORTANT:
                 output_format="structured",
             )
             self._raise_for_toolkit_error(executed)
-            state = toolkit._scenarios.get(scenario_id)
-            if state is not None and state.result is not None:
-                self.scenarios_cache[scenario_id] = state.result
             summary = executed["summary"]
             metrics = {
                 name: {

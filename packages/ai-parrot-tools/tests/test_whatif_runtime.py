@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import multiprocessing
 import os
+import signal
+import struct
 import time
 from pathlib import Path
 from typing import Dict
@@ -19,6 +21,7 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from parrot.outputs.a2ui.recipes.transformers import TransformerRegistry
+from parrot_tools import whatif_runtime
 from parrot_tools.whatif import CuratedTransformRegistration, DerivedMetric, WhatIfAction
 from parrot_tools.whatif_models import (
     ExecutionLimits,
@@ -279,6 +282,53 @@ async def test_deadline_terminates_slow_factory_and_recovers(probe, monkeypatch)
 
     monkeypatch.setenv(DELAY_ENV, "0")
     _assert_hired(await _run(runtime))
+
+
+def _stalling_child(conn, cancel_conn, parent_pid, spec) -> None:
+    """Child that announces a 1 MiB answer, sends ten bytes of it and refuses to terminate."""
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    _probe()
+    conn.send(("hello", os.getpid()))
+    os.write(conn.fileno(), struct.pack("!i", 1024 * 1024) + b"x" * 10)
+    time.sleep(120)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_child_stalled_mid_message_never_blocks_the_loop(probe, monkeypatch, cancel) -> None:
+    """A half-sent answer and a stubborn child leave the loop, the deadline and cancellation working."""
+    monkeypatch.setattr(whatif_runtime, "_child_main", _stalling_child)
+    runtime = ScenarioRuntime(
+        ExecutionLimits(timeout_s=60 if cancel else 0.5), transform_catalog_factory=catalog_factory
+    )
+    gaps = []
+
+    async def heartbeat() -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            now = time.monotonic()
+            gaps.append(now - last)
+            last = now
+
+    beat = asyncio.create_task(heartbeat())
+    task = asyncio.create_task(_run(runtime))
+    try:
+        victim = await _wait_for_pidfile(probe)
+        if cancel:
+            await asyncio.sleep(0.5)  # the parent is now in the middle of the message
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(task), timeout=15)
+        else:
+            with pytest.raises(ValueError, match="TIMEOUT"):
+                await asyncio.wait_for(asyncio.shield(task), timeout=15)
+    finally:
+        beat.cancel()
+    assert _process_gone(victim)
+    assert multiprocessing.active_children() == []
+    # SIGTERM is ignored, so reaping waits out the 2 s grace period: that wait must not be ours.
+    assert max(gaps) < 1.0, max(gaps)
 
 
 # ── bounded queue, input limits, idempotent close ─────────────────────────

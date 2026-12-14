@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict
+from typing import Any, Dict
 
 import numpy as np
 import pandas as pd
@@ -276,5 +276,126 @@ async def test_curated_binding_sources_do_not_compound() -> None:
         )
         assert result_analysis["result"]["samples"]["salary"] == [36_000.0, 36_000.0]
         assert len(manager.frames[solved["result_dataset"]]) == 12
+    finally:
+        await toolkit._close()
+
+
+def _toolkit() -> WhatIfToolkit:
+    """Toolkit over the ten-employee payroll with the curated hiring transform allowed."""
+    return WhatIfToolkit(
+        dataset_manager=Manager({"payroll": _payroll()}),
+        transform_catalog_factory=curated_statistics_catalog,
+        allowed_transformers_provider=lambda: frozenset({TRANSFORM_NAME}),
+        execution_limits=ExecutionLimits(timeout_s=30),
+    )
+
+
+def _column_sampling(pct: float) -> Dict[str, Any]:
+    """Monte Carlo over the salary column with a degenerate, hand-computable percentage."""
+    return {
+        "target_metrics": ["salary"],
+        "variables": [
+            {"column": "salary", "distribution": "uniform", "params": {"min_pct": pct, "max_pct": pct}},
+        ],
+        "n_simulations": 2,
+        "seed": 7,
+    }
+
+
+@pytest.mark.asyncio
+async def test_base_source_varies_the_input_and_then_runs_the_fixed_actions() -> None:
+    """Without bindings every analysis still hires two people, after varying the base payroll."""
+    toolkit = _toolkit()
+    try:
+        created = await toolkit.describe_scenario(
+            "payroll", "hire two", definition=_definition(), output_format="structured"
+        )
+        scenario_id = created["scenario_id"]
+        await toolkit.simulate(scenario_id, mode="simulate", output_format="structured")
+
+        async def analyze(analysis: str, parameters: Dict[str, Any], source: str = "base") -> Dict[str, Any]:
+            payload = await toolkit.analyze_scenario(
+                scenario_id, analysis, parameters, source=source, output_format="structured"
+            )
+            assert payload["status"] == "ok", payload
+            return payload["result"]
+
+        # 30,000 + 2 x 3,000; then 33,000 + 6,000 (the new hires are not part of the varied input).
+        assert (await analyze("monte_carlo", _column_sampling(0)))["samples"]["salary"] == [36_000.0] * 2
+        raised = await analyze("monte_carlo", _column_sampling(10))
+        assert raised["samples"]["salary"] == pytest.approx([39_000.0] * 2)
+        solved = await analyze("monte_carlo", _column_sampling(10), source="result")
+        assert solved["samples"]["salary"] == pytest.approx([39_600.0] * 2)
+
+        # A sampled binding and a varied column act on the same single replay: 33,000 + 2 x 3,500.
+        combined = _column_sampling(10)
+        combined["variables"].append(
+            {
+                "variable_id": "hire_salary",
+                "distribution": "uniform",
+                "sampling_mode": "value",
+                "params": {"min": 3_500.0, "max": 3_500.0},
+            }
+        )
+        binding = {"variable_id": "hire_salary", "action_id": "hire", "parameter": "monthly_salary"}
+        combined["parameter_bindings"] = [binding]
+        assert (await analyze("monte_carlo", combined))["samples"]["salary"] == pytest.approx([40_000.0] * 2)
+
+        # Impacts are relative to the scenario, and varying the column keeps the declared 3,000 salary.
+        sensitivity = await analyze(
+            "sensitivity",
+            {
+                "target_metric": "salary",
+                "variations": {"salary": [-10.0, 10.0], "hire_salary": [3_500.0]},
+                "parameter_bindings": [binding],
+            },
+        )
+        assert sensitivity["base_value"] == pytest.approx(36_000.0)
+        impacts = {entry["variable"]: entry for entry in sensitivity["ranking"]}
+        assert impacts["salary"]["low_impact"] == pytest.approx(-3_000.0)
+        assert impacts["salary"]["high_impact"] == pytest.approx(3_000.0)
+        assert impacts["hire_salary"]["high_impact"] == pytest.approx(1_000.0)
+
+        # The base payroll that brings the scenario to 40,000 is 34,000.
+        threshold = await analyze(
+            "threshold",
+            {
+                "variable": "salary",
+                "target_metric": "salary",
+                "target_value": 40_000.0,
+                "domain": {"type": "real", "lower": 30_000.0, "upper": 50_000.0},
+            },
+        )
+        assert threshold["threshold"] == pytest.approx(34_000.0)
+    finally:
+        await toolkit._close()
+
+
+@pytest.mark.asyncio
+async def test_base_source_runs_legacy_actions_or_rejects_open_ranges() -> None:
+    """Legacy fixed percentages are replayed; a range without a decision fails with its own code."""
+    toolkit = _toolkit()
+    try:
+        outcomes = []
+        for low in (10, -10):
+            created = await toolkit.describe_scenario("payroll", "legacy raise", output_format="structured")
+            await toolkit.add_actions(
+                created["scenario_id"],
+                [{"type": "adjust_metric", "target": "salary", "parameters": {"min_pct": low, "max_pct": 10}}],
+                output_format="structured",
+            )
+            outcomes.append(
+                await toolkit.analyze_scenario(
+                    created["scenario_id"],
+                    "monte_carlo",
+                    _column_sampling(0),
+                    source="base",
+                    output_format="structured",
+                )
+            )
+        fixed, ranged = outcomes
+        assert fixed["result"]["samples"]["salary"] == pytest.approx([33_000.0] * 2)
+        assert ranged["status"] == "error"
+        assert ranged["error"]["code"] == "AMBIGUOUS_ACTION"
     finally:
         await toolkit._close()

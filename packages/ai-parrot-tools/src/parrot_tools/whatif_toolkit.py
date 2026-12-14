@@ -547,6 +547,15 @@ class WhatIfToolkit(AbstractToolkit):
             )
         return state
 
+    def _solved_results(self) -> Dict[str, ScenarioResult]:
+        """Current results retained for the caller's scope (a new mapping on every call)."""
+        scope = self._current_scope()
+        return {
+            state.id: state.result
+            for state in self._scenarios.values()
+            if state.scope == scope and state.result is not None
+        }
+
     @staticmethod
     def _check_revision(state: ScenarioState, expected: Optional[int]) -> None:
         """Compare-and-swap guard for edits and runs."""
@@ -1817,8 +1826,11 @@ class WhatIfToolkit(AbstractToolkit):
     ) -> Union[str, Dict[str, Any]]:
         """Analyze an authorized scenario revision without publishing another dataset.
 
-        ``source='base'`` permits explicit curated ``parameter_bindings`` and
-        replays the declared action sequence exactly once per point/sample.
+        ``source='base'`` varies the input and then replays the declared action
+        sequence exactly once per point/sample; it also permits explicit curated
+        ``parameter_bindings``. Actions without a sampled binding keep their
+        declared parameters, and sensitivity impacts are measured against the
+        unvaried scenario.
         ``source='result'`` analyzes the already solved frame and forbids
         bindings, so hiring or another row-changing action cannot compound.
         Known analyses are ``sensitivity``, ``monte_carlo`` and ``threshold``.
@@ -1910,7 +1922,9 @@ class WhatIfToolkit(AbstractToolkit):
                     definition,
                     analysis=normalized_analysis,
                     parameters=runtime_parameters,
+                    source=source,
                     authorized_transforms=tuple(state.transforms),
+                    legacy_actions=list(state.actions),
                 )
             except ValueError as exc:
                 raise _coded(exc, "EXECUTION_FAILED", stage="analyze") from exc

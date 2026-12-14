@@ -11,6 +11,7 @@ import pytest
 import parrot.bots.data as data_module
 import parrot.tools.abstract as abstract_tool_module
 from parrot.bots.data import PandasAgent
+from parrot.observability.context import current_session_id
 from parrot.tools.dataset_manager import DatasetManager
 from parrot_tools.whatif import CuratedTransformRegistration, WhatIfTool
 from parrot_tools.whatif_toolkit import (
@@ -135,6 +136,59 @@ async def test_ten_tools_session_providers_and_legacy_parity(
     assert legacy_result.result["comparison"]["metrics"]["payroll"]["value"] == pytest.approx(110.0)
     assert legacy_result.result["scenario_id"].startswith("sc_")
     await toolkit._close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_tool_retains_nothing_beyond_the_toolkit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The shared legacy tool exposes only the current session's results, and none after a discard."""
+    monkeypatch.setattr(data_module, "STATIC_DIR", tmp_path)
+    monkeypatch.setattr(abstract_tool_module, "STATIC_DIR", tmp_path)
+    agent = PandasAgent(
+        name="WhatIfLegacyCache",
+        df=pd.DataFrame({"team": ["own"], "payroll": [1.0]}),
+        enable_scenarios=True,
+        generate_eda=False,
+    )
+    legacy = WhatIfTool()
+    assert legacy.scenarios_cache == {}
+    legacy.set_parent_agent(agent)
+
+    async def run_in_session(session: str, payroll: float) -> dict[str, Any]:
+        """Run the legacy tool as one session and return what that session can see."""
+        token = current_session_id.set(session)
+        try:
+            manager, repl = _manager(payroll), _RecordingPandasTool()
+            with agent.session_dataset_manager_scope(manager), agent.session_data_tool_scope(repl):
+                outcome = await legacy._execute(
+                    scenario_description="increase payroll by ten percent",
+                    df_name="staff",
+                    possible_actions=[
+                        {"type": "adjust_metric", "target": "payroll", "parameters": {"min_pct": 10, "max_pct": 10}}
+                    ],
+                    max_actions=1,
+                )
+            assert outcome.success, outcome.error
+            visible = legacy.scenarios_cache
+            assert list(visible) == [outcome.result["scenario_id"]]
+            return visible
+        finally:
+            current_session_id.reset(token)
+
+    first = await run_in_session("session-a", 100.0)
+    second = await run_in_session("session-b", 250.0)
+    assert not set(first) & set(second)
+    assert next(iter(first.values())).result_df["payroll"].tolist() == pytest.approx([110.0])
+    assert next(iter(second.values())).result_df["payroll"].tolist() == pytest.approx([275.0])
+
+    await agent._whatif_toolkit.cleanup()
+    for session in ("session-a", "session-b"):
+        token = current_session_id.set(session)
+        assert legacy.scenarios_cache == {}
+        current_session_id.reset(token)
+    await agent._whatif_toolkit._close()
 
 
 @pytest.mark.asyncio
