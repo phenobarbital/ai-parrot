@@ -1,0 +1,181 @@
+{
+  "feature": "sdd-lint-diff-scope",
+  "feature_id": "FEAT-1025",
+  "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-14T18:01:33Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_lint.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_procs.py",
+          "packages/ai-parrot/tests/sdd/test_lint_scope_contract.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_worker_format_hook.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_cli.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_cli_import_light.py",
+          "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:064580d6069b9506f86ebad3cd6b0621c7f0234195fe6dab2164a9a8e5f53528"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6411",
+      "slug": "lint-bounded-stdin",
+      "title": "Add explicit stdin to bounded subprocess execution",
+      "feature_id": "FEAT-1025",
+      "feature": "sdd-lint-diff-scope",
+      "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent procs.py and test_procs.py writes; existing subprocess lifecycle only, with no shared environment mutation.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6411-lint-bounded-stdin.md"
+    },
+    {
+      "id": "TASK-6412",
+      "slug": "lint-scope-primitives",
+      "title": "Validate repository config and atomic scoped edit candidates",
+      "feature_id": "FEAT-1025",
+      "feature": "sdd-lint-diff-scope",
+      "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns lint.py, models.py and test_lint.py only; creates pure candidate helpers and LintReport.skipped independently of TASK-6411's subprocess changes.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6412-lint-scope-primitives.md"
+    },
+    {
+      "id": "TASK-6413",
+      "slug": "lint-scope-transaction",
+      "title": "Confine the lint pass and recover interrupted writes",
+      "feature_id": "FEAT-1025",
+      "feature": "sdd-lint-diff-scope",
+      "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6411",
+        "TASK-6412"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes TASK-6411 run_bounded(input_text) in procs.py and TASK-6412 candidate helpers plus LintReport.skipped; also serializes lint.py/test_lint.py writes after TASK-6412.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6413-lint-scope-transaction.md"
+    },
+    {
+      "id": "TASK-6414",
+      "slug": "lint-scope-cli",
+      "title": "Expose the shared scoped lint policy through the SDD CLI",
+      "feature_id": "FEAT-1025",
+      "feature": "sdd-lint-diff-scope",
+      "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6413"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes TASK-6413's safe run_lint_pass and private invocation deadline mechanism (transitively TASK-6412 LintReport.skipped); creates lint_scope.py and test_lint_scope_contract.py for downstream hook/instruction tasks.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6414-lint-scope-cli.md"
+    },
+    {
+      "id": "TASK-6415",
+      "slug": "lint-scope-stop-hook",
+      "title": "Route the stop hook through the scoped lint CLI",
+      "feature_id": "FEAT-1025",
+      "feature": "sdd-lint-diff-scope",
+      "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6414"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes TASK-6414's parrot sdd lint apply CLI. Owns only the hook, its exact packaged mirror and test_sdd_worker_format_hook.py; disjoint from TASK-6416's instructions/contract tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6415-lint-scope-stop-hook.md"
+    },
+    {
+      "id": "TASK-6416",
+      "slug": "lint-scope-host-instructions",
+      "title": "Unify worker and closeout instructions across shipped hosts",
+      "feature_id": "FEAT-1025",
+      "feature": "sdd-lint-diff-scope",
+      "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6414"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes TASK-6414's lint check/apply verbs and modifies its newly created test_lint_scope_contract.py, serializing that shared writer. Instruction sources/mirrors are disjoint from TASK-6415's hook; hook behavior is tested in that separate task.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6416-lint-scope-host-instructions.md"
+    },
+    {
+      "id": "TASK-6417",
+      "slug": "lint-scope-documentation",
+      "title": "Documentation — wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md",
+      "feature_id": "FEAT-1025",
+      "feature": "sdd-lint-diff-scope",
+      "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6411",
+        "TASK-6412",
+        "TASK-6413",
+        "TASK-6414",
+        "TASK-6415",
+        "TASK-6416"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents TASK-6411's new run_bounded input_text, TASK-6412's skipped field/private confinement behavior, TASK-6413's safe run_lint_pass and recovery/deadline contract, TASK-6414's new lint_scope.main/CLI, TASK-6415's hook protocol and TASK-6416's worker/closeout instructions. Reads their completed APIs and command contracts; only writes the existing wiki page.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6417-lint-scope-documentation.md"
+    }
+  ]
+}
