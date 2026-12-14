@@ -5,14 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 from typing import Any, Literal, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from parrot.knowledge.pageindex.citations import Citation
 from parrot.knowledge.pageindex.segments import (
     DocumentRevision,
     Segment,
+    SegmentRead,
     segment_pages,
     split_blocks_with_spans,
 )
@@ -46,6 +49,9 @@ ERROR_CODES = frozenset(
 
 # StructuralBlock.kind values: existing segment kinds plus the v2 thematic separator.
 BLOCK_KINDS = frozenset({"heading", "paragraph", "list", "table", "code", "caption", "other", "separator"})
+
+# FragmentHit.signals allowlist (spec §2 Data Models): only these ranking signals exist.
+FRAGMENT_SIGNALS = frozenset({"lexical", "semantic"})
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _SETEXT_RE = re.compile(r"^ {0,3}(=+|-+)\s*$")
@@ -726,3 +732,172 @@ def build_offset_manifest(revision: DocumentRevision, units: list[CanonicalUnit]
         units=units,
         windows=windows,
     )
+
+
+class ExtractSelection(BaseModel):
+    """Exactly one page/segment selector and an optional strict half-open slice.
+
+    ``page`` and ``seq`` are mutually exclusive; ``paragraph`` requires ``page``;
+    ``start``/``end`` are supplied together or not at all. Bounds against the
+    resolved unit length (``0 <= start <= end <= length``) are validated during
+    extraction, not here.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    page: Optional[StrictInt] = None
+    paragraph: Optional[StrictInt] = None
+    seq: Optional[StrictInt] = None
+    start: Optional[StrictInt] = None
+    end: Optional[StrictInt] = None
+
+    @model_validator(mode="after")
+    def _check_selection(self) -> "ExtractSelection":
+        """Selector combination and slice-shape rules (AC-1)."""
+        if self.page is not None and self.seq is not None:
+            raise ValueError("page and seq are mutually exclusive")
+        if self.page is None and self.seq is None:
+            raise ValueError("exactly one of page or seq is required")
+        if self.paragraph is not None and self.page is None:
+            raise ValueError("paragraph requires page")
+        if (self.start is None) != (self.end is None):
+            raise ValueError("start and end must be provided together")
+        if self.page is not None and self.page < 1:
+            raise ValueError("physical pages start at 1")
+        if self.paragraph is not None and self.paragraph < 1:
+            raise ValueError("paragraph ordinals start at 1")
+        if self.seq is not None and self.seq < 0:
+            raise ValueError("seq must be non-negative")
+        if self.start is not None:
+            if self.start < 0:
+                raise ValueError("start must be non-negative")
+            if self.start > self.end:
+                raise ValueError("start must not exceed end")
+        return self
+
+
+class PartialOptions(BaseModel):
+    """Positive rendered-character and fragment budgets, with API server ceilings.
+
+    Defaults are the spec §2 initial API values; the ceiling check against the
+    server ``read_max_chars`` happens at the API boundary, not in this model.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    max_chars: StrictInt = 12000
+    max_passage_chars: StrictInt = 4000
+    max_fragments: StrictInt = 3
+
+    @model_validator(mode="after")
+    def _check_budgets(self) -> "PartialOptions":
+        """Every budget is a positive strict integer (AC-2)."""
+        if self.max_chars < 1:
+            raise ValueError("max_chars must be positive")
+        if self.max_passage_chars < 1:
+            raise ValueError("max_passage_chars must be positive")
+        if self.max_fragments < 1:
+            raise ValueError("max_fragments must be positive")
+        return self
+
+
+class FragmentHit(BaseModel):
+    """Finite ranking signal bound to a manifest window.
+
+    ``score`` must be finite (NaN/inf are not evidence) and ``signals`` only
+    contains the known ranking signals ``lexical`` and ``semantic``.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    doc_id: str
+    manifest_id: str
+    window_id: str
+    score: float
+    signals: list[str]
+
+    @model_validator(mode="after")
+    def _check_hit(self) -> "FragmentHit":
+        """Score is finite and every signal is in the closed allowlist (AC-3)."""
+        if not math.isfinite(self.score):
+            raise ValueError("score must be finite")
+        unknown = [signal for signal in self.signals if signal not in FRAGMENT_SIGNALS]
+        if unknown:
+            raise ValueError(f"unknown ranking signals: {unknown!r}")
+        return self
+
+
+class Excerpt(BaseModel):
+    """Verbatim source range and only the delivered reads/citations.
+
+    ``text`` is exactly the canonical source slice ``[start:end]``; presentation
+    (``…`` joins, repeated headers) and framing never appear here. ``citation_urls``
+    is aligned with ``citations``: same length, same order, ``None`` when the
+    document root has no valid HTTP(S) source URL. ``Citation`` has no ``url``
+    field; the URL projection lives only in this parallel list.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str
+    unit_id: str
+    start: StrictInt
+    end: StrictInt
+    page: Optional[StrictInt] = None
+    paragraph: Optional[StrictInt] = None
+    role: Literal["evidence", "table_header"]
+    reads: list[SegmentRead]
+    citations: list[Citation]
+    citation_urls: list[Optional[str]]
+
+    @model_validator(mode="after")
+    def _check_excerpt(self) -> "Excerpt":
+        """Range shape and citation/URL alignment (AC-3)."""
+        if not 0 <= self.start <= self.end:
+            raise ValueError("excerpt range must satisfy 0 <= start <= end")
+        if len(self.citation_urls) != len(self.citations):
+            raise ValueError("citation_urls must align with citations in length and order")
+        return self
+
+
+class PartialResult(BaseModel):
+    """Snapshot-bound extraction with observable presentation costs and progress.
+
+    ``text`` joins the verbatim excerpts with ``…`` (presentation only, never a
+    source span); ``rendered_text`` adds citations and labels; ``framed`` is the
+    safe representation. Counters: ``source_chars`` counts delivered evidence
+    characters (with repetitions), ``rendered_chars`` measures presentation
+    (``len(rendered_text)``), ``payload_chars`` measures the compact JSON
+    serialization (``ensure_ascii=False``) excluding the counter field itself.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    tree_name: str
+    doc_id: str
+    revision: str
+    manifest_id: str
+    generation: StrictInt
+    canonical_version: str
+    unit_length: Optional[StrictInt] = None
+    paragraph_count: Optional[StrictInt] = None
+    excerpts: list[Excerpt]
+    text: str
+    rendered_text: str
+    framed: str
+    truncated: bool
+    next_cursor: Optional[str] = None
+    source_chars: StrictInt
+    rendered_chars: StrictInt
+    payload_chars: StrictInt
+    diagnostics: list[str]
+
+    @model_validator(mode="after")
+    def _check_result(self) -> "PartialResult":
+        """Optional lengths and counters are non-negative (AC-2)."""
+        if self.unit_length is not None and self.unit_length < 0:
+            raise ValueError("unit_length must be non-negative")
+        if self.paragraph_count is not None and self.paragraph_count < 0:
+            raise ValueError("paragraph_count must be non-negative")
+        if self.source_chars < 0:
+            raise ValueError("source_chars must be non-negative")
+        if self.rendered_chars < 0:
+            raise ValueError("rendered_chars must be non-negative")
+        if self.payload_chars < 0:
+            raise ValueError("payload_chars must be non-negative")
+        return self
