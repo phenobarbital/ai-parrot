@@ -19,11 +19,14 @@ structural (keyed off the dumped field names), so it works for both
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
+
+logger = logging.getLogger(__name__)
 
 #: Spec AC4: "16 KiB de vista" -- the compact projection's own serialized budget.
 COMPACT_VIEW_BUDGET_BYTES = 16384
@@ -239,6 +242,12 @@ async def _paginate_oversized_retry_text(
         ref = await store.put_artifact(execution_id, _TextPagePayload(field=field, text=native_retry[name]))
         required_pages.append({"field": field, **ref.model_dump(mode="json")})
         native_retry[name] = marker
+    if _canonical_bytes({**compact, "required_pages_remaining": required_pages}) > budget_bytes:
+        # Only identity fields are left to shrink and they are never paged or dropped: report, do not truncate.
+        logger.warning(
+            "compact view stays over budget (%d bytes) after paging every pageable native_retry text",
+            budget_bytes,
+        )
 
 
 async def project_response(

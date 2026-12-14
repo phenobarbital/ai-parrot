@@ -265,6 +265,22 @@ async def test_compact_pages_oversized_native_retry_text(tmp_path: Path) -> None
                 assert inline == full_text
 
 
+async def test_compact_native_retry_over_budget_keeps_identity_and_warns(tmp_path: Path, caplog) -> None:
+    """When only identity fields are large, nothing is truncated, no useless page is made, and a warning is logged."""
+    store = ExecutionEvidenceStore(tmp_path)
+    job = _retry_job(60, feedback="short", briefing="short")
+    full_dump = job.model_dump(mode="json")
+
+    with caplog.at_level("WARNING", logger="parrot.flows.dev_loop.sdd_coder.views"):
+        compact = await project_response(job, mode="compact", execution_id=EXECUTION_ID, store=store)
+
+    assert compact["required_pages_remaining"] == []
+    for task, full_task in zip(compact["tasks"], full_dump["tasks"], strict=True):
+        assert task["native_retry"] == full_task["native_retry"]
+    assert _canonical_bytes(compact) > COMPACT_VIEW_BUDGET_BYTES, "fixture must exceed the budget"
+    assert any("over budget" in r.getMessage() for r in caplog.records)
+
+
 async def test_compact_native_retry_covers_worker_prompt_fields(tmp_path: Path) -> None:
     """Every `native_retry.<field>` a worker prompt reads exists on the reservation it gets."""
     store = ExecutionEvidenceStore(tmp_path)
