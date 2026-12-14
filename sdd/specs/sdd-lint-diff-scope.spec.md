@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1025
 **Date**: 2026-12-14
 **Author**: Codex, from Jesús Lara's request
-**Status**: draft
+**Status**: approved
 **Target version**: next dev release
 
 ## 1. Motivation & Business Requirements
