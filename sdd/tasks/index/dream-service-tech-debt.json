@@ -44,7 +44,7 @@
       "feature_id": "FEAT-1026",
       "feature": "dream-service-tech-debt",
       "spec": "sdd/specs/dream-service-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -52,8 +52,9 @@
       "parallelism_notes": "no dependencies",
       "assigned_to": null,
       "started_at": "2026-12-14T16:51:22+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6408-admin-reads-create-no-scope.md"
+      "completed_at": "2026-12-14T16:55:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6408-admin-reads-create-no-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6409",
@@ -98,4 +99,3 @@
     }
   ]
 }
-
