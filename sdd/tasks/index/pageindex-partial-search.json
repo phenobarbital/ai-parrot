@@ -109,7 +109,7 @@
       "feature_id": "FEAT-1028",
       "feature": "pageindex-partial-search",
       "spec": "sdd/specs/pageindex-partial-search.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -119,8 +119,9 @@
       "parallelism_notes": "Consumes OffsetManifest, FragmentWindow and canonical identity from TASK-6447; owns embedding_store.py.",
       "assigned_to": null,
       "started_at": "2026-12-14T20:52:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6449-pageindex-fragment-matrices.md"
+      "completed_at": "2026-12-14T21:15:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6449-pageindex-fragment-matrices.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6450",
