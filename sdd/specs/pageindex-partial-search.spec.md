@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1028
 **Date**: 2026-12-14
 **Author**: Jesús Lara y Codex
-**Status**: draft
+**Status**: approved
 **Target version**: siguiente entrega compatible de 3.x; sin cambio de versión en esta feature
 
 ## 1. Motivation & Business Requirements
