@@ -8,9 +8,12 @@ the snapshot it points to is durable (spec: "artefactos inmutables antes de
 exponer refs") -- then returns a bounded (<=16 KiB) projection that never
 drops a decision, an outcome, a reason or a blocker/pending id: oversized id
 lists are paginated into their own recoverable artifact instead of being
-silently truncated. The projector is purely structural (keyed off the dumped
-field names), so it works for both `CoderPlan` and `CoderJobView` payloads
-without importing either model.
+silently truncated. A `retry_native` reservation's free text
+(`coder_feedback`/`validation_verdict`/`experience_briefing`) is paged the
+same way: published in full first, then replaced inline by a marker naming
+its page -- never truncated, never emptied. The projector is purely
+structural (keyed off the dumped field names), so it works for both
+`CoderPlan` and `CoderJobView` payloads without importing either model.
 """
 
 from __future__ import annotations
@@ -55,6 +58,10 @@ _VERBATIM_FIELDS: Tuple[str, ...] = (
 #: silently.
 _PAGEABLE_ID_FIELDS: Tuple[str, ...] = ("pending", "blocked")
 
+#: `NativePrep` free text that may move to a durable page when the view outgrows
+#: its budget. Every other reservation field is identity and always stays inline.
+_PAGEABLE_RETRY_TEXT_FIELDS: Tuple[str, ...] = ("coder_feedback", "validation_verdict", "experience_briefing")
+
 
 class _PagePayload(BaseModel):
     """Durable artifact holding one paginated field's full (untruncated) id list."""
@@ -63,6 +70,15 @@ class _PagePayload(BaseModel):
 
     field: str = Field(..., min_length=1)
     ids: List[str] = Field(default_factory=list)
+
+
+class _TextPagePayload(BaseModel):
+    """Durable artifact holding one paged free-text field in full."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(..., min_length=1)
+    text: str
 
 
 def _canonical_bytes(data: Dict[str, Any]) -> int:
@@ -126,7 +142,7 @@ def _compact_lint(lint: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 def _compact_task_result(task: Dict[str, Any]) -> Dict[str, Any]:
     """Never drop `outcome`/`unexpected_files`/`diagnostics` -- those ARE the decision."""
-    return {
+    compact = {
         "task_id": task.get("task_id"),
         "outcome": task.get("outcome"),
         "branch": task.get("branch"),
@@ -137,6 +153,12 @@ def _compact_task_result(task: Dict[str, Any]) -> Dict[str, Any]:
         "attempts": [_compact_attempt(a) for a in task.get("attempts", [])],
         "lint": _compact_lint(task.get("lint")),
     }
+    native_retry = task.get("native_retry")
+    if native_retry:
+        # The attempt-2 reservation: without it `retry_native` cannot be acted on. Copied because
+        # `_paginate_oversized_retry_text` may replace its free text with a page marker.
+        compact["native_retry"] = dict(native_retry)
+    return compact
 
 
 def _project_compact_fields(full_dump: Dict[str, Any]) -> Dict[str, Any]:
@@ -179,6 +201,46 @@ async def _paginate_oversized_ids(
     return required_pages
 
 
+async def _paginate_oversized_retry_text(
+    compact: Dict[str, Any],
+    *,
+    execution_id: str,
+    store: ExecutionEvidenceStore,
+    budget_bytes: int,
+    required_pages: List[Dict[str, Any]],
+) -> None:
+    """Move the largest `native_retry` texts to durable pages until `compact` fits `budget_bytes`.
+
+    Each text is published in full BEFORE its inline copy is replaced by a marker that names the
+    page, and its ref is appended to `required_pages`. The refs count against the budget too.
+    """
+    candidates: List[Tuple[int, Dict[str, Any], str, str]] = []
+    for task in compact.get("tasks", []):
+        native_retry = task.get("native_retry")
+        if not isinstance(native_retry, dict):
+            continue
+        task_id = task.get("task_id")
+        for name in _PAGEABLE_RETRY_TEXT_FIELDS:
+            text = native_retry.get(name)
+            if isinstance(text, str) and text:
+                candidates.append((len(text.encode("utf-8")), native_retry, name, task_id))
+    # Largest first: each page removes the most bytes, so the fewest pages are needed.
+    candidates.sort(key=lambda entry: entry[0], reverse=True)
+    for size, native_retry, name, task_id in candidates:
+        if _canonical_bytes({**compact, "required_pages_remaining": required_pages}) <= budget_bytes:
+            break
+        field = f"tasks.{task_id}.native_retry.{name}"
+        marker = f"[paged: read required_pages_remaining field '{field}' with coder_read_artifact before dispatch]"
+        ref_entry = {"field": field, "artifact_id": "0" * 64, "sha256": "0" * 64, "relative_path": "", "size_bytes": 0}
+        if size <= _canonical_bytes({name: marker}) + _canonical_bytes(ref_entry):
+            # Paging this text would not shrink the view: its marker plus its own page
+            # entry cost as much as the text itself.
+            continue
+        ref = await store.put_artifact(execution_id, _TextPagePayload(field=field, text=native_retry[name]))
+        required_pages.append({"field": field, **ref.model_dump(mode="json")})
+        native_retry[name] = marker
+
+
 async def project_response(
     payload: BaseModel,
     *,
@@ -200,7 +262,7 @@ async def project_response(
         A JSON-safe dict: the untouched full dump for `'full'`, or a compact,
         <=16 KiB one for `'compact'` -- always including `evidence_ref`
         (the full snapshot, recoverable via `coder_read_artifact`) and
-        `required_pages_remaining` (any paginated id lists, empty when none).
+        `required_pages_remaining` (any paginated id lists or retry texts, empty when none).
     """
     full_dump = payload.model_dump(mode="json")
     if mode == "full":
@@ -212,6 +274,13 @@ async def project_response(
     content_budget = COMPACT_VIEW_BUDGET_BYTES - _METADATA_RESERVE_BYTES
     required_pages = await _paginate_oversized_ids(
         compact, execution_id=execution_id, store=store, budget_bytes=content_budget
+    )
+    await _paginate_oversized_retry_text(
+        compact,
+        execution_id=execution_id,
+        store=store,
+        budget_bytes=content_budget,
+        required_pages=required_pages,
     )
     compact["evidence_ref"] = full_ref.model_dump(mode="json")
     compact["required_pages_remaining"] = required_pages
