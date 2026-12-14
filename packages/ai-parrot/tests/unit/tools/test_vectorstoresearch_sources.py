@@ -116,9 +116,7 @@ def _fixed_results() -> List[SearchResult]:
 
 
 def _make_tool(store: _FakeStore) -> VectorStoreSearchTool:
-    tool = VectorStoreSearchTool(
-        store_config=StoreConfig(vector_store="postgres", table="documents", schema="public")
-    )
+    tool = VectorStoreSearchTool(store_config=StoreConfig(vector_store="postgres", table="documents", schema="public"))
     tool._store = store
     return tool
 

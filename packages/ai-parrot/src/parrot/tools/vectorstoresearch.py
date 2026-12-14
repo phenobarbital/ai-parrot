@@ -260,7 +260,7 @@ class VectorStoreSearchTool(AbstractTool):
                         "vector_store": self.store_config.vector_store,
                         "table": self.store_config.table,
                         SOURCE_DOCUMENTS_KEY: [doc.to_dict() for doc in source_documents],
-                    }
+                    },
                 )
 
         except Exception as e:
