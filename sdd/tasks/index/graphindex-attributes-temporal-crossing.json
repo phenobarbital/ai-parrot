@@ -167,7 +167,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -179,8 +179,9 @@
       "parallelism_notes": "needs the protocol signatures and UniversalNode.body from TASK-6430 (protocols.py, schema.py), EMBEDDING_CASES from TASK-6431 (persistence_conformance.py) and `_ensure_pool(ctx)` from TASK-6434 (persist_postgres.py, same file).",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6435-graphindex-pg-vectors-hybrid.md"
+      "completed_at": "2026-12-14T22:14:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6435-graphindex-pg-vectors-hybrid.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6436",
