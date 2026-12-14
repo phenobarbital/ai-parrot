@@ -2,7 +2,7 @@
 
 **Feature**: tool-source-documents — source_documents from retrieval tools
 **Spec**: `sdd/briefs/tool-source-documents.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -168,4 +168,12 @@ replaced by a stub; AC-6; AC-7; AC-8.
 
 ## Completion Note
 
-*(filled in by the implementing agent)*
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 380s · Tokens: 4653267 in / 17950 out
+
+Delivered all six files listed. Task-tier validation: 45 passed (the four declared commands). Ruff clean on changed files.
+
+Notes:
+- The merge-tier sweep timed out (widened to unrelated voice/storage suites); it is not counted as green. Failures there are outside this task's files.
+- Running the four declared test files in ONE pytest session in the order tool_sources, tool_source_documents, ask_stream_data_fill, orchestrator fails 10 tests: `tests/test_orchestrator_agent.py` pops `parrot.*` from `sys.modules` at collection, which splits class identity. Each file passes alone and in the engine's sorted order; the cause predates this task.
+- `orchestrator.py` keeps one `B905` (`zip` without `strict`) that exists on origin/dev.
+- Review: zero correction commits (review_ref recorded).

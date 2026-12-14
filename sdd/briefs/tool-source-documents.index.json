@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-tool-source-documents",
       "feature": "tool-source-documents",
       "spec": "sdd/briefs/tool-source-documents.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -27,7 +27,7 @@
       "parallelism_notes": "creates parrot/tools/sources.py, which tasks 2 and 3 use",
       "assigned_to": null,
       "started_at": "2026-12-14T17:14:00+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-14T17:40:17+00:00",
       "file": "sdd/briefs/tool-source-documents/tasks/HOTFIX-tool-source-documents-1-collect-and-return.md"
     },
     {
