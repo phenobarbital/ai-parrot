@@ -77,6 +77,7 @@ import hashlib
 import logging
 import math
 import uuid
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -152,6 +153,7 @@ class HybridCandidate(BaseModel):
     signals: dict[str, float] = Field(default_factory=dict)
     body_ref: Optional[str] = None
     evidence: list[dict] = Field(default_factory=list)
+    snippet: str = ""
 
 
 #: Private key nesting ``parent_id``/``embedding_ref`` inside the
@@ -1354,66 +1356,65 @@ class PostgresPersistence:
     async def upsert_embeddings(
         self,
         ctx: TenantContext,
-        items: list[tuple[str, list[float]]],
+        vectors: Mapping[str, Sequence[float]] | Sequence[tuple[str, Sequence[float]]],
         *,
         model: str = "",
+        nodes: Optional[Sequence[UniversalNode]] = None,
     ) -> int:
-        """Batch-upsert embeddings for the CURRENT version of each concept.
-
-        The seam the graphindex embed stage (``embed.py``) writes
-        through: ``(concept_id, vector)`` pairs, keyed in storage by
-        ``(version_id, model)`` with ``concept_id`` denormalized (spec
-        §3 Module 6). Concept ids with no current version are skipped
-        (not an error — the embed stage may race a not-yet-persisted
-        node; callers persist the graph first).
+        """Attach vectors to the current version of each concept.
 
         Args:
             ctx: Tenant context, validated when this instance is bound.
-            items: ``(concept_id, vector)`` pairs.
+            vectors: Concept-id mapping or sequence of ``(concept_id, vector)`` pairs.
             model: Embedding model identifier.
+            nodes: Nodes whose text produced the vectors. When provided, a vector is
+                written only if the current title, summary, and body still match.
 
         Returns:
             Number of embedding rows actually written.
 
         Raises:
-            ValueError: When any vector's length does not match
-                ``GRAPHINDEX_EMBEDDING_DIM``.
+            ValueError: When a vector does not have ``GRAPHINDEX_EMBEDDING_DIM`` numbers.
         """
-        if not items:
-            return 0
-        for _, vector in items:
+        items = dict(vectors)
+        for vector in items.values():
             validate_embedding_dim(vector)
+        embedded = {node.node_id: node for node in nodes} if nodes is not None else None
 
         pool = await self._ensure_pool(ctx)
         written = 0
-        async with pool.acquire() as conn:
-            async with conn.transaction():
-                for concept_id, vector in items:
-                    version_id = await conn.fetchval(
-                        f"""
-                        SELECT version_id FROM {self._schema}.node_versions
-                        WHERE concept_id = $1 AND upper_inf(validity)
-                        """,
-                        concept_id,
+        async with pool.acquire() as conn, conn.transaction():
+            for concept_id in sorted(items):
+                current = await conn.fetchrow(
+                    f"""
+                    SELECT version_id, title, coalesce(summary, '') AS summary, coalesce(body, '') AS body
+                    FROM {self._schema}.node_versions WHERE concept_id = $1 AND upper_inf(validity)
+                    """,
+                    concept_id,
+                )
+                node = embedded.get(concept_id) if embedded is not None else None
+                if current is None or (
+                    embedded is not None
+                    and (
+                        node is None
+                        or (current["title"], current["summary"], current["body"])
+                        != (node.title, node.summary or "", getattr(node, "body", None) or "")
                     )
-                    if version_id is None:
-                        logger.warning(
-                            "PostgresPersistence.upsert_embeddings: no current version for %r, skipped",
-                            concept_id,
-                        )
-                        continue
-                    await conn.execute(
-                        f"""
-                        INSERT INTO {self._schema}.embeddings (concept_id, version_id, model, embedding)
-                        VALUES ($1, $2, $3, $4)
-                        ON CONFLICT (version_id, model) DO UPDATE SET embedding = EXCLUDED.embedding
-                        """,
-                        concept_id,
-                        version_id,
-                        model,
-                        vector,
-                    )
-                    written += 1
+                ):
+                    logger.warning("upsert_embeddings: %r has no current version with that text, skipped", concept_id)
+                    continue
+                await conn.execute(
+                    f"""
+                    INSERT INTO {self._schema}.embeddings (concept_id, version_id, model, embedding)
+                    VALUES ($1, $2, $3, $4)
+                    ON CONFLICT (version_id, model) DO UPDATE SET embedding = EXCLUDED.embedding
+                    """,
+                    concept_id,
+                    current["version_id"],
+                    model,
+                    [float(value) for value in items[concept_id]],
+                )
+                written += 1
         return written
 
     # ------------------------------------------------------------------
@@ -1449,6 +1450,7 @@ class PostgresPersistence:
         query_text: str,
         candidates: list[HybridCandidate],
         top_n: int,
+        bodies: Mapping[str, str],
     ) -> list[HybridCandidate]:
         """Re-rank fused candidates, falling back to fused order on failure/NaN.
 
@@ -1462,13 +1464,14 @@ class PostgresPersistence:
             query_text: The text to re-rank against (``fts_terms``).
             candidates: Fused candidates, already score-ordered.
             top_n: Maximum results to return.
+            bodies: Full inline bodies keyed by concept id.
 
         Returns:
             Re-ranked (or, on fallback, fused-order) candidates.
         """
         docs: list[SearchResult] = []
         for cand in candidates:
-            body = await self._read_body_ref(cand.body_ref)
+            body = bodies.get(cand.concept_id) or await self._read_body_ref(cand.body_ref)
             content = "\n".join(part for part in (cand.title, body) if part)
             docs.append(
                 SearchResult(
@@ -1508,7 +1511,8 @@ class PostgresPersistence:
         self,
         ctx: TenantContext,
         *,
-        query_embedding: Optional[list[float]] = None,
+        query_embedding: Optional[Sequence[float]] = None,
+        model: Optional[str] = None,
         fts_terms: Optional[str] = None,
         seeds: Optional[list[str]] = None,
         as_of: Optional[datetime] = None,
@@ -1540,11 +1544,12 @@ class PostgresPersistence:
                 call has no per-row namespace to key off of, unlike the
                 write paths).
             query_embedding: KNN leg query vector.
+            model: Optional embedding model restriction for the KNN leg.
             fts_terms: FTS leg query text (``websearch_to_tsquery``
                 syntax) — also the re-ranking query text.
             seeds: Graph leg seed ``concept_id``s.
-            as_of: Point in time for all three legs; ``None`` → ``now()``.
-                Must be timezone-aware.
+            as_of: Point in time for all three legs; ``None`` selects current
+                open-ended versions. Must be timezone-aware.
             weights: Per-leg RRF weight overrides
                 (``{"graph": ..., "knn": ..., "fts": ...}``).
             limit: Maximum fused candidates returned.
@@ -1558,11 +1563,14 @@ class PostgresPersistence:
             ValueError: When none of ``query_embedding``/``fts_terms``/
                 ``seeds`` is given, or ``as_of`` is a naive datetime.
         """
+        if query_embedding is not None:
+            query_embedding = [float(value) for value in query_embedding]
         if not (query_embedding or fts_terms or seeds):
             raise ValueError("hybrid_retrieve: at least one of query_embedding / fts_terms / seeds must be provided")
         if as_of is not None:
             self._require_aware(as_of)
-        as_of_t = as_of or datetime.now(tz=timezone.utc)
+        from parrot.knowledge.retrieval.lexicon import normalize_text
+
         w = {**_DEFAULT_HYBRID_WEIGHTS, **(weights or {})}
         max_depth = 5
 
@@ -1572,7 +1580,11 @@ class PostgresPersistence:
             params.append(value)
             return f"${len(params)}"
 
-        as_of_ph = ph(as_of_t)
+        as_of_ph = ph(as_of) if as_of is not None else None
+
+        def valid(alias: str) -> str:
+            return f"{alias}.validity @> {as_of_ph}::timestamptz" if as_of_ph else f"upper_inf({alias}.validity)"
+
         cte_parts: list[str] = []
         candidate_sources: list[str] = []
 
@@ -1584,10 +1596,10 @@ class PostgresPersistence:
                     SELECT s AS concept_id, 0 AS depth, NULL::jsonb AS evidence_ref
                     FROM unnest({seeds_ph}::text[]) AS s
                     UNION
-                    SELECT e.dst, h.depth + 1, e.evidence_ref
+                    SELECT CASE WHEN e.src = h.concept_id THEN e.dst ELSE e.src END, h.depth + 1, e.evidence_ref
                     FROM hood h
                     JOIN {self._schema}.edges e
-                        ON e.src = h.concept_id AND e.validity @> {as_of_ph}::timestamptz
+                        ON (e.src = h.concept_id OR (h.depth = 0 AND e.dst = h.concept_id)) AND {valid("e")}
                     WHERE h.depth < {max_depth_ph}::int
                 ),
                 hood_dedup AS (
@@ -1607,14 +1619,16 @@ class PostgresPersistence:
             qvec_ph = ph(query_embedding)
             knn_limit_ph = ph(max(limit * 5, 50))
             hood_filter = "AND nv.concept_id IN (SELECT concept_id FROM graph_leg)" if seeds else ""
+            model_filter = f"AND emb.model = {ph(model)}" if model is not None else ""
             cte_parts.append(f"""
                 knn_leg AS (
                     SELECT nv.concept_id, emb.embedding <=> {qvec_ph} AS dist,
                            row_number() OVER (ORDER BY emb.embedding <=> {qvec_ph}) AS rnk
                     FROM {self._schema}.embeddings emb
                     JOIN {self._schema}.node_versions nv ON nv.version_id = emb.version_id
-                    WHERE nv.validity @> {as_of_ph}::timestamptz
+                    WHERE {valid("nv")}
                     {hood_filter}
+                    {model_filter}
                     ORDER BY dist LIMIT {knn_limit_ph}::int
                 )
                 """)
@@ -1625,17 +1639,19 @@ class PostgresPersistence:
             regconfig = resolve_regconfig(namespace)
             reg_ph = ph(regconfig)
             terms_ph = ph(fts_terms)
+            folded_ph = ph(normalize_text(fts_terms))
+            tsquery = (
+                f"(websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})"
+                f" || websearch_to_tsquery({reg_ph}::regconfig, {folded_ph}))"
+            )
             fts_limit_ph = ph(max(limit * 5, 50))
             cte_parts.append(f"""
                 fts_leg AS (
                     SELECT nv.concept_id,
-                           ts_rank_cd(nv.fts, websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})) AS raw_score,
-                           row_number() OVER (
-                               ORDER BY ts_rank_cd(nv.fts, websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})) DESC
-                           ) AS rnk
+                           ts_rank_cd(nv.fts, {tsquery}) AS raw_score,
+                           row_number() OVER (ORDER BY ts_rank_cd(nv.fts, {tsquery}) DESC) AS rnk
                     FROM {self._schema}.node_versions nv
-                    WHERE nv.validity @> {as_of_ph}::timestamptz
-                      AND nv.fts @@ websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})
+                    WHERE {valid("nv")} AND nv.fts @@ {tsquery}
                     ORDER BY raw_score DESC LIMIT {fts_limit_ph}::int
                 )
                 """)
@@ -1677,12 +1693,13 @@ class PostgresPersistence:
             WITH RECURSIVE
             {",".join(cte_parts)},
             candidates AS ({candidates_sql})
-            SELECT c.concept_id, nv.version_id, nv.title, nv.body_ref,
+            SELECT c.concept_id, nv.version_id, nv.title, nv.body_ref, {"nv.body" if reranker else "NULL"} AS body,
+                   left(coalesce(nullif(nv.body, ''), nv.summary, ''), 300) AS snippet,
                    ({score_expr}) AS score,
                    {", ".join(select_extra)}
             FROM candidates c
             JOIN {self._schema}.node_versions nv
-                ON nv.concept_id = c.concept_id AND nv.validity @> {as_of_ph}::timestamptz
+                ON nv.concept_id = c.concept_id AND {valid("nv")}
             {join_graph}
             {join_knn}
             {join_fts}
@@ -1720,10 +1737,12 @@ class PostgresPersistence:
                     signals=signals,
                     body_ref=row["body_ref"],
                     evidence=evidence,
+                    snippet=row["snippet"],
                 )
             )
 
         if reranker is not None and fts_terms and candidates:
-            candidates = await self._apply_hybrid_reranker(reranker, fts_terms, candidates, rerank_top_k)
+            bodies = {row["concept_id"]: row["body"] for row in rows if row["body"]}
+            candidates = await self._apply_hybrid_reranker(reranker, fts_terms, candidates, rerank_top_k, bodies)
 
         return candidates
