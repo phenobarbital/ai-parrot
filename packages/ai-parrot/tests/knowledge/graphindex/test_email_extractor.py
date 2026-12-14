@@ -25,7 +25,6 @@ from parrot.knowledge.graphindex.extractors.email_message import EmailExtractor
 from parrot.knowledge.graphindex.extractors.loader import LoaderExtractor, PlainTextLoader, _make_node_id
 from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
 
-
 def _walk_strings(value: Any):
     """Yield every string nested inside a dumped model structure."""
     if isinstance(value, str):
@@ -664,7 +663,9 @@ async def test_unreadable_pdf_keeps_its_node(monkeypatch: pytest.MonkeyPatch):
 @pytest.mark.asyncio
 async def test_declared_type_does_not_change_the_node():
     pdf_bytes = b"%PDF-1.4\nsame bytes\n"
-    raw_pdf = _email_with_file("<typed-pdf@x.com>", pdf_bytes, filename="doc.pdf", maintype="application", subtype="pdf")
+    raw_pdf = _email_with_file(
+        "<typed-pdf@x.com>", pdf_bytes, filename="doc.pdf", maintype="application", subtype="pdf"
+    )
     raw_octet = _email_with_file(
         "<typed-bin@x.com>", pdf_bytes, filename="mystery.bin", maintype="application", subtype="octet-stream"
     )
@@ -730,7 +731,11 @@ async def test_attached_message_and_inline_image():
     assert inner_pdf_id not in node_ids
 
     # Check edge file_names for the attached message and photo.
-    att_edges = {e.target_id: e.domain_tags for e in edges if e.source_id == "email:outer-msg@x.com" and e.kind == EdgeKind.CONTAINS}
+    att_edges = {
+        e.target_id: e.domain_tags
+        for e in edges
+        if e.source_id == "email:outer-msg@x.com" and e.kind == EdgeKind.CONTAINS
+    }
     assert sorted(tags.get("file_names") for tags in att_edges.values()) == [["forwarded.eml"], ["photo.png"]]
 
 
