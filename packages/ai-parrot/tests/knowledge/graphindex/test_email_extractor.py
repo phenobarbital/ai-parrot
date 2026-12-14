@@ -25,6 +25,7 @@ from parrot.knowledge.graphindex.extractors.email_message import EmailExtractor
 from parrot.knowledge.graphindex.extractors.loader import LoaderExtractor, PlainTextLoader, _make_node_id
 from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
 
+
 def _walk_strings(value: Any):
     """Yield every string nested inside a dumped model structure."""
     if isinstance(value, str):
