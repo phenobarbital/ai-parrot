@@ -16,12 +16,18 @@ from parrot.knowledge.graphindex.backends import (
     graph_backend_spec,
     register_graph_backend,
 )
+from parrot.knowledge.graphindex.crossing import EntityQuery
 from parrot.knowledge.graphindex.persist_sqlite import SQLitePersistence
-from parrot.knowledge.graphindex.protocols import GraphPersistence, SourceCoherencePersistence
+from parrot.knowledge.graphindex.protocols import (
+    EntityCrossingPersistence,
+    GraphPersistence,
+    SourceCoherencePersistence,
+)
 from parrot.knowledge.graphindex.schema import NodeKind, UniversalNode
 
 from .persistence_conformance import (
     ALL_CASES,
+    CROSSING_CASES,
     DATED_CASES,
     STATELESS_CASES,
     case_errors_propagate,
@@ -62,6 +68,7 @@ async def test_create_sqlite_and_null(tmp_path: Path) -> None:
     assert isinstance(sqlite, SQLitePersistence)
     assert isinstance(sqlite, GraphPersistence)
     assert isinstance(sqlite, SourceCoherencePersistence)
+    assert isinstance(sqlite, EntityCrossingPersistence)
     null = await create_graph_persistence("null")
     assert isinstance(null, NullPersistence)
     assert isinstance(null, GraphPersistence)
@@ -82,7 +89,7 @@ async def test_register_custom_backend_and_missing_driver() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", [*ALL_CASES, *DATED_CASES], ids=lambda c: c.__name__)
+@pytest.mark.parametrize("case", [*ALL_CASES, *DATED_CASES, *CROSSING_CASES], ids=lambda c: c.__name__)
 async def test_sqlite_conformance(case: Any, tmp_path: Path) -> None:
     persistence = SQLitePersistence(tmp_path)
     await case(persistence, _ctx())
@@ -137,3 +144,48 @@ async def test_sqlite_file_hashes_sorted(tmp_path: Path) -> None:
     ]
     await persistence.persist_graph(ctx, nodes, [])
     assert await persistence.file_hashes(ctx) == [("a.py", "sha-a.py"), ("b.py", "sha-b.py"), ("c.py", "sha-c.py")]
+
+
+@pytest.mark.asyncio
+async def test_attribute_types(tmp_path: Path) -> None:
+    """Booleans do not match integers (1/0) and nested objects never match their member values."""
+    persistence = SQLitePersistence(tmp_path)
+    ctx = _ctx()
+    nodes = [
+        UniversalNode(
+            node_id="bool_true", kind=NodeKind.SYMBOL, title="bt", source_uri="x.py", domain_tags={"read": True}
+        ),
+        UniversalNode(node_id="int_one", kind=NodeKind.SYMBOL, title="i1", source_uri="x.py", domain_tags={"read": 1}),
+        UniversalNode(
+            node_id="bool_false", kind=NodeKind.SYMBOL, title="bf", source_uri="x.py", domain_tags={"read": False}
+        ),
+        UniversalNode(node_id="int_zero", kind=NodeKind.SYMBOL, title="i0", source_uri="x.py", domain_tags={"read": 0}),
+        UniversalNode(
+            node_id="nested", kind=NodeKind.SYMBOL, title="n", source_uri="x.py", domain_tags={"a": {"b": "x"}}
+        ),
+        UniversalNode(node_id="scalar", kind=NodeKind.SYMBOL, title="s", source_uri="x.py", domain_tags={"a": "x"}),
+    ]
+    await persistence.persist_graph(ctx, nodes, [])
+
+    async def ids(attributes: dict[str, Any]) -> list[str]:
+        page = await persistence.find_by_entities(ctx, EntityQuery(attributes=attributes))
+        assert page.total == len(page.hits)
+        return [hit.node.node_id for hit in page.hits]
+
+    assert await ids({"read": True}) == ["bool_true"]
+    assert await ids({"read": 1}) == ["int_one"]
+    assert await ids({"read": False}) == ["bool_false"]
+    assert await ids({"read": 0}) == ["int_zero"]
+    assert await ids({"a": "x"}) == ["scalar"]
+    await persistence.close()
+
+
+@pytest.mark.asyncio
+async def test_crossing_unknown_tenant_creates_no_file(tmp_path: Path) -> None:
+    """Querying an unknown tenant returns an empty page and creates no database file."""
+    persistence = SQLitePersistence(tmp_path)
+    ctx = _ctx("never_seen")
+    page = await persistence.find_by_entities(ctx, EntityQuery(text="pokemon"))
+    assert (page.total, page.hits, page.next_cursor) == (0, [], None)
+    assert list(tmp_path.iterdir()) == []
+    await persistence.close()
