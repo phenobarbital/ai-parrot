@@ -36,6 +36,14 @@ class BrainAdminToolkit(AbstractToolkit):
         """Explicit tenant, else the request tenant (may be None)."""
         return tenant_id or current_tenant.get()
 
+    async def _pending_count(self, tenant_id: str) -> int | None:
+        """Count a scope's forgotten pages still to delete; ``None`` when they cannot be listed."""
+        try:
+            return len(await self._service.pending_forgotten_pages(tenant_id))
+        except Exception as exc:  # noqa: BLE001 - the rest of the status must stay readable
+            self.logger.warning("Could not count forgotten pages for tenant %s: %s", tenant_id, exc)
+            return None
+
     @requires_permission("brain.admin")
     async def search(self, query: str, tenant_id: str | None = None) -> str:
         """Search the brain of a tenant. Defaults to the tenant of the request."""
@@ -67,16 +75,19 @@ class BrainAdminToolkit(AbstractToolkit):
 
     @requires_permission("brain.admin")
     async def cycle_status(self) -> dict[str, Any]:
-        """Lease holder flag, known tenants and each tenant's cycle state."""
+        """Lease holder flag, each tenant's cycle state and its count of forgotten pages still to delete.
+
+        A forgotten page is never readable, but a count that stays above zero means its deletion keeps
+        failing or no process runs the scheduler. ``None`` means the count could not be read.
+        """
         self._require_grant()
         scheduler = self._service.scheduler
+        tenants = self._service.registry.known_tenants()
         return {
             "agent_id": self._service.agent_id,
             "lease_held": scheduler.lease_held,
-            "tenants": {
-                tenant_id: scheduler.read_state(tenant_id).model_dump(mode="json")
-                for tenant_id in self._service.registry.known_tenants()
-            },
+            "tenants": {tenant_id: scheduler.read_state(tenant_id).model_dump(mode="json") for tenant_id in tenants},
+            "pending_forgotten_pages": {tenant_id: await self._pending_count(tenant_id) for tenant_id in tenants},
         }
 
     @requires_permission("brain.admin")
