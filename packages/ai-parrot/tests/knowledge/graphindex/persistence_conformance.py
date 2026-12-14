@@ -161,7 +161,9 @@ async def case_equal_dates_last_ingestion_wins(persistence: Any, ctx: Any) -> No
 
 async def case_body_dates_and_edge_attributes_round_trip(persistence: Any, ctx: Any) -> None:
     """Body, dates and attributes of nodes and edges survive a save and a load."""
-    node = _node("a").model_copy(update={"body": "full text", "source_date": _day(3), "domain_tags": {"to": ["x", "y"]}})
+    node = _node("a").model_copy(
+        update={"body": "full text", "source_date": _day(3), "domain_tags": {"to": ["x", "y"]}}
+    )
     edge = _edge("a", "b").model_copy(
         update={"source_date": _day(3), "domain_tags": {"roles": ["from", "cc"], "name": "Steven"}}
     )
