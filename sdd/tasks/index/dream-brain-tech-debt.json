@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-14T16:05:13+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-14T16:21:13+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -84,7 +84,7 @@
       "feature_id": "FEAT-1024",
       "feature": "dream-brain-tech-debt",
       "spec": "sdd/specs/dream-brain-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "documents the DistilledKnowledge contract from TASK-6405 (models.py) and the forget_derived error from TASK-6406 (service.py)",
       "assigned_to": null,
       "started_at": "2026-12-14T16:08:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6407-document-brain-fail-closed.md"
+      "completed_at": "2026-12-14T16:21:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6407-document-brain-fail-closed.md",
+      "verification": "verified"
     }
   ]
 }
