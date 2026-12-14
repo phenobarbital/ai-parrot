@@ -2,7 +2,7 @@
 
 **Feature**: google-embedding-model-ctor — GoogleEmbeddingModel cannot be constructed or used
 **Spec**: `sdd/briefs/google-embedding-model-ctor.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -120,4 +120,9 @@ before and after the test.
 
 ## Completion Note
 
-*(Filled in by the implementer.)*
+Implemented by seat kimi-k3 (nova, us.moonshotai.kimi-k3), 1 attempt, 0 retries, 137s, 536k in / 5k out tokens.
+Commits: fb9e19c75a (fix), cdba2a5a27 (engine lint autofix), merge 1a833c5c1b.
+Files: `packages/ai-parrot-embeddings/src/parrot/embeddings/google.py` (modified), `packages/ai-parrot-embeddings/tests/test_google_embedding_model.py` (created).
+Validation: merge-tier green — test_google_embedding_model.py + test_namespace_imports.py (26 passed) and the base/registry group (9 passed).
+Review: zero corrections, recorded with coder_record_review (feedback_id coder-review:51c22ff9ef554b9b0735201d).
+Note: the lint autofix also stripped trailing whitespace on three blank lines in google.py (no behaviour change).
