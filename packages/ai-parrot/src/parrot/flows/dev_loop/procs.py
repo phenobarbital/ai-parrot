@@ -9,9 +9,10 @@ processed requests one at a time, every later call — read-only ones
 included — died at the MCP host's 30-minute idle timeout.
 
 `run_bounded` is the one place that spawns those children now: own process
-group, ``stdin=DEVNULL``, a wall-clock deadline that kills the whole owned
-tree, and a conventional ``124`` return code on expiry so callers keep their
-existing ``rc != 0`` error paths.
+group, ``stdin=DEVNULL`` (or an explicit private pipe when a payload is
+given), a wall-clock deadline that kills the whole owned tree, and a
+conventional ``124`` return code on expiry so callers keep their existing
+``rc != 0`` error paths.
 """
 
 from __future__ import annotations
@@ -95,12 +96,18 @@ async def run_bounded(
     cwd: Optional[str] = None,
     timeout_s: float = DEFAULT_SUBPROCESS_TIMEOUT_S,
     env: Optional[Mapping[str, str]] = None,
+    input_text: Optional[str] = None,
 ) -> Tuple[int, str, str]:
     """Run *argv* with a wall-clock deadline and return ``(rc, stdout, stderr)``.
 
     On POSIX the child gets its own session (so it can neither reach a
-    controlling terminal nor survive the deadline through a grandchild); on
-    every platform its stdin is ``DEVNULL``. When *timeout_s*
+    controlling terminal nor survive the deadline through a grandchild). When
+    *input_text* is ``None`` the child's stdin is ``DEVNULL``; otherwise it is
+    a private pipe fed the payload encoded once as UTF-8 (an explicit empty
+    string still selects the pipe, so the child sees an immediate EOF on a
+    pipe rather than ``/dev/null``). The payload is written inside the same
+    ``wait_for`` boundary as the rest of the communication, so a blocked
+    stdin writer cannot outlive the deadline. When *timeout_s*
     elapses the whole process group is terminated and ``(124, "", <reason>)``
     is returned; when the executable cannot be spawned ``(127, "", <reason>)``
     is returned. Cancellation of the awaiting task also kills the child before
@@ -111,6 +118,8 @@ async def run_bounded(
         cwd: Working directory for the child.
         timeout_s: Wall-clock cap in seconds.
         env: Environment for the child; inherits the server's when ``None``.
+        input_text: Optional stdin payload, encoded as UTF-8 and sent through
+            a private pipe; ``None`` keeps ``DEVNULL``.
 
     Returns:
         ``(returncode, stdout, stderr)`` with both streams decoded as UTF-8
@@ -121,7 +130,7 @@ async def run_bounded(
             *argv,
             cwd=cwd,
             env=None if env is None else dict(env),
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE if input_text is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=_POSIX,  # own process group so a deadline can kill the whole tree
@@ -129,8 +138,11 @@ async def run_bounded(
     except (FileNotFoundError, OSError) as exc:
         # asyncio's FileNotFoundError carries no filename; name the executable ourselves.
         return SPAWN_FAILED_RC, "", f"{getattr(exc, 'strerror', None) or exc}: {argv[0]}"
+    # Encode once; communicate() writes the bytes and closes the pipe, and the
+    # wait_for below bounds the write's backpressure together with the read.
+    payload = None if input_text is None else input_text.encode("utf-8")
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        out, err = await asyncio.wait_for(proc.communicate(payload), timeout=timeout_s)
     except asyncio.TimeoutError:
         await _kill_tree(proc)
         return TIMEOUT_RC, "", f"{argv[0]} timed out after {timeout_s:g}s: {' '.join(argv)}"

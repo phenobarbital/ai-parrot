@@ -86,6 +86,133 @@ async def test_run_bounded_child_cannot_read_our_stdin() -> None:
 
 
 @pytest.mark.asyncio
+async def test_run_bounded_explicit_stdin() -> None:
+    """Explicit Unicode and CRLF bytes reach the child without normalization."""
+    payload = "á = 1\r\n"
+    rc, out, err = await run_bounded(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+        input_text=payload,
+        timeout_s=10,
+    )
+    assert (rc, out, err) == (0, payload, "")
+
+
+@pytest.mark.asyncio
+async def test_run_bounded_explicit_empty_stdin_is_a_pipe_not_devnull() -> None:
+    # An explicit empty string still selects PIPE: the child sees an immediate EOF on
+    # an anonymous pipe, distinct from the DEVNULL default. /proc/self/fd/0 names the
+    # underlying endpoint on Linux; the module is already POSIX-gated.
+    script = (
+        "import os, sys\n"
+        "target = os.readlink('/proc/self/fd/0')\n"
+        "print(target)\n"
+        "print(repr(sys.stdin.buffer.read()))\n"
+    )
+    rc, out, err = await run_bounded([sys.executable, "-c", script], input_text="", timeout_s=10)
+    assert rc == 0
+    assert err == ""
+    target, eof = out.splitlines()
+    # A private pipe endpoint (pipe:[...] on the default loop, socket:[...] under
+    # uvloop) — anything but the DEVNULL default.
+    assert target != "/dev/null"
+    assert eof == "b''"
+    # The omitted default remains DEVNULL.
+    rc, out, err = await run_bounded([sys.executable, "-c", script], timeout_s=10)
+    assert rc == 0
+    assert err == ""
+    target, eof = out.splitlines()
+    assert target == "/dev/null"
+    assert eof == "b''"
+
+
+@pytest.mark.asyncio
+async def test_run_bounded_large_stdin_round_trip() -> None:
+    # A payload larger than the pipe capacity exercises backpressure: communicate()
+    # must interleave writing our bytes with reading the child's echo, all inside
+    # the same deadline.
+    payload = "".join(f"line {i:06d} áéíóú\r\n" for i in range(20_000))
+    assert len(payload.encode("utf-8")) > 65536  # well over any pipe buffer
+    rc, out, err = await run_bounded(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+        input_text=payload,
+        timeout_s=30,
+    )
+    assert (rc, out, err) == (0, payload, "")
+
+
+@pytest.mark.asyncio
+async def test_run_bounded_stdin_timeout_kills_child_and_grandchild(tmp_path) -> None:
+    # The child never reads stdin and never exits, so the pending pipe write cannot
+    # complete; the deadline must still kill the child and its grandchild.
+    child_pid_file = tmp_path / "child.pid"
+    grandchild_pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import os, subprocess, sys, time\n"
+        f"open({str(child_pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(grandchild_pid_file)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(60)\n"
+    )
+    t0 = time.monotonic()
+    rc, out, err = await run_bounded(
+        [sys.executable, "-c", script],
+        input_text="x" * 1_000_000,
+        timeout_s=0.5,
+    )
+    elapsed = time.monotonic() - t0
+    assert rc == TIMEOUT_RC
+    assert out == ""
+    assert "timed out after 0.5s" in err
+    assert elapsed < 10, "a pending stdin write must not outlive the deadline"
+
+    for pid_file in (child_pid_file, grandchild_pid_file):
+        pid = int(pid_file.read_text().strip())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            pytest.fail(f"process {pid} survived the bounded kill with a pending pipe")
+
+
+@pytest.mark.asyncio
+async def test_run_bounded_stdin_cancellation_kills_child(tmp_path) -> None:
+    # Cancelling the awaiting task while a stdin payload is pending must kill the
+    # child before the CancelledError propagates.
+    pid_file = tmp_path / "pid"
+    script = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
+    task = asyncio.create_task(
+        run_bounded([sys.executable, "-c", script], input_text="x" * 1_000_000, timeout_s=60)
+    )
+    for _ in range(100):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.05)
+    else:
+        task.cancel()
+        pytest.fail("child never reported its pid")
+    child = int(pid_file.read_text())
+    # The child must still be alive while the gate is closed: cancellation, not a
+    # natural exit, is what reaps it.
+    os.kill(child, 0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        await asyncio.sleep(0.05)
+    else:
+        os.kill(child, signal.SIGKILL)
+        pytest.fail("child survived cancellation with a pending pipe")
+
+
+@pytest.mark.asyncio
 async def test_run_bounded_kills_child_on_cancellation(tmp_path) -> None:
     pid_file = tmp_path / "pid"
     script = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
