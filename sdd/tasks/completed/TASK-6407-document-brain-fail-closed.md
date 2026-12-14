@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1024 — the agent brain fails closed on privacy and erasure
 **Spec**: `sdd/specs/dream-brain-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6405, TASK-6406
@@ -180,10 +180,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6407
+- Feature: dream-brain-tech-debt
+- Implementation SHA: 67d51211da6d8861bc0c4ece489084e23c912674
+- Closed at (UTC): 2026-12-14T16:21:13+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 82s · Tokens: 453491 in / 1734 out |

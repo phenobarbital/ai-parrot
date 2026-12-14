@@ -22,8 +22,9 @@ import os
 from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
+from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from parrot.memory.gate import GateReceipt
 
@@ -110,6 +111,9 @@ class DreamConfig(BaseModel):
     """When True, cluster by connected components at ``similarity_threshold`` instead of the greedy single pass."""
 
 
+DistilledCategory = Literal["lesson", "decision", "concept", "note"]
+
+
 class DistilledKnowledge(BaseModel):
     """Output contract of one distill LLM call.
 
@@ -118,14 +122,27 @@ class DistilledKnowledge(BaseModel):
         body: Full distilled text body.
         category: One of ``lesson | decision | concept | note``.
         confidence: Model confidence in [0, 1].
-        personal_data: Whether the model could not avoid personal data.
+        personal_data: Whether the model could not avoid personal data. Required
+            and strictly boolean: a reply without it is invalid, never "safe".
     """
+
+    # A validation error must not quote the distilled text: it may carry the personal data being refused.
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     title: str
     body: str
-    category: str = "lesson"
+    category: DistilledCategory = "lesson"
     confidence: float = 0.5
-    personal_data: bool = False
+    personal_data: StrictBool
+
+    @field_validator("category", mode="before")
+    @classmethod
+    def _known_category(cls, value: Any) -> Any:
+        """Normalise the model's category; an unknown one becomes ``note``, the weakest."""
+        if not isinstance(value, str):
+            return value
+        category = value.strip().lower()
+        return category if category in get_args(DistilledCategory) else "note"
 
 
 class DreamCycleReport(BaseModel):

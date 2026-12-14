@@ -49,7 +49,7 @@ slightly better brain.
    as `ReflectionEngine`) produces a title/body/category/confidence; with
    no LLM client configured, a deterministic heuristic (concatenated
    lessons) is used instead, and a group with no lesson is skipped. A group the
-   model flags `personal_data: true` is **not archived**. Low-confidence output
+   model flags `personal_data: true` is **not archived**. A reply without an explicit `personal_data` is refused and its group retried later. An unknown category becomes `note`. Low-confidence output
    (`< 0.3`) is archived as `category="note"` rather than a `"lesson"`, so it
    never masquerades as a learned rule.
 4. **archive** — passes title and body through `redact_text`, then upserts the

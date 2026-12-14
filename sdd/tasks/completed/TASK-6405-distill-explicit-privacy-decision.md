@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1024 — the agent brain fails closed on privacy and erasure
 **Spec**: `sdd/specs/dream-brain-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -359,10 +359,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6405
+- Feature: dream-brain-tech-debt
+- Implementation SHA: a90d31d4b7d56775908ca25e9884b42438ca6c1e
+- Closed at (UTC): 2026-12-14T16:13:36+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 184s · Tokens: 1377385 in / 8568 out |
