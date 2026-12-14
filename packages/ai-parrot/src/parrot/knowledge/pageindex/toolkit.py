@@ -1943,7 +1943,11 @@ class PageIndexToolkit(AbstractToolkit):
                 part_nodes.append(node)
         text = self._bound_text(parts)
         # A section _bound_text dropped was not read, so it gives no source.
-        if text == "\n\n".join(parts):
+        # ``_bound_text`` keeps whole sections from the start, so the kept
+        # sections are a prefix of ``part_nodes``; count the kept ``## title``
+        # headers instead of comparing against the joined text (a body may
+        # itself contain lines starting with ``## ``).
+        if self._max_result_chars is None or text == "\n\n".join(parts):
             kept = len(part_nodes)
         elif text.startswith("## "):
             kept = text.count("\n\n## ") + 1

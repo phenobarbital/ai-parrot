@@ -191,7 +191,9 @@ async def test_retrieve_sources_match_returned_sections(paged_toolkit, manager):
         tk._max_result_chars = None
     assert "[truncated:" in bounded
     assert len(collected2) == 1
-    assert collected2[0]["metadata"]["title"] == "Ch 1"
+    # The kept source is the first section of the bounded text, whichever node BM25 ranked first.
+    first_title = next(line[3:] for line in bounded.splitlines() if line.startswith("## "))
+    assert collected2[0]["metadata"]["title"] == first_title
 
     # Two concurrent calls do not mix their nodes: each collected list must be a
     # prefix of the sections its own result returned, in order.
@@ -216,8 +218,18 @@ async def test_library_calls_and_model_value_unchanged(paged_toolkit, manager):
     assert isinstance(direct_text, str)
 
     via_tool, _ = await _call(manager, "pageindex_read_pages", {"tree_name": "t", "doc_id": "doc", "pages": "1"})
-    # The model gets the same value as today (the manager's envelope strips next_cursor=None).
-    assert {k: v for k, v in via_tool.items() if v is not None} == {k: v for k, v in direct.items() if v is not None}
+    # The model gets the same value as today. The tool path re-validates the
+    # dumped ReadResult through the args schema, which drops None-valued
+    # fields (e.g. ``section: None`` inside each segment address); compare
+    # with Nones stripped at every level.
+    def _prune(value):
+        if isinstance(value, dict):
+            return {k: _prune(v) for k, v in value.items() if v is not None}
+        if isinstance(value, list):
+            return [_prune(item) for item in value]
+        return value
+
+    assert _prune(via_tool) == _prune(direct)
     via_tool_text, _ = await _call(manager, "pageindex_retrieve", {"tree_name": "t", "query": "scope", "top_k": 1})
     assert via_tool_text == direct_text
 
