@@ -19,11 +19,16 @@ Stable error codes recorded here (spec §2, no new public enum):
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
+import multiprocessing
 import uuid
 import weakref
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextvars import Context
 from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, Literal, Self, TYPE_CHECKING
@@ -244,6 +249,10 @@ class DatasetRefreshError(RuntimeError):
         """
         self.code = code
         super().__init__(message)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        """Pickle with both constructor arguments so worker errors cross the process boundary."""
+        return (type(self), (self.code, str(self)))
 
 
 class _CandidateInput(BaseModel):
@@ -631,6 +640,95 @@ redis.call('DEL', payload)
 return 1
 """
 
+_FAIL_SCRIPT = """
+local control = KEYS[1]
+local lease = KEYS[2]
+if redis.call('GET', lease) ~= ARGV[1] then
+    return 0
+end
+if redis.call('EXISTS', control) == 0
+    or redis.call('HGET', control, 'retired') == '1'
+    or redis.call('HGET', control, 'generation') ~= ARGV[2]
+    or redis.call('HGET', control, 'config_revision') ~= ARGV[3]
+    or redis.call('HGET', control, 'attempt_token') ~= ARGV[1] then
+    return 0
+end
+redis.call('DEL', lease)
+redis.call('HSET', control,
+    'attempt_token', '',
+    'activity', 'error',
+    'error_code', ARGV[4],
+    'last_error', ARGV[5])
+return 1
+"""
+
+_CONTROL_SCRIPT = """
+return redis.call('HGETALL', KEYS[1])
+"""
+
+# Atomic control + payload read: the payload is returned only when it differs from the version the
+# caller already holds, so a reader can never combine one version's frame with another's metadata.
+_READ_SCRIPT = """
+local control = KEYS[1]
+local payload = KEYS[2]
+if redis.call('EXISTS', control) == 0 then
+    return {'missing'}
+end
+local fields = redis.call('HGETALL', control)
+local version = redis.call('HGET', control, 'current_version')
+if version and version ~= '' and version ~= ARGV[1] then
+    local data = redis.call('GET', payload)
+    if data then
+        table.insert(fields, '__payload__')
+        table.insert(fields, data)
+    end
+end
+return fields
+"""
+
+#: Seconds ``close`` waits for in-flight CPU work before leaving it to exit on its own.
+_CLOSE_DRAIN_SECONDS: float = 10.0
+
+
+def _spawn_executor() -> ProcessPoolExecutor:
+    """Create the single spawned CPU worker; a forked child would inherit threads, sockets and locks."""
+    # shortcut: one CPU worker process per service, so candidates are prepared one at a time.
+    return ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
+
+
+def _decode_snapshot(payload: bytes) -> pd.DataFrame:
+    """Decode one published payload; runs in a thread because Arrow releases the GIL."""
+    return pd.read_parquet(BytesIO(payload))
+
+
+def _version_order(version: str) -> tuple[str, int]:
+    """Split an opaque ``generation:sequence`` version into comparable parts."""
+    generation, _, sequence = version.rpartition(":")
+    return generation, int(sequence)
+
+
+class _Snapshot:
+    """The newest complete decoded version this process holds for one identity."""
+
+    def __init__(
+        self,
+        *,
+        identity: str,
+        version: str,
+        frame: pd.DataFrame,
+        families: dict[str, str],
+        column_types: dict[str, str],
+        dtypes: dict[str, str],
+        last_success_at: datetime | None,
+    ) -> None:
+        self.identity = identity
+        self.version = version
+        self.frame = frame
+        self.families = families
+        self.column_types = column_types
+        self.dtypes = dtypes
+        self.last_success_at = last_success_at
+
 
 def _text(value: Any) -> str:
     """Normalize a Redis scalar from a binary client."""
@@ -729,6 +827,24 @@ class DatasetRefreshService:
         self._max_concurrency = max_concurrency
         self._bindings: dict[str, _RefreshBinding] = {}
         self._clock = lambda: datetime.now(timezone.utc)
+        # Execution state; nothing below starts a task or process before the first attempt.
+        self._closed = False
+        self._close_lock = asyncio.Lock()
+        self._active: dict[str, asyncio.Task[Any]] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
+        self._claims: dict[str, _RefreshClaim] = {}
+        self._snapshots: dict[str, _Snapshot] = {}
+        self._decodes: dict[tuple[str, str], asyncio.Future[_Snapshot]] = {}
+        self._seen: weakref.WeakKeyDictionary[Any, dict[str, str]] = weakref.WeakKeyDictionary()
+        self._outages: set[str] = set()
+        self._conflicts: dict[str, tuple[str, str]] = {}
+        self._states: dict[str, str] = {}
+        self._executor: ProcessPoolExecutor | None = None
+        self._executor_factory = _spawn_executor
+        self._max_cpu_pending = max_concurrency
+        self._cpu_pending = 0
+        self._cpu_idle = asyncio.Event()
+        self._cpu_idle.set()
 
     def _now(self) -> datetime:
         """Return an aware UTC time from the injectable private clock."""
@@ -1006,6 +1122,9 @@ class DatasetRefreshService:
             entry._frame_slots.clear()
         if self._bindings.get(binding.identity) is binding:
             del self._bindings[binding.identity]
+        self._snapshots.pop(binding.identity, None)
+        self._outages.discard(binding.identity)
+        self._conflicts.pop(binding.identity, None)
 
     async def set_policy(
         self,
@@ -1136,3 +1255,653 @@ class DatasetRefreshService:
             str(claim.config_revision),
         )
         return int(result) == 1
+
+    # ------------------------------------------------------------------
+    # Local state, status and binding resolution
+    # ------------------------------------------------------------------
+
+    def _log_state(self, key: str, state: str, message: str) -> None:
+        """Log only when the state of ``key`` changes, so repeated polls stay quiet."""
+        previous = self._states.get(key)
+        if previous == state:
+            return
+        self._states[key] = state
+        if state == "ok":
+            if previous is not None:
+                self.logger.info("Dataset refresh recovered: %s", message)
+        else:
+            self.logger.warning("Dataset refresh %s: %s", state, message)
+
+    def _set_outage(self, identity: str, unavailable: bool) -> None:
+        """Track whether the shared store is reachable for one identity."""
+        if unavailable:
+            self._outages.add(identity)
+            self._log_state(f"store:{identity}", "store-unavailable", "dataset refresh store is unavailable")
+        else:
+            self._outages.discard(identity)
+            self._log_state(f"store:{identity}", "ok", "dataset refresh store is reachable")
+
+    @staticmethod
+    def _binding_replaced(binding: _RefreshBinding) -> bool:
+        """Return whether the bound entry is no longer the registered one of its owner."""
+        owner = binding.owner
+        entry = binding.entry
+        if owner is None or entry is None:
+            return True
+        return getattr(owner, "_datasets", {}).get(entry.name) is not entry
+
+    def _fence_replaced(self, binding: _RefreshBinding) -> DatasetRefreshError:
+        """Detach a replaced binding locally and return the conflict to raise."""
+        if self._bindings.get(binding.identity) is binding:
+            del self._bindings[binding.identity]
+        error = DatasetRefreshError("refresh_config_conflict", "the bound dataset was replaced or removed")
+        self._conflicts[binding.identity] = (error.code, str(error))
+        self._log_state(f"conflict:{binding.identity}", error.code, str(error))
+        return error
+
+    def _attached_binding(self, manager: DatasetManager, name: str) -> _RefreshBinding:
+        """Resolve the live binding of a dataset through any manager holding its entry."""
+        entry = getattr(manager, "_datasets", {}).get(name)
+        attached = getattr(entry, "_refresh_binding", None) if entry is not None else None
+        if not isinstance(attached, _RefreshBinding) or attached.service is not self:
+            raise DatasetRefreshError("refresh_not_configured", "dataset refresh is not configured")
+        if self._bindings.get(attached.identity) is not attached:
+            raise DatasetRefreshError("refresh_config_conflict", "the refresh binding was replaced")
+        if self._binding_replaced(attached):
+            raise self._fence_replaced(attached)
+        return attached
+
+    def _local_control(self, binding: _RefreshBinding) -> dict[str, str]:
+        """Build a control view from this process alone, with the true age of its snapshot."""
+        snapshot = self._snapshots.get(binding.identity)
+        last_success = snapshot.last_success_at if snapshot is not None else None
+        return {
+            "policy": binding.config.policy.model_dump_json(),
+            "current_version": snapshot.version if snapshot is not None else "",
+            "last_success_at": "" if last_success is None else str(last_success.timestamp()),
+            "activity": "running" if binding.identity in self._active else "idle",
+        }
+
+    def _overlay(self, identity: str, status: DatasetRefreshStatus) -> DatasetRefreshStatus:
+        """Add process-local conflict or outage state to a status without leaking details."""
+        local = self._conflicts.get(identity)
+        if local is None and identity in self._outages:
+            local = ("refresh_unavailable", "dataset refresh store is unavailable")
+        if local is None:
+            return status
+        return status.model_copy(update={"activity": "error", "error_code": local[0], "last_error": local[1]})
+
+    async def _read_control(self, identity: str) -> dict[str, str]:
+        """Read one live control record, failing when it is missing or retired."""
+        values = await self._eval(_CONTROL_SCRIPT, (self._keys(identity)[0],))
+        control = _hash_result(list(values))
+        if not control or control.get("retired") == "1":
+            raise DatasetRefreshError("refresh_superseded", "refresh binding was replaced or retired")
+        return control
+
+    async def _binding_status(self, binding: _RefreshBinding) -> DatasetRefreshStatus:
+        """Build the safe status; on a store outage report the local snapshot's true age."""
+        try:
+            control = await self._read_control(binding.identity)
+            self._set_outage(binding.identity, False)
+        except DatasetRefreshError as exc:
+            if exc.code != "refresh_unavailable":
+                raise
+            self._set_outage(binding.identity, True)
+            control = self._local_control(binding)
+        return self._overlay(binding.identity, self._status(control))
+
+    async def _status_or_none(self, binding: _RefreshBinding) -> DatasetRefreshStatus | None:
+        """Best-effort status for an error report; never masks the original error."""
+        try:
+            return await self._binding_status(binding)
+        except Exception:  # noqa: BLE001 - the original error is what the caller needs
+            return None
+
+    # ------------------------------------------------------------------
+    # Store reads and the per-process snapshot
+    # ------------------------------------------------------------------
+
+    async def _read_controls(self, bindings: list[_RefreshBinding]) -> dict[str, dict[str, str] | DatasetRefreshError]:
+        """Read every control record in one pipeline; failures are per identity."""
+        unavailable = DatasetRefreshError("refresh_unavailable", "dataset refresh store is unavailable")
+        try:
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for binding in bindings:
+                    pipe.hgetall(self._keys(binding.identity)[0])
+                raw = await pipe.execute(raise_on_error=False)
+        except Exception:  # noqa: BLE001 - redacted: store errors may name hosts or credentials
+            return {binding.identity: unavailable for binding in bindings}
+        result: dict[str, dict[str, str] | DatasetRefreshError] = {}
+        for binding, item in zip(bindings, raw, strict=True):
+            if isinstance(item, BaseException):
+                result[binding.identity] = unavailable
+            else:
+                result[binding.identity] = {_text(key): _text(value) for key, value in dict(item).items()}
+        return result
+
+    async def _read_latest(
+        self, bindings: list[_RefreshBinding]
+    ) -> dict[str, tuple[dict[str, str], bytes | None] | DatasetRefreshError]:
+        """Atomically read control (and the payload when new) of each identity in one pipeline."""
+        unavailable = DatasetRefreshError("refresh_unavailable", "dataset refresh store is unavailable")
+        try:
+            async with self._redis.pipeline(transaction=False) as pipe:
+                for binding in bindings:
+                    control, _lease, payload = self._keys(binding.identity)
+                    held = self._snapshots.get(binding.identity)
+                    pipe.eval(_READ_SCRIPT, 2, control, payload, held.version if held is not None else "")
+                raw = await pipe.execute(raise_on_error=False)
+        except Exception:  # noqa: BLE001 - redacted: store errors may name hosts or credentials
+            return {binding.identity: unavailable for binding in bindings}
+        result: dict[str, tuple[dict[str, str], bytes | None] | DatasetRefreshError] = {}
+        for binding, item in zip(bindings, raw, strict=True):
+            if isinstance(item, BaseException):
+                result[binding.identity] = unavailable
+                continue
+            try:
+                result[binding.identity] = self._parse_read(item)
+            except DatasetRefreshError as exc:
+                result[binding.identity] = exc
+        return result
+
+    @staticmethod
+    def _parse_read(values: Any) -> tuple[dict[str, str], bytes | None]:
+        """Split an atomic read result into the control hash and the optional payload."""
+        items = list(values)
+        if len(items) < 2:
+            return {}, None
+        payload: bytes | None = None
+        if len(items) % 2 == 0 and _text(items[-2]) == "__payload__":
+            payload = bytes(items[-1])
+            items = items[:-2]
+        return _hash_result(items), payload
+
+    @staticmethod
+    def _is_newer(candidate: str, held: str) -> bool:
+        """Return whether ``candidate`` is a later publication than ``held``."""
+        candidate_generation, candidate_sequence = _version_order(candidate)
+        held_generation, held_sequence = _version_order(held)
+        return candidate_generation != held_generation or candidate_sequence > held_sequence
+
+    async def _apply_read(self, binding: _RefreshBinding, control: dict[str, str], payload: bytes | None) -> None:
+        """Adopt a complete published version into the process snapshot when it is new."""
+        version = control.get("current_version", "")
+        if not control or control.get("retired") == "1" or not version:
+            return
+        held = self._snapshots.get(binding.identity)
+        if held is not None and held.version == version:
+            return
+        if payload is None:
+            raise DatasetRefreshError("refresh_unavailable", "published snapshot payload is missing")
+        try:
+            meta = json.loads(control["snapshot_meta"])
+            last_success = _timestamp(control.get("last_success_at"))
+            if not all(key in meta for key in ("columns", "families", "column_types", "dtypes")):
+                raise ValueError("snapshot metadata is incomplete")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise DatasetRefreshError("refresh_invalid_result", "published snapshot metadata is invalid") from exc
+        await self._load_snapshot(binding.identity, version, payload, meta, last_success)
+
+    async def _load_snapshot(
+        self,
+        identity: str,
+        version: str,
+        payload: bytes,
+        meta: dict[str, Any],
+        last_success: datetime | None,
+    ) -> _Snapshot:
+        """Decode one version at most once per process; concurrent callers share the decode."""
+        held = self._snapshots.get(identity)
+        if held is not None and held.version == version:
+            return held
+        key = (identity, version)
+        pending = self._decodes.get(key)
+        if pending is None:
+            pending = asyncio.get_running_loop().create_task(
+                self._decode(identity, version, payload, meta, last_success), context=Context()
+            )
+            self._decodes[key] = pending
+            pending.add_done_callback(lambda future, decode_key=key: self._decode_done(decode_key, future))
+        # shield: one caller's cancellation must not cancel the decode other callers are awaiting.
+        return await asyncio.shield(pending)
+
+    def _decode_done(self, key: tuple[str, str], future: asyncio.Future[_Snapshot]) -> None:
+        """Forget a finished decode and mark its outcome as observed."""
+        self._decodes.pop(key, None)
+        if not future.cancelled():
+            future.exception()
+
+    async def _decode(
+        self,
+        identity: str,
+        version: str,
+        payload: bytes,
+        meta: dict[str, Any],
+        last_success: datetime | None,
+    ) -> _Snapshot:
+        """Decode a payload off the event loop and keep it only if it is the newest known version."""
+        try:
+            frame = await asyncio.to_thread(_decode_snapshot, payload)
+        except Exception as exc:
+            raise DatasetRefreshError("refresh_invalid_result", "published snapshot could not be decoded") from exc
+        if [str(column) for column in frame.columns] != [str(column) for column in meta["columns"]]:
+            raise DatasetRefreshError("refresh_invalid_result", "published snapshot does not match its metadata")
+        snapshot = _Snapshot(
+            identity=identity,
+            version=version,
+            frame=frame,
+            families=dict(meta["families"]),
+            column_types=dict(meta["column_types"]),
+            dtypes=dict(meta["dtypes"]),
+            last_success_at=last_success,
+        )
+        held = self._snapshots.get(identity)
+        if held is None or self._is_newer(version, held.version):
+            self._snapshots[identity] = snapshot
+            return snapshot
+        return held
+
+    async def _load_latest(self, binding: _RefreshBinding) -> None:
+        """Strictly load the newest published version before building a candidate against it."""
+        result = (await self._read_latest([binding]))[binding.identity]
+        if isinstance(result, DatasetRefreshError):
+            raise result
+        await self._apply_read(binding, *result)
+
+    async def adopt(self, manager: DatasetManager) -> list[str]:
+        """Load complete newer process snapshots and return names new to this manager."""
+        pairs: list[tuple[str, _RefreshBinding]] = []
+        for name, entry in list(getattr(manager, "_datasets", {}).items()):
+            attached = getattr(entry, "_refresh_binding", None)
+            if (
+                isinstance(attached, _RefreshBinding)
+                and attached.service is self
+                and self._bindings.get(attached.identity) is attached
+            ):
+                pairs.append((name, attached))
+        if not pairs:
+            return []
+
+        bindings = {binding.identity: binding for _name, binding in pairs}
+        results = await self._read_latest(list(bindings.values()))
+        for identity, binding in bindings.items():
+            result = results[identity]
+            if isinstance(result, DatasetRefreshError):
+                # Honest outage: keep the process snapshot, with its true age, and report the error.
+                self._set_outage(identity, True)
+                continue
+            self._set_outage(identity, False)
+            try:
+                await self._apply_read(binding, *result)
+            except DatasetRefreshError as exc:
+                self._log_state(f"adopt:{identity}", exc.code, str(exc))
+
+        seen = self._seen.setdefault(manager, {})
+        changed: list[str] = []
+        for name, binding in pairs:
+            snapshot = self._snapshots.get(binding.identity)
+            if snapshot is not None and seen.get(name) != snapshot.version:
+                seen[name] = snapshot.version
+                changed.append(name)
+        return changed
+
+    # ------------------------------------------------------------------
+    # CPU worker
+    # ------------------------------------------------------------------
+
+    def _ensure_executor(self) -> ProcessPoolExecutor:
+        """Create the spawned single-worker executor lazily; a failed start is retried next attempt."""
+        if self._closed:
+            raise DatasetRefreshError("refresh_unavailable", "refresh service is closed")
+        if self._executor is None:
+            try:
+                self._executor = self._executor_factory()
+            except Exception as exc:
+                raise DatasetRefreshError("refresh_unavailable", "refresh CPU worker could not start") from exc
+        return self._executor
+
+    def _discard_executor(self, executor: ProcessPoolExecutor) -> None:
+        """Drop a broken executor so the next attempt builds a fresh one."""
+        if self._executor is executor:
+            self._executor = None
+        try:
+            executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:  # noqa: BLE001 - a broken pool may refuse shutdown
+            self.logger.debug("Broken dataset refresh executor did not shut down cleanly")
+
+    def _cpu_finished(self) -> None:
+        """Account for one finished worker job, including jobs whose attempt was canceled."""
+        self._cpu_pending = max(0, self._cpu_pending - 1)
+        if self._cpu_pending == 0:
+            self._cpu_idle.set()
+
+    def _check_cpu_capacity(self) -> None:
+        """Refuse new work while the bounded CPU backlog is full, before any source query runs."""
+        if self._cpu_pending >= self._max_cpu_pending:
+            # Canceled jobs keep counting until the worker really finishes them.
+            raise DatasetRefreshError("refresh_unavailable", "refresh CPU queue is full")
+
+    async def _prepare(self, candidate: _CandidateInput) -> _PreparedCandidate:
+        """Run candidate preparation in the worker process under a bounded backlog."""
+        self._check_cpu_capacity()
+        executor = self._ensure_executor()
+        loop = asyncio.get_running_loop()
+        try:
+            future = executor.submit(_prepare_candidate, candidate)
+        except (BrokenProcessPool, RuntimeError) as exc:
+            self._discard_executor(executor)
+            raise DatasetRefreshError("refresh_unavailable", "refresh CPU worker is unavailable") from exc
+        self._cpu_pending += 1
+        self._cpu_idle.clear()
+
+        def signal(_future: Any) -> None:
+            try:
+                loop.call_soon_threadsafe(self._cpu_finished)
+            except RuntimeError:  # the loop is already closed
+                pass
+
+        future.add_done_callback(signal)
+        try:
+            return await asyncio.wrap_future(future)
+        except BrokenProcessPool as exc:
+            self._discard_executor(executor)
+            raise DatasetRefreshError("refresh_unavailable", "refresh CPU worker failed") from exc
+        except DatasetRefreshError:
+            raise
+        except Exception as exc:
+            self.logger.warning("Dataset preparation failed in the CPU worker (%s)", type(exc).__name__)
+            raise DatasetRefreshError("refresh_transform_failed", "dataset preparation failed") from None
+
+    # ------------------------------------------------------------------
+    # Attempt execution
+    # ------------------------------------------------------------------
+
+    async def _fetch_slug(self, source: QuerySlugSource, recipe: DatasetRefreshRecipe) -> pd.DataFrame:
+        """Fetch through QuerySource with its cache bypassed; only ``DataNotFound`` means empty."""
+        try:
+            from querysource.exceptions import DataNotFound
+        except ImportError:  # QuerySource is an optional dependency
+            DataNotFound = None  # noqa: N806
+        try:
+            return await source.fetch(force_refresh=True, **recipe.conditions)
+        except Exception as exc:
+            # SlugNotFound and every other QuerySource error stay failures.
+            if DataNotFound is not None and isinstance(exc, DataNotFound):
+                return pd.DataFrame()
+            raise
+
+    async def _fetch_source(self, binding: _RefreshBinding) -> pd.DataFrame:
+        """Fetch directly from the trusted source using the fixed recipe, never from a cache."""
+        entry = binding.entry
+        if entry is None:
+            raise DatasetRefreshError("refresh_config_conflict", "the bound dataset was removed")
+        source = entry.source
+        recipe = binding.config.recipe
+        try:
+            if type(source) is SQLQuerySource:
+                frame = await source.fetch(**recipe.conditions)
+            elif type(source) is TableSource:
+                frame = await source.fetch(sql=recipe.sql)
+            elif type(source) is QuerySlugSource:
+                frame = await self._fetch_slug(source, recipe)
+            else:
+                raise DatasetRefreshError("refresh_unsupported_source", "dataset source type cannot be refreshed")
+        except (asyncio.CancelledError, DatasetRefreshError):
+            raise
+        except Exception as exc:
+            # Source exceptions may embed SQL, hosts or credentials: log only the type.
+            self.logger.warning("Dataset source fetch failed (%s)", type(exc).__name__)
+            raise DatasetRefreshError("refresh_fetch_failed", "dataset source fetch failed") from None
+        if not isinstance(frame, pd.DataFrame):
+            raise DatasetRefreshError("refresh_invalid_result", "dataset source did not return a DataFrame")
+        return frame
+
+    async def _build(self, binding: _RefreshBinding) -> tuple[_PreparedCandidate, datetime]:
+        """Fetch and prepare one complete candidate without touching the entry or the snapshot."""
+        identity = binding.identity
+        self._check_cpu_capacity()
+        await self._load_latest(binding)
+        frame = await self._fetch_source(binding)
+        fetched_at = self._now()
+        held = self._snapshots.get(identity)
+        previous = held.frame if held is not None else None
+        entry = binding.entry
+        computed = self._computed_definitions(entry) if entry is not None else []
+        if len(frame.columns) == 0:
+            # An empty result is data: zero rows of the current columns (already computed), or no schema yet.
+            computed = []
+            frame = previous.iloc[0:0].copy() if previous is not None and len(previous.columns) else pd.DataFrame()
+        candidate = _CandidateInput(
+            frame=frame,
+            previous_frame=previous,
+            previous_families=dict(held.families) if held is not None else {},
+            computed_columns=computed,
+        )
+        return await self._prepare(candidate), fetched_at
+
+    async def _release_quietly(self, claim: _RefreshClaim) -> None:
+        """Release an owned lease during cancellation without raising anything but cancellation."""
+        try:
+            await asyncio.shield(self._release(claim))
+        except Exception:  # noqa: BLE001 - lease expiry is the fallback
+            self.logger.warning("Dataset refresh lease could not be released")
+
+    async def _record_failure(self, claim: _RefreshClaim, error: DatasetRefreshError) -> None:
+        """Record a sanitized failure and release the lease, only while this attempt still owns it."""
+        try:
+            await asyncio.shield(
+                self._eval(
+                    _FAIL_SCRIPT,
+                    self._keys(claim.identity)[:2],
+                    claim.token,
+                    claim.generation,
+                    str(claim.config_revision),
+                    error.code,
+                    str(error),
+                )
+            )
+        except Exception:  # noqa: BLE001 - lease expiry is the fallback
+            self.logger.warning("Dataset refresh failure could not be recorded")
+
+    async def _attempt(self, binding: _RefreshBinding, claim: _RefreshClaim) -> DatasetRefreshStatus:
+        """Run one claimed attempt: build, fence-check and publish; any failure keeps the last good version."""
+        identity = binding.identity
+        timeout = claim.policy.timeout_seconds
+        try:
+            try:
+                prepared, fetched_at = await asyncio.wait_for(self._build(binding), timeout)
+            except TimeoutError:
+                raise DatasetRefreshError("refresh_timeout", f"refresh attempt exceeded {timeout} seconds") from None
+            if self._binding_replaced(binding):
+                raise self._fence_replaced(binding)
+            metadata = {
+                "columns": prepared.columns,
+                "families": prepared.families,
+                "column_types": prepared.column_types,
+                "dtypes": prepared.dtypes,
+            }
+            try:
+                version = await self._publish(claim, prepared.payload, metadata, successful_at=fetched_at)
+            except DatasetRefreshError as exc:
+                if exc.code == "refresh_unavailable":
+                    self._set_outage(identity, True)
+                raise
+        except asyncio.CancelledError:
+            await self._release_quietly(claim)
+            raise
+        except DatasetRefreshError as exc:
+            await self._record_failure(claim, exc)
+            raise
+        except Exception as exc:
+            self.logger.warning("Dataset refresh attempt failed unexpectedly (%s)", type(exc).__name__)
+            error = DatasetRefreshError("refresh_fetch_failed", "refresh attempt failed")
+            await self._record_failure(claim, error)
+            raise error from None
+
+        # Redis publication is the success boundary: a local adoption failure never re-publishes.
+        try:
+            await self._load_snapshot(identity, version, prepared.payload, metadata, fetched_at)
+        except DatasetRefreshError as exc:
+            self._log_state(f"adopt:{identity}", exc.code, str(exc))
+        return await self._binding_status(binding)
+
+    async def _execute(self, binding: _RefreshBinding, *, automatic: bool) -> DatasetRefreshStatus | None:
+        """Claim the shared lease and run one attempt; ``None`` means an automatic attempt was not due or busy."""
+        identity = binding.identity
+        if self._binding_replaced(binding):
+            raise self._fence_replaced(binding)
+        try:
+            claim = await self._claim(identity, automatic=automatic)
+        except DatasetRefreshError as exc:
+            if exc.code == "refresh_unavailable":
+                # No coordination, no fetch: workers never query the source on their own.
+                self._set_outage(identity, True)
+            raise
+        self._set_outage(identity, False)
+        if claim is None:
+            if automatic:
+                return None
+            raise DatasetRefreshError("refresh_in_progress", "another refresh attempt owns this dataset")
+        self._claims[claim.token] = claim
+        try:
+            return await self._attempt(binding, claim)
+        finally:
+            self._claims.pop(claim.token, None)
+
+    async def _run(self, binding: _RefreshBinding, automatic: bool) -> DatasetRefreshStatus | None:
+        """Task body: manual attempts report their error, automatic ones only record and log it."""
+        if not automatic:
+            return await self._execute(binding, automatic=False)
+        identity = binding.identity
+        try:
+            status = await self._execute(binding, automatic=True)
+        except DatasetRefreshError as exc:
+            self._log_state(f"attempt:{identity}", exc.code, str(exc))
+            return None
+        except Exception as exc:  # noqa: BLE001 - a background attempt must never escape
+            self._log_state(f"attempt:{identity}", "unexpected", type(exc).__name__)
+            return None
+        if status is not None:
+            self._log_state(f"attempt:{identity}", "ok", "refresh attempt succeeded")
+        return status
+
+    def _spawn(self, binding: _RefreshBinding, *, automatic: bool) -> asyncio.Task[Any]:
+        """Start one tracked attempt in an empty Context under the shared capacity budget."""
+        if self._closed:
+            raise DatasetRefreshError("refresh_unavailable", "refresh service is closed")
+        identity = binding.identity
+        if identity in self._active or len(self._active) >= self._max_concurrency:
+            raise DatasetRefreshError("refresh_in_progress", "refresh capacity is exhausted for this attempt")
+        # An empty Context: never capture a request's ContextVars in a background attempt.
+        task = asyncio.get_running_loop().create_task(
+            self._run(binding, automatic), name=f"dataset-refresh:{identity[:12]}", context=Context()
+        )
+        self._active[identity] = task
+        self._tasks.add(task)
+        task.add_done_callback(self._task_done)
+        return task
+
+    def _task_done(self, task: asyncio.Task[Any]) -> None:
+        """Release the capacity slot of a finished attempt."""
+        self._tasks.discard(task)
+        for identity, active in list(self._active.items()):
+            if active is task:
+                del self._active[identity]
+        if not task.cancelled():
+            task.exception()
+
+    async def refresh(self, manager: DatasetManager, name: str) -> DatasetRefreshStatus:
+        """Fetch and publish under a unique lease; retain last good data on failure."""
+        binding = self._attached_binding(manager, name)
+        try:
+            task = self._spawn(binding, automatic=False)
+        except DatasetRefreshError as exc:
+            exc.status = await self._status_or_none(binding)  # type: ignore[attr-defined]
+            raise
+        try:
+            status = await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if task.cancelled() and current is not None and current.cancelling() == 0:
+                raise DatasetRefreshError("refresh_unavailable", "refresh service was closed") from None
+            raise
+        except DatasetRefreshError as exc:
+            exc.status = await self._status_or_none(binding)  # type: ignore[attr-defined]
+            raise
+        if status is None:  # a manual attempt always reports a status or raises
+            raise DatasetRefreshError("refresh_in_progress", "another refresh attempt owns this dataset")
+        return status
+
+    async def run_due(self) -> None:
+        """Start bounded tracked attempts and return; only cancellation may escape."""
+        if self._closed:
+            return
+        try:
+            await self._poll()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - polling must never raise or the scheduler pauses the job
+            self._log_state("poll", f"error:{type(exc).__name__}", "dataset refresh poll failed")
+
+    async def _poll(self) -> None:
+        """Read local control records once, then start due attempts without awaiting any fetch."""
+        candidates: list[_RefreshBinding] = []
+        for binding in list(self._bindings.values()):
+            if self._binding_replaced(binding):
+                self._fence_replaced(binding)
+            elif binding.identity not in self._active:
+                candidates.append(binding)
+        if not candidates:
+            return
+        controls = await self._read_controls(candidates)
+        now = self._now().timestamp()
+        due: list[tuple[float, _RefreshBinding]] = []
+        for binding in candidates:
+            control = controls[binding.identity]
+            if isinstance(control, DatasetRefreshError):
+                self._set_outage(binding.identity, True)
+                self._log_state("poll", "store-unavailable", "dataset refresh store is unavailable")
+                continue
+            self._set_outage(binding.identity, False)
+            self._log_state("poll", "ok", "dataset refresh store is reachable")
+            if (
+                not control
+                or control.get("retired") == "1"
+                or control.get("generation") != binding.generation
+                or control.get("mode") != "interval"
+                or not control.get("due_at")
+            ):
+                continue
+            try:
+                due_at = float(control["due_at"])
+            except ValueError:
+                continue
+            if due_at <= now:
+                due.append((due_at, binding))
+        # Oldest due first; excess stays due for the next poll (no catch-up or retry loop).
+        for _due_at, binding in sorted(due, key=lambda item: item[0]):
+            try:
+                self._spawn(binding, automatic=True)
+            except DatasetRefreshError:
+                break
+
+    async def close(self) -> None:
+        """Idempotently drain owned work and CPU executor, leaving Redis open."""
+        self._closed = True  # stops new claims at once, before any await
+        async with self._close_lock:
+            tasks = list(self._tasks)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            for claim in list(self._claims.values()):
+                await self._release_quietly(claim)
+            self._claims.clear()
+            executor, self._executor = self._executor, None
+            if executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
+                try:
+                    await asyncio.wait_for(self._cpu_idle.wait(), _CLOSE_DRAIN_SECONDS)
+                except TimeoutError:
+                    self.logger.warning("Dataset refresh CPU work did not finish before shutdown")
