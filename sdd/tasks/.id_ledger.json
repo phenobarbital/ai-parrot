@@ -1,6 +1,6 @@
 {
-  "next_task_id": 6418,
+  "next_task_id": 6430,
   "next_feature_id": 1028,
-  "updated_at": "2026-12-14T17:55:18+00:00",
-  "updated_by": "sdd-lint-diff-scope"
+  "updated_at": "2026-12-14T18:04:37+00:00",
+  "updated_by": "datasetmanager-background-refresh"
 }
