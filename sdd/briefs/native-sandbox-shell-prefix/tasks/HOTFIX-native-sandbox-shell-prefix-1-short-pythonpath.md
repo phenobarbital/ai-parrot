@@ -2,7 +2,7 @@
 
 **Feature**: native-sandbox-shell-prefix — stop the native sandbox hook from rewriting Bash calls under auto mode
 **Spec**: `sdd/briefs/native-sandbox-shell-prefix.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -94,4 +94,6 @@ the worker sandbox.
 
 ## Completion Note
 
-*(filled in when the task closes)*
+Implemented from a host session (Opus 5.5). `_environment_assignments` is shared by the `claude-native` and `auto`
+branches. Replaying the refused coder's own 201-character command gives a 485-character rewrite instead of 10,591, and
+resending it produces no second rewrite. `test_worktree_environment.py`: 180 passed.
