@@ -8,6 +8,7 @@ import hashlib
 import os
 import re
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -17,6 +18,7 @@ from parrot.knowledge.okf.utils import flatten_concept_id_for_filename
 from parrot.knowledge.pageindex.okf.concept_id import derive_concept_id
 from parrot.knowledge.pageindex.content_store import NodeContentStore
 from parrot.knowledge.pageindex.locks import TreeLockTimeout, tree_lock  # noqa: F401
+from parrot.knowledge.pageindex.partial import OffsetManifest
 from parrot.knowledge.pageindex.segment_store import SegmentStore
 from parrot.knowledge.pageindex.segments import DocumentRevision
 from parrot.knowledge.pageindex.store import JSONTreeStore
@@ -157,6 +159,8 @@ class WriteTransaction:
         self._segments = segment_store if segment_store is not None else SegmentStore(self._storage_dir)
         self._staged_revisions: dict[tuple[str, str], DocumentRevision] = {}
         self._base_revisions: set[tuple[str, str]] = SegmentStore.live_revisions(base_tree)
+        self._staged_partials: dict[str, OffsetManifest] = {}
+        self._base_partials: set[tuple[str, str]] = SegmentStore._live_partials(base_tree)
 
     def set_body(self, node: dict[str, Any], markdown: str) -> BodyRef:
         """Stage ``markdown`` for ``node`` and set its immutable body reference."""
@@ -176,6 +180,72 @@ class WriteTransaction:
     def set_revision(self, rev: DocumentRevision) -> None:
         """Stage ``rev`` under ``(doc_id, revision)``; idempotent."""
         self._staged_revisions[(rev.doc_id, rev.revision)] = rev
+
+    def _resolve_revision(self, doc_id: str, revision: str) -> DocumentRevision:
+        """Return the staged or stored revision, or raise ``ValueError`` when neither exists."""
+        rev = self._staged_revisions.get((doc_id, revision))
+        if rev is None:
+            rev = self._segments.load_revision(self.tree_name, doc_id, revision)
+        if rev is None:
+            raise ValueError(f"missing revision {doc_id}@{revision} for tree {self.tree_name!r}")
+        return rev
+
+    def _document_roots(self, doc_id: str) -> list[dict[str, Any]]:
+        """Top-level nodes of the candidate tree that belong to ``doc_id``."""
+        structure = self.tree.get("structure") or []
+        return [n for n in structure if isinstance(n, dict) and n.get("doc_id") == doc_id]
+
+    def set_partial(self, manifest: OffsetManifest) -> None:
+        """Stage a manifest and matching root references for atomic snapshot publication.
+
+        The manifest (and any embedding matrix it names) must be prepared by the caller beforehand: staging
+        and publication never call an embedding provider. Every root of the same document receives
+        ``partial_ref={revision, manifest_id}``; nothing is mutated unless the manifest validates.
+
+        Raises:
+            ValueError: When the manifest is invalid, its revision is unknown, or the tree has no matching root.
+        """
+        if not isinstance(manifest, OffsetManifest):
+            raise ValueError("manifest must be an OffsetManifest")
+        SegmentStore._validate_partial(manifest, self._resolve_revision(manifest.doc_id, manifest.revision))
+        roots = self._document_roots(manifest.doc_id)
+        if not roots:
+            raise ValueError(f"tree {self.tree_name!r} has no root for document {manifest.doc_id!r}")
+        for root in roots:
+            if root.get("revision") != manifest.revision:
+                raise ValueError(f"root revision of {manifest.doc_id!r} does not match the manifest revision")
+        for root in roots:
+            root["partial_ref"] = {"revision": manifest.revision, "manifest_id": manifest.manifest_id}
+        self._staged_partials[manifest.doc_id] = manifest
+
+    def _verify_matrix(self, manifest: OffsetManifest) -> None:
+        """Check the referenced fragment matrix exists, is intact and matches the manifest's windows."""
+        from parrot.knowledge.pageindex.embedding_store import NodeEmbeddingStore
+
+        store = NodeEmbeddingStore(self._storage_dir, manifest.embedding_model, manifest.embedding_dimension)
+        loaded = store.load_fragment_matrix(self.tree_name, manifest.matrix_id)
+        if loaded is None:
+            raise ValueError(f"missing fragment matrix for manifest {manifest.manifest_id}")
+        if loaded[1] != [window.window_id for window in manifest.windows]:
+            raise ValueError(f"fragment matrix does not match the windows of manifest {manifest.manifest_id}")
+
+    def _verify_partials(self) -> None:
+        """Validate every referenced manifest and matrix; runs under the lock, before any durable write."""
+        for node in structure_to_list(self.tree.get("structure", [])):
+            ref = node.get("partial_ref")
+            if ref is not None and (not isinstance(ref, dict) or ref.get("revision") != node.get("revision")):
+                raise ValueError(f"partial_ref of node {node.get('node_id', '<unknown>')!r} names another revision")
+        live = SegmentStore._live_partials(self.tree)
+        staged = {(m.doc_id, m.manifest_id): m for m in self._staged_partials.values()}
+        for doc_id, manifest_id in sorted(live - set(staged)):
+            if not self._segments._has_partial(self.tree_name, doc_id, manifest_id):
+                raise ValueError(f"missing manifest {manifest_id} for document {doc_id!r}")
+        for key, manifest in staged.items():
+            if key not in live:
+                raise ValueError(f"staged manifest {manifest.manifest_id} is no longer referenced by the tree")
+            SegmentStore._validate_partial(manifest, self._resolve_revision(manifest.doc_id, manifest.revision))
+            if manifest.matrix_id is not None:
+                self._verify_matrix(manifest)
 
     def live_revisions(self) -> set[tuple[str, str]]:
         """Every ``(doc_id, revision)`` named by a node of ``self.tree``."""
@@ -240,10 +310,7 @@ class WriteTransaction:
                 body_ref = BodyRef.parse(raw_ref)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"invalid body_ref for node {node.get('node_id', '<unknown>')!r}") from exc
-            if (
-                body_ref.key not in self._staged
-                and not self._content.body_path(self.tree_name, body_ref.key).is_file()
-            ):
+            if body_ref.key not in self._staged and not self._content.body_path(self.tree_name, body_ref.key).is_file():
                 raise ValueError(f"missing body for node {node.get('node_id', '<unknown>')!r}")
 
         for doc_id, revision in sorted(self.live_revisions()):
@@ -251,6 +318,9 @@ class WriteTransaction:
                 self.tree_name, doc_id, revision
             ):
                 raise ValueError(f"missing revision {doc_id}@{revision} for tree {self.tree_name!r}")
+
+        # Validate every manifest/matrix the new tree references before the first durable write.
+        await asyncio.to_thread(self._verify_partials)
 
         if self._staged_revisions:
             await asyncio.gather(
@@ -260,6 +330,15 @@ class WriteTransaction:
                 )
             )
             await asyncio.to_thread(self._fsync_bodies_dir, self._segments.segments_dir(self.tree_name))
+
+        if self._staged_partials:
+            await asyncio.gather(
+                *(
+                    asyncio.to_thread(self._segments.save_partial, self.tree_name, manifest)
+                    for manifest in self._staged_partials.values()
+                )
+            )
+            await asyncio.to_thread(self._fsync_bodies_dir, self._segments._partial_dir(self.tree_name))
 
         staged_keys = [key for key in self._staged if not self._content.body_path(self.tree_name, key).is_file()]
         await asyncio.gather(
@@ -288,11 +367,14 @@ class WriteTransaction:
         )
 
         await asyncio.to_thread(
-            self._segments.mark_superseded, self.tree_name, self._base_revisions - self.live_revisions()
+            partial(
+                self._segments.mark_superseded,
+                self.tree_name,
+                self._base_revisions - self.live_revisions(),
+                partials=self._base_partials - SegmentStore._live_partials(self.tree),
+            )
         )
-        await asyncio.to_thread(
-            self._segments.sweep_unreferenced, self.tree_name, self.tree, max_age_s=self._grace_s
-        )
+        await asyncio.to_thread(self._segments.sweep_unreferenced, self.tree_name, self.tree, max_age_s=self._grace_s)
 
         return PublishReport(
             tree_name=self.tree_name,
