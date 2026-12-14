@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-14T15:59:53+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-14T16:05:53+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -37,7 +37,7 @@
       "feature_id": "FEAT-1023",
       "feature": "sdd-coder-views-fixes",
       "spec": "sdd/specs/sdd-coder-views-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -45,8 +45,9 @@
       "parallelism_notes": "single task; edits only its three declared files, no shared resource",
       "assigned_to": null,
       "started_at": "2026-12-14T16:01:14+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6404-compact-view-native-retry.md"
+      "completed_at": "2026-12-14T16:05:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6404-compact-view-native-retry.md",
+      "verification": "verified"
     }
   ]
 }
