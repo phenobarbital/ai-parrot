@@ -67,7 +67,7 @@
       "feature_id": "FEAT-1028",
       "feature": "pageindex-partial-search",
       "spec": "sdd/specs/pageindex-partial-search.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -77,8 +77,9 @@
       "parallelism_notes": "Consumes split_blocks_with_spans and modifies test_partial_coordinates.py created by TASK-6446.",
       "assigned_to": null,
       "started_at": "2026-12-14T20:52:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6447-pageindex-canonical-manifests.md"
+      "completed_at": "2026-12-14T21:09:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6447-pageindex-canonical-manifests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6448",
