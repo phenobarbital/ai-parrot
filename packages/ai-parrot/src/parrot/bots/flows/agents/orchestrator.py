@@ -16,6 +16,7 @@ from ....tools.agent import AgentContext, AgentTool
 from ....registry import agent_registry
 from ....models.responses import AIMessage
 from ....models.basic import CompletionUsage
+from ....tools.sources import merge_source_documents
 from ....models.conference import PeerVote, ConferenceRound, ConferenceResult
 from ..core.result import NodeResult
 
@@ -123,7 +124,6 @@ After gathering responses from one or more agents:
         This method should be overridden by subclasses to create and add
         specialist agents to the orchestrator.
         """
-        pass
 
     def add_agent(
         self,
@@ -277,7 +277,12 @@ After gathering responses from one or more agents:
         if merged_artifacts:
             orchestrator_response.artifacts = merged_artifacts
         if merged_sources:
-            orchestrator_response.source_documents = merged_sources
+            # Merge with the orchestrator's own sources (vector store / its own
+            # tools) instead of replacing them; the orchestrator's come first.
+            orchestrator_response.source_documents = merge_source_documents(
+                list(orchestrator_response.source_documents or []),
+                merged_sources,
+            )
 
         orchestrator_response.metadata = {
             **orchestrator_response.metadata,
