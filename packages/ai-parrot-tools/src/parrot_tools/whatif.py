@@ -2,8 +2,9 @@
 What-If Scenario Analysis Tool for AI-Parrot
 Supports derived metrics, constraints, and optimization
 """
+
 from typing import Dict, List, Mapping, Optional, Set, Tuple, Type, Any, Annotated, Literal
-from itertools import combinations, product
+from itertools import product
 from dataclasses import dataclass, field
 from enum import Enum
 import ast
@@ -41,8 +42,10 @@ logger = logging.getLogger(__name__)
 
 # ===== Enums =====
 
+
 class ObjectiveType(Enum):
     """Type of optimization objective"""
+
     MINIMIZE = "minimize"
     MAXIMIZE = "maximize"
     TARGET = "target"
@@ -50,17 +53,20 @@ class ObjectiveType(Enum):
 
 class ConstraintType(Enum):
     """Type of constraint"""
+
     MAX_CHANGE = "max_change"  # Don't change more than X%
-    MIN_VALUE = "min_value"    # Keep above X
-    MAX_VALUE = "max_value"    # Keep below X
-    RATIO = "ratio"            # Keep ratio between metrics
+    MIN_VALUE = "min_value"  # Keep above X
+    MAX_VALUE = "max_value"  # Keep below X
+    RATIO = "ratio"  # Keep ratio between metrics
 
 
 # ===== Core Data Classes =====
 
+
 @dataclass
 class Objective:
     """Defines an optimization objective"""
+
     metric: str
     type: ObjectiveType
     target_value: Optional[float] = None
@@ -79,6 +85,7 @@ class Objective:
 @dataclass
 class Constraint:
     """Defines a constraint"""
+
     metric: str
     type: ConstraintType
     value: float
@@ -89,6 +96,7 @@ class Constraint:
 @dataclass
 class Action:
     """Defines a possible action"""
+
     name: str
     column: str
     operation: str  # 'exclude', 'scale', 'set', 'scale_proportional', 'scale_group', 'scale_proportional_group', 'scale_by_value'
@@ -104,11 +112,7 @@ class Action:
     alternative_group: Optional[str] = None
 
 
-def _percentage_steps(
-    min_pct: float,
-    max_pct: float,
-    steps: int = 10
-) -> List[float]:
+def _percentage_steps(min_pct: float, max_pct: float, steps: int = 10) -> List[float]:
     """Return the distinct, non-zero percentage candidates in a range.
 
     ``np.linspace(15, 15, 10)`` yields the same value ten times, which used to
@@ -147,12 +151,13 @@ def _percentage_steps(
 @dataclass
 class ScenarioResult:
     """Internal result with current/projection frames, actions and a cached summary."""
+
     scenario_name: str
     base_df: pd.DataFrame
     result_df: pd.DataFrame
     actions: List[Action]
-    optimizer: 'ScenarioOptimizer'
-    calculator: 'MetricsCalculator'
+    optimizer: "ScenarioOptimizer"
+    calculator: "MetricsCalculator"
     projection_df: Optional[pd.DataFrame] = None
     summary_cache: Optional[ScenarioSummary] = None
     _metrics_cache: Optional[Dict[str, Dict]] = None
@@ -176,19 +181,13 @@ class ScenarioResult:
             self._metrics_cache = metrics
 
         comparison = {
-            'scenario_name': self.scenario_name,
-            'actions_taken': [
-                {
-                    'action': action.name,
-                    'description': f"{action.operation} {action.column} = {action.value}"
-                }
+            "scenario_name": self.scenario_name,
+            "actions_taken": [
+                {"action": action.name, "description": f"{action.operation} {action.column} = {action.value}"}
                 for action in self.actions
             ],
-            'metrics': metrics,
-            'summary': {
-                'total_actions': len(self.actions),
-                'total_cost': sum(a.cost for a in self.actions)
-            }
+            "metrics": metrics,
+            "summary": {"total_actions": len(self.actions), "total_cost": sum(a.cost for a in self.actions)},
         }
         if self.summary_cache is not None:
             comparison["status"] = {
@@ -209,7 +208,7 @@ class ScenarioResult:
 
         output.append("Actions Taken:")
         if self.actions:
-            for i, action_info in enumerate(comparison['actions_taken'], 1):
+            for i, action_info in enumerate(comparison["actions_taken"], 1):
                 output.append(f"  {i}. {action_info['description']}")
         else:
             output.append("  No actions needed - current state meets objectives")
@@ -218,8 +217,8 @@ class ScenarioResult:
         output.append(f"{'Metric':<20} {'Baseline':>15} {'Scenario':>15} {'Change':>15} {'% Change':>12}")
         output.append("-" * 80)
 
-        for metric, data in comparison['metrics'].items():
-            base_value = data['value'] - data['change']
+        for metric, data in comparison["metrics"].items():
+            base_value = data["value"] - data["change"]
             output.append(
                 f"{metric:<20} {base_value:>15.2f} "
                 f"{data['value']:>15.2f} {data['change']:>15.2f} "
@@ -227,9 +226,7 @@ class ScenarioResult:
             )
 
         # Add derived metrics info if any
-        derived_metrics = [
-            m for m in comparison['metrics'].keys() if m in self.calculator.formulas
-        ]
+        derived_metrics = [m for m in comparison["metrics"].keys() if m in self.calculator.formulas]
         if derived_metrics:
             output.append(f"\nDerived Metrics: {', '.join(derived_metrics)}")
 
@@ -238,8 +235,10 @@ class ScenarioResult:
 
 # ===== Pydantic Schemas for Tool Input =====
 
+
 class DerivedMetric(BaseModel):
     """Calculated/derived metric"""
+
     name: str = Field(description="Name of derived metric (e.g., 'revenue_per_visit')")
     formula: str = Field(description="Formula as string (e.g., 'revenue / visits')")
     description: Optional[str] = Field(None, description="Description of what it represents")
@@ -247,6 +246,7 @@ class DerivedMetric(BaseModel):
 
 class WhatIfObjective(BaseModel):
     """Objective for scenario optimization"""
+
     type: str = Field(description="Type: minimize, maximize, or target")
     metric: str = Field(description="Column/metric name (can be derived)")
     target_value: Optional[float] = None
@@ -255,6 +255,7 @@ class WhatIfObjective(BaseModel):
 
 class WhatIfConstraint(BaseModel):
     """Constraint for scenario"""
+
     type: str = Field(description="Type: max_change, min_value, max_value, or ratio")
     metric: str
     value: float
@@ -281,6 +282,7 @@ class WhatIfAction(BaseModel):
     operation contracts. Legacy ``type`` names map onto the canonical
     operations of :class:`parrot_tools.whatif_models.ScenarioAction`.
     """
+
     type: str = Field(description="Type: close_region, exclude_values, adjust_metric, set_value, scale_proportional")
     target: str
     parameters: Annotated[Dict, BeforeValidator(validate_dict_or_json)] = Field(default_factory=dict)
@@ -405,14 +407,14 @@ class WhatIfAction(BaseModel):
 
 class WhatIfInput(BaseModel):
     """Input schema for WhatIfTool"""
+
     scenario_description: str
     df_name: Optional[str] = None
     objectives: List[WhatIfObjective] = Field(default_factory=list)
     constraints: List[WhatIfConstraint] = Field(default_factory=list)
     possible_actions: List[WhatIfAction]
     derived_metrics: List[DerivedMetric] = Field(
-        default_factory=list,
-        description="Calculated metrics from existing columns"
+        default_factory=list, description="Calculated metrics from existing columns"
     )
     max_actions: int = 5
     algorithm: str = "greedy"  # greedy or genetic
@@ -541,7 +543,7 @@ class _FormulaEvaluator:
             return _UNARY_OPS[type(node.op)](self.evaluate(node.operand))
         if isinstance(node, ast.Compare):
             left = self.evaluate(node.left)
-            for op, comparator in zip(node.ops, node.comparators):
+            for op, comparator in zip(node.ops, node.comparators, strict=False):
                 right = self.evaluate(comparator)
                 result = _CMP_OPS[type(op)](left, right)
                 left = right
@@ -676,9 +678,7 @@ class MetricsCalculator:
         except ValueError:
             raise
         except Exception as e:
-            raise ValueError(
-                f"Error calculating '{metric_name}': {str(e)}"
-            ) from e
+            raise ValueError(f"Error calculating '{metric_name}': {str(e)}") from e
         return pd.Series(result, index=df.index)
 
     def add_to_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -767,9 +767,7 @@ class MetricsCalculator:
             # Aggregate the raw base column so null policy applies to source values.
             series = df[column]
 
-        omitted = 0
         if definition.null_policy == "skip":
-            omitted = int(series.isna().sum())
             series = series.dropna()
             if series.empty:
                 return None  # all nulls -> undefined
@@ -829,6 +827,7 @@ class MetricsCalculator:
 
 # ===== Scenario Optimizer =====
 
+
 class ScenarioOptimizer:
     """Optimizer with support for derived metrics"""
 
@@ -847,8 +846,8 @@ class ScenarioOptimizer:
         for col in self.base_with_derived.columns:
             if pd.api.types.is_numeric_dtype(self.base_with_derived[col]):
                 self.base_metrics[col] = {
-                    'sum': self.base_with_derived[col].sum(),
-                    'mean': self.base_with_derived[col].mean(),
+                    "sum": self.base_with_derived[col].sum(),
+                    "mean": self.base_with_derived[col].mean(),
                 }
         # Baseline values through the same declared aggregations.
         self.base_values: Dict[str, Optional[float]] = {}
@@ -1068,7 +1067,7 @@ class ScenarioOptimizer:
             if not metric_data or metric_data.get("value") is None:
                 continue
 
-            value = metric_data['value']
+            value = metric_data["value"]
             scale = self.objective_scale(obj)
             baseline = self.base_values.get(obj.metric) or 0.0
             score = 0.0
@@ -1319,6 +1318,7 @@ class _Candidate:
 
 # ===== What-If DSL =====
 
+
 class WhatIfDSL:
     """Compose validated tabular changes while preserving the original dataframe."""
 
@@ -1382,30 +1382,19 @@ class WhatIfDSL:
 
     # ===== Objective Definition =====
 
-    def minimize(self, metric: str, weight: float = 1.0) -> 'WhatIfDSL':
+    def minimize(self, metric: str, weight: float = 1.0) -> "WhatIfDSL":
         """Minimize a metric"""
-        self.objectives.append(
-            Objective(metric=metric, type=ObjectiveType.MINIMIZE, weight=weight)
-        )
+        self.objectives.append(Objective(metric=metric, type=ObjectiveType.MINIMIZE, weight=weight))
         return self
 
-    def maximize(self, metric: str, weight: float = 1.0) -> 'WhatIfDSL':
+    def maximize(self, metric: str, weight: float = 1.0) -> "WhatIfDSL":
         """Maximize a metric"""
-        self.objectives.append(
-            Objective(metric=metric, type=ObjectiveType.MAXIMIZE, weight=weight)
-        )
+        self.objectives.append(Objective(metric=metric, type=ObjectiveType.MAXIMIZE, weight=weight))
         return self
 
-    def target(self, metric: str, value: float, weight: float = 1.0) -> 'WhatIfDSL':
+    def target(self, metric: str, value: float, weight: float = 1.0) -> "WhatIfDSL":
         """Reach a target value"""
-        self.objectives.append(
-            Objective(
-                metric=metric,
-                type=ObjectiveType.TARGET,
-                target_value=value,
-                weight=weight
-            )
-        )
+        self.objectives.append(Objective(metric=metric, type=ObjectiveType.TARGET, target_value=value, weight=weight))
         return self
 
     # ===== Constraint Definition =====
@@ -1453,11 +1442,11 @@ class WhatIfDSL:
 
     # ===== Possible Actions Definition =====
 
-    def can_close_regions(self, regions: Optional[List[str]] = None) -> 'WhatIfDSL':
+    def can_close_regions(self, regions: Optional[List[str]] = None) -> "WhatIfDSL":
         """Define that regions can be closed"""
         if regions is None:
-            if 'region' in self.df.columns:
-                regions = self.df['region'].unique().tolist()
+            if "region" in self.df.columns:
+                regions = self.df["region"].unique().tolist()
             else:
                 return self
 
@@ -1468,16 +1457,12 @@ class WhatIfDSL:
                     column="region",
                     operation="exclude",
                     value=region,
-                    cost=1.0  # Cost of closing a region
+                    cost=1.0,  # Cost of closing a region
                 )
             )
         return self
 
-    def can_exclude_values(
-        self,
-        column: str,
-        values: Optional[List[str]] = None
-    ) -> 'WhatIfDSL':
+    def can_exclude_values(self, column: str, values: Optional[List[str]] = None) -> "WhatIfDSL":
         """Define that specific values can be excluded from a column (generic version of can_close_regions)"""
         if values is None:
             if column in self.df.columns:
@@ -1492,21 +1477,17 @@ class WhatIfDSL:
                     column=column,
                     operation="exclude",
                     value=value,
-                    cost=1.0  # Cost of excluding a value
+                    cost=1.0,  # Cost of excluding a value
                 )
             )
         return self
 
     def can_adjust_metric(
-        self,
-        metric: str,
-        min_pct: float = -50,
-        max_pct: float = 50,
-        group_by: Optional[str] = None
-    ) -> 'WhatIfDSL':
+        self, metric: str, min_pct: float = -50, max_pct: float = 50, group_by: Optional[str] = None
+    ) -> "WhatIfDSL":
         """
         Define that a metric can be adjusted.
-        
+
         Args:
             metric: Metric to adjust
             min_pct: Minimum % change
@@ -1524,9 +1505,9 @@ class WhatIfDSL:
                             name=f"adjust_{metric}_{group}_{pct:.0f}pct",
                             column=metric,
                             operation="scale_group",
-                            value={'group_col': group_by, 'group_val': group, 'scale': 1 + pct / 100},
+                            value={"group_col": group_by, "group_val": group, "scale": 1 + pct / 100},
                             cost=abs(pct) / 100,  # Cost proportional to change
-                            alternative_group=group_key
+                            alternative_group=group_key,
                         )
                     )
         else:
@@ -1539,7 +1520,7 @@ class WhatIfDSL:
                         operation="scale",
                         value=1 + pct / 100,
                         cost=abs(pct) / 100,
-                        alternative_group=group_key
+                        alternative_group=group_key,
                     )
                 )
         return self
@@ -1550,8 +1531,8 @@ class WhatIfDSL:
         affected_columns: List[str],
         min_pct: float = -50,
         max_pct: float = 100,
-        group_by: Optional[str] = None
-    ) -> 'WhatIfDSL':
+        group_by: Optional[str] = None,
+    ) -> "WhatIfDSL":
         """
         Allow scaling a base metric and adjust others proportionally.
 
@@ -1576,14 +1557,14 @@ class WhatIfDSL:
                             column=base_column,
                             operation="scale_proportional_group",
                             value={
-                                'group_col': group_by,
-                                'group_val': group,
-                                'scale': 1 + pct / 100,
-                                'affected': affected_columns
+                                "group_col": group_by,
+                                "group_val": group,
+                                "scale": 1 + pct / 100,
+                                "affected": affected_columns,
                             },
                             cost=abs(pct) / 50,
                             affects_derived=True,
-                            alternative_group=group_key
+                            alternative_group=group_key,
                         )
                     )
         else:
@@ -1594,13 +1575,10 @@ class WhatIfDSL:
                         name=f"scale_{base_column}_{pct:.0f}pct",
                         column=base_column,
                         operation="scale_proportional",
-                        value={
-                            'scale': 1 + pct / 100,
-                            'affected': affected_columns
-                        },
+                        value={"scale": 1 + pct / 100, "affected": affected_columns},
                         cost=abs(pct) / 50,
                         affects_derived=True,
-                        alternative_group=group_key
+                        alternative_group=group_key,
                     )
                 )
         return self
@@ -1611,8 +1589,8 @@ class WhatIfDSL:
         target_columns: List[str],
         entities: Optional[List[str]] = None,
         min_pct: float = -100,
-        max_pct: float = 100
-    ) -> 'WhatIfDSL':
+        max_pct: float = 100,
+    ) -> "WhatIfDSL":
         """
         Allow scaling specific entities (rows) by a percentage.
 
@@ -1642,13 +1620,13 @@ class WhatIfDSL:
                         column=entity_column,
                         operation="scale_by_value",
                         value={
-                            'filter_column': entity_column,
-                            'filter_value': entity,
-                            'scale': 1 + pct / 100,
-                            'affected_columns': target_columns
+                            "filter_column": entity_column,
+                            "filter_value": entity,
+                            "scale": 1 + pct / 100,
+                            "affected_columns": target_columns,
                         },
                         cost=abs(pct) / 100,
-                        alternative_group=group_key
+                        alternative_group=group_key,
                     )
                 )
         return self
@@ -1800,7 +1778,7 @@ class WhatIfDSL:
                 if len(new_keys) != len(set(new_keys)):
                     raise ValueError("DUPLICATE_KEY: insert_rows carries duplicated entity keys")
                 if not self.base_df.empty and all(key in self.base_df.columns for key in self.entity_key):
-                    existing = set(zip(*(self.base_df[key].tolist() for key in self.entity_key)))
+                    existing = set(zip(*(self.base_df[key].tolist() for key in self.entity_key), strict=False))
                     if existing & set(new_keys):
                         raise ValueError("DUPLICATE_KEY: insert_rows collides with existing entity keys")
             elif action.operation == "remove_rows":
@@ -1968,7 +1946,7 @@ class WhatIfDSL:
         for affected, relation in action.effects.items():
             per_unit = base_with_derived[relation]
             if key is not None and key in result.columns and key in base_with_derived.columns:
-                ratio_by_key = dict(zip(base_with_derived[key].tolist(), per_unit.tolist()))
+                ratio_by_key = dict(zip(base_with_derived[key].tolist(), per_unit.tolist(), strict=False))
                 aligned = result[key].map(ratio_by_key)
             else:
                 aligned = per_unit.reindex(result.index)
@@ -2062,11 +2040,11 @@ class WhatIfDSL:
                 raise ValueError(f"TRANSFORM_INVALID_OUTPUT: undeclared dtype change on column '{column}'")
         # Row-set and key integrity.
         if self.entity_key and all(key in output.columns for key in self.entity_key):
-            out_keys = list(zip(*(output[key].tolist() for key in self.entity_key)))
+            out_keys = list(zip(*(output[key].tolist() for key in self.entity_key), strict=False))
             if len(out_keys) != len(set(out_keys)):
                 raise ValueError(f"DUPLICATE_KEY: transform '{registration.name}' returned duplicated entity keys")
             if not registration.changes_rows:
-                in_keys = list(zip(*(input_frame[key].tolist() for key in self.entity_key)))
+                in_keys = list(zip(*(input_frame[key].tolist() for key in self.entity_key), strict=False))
                 if len(output) != len(input_frame) or set(out_keys) != set(in_keys):
                     raise ValueError(
                         f"TRANSFORM_INVALID_OUTPUT: transform '{registration.name}' must preserve "
@@ -2119,9 +2097,9 @@ class WhatIfDSL:
             df[action.column] = df[action.column] * action.value
 
         elif action.operation == "scale_group":
-            group_col = action.value['group_col']
-            group_val = action.value['group_val']
-            scale = action.value['scale']
+            group_col = action.value["group_col"]
+            group_val = action.value["group_val"]
+            scale = action.value["scale"]
             mask = df[group_col] == group_val
             # Convert column to float first to avoid dtype warnings
             df[action.column] = df[action.column].astype(float)
@@ -2129,7 +2107,7 @@ class WhatIfDSL:
 
         elif action.operation == "scale_proportional":
             # Scale base column
-            scale = action.value['scale']
+            scale = action.value["scale"]
             df[action.column] = df[action.column].astype(float)
             df[action.column] = df[action.column] * scale
 
@@ -2137,7 +2115,7 @@ class WhatIfDSL:
             df_with_derived = self.calculator.add_to_dataframe(self.base_df)
 
             # Adjust affected columns proportionally
-            for affected_col in action.value['affected']:
+            for affected_col in action.value["affected"]:
                 # Look for related derived metric (e.g., revenue_per_visit)
                 derived_metric = f"{affected_col}_per_{action.column}"
 
@@ -2148,9 +2126,9 @@ class WhatIfDSL:
                     df[affected_col] = df[action.column].values * per_unit
 
         elif action.operation == "scale_proportional_group":
-            group_col = action.value['group_col']
-            group_val = action.value['group_val']
-            scale = action.value['scale']
+            group_col = action.value["group_col"]
+            group_val = action.value["group_val"]
+            scale = action.value["scale"]
             mask = df[group_col] == group_val
 
             # Scale base column in group
@@ -2162,7 +2140,7 @@ class WhatIfDSL:
             df_with_derived = self.calculator.add_to_dataframe(self.base_df)
 
             # Adjust affected columns in group
-            for affected_col in action.value['affected']:
+            for affected_col in action.value["affected"]:
                 derived_metric = f"{affected_col}_per_{action.column}"
 
                 if derived_metric in self.calculator.formulas:
@@ -2174,10 +2152,10 @@ class WhatIfDSL:
 
         elif action.operation == "scale_by_value":
             # Scale values of target column(s) only for rows matching a filter
-            filter_col = action.value['filter_column']
-            filter_val = action.value['filter_value']
-            scale = action.value['scale']
-            affected = action.value.get('affected_columns', [])
+            filter_col = action.value["filter_column"]
+            filter_val = action.value["filter_value"]
+            scale = action.value["scale"]
+            affected = action.value.get("affected_columns", [])
 
             mask = df[filter_col] == filter_val
 
@@ -2783,10 +2761,7 @@ class WhatIfDSL:
         """
         if action.alternative_group is None:
             return False
-        return any(
-            chosen.alternative_group == action.alternative_group
-            for chosen in selected
-        )
+        return any(chosen.alternative_group == action.alternative_group for chosen in selected)
 
     def _solve_greedy(self, max_actions: int, limits: Optional[ExecutionLimits] = None) -> ScenarioResult:
         """Greedy heuristic over legacy actions; never claims optimality or proven infeasibility.
@@ -2967,6 +2942,7 @@ class WhatIfDSL:
 
 # ===== What-If Tool Implementation =====
 
+
 class WhatIfTool(AbstractTool):
     """
     What-If Analysis Tool with support for derived metrics and optimization.
@@ -2974,13 +2950,11 @@ class WhatIfTool(AbstractTool):
     Allows LLM to execute hypothetical scenarios on DataFrames,
     optimize metrics under constraints, and compare results.
     """
+
     args_schema: Type[BaseModel] = WhatIfInput
 
     def __init__(self):
-        super().__init__(
-            name="whatif_scenario",
-            description=self._get_description()
-        )
+        super().__init__(name="whatif_scenario", description=self._get_description())
         self.scenarios_cache: Dict[str, ScenarioResult] = {}
         self._parent_agent = None  # Reference to PandasAgent
 
@@ -3181,19 +3155,16 @@ IMPORTANT:
 
         lines = [
             "| Metric | Baseline | Scenario | Change | % Change |",
-            "|--------|----------|----------|--------|----------|"
+            "|--------|----------|----------|--------|----------|",
         ]
 
-        for metric, data in comparison['metrics'].items():
-            baseline = data['value'] - data['change']
-            scenario = data['value']
-            change = data['change']
-            pct = data['pct_change']
+        for metric, data in comparison["metrics"].items():
+            baseline = data["value"] - data["change"]
+            scenario = data["value"]
+            change = data["change"]
+            pct = data["pct_change"]
 
-            lines.append(
-                f"| {metric} | {baseline:,.2f} | {scenario:,.2f} | "
-                f"{change:+,.2f} | {pct:+.2f}% |"
-            )
+            lines.append(f"| {metric} | {baseline:,.2f} | {scenario:,.2f} | " f"{change:+,.2f} | {pct:+.2f}% |")
 
         return "\n".join(lines)
 
@@ -3205,22 +3176,22 @@ IMPORTANT:
             pct = (action.value - 1) * 100
             return f"Adjust {action.column} by {pct:+.1f}%"
         elif action.operation == "scale_group":
-            group = action.value['group_val']
-            pct = (action.value['scale'] - 1) * 100
+            group = action.value["group_val"]
+            pct = (action.value["scale"] - 1) * 100
             return f"Adjust {action.column} in {group} by {pct:+.1f}%"
         elif action.operation in ["scale_proportional", "scale_proportional_group"]:
-            pct = (action.value['scale'] - 1) * 100
-            if 'group_val' in action.value:
-                group = action.value['group_val']
-                affected = ", ".join(action.value['affected'])
+            pct = (action.value["scale"] - 1) * 100
+            if "group_val" in action.value:
+                group = action.value["group_val"]
+                affected = ", ".join(action.value["affected"])
                 return f"Scale {action.column} by {pct:+.1f}% in {group} (affects: {affected})"
             else:
-                affected = ", ".join(action.value['affected'])
+                affected = ", ".join(action.value["affected"])
                 return f"Scale {action.column} by {pct:+.1f}% (affects: {affected})"
         elif action.operation == "scale_by_value":
-            entity = action.value['filter_value']
-            pct = (action.value['scale'] - 1) * 100
-            affected = ", ".join(action.value.get('affected_columns', []))
+            entity = action.value["filter_value"]
+            pct = (action.value["scale"] - 1) * 100
+            affected = ", ".join(action.value.get("affected_columns", []))
             if affected:
                 return f"Scale {entity} by {pct:+.1f}% (affects: {affected})"
             return f"Scale {entity} by {pct:+.1f}%"
@@ -3233,13 +3204,11 @@ IMPORTANT:
         verdicts = []
 
         # Analyze significant changes
-        for metric, data in comparison['metrics'].items():
-            pct = data['pct_change']
+        for metric, data in comparison["metrics"].items():
+            pct = data["pct_change"]
             if abs(pct) > 10:
                 direction = "increased" if pct > 0 else "decreased"
-                verdicts.append(
-                    f"⚠️  {metric} {direction} by {abs(pct):.1f}%"
-                )
+                verdicts.append(f"⚠️  {metric} {direction} by {abs(pct):.1f}%")
 
         if not verdicts:
             verdicts.append("✅ Minor changes, scenario is viable")
@@ -3248,10 +3217,7 @@ IMPORTANT:
 
     def _summarize_df(self, df: pd.DataFrame) -> Dict:
         """Resume un DataFrame"""
-        summary = {
-            "row_count": len(df),
-            "metrics": {}
-        }
+        summary = {"row_count": len(df), "metrics": {}}
 
         for col in df.columns:
             if pd.api.types.is_numeric_dtype(df[col]):
@@ -3259,7 +3225,7 @@ IMPORTANT:
                     "sum": float(df[col].sum()),
                     "mean": float(df[col].mean()),
                     "min": float(df[col].min()),
-                    "max": float(df[col].max())
+                    "max": float(df[col].max()),
                 }
 
         return summary
@@ -3393,6 +3359,7 @@ This scales ONLY the specified entity's values, not the entire column.
 """
 
 # ===== Integration Helper for PandasAgent =====
+
 
 def integrate_whatif_tool(agent) -> WhatIfTool:
     """

@@ -364,9 +364,7 @@ def stage_dsl(df: pd.DataFrame, checks: Checks) -> None:
         max_pct=20,
         group_by="customer",
     )
-    umbrella_action = next(
-        (a for a in dsl_prop.possible_actions if "Umbrella" in a.name), None
-    )
+    umbrella_action = next((a for a in dsl_prop.possible_actions if "Umbrella" in a.name), None)
     if checks.ok("Umbrella proportional action generated", umbrella_action is not None):
         scaled = dsl_prop._apply_action(umbrella_action)
         checks.close(
@@ -572,9 +570,7 @@ async def stage_toolkit(df: pd.DataFrame, checks: Checks) -> None:
     )
 
     print("\n    simulate refuses a scenario with no actions")
-    empty_id = parse_scenario_id(
-        await toolkit.describe_scenario("clients", "empty scenario", [EBITDA])
-    )
+    empty_id = parse_scenario_id(await toolkit.describe_scenario("clients", "empty scenario", [EBITDA]))
     try:
         await toolkit.simulate(empty_id)
         checks.ok("empty scenario raises", False, "no error raised")
@@ -770,8 +766,7 @@ async def stage_llm_payloads(df: pd.DataFrame, checks: Checks) -> None:
     simulated = await call("simulate", scenario_id=scenario_id, max_actions=1)
     checks.ok(
         "the LLM-driven workflow produces the exact same numbers",
-        f"{expected['expenses']:,.2f}" in simulated
-        and f"{expected['ebitda']:,.2f}" in simulated,
+        f"{expected['expenses']:,.2f}" in simulated and f"{expected['ebitda']:,.2f}" in simulated,
         simulated,
     )
 
@@ -798,9 +793,7 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
     print("\n3.1 simulate(max_actions=N) with a fixed-percentage action")
     toolkit = WhatIfToolkit()
     toolkit._parent_agent = DataframeHost({"clients": df})
-    probe_id = parse_scenario_id(
-        await toolkit.describe_scenario("clients", "compounding probe", [EBITDA])
-    )
+    probe_id = parse_scenario_id(await toolkit.describe_scenario("clients", "compounding probe", [EBITDA]))
     await toolkit.add_actions(
         probe_id,
         [
@@ -834,9 +827,7 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
 
     # --- 3.2 compare_scenarios 'Best' column polarity -------------------
     print("\n3.2 compare_scenarios 'Best' column semantics")
-    cut_id = parse_scenario_id(
-        await toolkit.describe_scenario("clients", "mild expense cut", [EBITDA])
-    )
+    cut_id = parse_scenario_id(await toolkit.describe_scenario("clients", "mild expense cut", [EBITDA]))
     await toolkit.add_actions(
         cut_id,
         [
@@ -853,9 +844,7 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
     # an objective, so nothing defines which direction is "better" and the
     # table must not crown either one.
     matrix = await toolkit.compare_scenarios([probe_id, cut_id])
-    expenses_row = next(
-        (line for line in matrix.splitlines() if line.startswith("| expenses")), ""
-    )
+    expenses_row = next((line for line in matrix.splitlines() if line.startswith("| expenses")), "")
     checks.ok(
         "costs are left unranked when no objective declares a direction",
         expenses_row.strip().endswith("| n/a |"),
@@ -868,16 +857,10 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
     print(f"  {expenses_row}")
 
     # Declare the direction and the ranking becomes meaningful.
-    await toolkit.set_constraints(
-        probe_id, objectives=[WhatIfObjective(type="minimize", metric="expenses")]
-    )
-    await toolkit.set_constraints(
-        cut_id, objectives=[WhatIfObjective(type="minimize", metric="expenses")]
-    )
+    await toolkit.set_constraints(probe_id, objectives=[WhatIfObjective(type="minimize", metric="expenses")])
+    await toolkit.set_constraints(cut_id, objectives=[WhatIfObjective(type="minimize", metric="expenses")])
     ranked = await toolkit.compare_scenarios([probe_id, cut_id])
-    ranked_row = next(
-        (line for line in ranked.splitlines() if line.startswith("| expenses")), ""
-    )
+    ranked_row = next((line for line in ranked.splitlines() if line.startswith("| expenses")), "")
     checks.ok(
         "with 'minimize expenses' declared, the cheaper scenario wins",
         ranked_row.strip().endswith(f"| {cut_id} |"),
@@ -896,9 +879,7 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
     manager = DatasetManager()
     manager.add_dataframe(name="clients", df=df, description="client P&L")
     dm_toolkit = WhatIfToolkit(dataset_manager=manager)
-    result_id = parse_scenario_id(
-        await dm_toolkit.describe_scenario("clients", "registration probe", [EBITDA])
-    )
+    result_id = parse_scenario_id(await dm_toolkit.describe_scenario("clients", "registration probe", [EBITDA]))
     await dm_toolkit.add_actions(
         result_id,
         [
@@ -954,9 +935,7 @@ async def stage_diagnostics(df: pd.DataFrame, checks: Checks) -> None:
             raise RuntimeError("catalog unavailable")
 
     refusing = WhatIfToolkit(dataset_manager=RefusingManager())
-    refused_id = parse_scenario_id(
-        await refusing.describe_scenario("clients", "refused probe", [EBITDA])
-    )
+    refused_id = parse_scenario_id(await refusing.describe_scenario("clients", "refused probe", [EBITDA]))
     await refusing.add_actions(
         refused_id,
         [
@@ -1111,9 +1090,7 @@ async def stage_agent(
     toolkit._parent_agent = agent
     for tool in toolkit.get_tools():
         agent.tool_manager.register(tool)
-    mechanism = inject_whatif_system_prompt(
-        agent, f"{WHATIF_TOOLKIT_SYSTEM_PROMPT}\n\n{ROUTING_POLICY}"
-    )
+    mechanism = inject_whatif_system_prompt(agent, f"{WHATIF_TOOLKIT_SYSTEM_PROMPT}\n\n{ROUTING_POLICY}")
     checks.ok(
         "the toolkit's instructions were injected into the agent",
         mechanism is not None,
@@ -1127,10 +1104,7 @@ async def stage_agent(
     # PromptBuilder layers and ignores system_prompt / system_prompt_template,
     # so this asserts against the prompt the model is actually handed.
     rendered = agent._build_prompt()
-    rendered_text = (
-        rendered if isinstance(rendered, str)
-        else "".join(str(segment) for segment in rendered)
-    )
+    rendered_text = rendered if isinstance(rendered, str) else "".join(str(segment) for segment in rendered)
     checks.ok(
         "the instructions reach the prompt the model actually receives",
         "What-If Scenario Analysis Toolkit" in rendered_text,
@@ -1141,15 +1115,10 @@ async def stage_agent(
         "MANDATORY ROUTING RULE" in rendered_text,
     )
 
-    registered = [
-        getattr(t, "name", "") for t in agent.tool_manager.get_tools()
-    ]
+    registered = [getattr(t, "name", "") for t in agent.tool_manager.get_tools()]
     checks.ok(
         "toolkit tools reached the agent's tool list",
-        all(
-            name in registered
-            for name in ("quick_impact", "describe_scenario", "simulate")
-        ),
+        all(name in registered for name in ("quick_impact", "describe_scenario", "simulate")),
         f"registered: {sorted(n for n in registered if n)}",
     )
 
@@ -1167,8 +1136,7 @@ async def stage_agent(
     used_toolkit = checks.ok(
         "the LLM routed the what-if question to the toolkit",
         bool(toolkit.tools_used),
-        "the agent answered without calling any what-if tool "
-        "(most likely it used python_repl_pandas instead)",
+        "the agent answered without calling any what-if tool " "(most likely it used python_repl_pandas instead)",
     )
     if not used_toolkit:
         checks.note(

@@ -4,10 +4,10 @@ SensitivityAnalysisTool — One-at-a-time sensitivity analysis.
 Determines which input variables have the greatest impact on a target metric.
 Generates tornado-style rankings and elasticity coefficients.
 """
+
 import math
 from typing import Dict, List, Literal, Optional, Type
 
-import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
@@ -19,9 +19,7 @@ class SensitivityAnalysisInput(BaseModel):
     """Input schema for SensitivityAnalysisTool."""
 
     df_name: str = Field(description="Name or alias of the dataset")
-    target_metric: str = Field(
-        description="Target column or derived metric to analyze"
-    )
+    target_metric: str = Field(description="Target column or derived metric to analyze")
     input_variables: Optional[List[str]] = Field(
         default=None,
         description="Columns to vary. If None, uses all numeric columns except target",
@@ -163,7 +161,8 @@ class SensitivityAnalysisTool(AbstractTool):
             base_value = calculator.get_base_value(df, input_data.target_metric)
         except Exception as e:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                result={},
                 error=f"Cannot calculate target metric '{input_data.target_metric}': {e}",
             )
 
@@ -187,15 +186,12 @@ class SensitivityAnalysisTool(AbstractTool):
         # Determine variables to analyze
         variables = input_data.input_variables
         if variables is None:
-            variables = [
-                c
-                for c in df.select_dtypes(include="number").columns
-                if c != input_data.target_metric
-            ]
+            variables = [c for c in df.select_dtypes(include="number").columns if c != input_data.target_metric]
 
         if not variables:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                result={},
                 error="No numeric input variables found to analyze",
             )
 
@@ -227,26 +223,25 @@ class SensitivityAnalysisTool(AbstractTool):
             else:
                 elasticity = 0.0
 
-            results.append({
-                "variable": var,
-                "low_impact": impacts["low"],
-                "high_impact": impacts["high"],
-                "range": abs_range,
-                "elasticity": elasticity,
-            })
+            results.append(
+                {
+                    "variable": var,
+                    "low_impact": impacts["low"],
+                    "high_impact": impacts["high"],
+                    "range": abs_range,
+                    "elasticity": elasticity,
+                }
+            )
 
         # Sort by absolute range (descending)
         results.sort(key=lambda r: r["range"], reverse=True)
 
         # Format output
         lines = [
-            f"Sensitivity Analysis for '{input_data.target_metric}' "
-            f"(+/-{input_data.variation_range}% variation):",
+            f"Sensitivity Analysis for '{input_data.target_metric}' " f"(+/-{input_data.variation_range}% variation):",
             f"Base value: {base_value:,.2f}",
             "",
-            "| Variable | -{0}% Impact | +{0}% Impact | Range | Elasticity |".format(
-                int(input_data.variation_range)
-            ),
+            "| Variable | -{0}% Impact | +{0}% Impact | Range | Elasticity |".format(int(input_data.variation_range)),
             "|----------|-------------|-------------|-------|------------|",
         ]
 
@@ -260,8 +255,7 @@ class SensitivityAnalysisTool(AbstractTool):
         if results:
             lines.append("")
             lines.append(
-                f"Top driver: '{results[0]['variable']}' has the highest "
-                f"impact on {input_data.target_metric}."
+                f"Top driver: '{results[0]['variable']}' has the highest " f"impact on {input_data.target_metric}."
             )
 
         return ToolResult(

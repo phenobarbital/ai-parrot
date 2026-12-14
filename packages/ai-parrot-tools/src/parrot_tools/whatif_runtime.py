@@ -451,7 +451,9 @@ def _run_monte_carlo_analysis(spec: _AnalysisSpec, dsl: WhatIfDSL, binding_ids: 
     percentiles = {
         metric: {
             f"P{int(level * 100)}": float(value)
-            for level, value in zip(levels, np.percentile(values[jointly_valid], np.asarray(levels) * 100))
+            for level, value in zip(
+                levels, np.percentile(values[jointly_valid], np.asarray(levels) * 100), strict=False
+            )
         }
         for metric, values in arrays.items()
     }

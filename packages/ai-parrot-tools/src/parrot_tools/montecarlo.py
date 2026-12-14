@@ -4,6 +4,7 @@ MonteCarloSimulationTool — Stochastic simulation with distributions.
 Runs N simulations to provide probability distributions of outcomes
 instead of single-point estimates.
 """
+
 import math
 import secrets
 from typing import Dict, List, Literal, Optional, Type
@@ -86,15 +87,9 @@ class MonteCarloInput(BaseModel):
     """Input schema for MonteCarloSimulationTool."""
 
     df_name: str = Field(description="Name or alias of the dataset")
-    target_metrics: List[str] = Field(
-        description="Metrics to measure (columns or derived)"
-    )
-    variables: List[VariableDistribution] = Field(
-        description="Variables to randomize"
-    )
-    n_simulations: int = Field(
-        default=10000, description="Number of simulations (1000-100000)"
-    )
+    target_metrics: List[str] = Field(description="Metrics to measure (columns or derived)")
+    variables: List[VariableDistribution] = Field(description="Variables to randomize")
+    n_simulations: int = Field(default=10000, description="Number of simulations (1000-100000)")
     derived_metrics: List[DerivedMetric] = Field(default_factory=list)
     confidence_levels: List[float] = Field(
         default=[0.05, 0.25, 0.50, 0.75, 0.95],
@@ -156,9 +151,7 @@ class MonteCarloSimulationTool(AbstractTool):
         raise ValueError(f"Dataset '{df_name}' not found")
 
     @staticmethod
-    def _sample_multiplier(
-        rng: np.random.Generator, var: VariableDistribution
-    ) -> float:
+    def _sample_multiplier(rng: np.random.Generator, var: VariableDistribution) -> float:
         """Sample a single multiplier from the variable's distribution."""
         params = var.params
         dist = var.distribution.lower()
@@ -179,9 +172,7 @@ class MonteCarloSimulationTool(AbstractTool):
         elif dist == "lognormal":
             mean_pct = params.get("mean_pct", 0)
             std_pct = params.get("std_pct", 10)
-            return np.exp(
-                rng.normal(np.log(1.0 + mean_pct / 100.0), std_pct / 100.0)
-            )
+            return np.exp(rng.normal(np.log(1.0 + mean_pct / 100.0), std_pct / 100.0))
         else:
             raise ValueError(f"Unknown distribution: {var.distribution}")
 
@@ -264,12 +255,14 @@ class MonteCarloSimulationTool(AbstractTool):
         # Validate n_simulations
         if input_data.n_simulations > MAX_SIMULATIONS:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                result={},
                 error=f"n_simulations ({input_data.n_simulations}) exceeds maximum ({MAX_SIMULATIONS})",
             )
         if input_data.n_simulations < MIN_SIMULATIONS:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                result={},
                 error=f"n_simulations ({input_data.n_simulations}) below minimum ({MIN_SIMULATIONS})",
             )
 
@@ -289,7 +282,8 @@ class MonteCarloSimulationTool(AbstractTool):
                 calculator.get_base_value(df, metric)
             except Exception as e:
                 return ToolResult(
-                    success=False, result={},
+                    success=False,
+                    result={},
                     error=f"Cannot calculate metric '{metric}': {e}",
                 )
 
@@ -297,7 +291,8 @@ class MonteCarloSimulationTool(AbstractTool):
         for var in input_data.variables:
             if var.column is None or var.column not in df.columns:
                 return ToolResult(
-                    success=False, result={},
+                    success=False,
+                    result={},
                     error=f"Variable column '{var.column}' not found in dataset",
                 )
 
@@ -315,7 +310,8 @@ class MonteCarloSimulationTool(AbstractTool):
             )
         except Exception as e:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                result={},
                 error=f"Simulation error: {e}",
             )
 
@@ -336,10 +332,9 @@ class MonteCarloSimulationTool(AbstractTool):
         percentile_data = {}
         for metric, values in sim_results.items():
             valid_values = values[jointly_valid]
-            pcts = np.percentile(valid_values, [l * 100 for l in input_data.confidence_levels])
+            pcts = np.percentile(valid_values, [lvl * 100 for lvl in input_data.confidence_levels])
             percentile_data[metric] = {
-                f"P{int(cl * 100)}": pct
-                for cl, pct in zip(input_data.confidence_levels, pcts)
+                f"P{int(cl * 100)}": pct for cl, pct in zip(input_data.confidence_levels, pcts, strict=False)
             }
             percentile_data[metric]["mean"] = float(np.mean(valid_values))
             percentile_data[metric]["std"] = float(np.std(valid_values))
@@ -351,9 +346,7 @@ class MonteCarloSimulationTool(AbstractTool):
         }
 
         # Format output
-        var_desc = ", ".join(
-            f"{v.column} ({v.distribution})" for v in input_data.variables
-        )
+        var_desc = ", ".join(f"{v.column} ({v.distribution})" for v in input_data.variables)
         lines = [
             f"Monte Carlo Simulation ({input_data.n_simulations:,} runs):",
             f"Variables: {var_desc}",
@@ -373,9 +366,7 @@ class MonteCarloSimulationTool(AbstractTool):
 
         lines.append("")
         for metric, pdata in percentile_data.items():
-            lines.append(
-                f"{metric}: mean=${pdata['mean']:,.0f}, std=${pdata['std']:,.0f}"
-            )
+            lines.append(f"{metric}: mean=${pdata['mean']:,.0f}, std=${pdata['std']:,.0f}")
 
         return ToolResult(
             success=True,

@@ -12,6 +12,7 @@ swallowed *genuine* failures while ``simulate`` still told the model
 register when possible, say so only when true, and never let a catalog
 problem break the analysis itself.
 """
+
 import pandas as pd
 import pytest
 from parrot_tools.whatif import DerivedMetric, WhatIfAction
@@ -100,9 +101,7 @@ def scenario_id(described: str) -> str:
 
 async def run_simulation(toolkit: WhatIfToolkit) -> str:
     """Drive one scenario through describe -> add_actions -> simulate."""
-    sid = scenario_id(
-        await toolkit.describe_scenario("clients", "registration probe", [EBITDA])
-    )
+    sid = scenario_id(await toolkit.describe_scenario("clients", "registration probe", [EBITDA]))
     await toolkit.add_actions(sid, [BUMP_ACME])
     return await toolkit.simulate(sid, max_actions=1)
 

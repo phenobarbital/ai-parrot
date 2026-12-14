@@ -4,6 +4,7 @@ BreakEvenAnalysisTool — threshold and root-finding analysis.
 Finds the variable value where a target metric reaches a specified threshold.
 Uses scipy.optimize.brentq for root finding.
 """
+
 import math
 from typing import Dict, List, Literal, Optional, Type
 
@@ -20,16 +21,12 @@ class BreakEvenInput(BaseModel):
     """Input schema for BreakEvenAnalysisTool."""
 
     df_name: str = Field(description="Name or alias of the dataset")
-    target_metric: str = Field(
-        description="Metric that must reach the threshold (e.g., 'ebitda')"
-    )
+    target_metric: str = Field(description="Metric that must reach the threshold (e.g., 'ebitda')")
     target_value: float = Field(
         default=0.0,
         description="Target value for break-even (default: 0 for true break-even)",
     )
-    variable: str = Field(
-        description="Variable to solve for (e.g., 'kiosks')"
-    )
+    variable: str = Field(description="Variable to solve for (e.g., 'kiosks')")
     variable_range: Optional[List[float]] = Field(
         default=None,
         description="Search range [min, max]. If None, uses 0 to 10x current value",
@@ -78,8 +75,7 @@ class BreakEvenAnalysisTool(AbstractTool):
         super().__init__(
             name="breakeven",
             description=(
-                "Find the break-even point: the variable value where a target "
-                "metric reaches a specified threshold."
+                "Find the break-even point: the variable value where a target " "metric reaches a specified threshold."
             ),
             **kwargs,
         )
@@ -177,7 +173,8 @@ class BreakEvenAnalysisTool(AbstractTool):
 
         if input_data.variable not in df.columns:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                result={},
                 error=f"Variable column '{input_data.variable}' not found",
             )
 
@@ -191,7 +188,8 @@ class BreakEvenAnalysisTool(AbstractTool):
             calculator.get_base_value(df, input_data.target_metric)
         except Exception as e:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                result={},
                 error=f"Cannot calculate target metric '{input_data.target_metric}': {e}",
             )
 
@@ -206,9 +204,13 @@ class BreakEvenAnalysisTool(AbstractTool):
 
         # Build objective function
         objective = self._build_objective(
-            df, input_data.variable, input_data.target_metric,
-            input_data.target_value, input_data.fixed_changes,
-            calculator, current_var_sum,
+            df,
+            input_data.variable,
+            input_data.target_metric,
+            input_data.target_value,
+            input_data.fixed_changes,
+            calculator,
+            current_var_sum,
         )
 
         # Determine search range
@@ -250,38 +252,30 @@ class BreakEvenAnalysisTool(AbstractTool):
 
         # Sensitivity curve
         curve = self._generate_sensitivity_curve(
-            df, input_data.variable, input_data.target_metric,
-            input_data.fixed_changes, calculator,
-            current_var_sum, breakeven_value,
+            df,
+            input_data.variable,
+            input_data.target_metric,
+            input_data.fixed_changes,
+            calculator,
+            current_var_sum,
+            breakeven_value,
         )
 
         # Format output
         lines = ["Break-Even Analysis:", ""]
 
         if input_data.fixed_changes:
-            changes_desc = ", ".join(
-                f"{k}: +{v}" for k, v in input_data.fixed_changes.items()
-            )
+            changes_desc = ", ".join(f"{k}: +{v}" for k, v in input_data.fixed_changes.items())
             lines.append(f"Fixed changes applied: {changes_desc}")
 
-        lines.append(
-            f"Current {input_data.variable}: {current_var_sum:,.0f}"
-        )
-        lines.append(
-            f"Current {input_data.target_metric} (after fixed changes): "
-            f"{current_metric:,.2f}"
-        )
-        lines.append(
-            f"Target {input_data.target_metric}: {input_data.target_value:,.2f}"
-        )
+        lines.append(f"Current {input_data.variable}: {current_var_sum:,.0f}")
+        lines.append(f"Current {input_data.target_metric} (after fixed changes): " f"{current_metric:,.2f}")
+        lines.append(f"Target {input_data.target_metric}: {input_data.target_value:,.2f}")
         lines.append("")
 
         if breakeven_value is not None:
             delta = breakeven_value - current_var_sum
-            lines.append(
-                f"Break-even point: {breakeven_value:,.0f} {input_data.variable} "
-                f"(need {delta:+,.0f})"
-            )
+            lines.append(f"Break-even point: {breakeven_value:,.0f} {input_data.variable} " f"(need {delta:+,.0f})")
             margin = current_var_sum - breakeven_value
             lines.append(f"Margin of safety: {margin:+,.0f} {input_data.variable}")
         else:
@@ -295,10 +289,7 @@ class BreakEvenAnalysisTool(AbstractTool):
             marker = ""
             if breakeven_value and abs(point["variable_total"] - breakeven_value) < (hi - lo) / 20:
                 marker = " <-- break-even"
-            lines.append(
-                f"| {point['variable_total']:,.0f} | "
-                f"{point['metric_value']:,.2f}{marker} |"
-            )
+            lines.append(f"| {point['variable_total']:,.0f} | " f"{point['metric_value']:,.2f}{marker} |")
 
         return ToolResult(
             success=True,

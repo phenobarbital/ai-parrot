@@ -230,9 +230,7 @@ class DescribeScenarioInput(BaseModel):
     """Input for describe_scenario tool."""
 
     df_name: str = Field(description="Name or alias of the dataset to analyze")
-    scenario_description: str = Field(
-        description="Natural language description of the scenario"
-    )
+    scenario_description: str = Field(description="Natural language description of the scenario")
     derived_metrics: List[DerivedMetric] = Field(
         default_factory=list,
         description="Calculated metrics (e.g., ebitda = revenue - expenses)",
@@ -243,9 +241,7 @@ class AddActionsInput(BaseModel):
     """Input for add_actions tool."""
 
     scenario_id: str = Field(description="Scenario ID from describe_scenario")
-    actions: List[WhatIfAction] = Field(
-        description="Actions to add to the scenario"
-    )
+    actions: List[WhatIfAction] = Field(description="Actions to add to the scenario")
 
 
 class SetConstraintsInput(BaseModel):
@@ -266,9 +262,7 @@ class SimulateInput(BaseModel):
     """Input for simulate tool."""
 
     scenario_id: str = Field(description="Scenario ID from describe_scenario")
-    algorithm: str = Field(
-        default="greedy", description="Algorithm: 'greedy' or 'genetic'"
-    )
+    algorithm: str = Field(default="greedy", description="Algorithm: 'greedy' or 'genetic'")
     max_actions: int = Field(default=5, description="Maximum actions to apply")
 
 
@@ -283,9 +277,7 @@ class QuickImpactInput(BaseModel):
         description="Type: exclude_values, scale_entity, adjust_metric, scale_proportional, close_region"
     )
     target: str = Field(description="Column or entity to act on")
-    parameters: Dict[str, Any] = Field(
-        default_factory=dict, description="Action-specific parameters"
-    )
+    parameters: Dict[str, Any] = Field(default_factory=dict, description="Action-specific parameters")
 
 
 class CompareScenariosInput(BaseModel):
@@ -941,10 +933,7 @@ class WhatIfToolkit(AbstractToolkit):
                 aliases.update(manager_aliases)
         if not names:
             return "No datasets are loaded."
-        described = [
-            f"{name} (alias: {aliases[name]})" if name in aliases else name
-            for name in names
-        ]
+        described = [f"{name} (alias: {aliases[name]})" if name in aliases else name for name in names]
         return f"Available: {', '.join(described)}"
 
     async def _resolve_dataframe(self, df_name: str) -> Tuple[str, pd.DataFrame]:
@@ -1011,9 +1000,7 @@ class WhatIfToolkit(AbstractToolkit):
                     continue
                 if isinstance(payload, pd.DataFrame):
                     return candidate, payload
-                if isinstance(payload, dict) and isinstance(
-                    payload.get("dataframe"), pd.DataFrame
-                ):
+                if isinstance(payload, dict) and isinstance(payload.get("dataframe"), pd.DataFrame):
                     return candidate, payload["dataframe"]
 
         raise ValueError(f"Dataset '{df_name}' not found. {self._known_datasets()}")
@@ -1083,8 +1070,7 @@ class WhatIfToolkit(AbstractToolkit):
                     sync()
                 except Exception as exc:  # noqa: BLE001 - reported, never fatal
                     self.logger.warning(
-                        "WhatIfToolkit: registered '%s' but could not sync it "
-                        "into the pandas REPL: %s",
+                        "WhatIfToolkit: registered '%s' but could not sync it " "into the pandas REPL: %s",
                         name,
                         exc,
                     )
@@ -1442,9 +1428,7 @@ class WhatIfToolkit(AbstractToolkit):
         lines.append(f"  Revision: {state.definition_revision}")
         return "\n".join(lines)
 
-    def _validate_action(
-        self, action: WhatIfAction, df: pd.DataFrame
-    ) -> Tuple[bool, str]:
+    def _validate_action(self, action: WhatIfAction, df: pd.DataFrame) -> Tuple[bool, str]:
         """Validate a single action against the DataFrame schema."""
         action_type = action.type.lower()
         if action_type == "exclude_values":
@@ -1454,7 +1438,7 @@ class WhatIfToolkit(AbstractToolkit):
             values = action.parameters.get("values", [])
             if values:
                 actual = set(df[col].unique())
-                missing = set(str(v) for v in values) - set(str(v) for v in actual)
+                missing = {str(v) for v in values} - {str(v) for v in actual}
                 if missing:
                     return False, f"Values {missing} not found in '{col}'"
         elif action_type == "adjust_metric":
@@ -1737,9 +1721,7 @@ class WhatIfToolkit(AbstractToolkit):
         finally:
             state.active_runs -= 1
 
-    def _configure_dsl_actions(
-        self, dsl: WhatIfDSL, actions: List[Any]
-    ) -> None:
+    def _configure_dsl_actions(self, dsl: WhatIfDSL, actions: List[Any]) -> None:
         """Map WhatIfAction list to DSL method calls (shared with the spawned child)."""
         _configure_actions(dsl, actions)
 
@@ -2078,9 +2060,7 @@ class WhatIfToolkit(AbstractToolkit):
                 if direction not in ("minimize", "maximize", "target"):
                     continue
                 target = getattr(objective, "target_value", None)
-                declared.setdefault(objective.metric, set()).add(
-                    (direction, target if direction == "target" else None)
-                )
+                declared.setdefault(objective.metric, set()).add((direction, target if direction == "target" else None))
 
         polarity: Dict[str, Tuple[str, Optional[float]]] = {}
         for metric, options in declared.items():

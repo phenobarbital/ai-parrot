@@ -11,6 +11,7 @@ do not work either for a builder-driven bot: it renders from PromptLayers and
 never reads ``system_prompt_template``. These tests pin each mechanism and the
 reporting that tells injection apart from silent failure.
 """
+
 import logging
 
 import pandas as pd
@@ -199,7 +200,4 @@ def test_integrate_warns_when_it_cannot_inject(caplog):
     with caplog.at_level(logging.WARNING):
         integrate_whatif_toolkit(NoPromptAgent())
 
-    assert any(
-        "could not inject its system prompt" in record.message
-        for record in caplog.records
-    )
+    assert any("could not inject its system prompt" in record.message for record in caplog.records)
