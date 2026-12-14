@@ -4,8 +4,10 @@
 it is decomposed into atomic task files that agents implement, one feature
 per worktree. This page is the always-loaded summary — enough to follow the
 workflow **without** running the `/sdd-*` commands. Details:
-
-- Full reference: `sdd/WORKFLOW.md` (flow types, taxonomy, release cut, ID ledger, intake mode).
+7. **Validate**: parrot sdd lint check --worktree <wt> --base origin/<base_branch>
+   --path <files> (repeat --path for each literal owned file); run task tests.
+8. Commit task code, then parrot sdd lint apply with the same worktree/base/paths;
+   rerun validation for any applied changes and use the final HEAD for evidence.
 - Branch policy, auto-commit rule, per-spec index schema: `CLAUDE.md` § SDD Workflow & Worktree Policy.
 - Worktrees: `.claude/rules/worktree-management.md`.
 

@@ -140,3 +140,17 @@ def test_lint_cli_literal_paths_and_base(tmp_path: Path) -> None:
     rc = main(["apply", "--worktree", str(repo), "--base", base, "--path", "t.py"])
     assert rc == 0
     assert _git(repo, "rev-parse", "HEAD") == head_after
+def test_host_lint_instructions_share_the_cli() -> None:
+    """Every declared instruction source uses the shared executable policy.
+    """
+    # FILL IN: explicit source list from this task's file table, read source text.
+    # Assert check/apply/base/owned-path contracts where relevant, and reject
+    # direct Ruff fix/Black mutation and blanket old-debt cleanup instructions.
+    # Hook runtime behavior is owned/tested separately in TASK-6415; do not make
+    # these instruction tests depend on it landing first.
+
+def test_host_lint_instruction_mirrors_match() -> None:
+    """Each declared source/twin pair obeys existing packaging normalization.
+    """
+    # FILL IN: explicit pairs and packaged_bytes rules; AC12.
+    # No broad grep across unrelated historical tasks or external projects.
