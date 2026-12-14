@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-14T18:01:33Z",
-  "completed_at": null,
+  "completed_at": "2026-12-14T22:25:41+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -165,7 +165,7 @@
       "feature_id": "FEAT-1025",
       "feature": "sdd-lint-diff-scope",
       "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -180,8 +180,9 @@
       "parallelism_notes": "Documents TASK-6411's new run_bounded input_text, TASK-6412's skipped field/private confinement behavior, TASK-6413's safe run_lint_pass and recovery/deadline contract, TASK-6414's new lint_scope.main/CLI, TASK-6415's hook protocol and TASK-6416's worker/closeout instructions. Reads their completed APIs and command contracts; only writes the existing wiki page.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:22:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6417-lint-scope-documentation.md"
+      "completed_at": "2026-12-14T22:25:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6417-lint-scope-documentation.md",
+      "verification": "verified"
     }
   ]
 }

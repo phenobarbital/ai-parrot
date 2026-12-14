@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1025 - SDD autofix confined to the delivery diff
 **Spec**: `sdd/specs/sdd-lint-diff-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6411, TASK-6412, TASK-6413, TASK-6414, TASK-6415, TASK-6416
@@ -181,4 +181,15 @@ Documentation validation is the declared techwiki command; no new test file is a
 
 ## Completion Note
 
-Pending; populated by the task finalizer after implementation and validation.
+
+- Task: TASK-6417
+- Feature: sdd-lint-diff-scope
+- Implementation SHA: 77e668ad09730e81acb6cdb429a0413f1b7412ca
+- Closed at (UTC): 2026-12-14T22:25:41+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 143.4s · Tokens: 1857555 in / 6562 out |
