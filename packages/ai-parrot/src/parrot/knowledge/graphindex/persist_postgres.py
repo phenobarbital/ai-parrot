@@ -205,7 +205,7 @@ def _node_content_hash(node: UniversalNode) -> str:
 
 
 class PostgresPersistence:
-    """Postgres-backed GraphIndex persistence over the shared ``graphindex.*`` schema.
+    """Postgres-backed GraphIndex persistence over one configured schema.
 
     Public API mirrors ``ArangoPersistence`` (``persist_arango.py``) — duck
     -typed, same as ``SQLitePersistence`` — plus the temporal (TASK-2767)
@@ -214,13 +214,11 @@ class PostgresPersistence:
     Args:
         dsn: asyncpg-compatible DSN. Ignored when ``pool`` is supplied.
         pool: An existing asyncpg pool to reuse instead of creating one.
-            KNOWN LIMITATION (code-review finding): unlike a pool built by
-            ``create_pg_pool``, an externally-supplied pool does NOT get
-            the pgvector codec registered automatically — callers passing
-            ``pool=`` must register it themselves (``pgvector.asyncpg.
-            register_vector``) on that pool's own ``init`` callback, or
-            embedding reads/writes through this instance will fail.
+            It must have the pgvector codec registered; ``create_pg_pool``
+            returns a correctly configured pool.
         schema: The Postgres schema name housing the GraphIndex tables.
+        tenant_id: Optional tenant binding. Bound instances reject calls
+            whose context is absent or names a different tenant.
     """
 
     def __init__(
@@ -229,7 +227,9 @@ class PostgresPersistence:
         *,
         pool: Optional[asyncpg.Pool] = None,
         schema: str = "graphindex",
+        tenant_id: Optional[str] = None,
     ) -> None:
+        self._tenant_id = tenant_id
         self._dsn = dsn
         self._external_pool = pool
         self._schema = schema
@@ -237,13 +237,24 @@ class PostgresPersistence:
         self._pool_lock = asyncio.Lock()
         self._owns_pool = pool is None
 
-    async def _ensure_pool(self) -> asyncpg.Pool:
+    async def _ensure_pool(self, ctx: Optional[TenantContext] = None) -> asyncpg.Pool:
         """Lazily create (or reuse) the connection pool and ensure the schema.
+
+        Args:
+            ctx: Context of the call. Required when the instance is bound to a tenant.
 
         Returns:
             A ready-to-use asyncpg pool with the ``graphindex.*`` schema
             already migrated.
+
+        Raises:
+            PermissionError: When the instance is bound to a tenant and ``ctx`` is missing or names another one.
         """
+        if self._tenant_id is not None and getattr(ctx, "tenant_id", None) != self._tenant_id:
+            raise PermissionError(
+                f"PostgresPersistence is bound to tenant {self._tenant_id!r}; "
+                f"refused a call for {getattr(ctx, 'tenant_id', None)!r}"
+            )
         if self._pool is not None:
             return self._pool
         async with self._pool_lock:
@@ -533,7 +544,7 @@ class PostgresPersistence:
         Returns:
             ``{"nodes_persisted": N, "edges_persisted": M}``
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             async with conn.transaction():
                 await self._upsert_files(conn, nodes)
@@ -583,7 +594,7 @@ class PostgresPersistence:
         Returns:
             ``{"nodes_replaced": N, "edges_replaced": M}``
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             async with conn.transaction():
                 old_rows = await conn.fetch(
@@ -645,16 +656,15 @@ class PostgresPersistence:
     async def file_hashes(self, ctx: TenantContext) -> list[tuple[str, str]]:
         """Return every ``(source_uri, sha1)`` from ``{schema}.files``, sorted by ``source_uri``.
 
-        The v1 schema is not tenant-partitioned: ``files`` is keyed by ``source_uri`` alone, so ``ctx`` is
-        accepted for contract parity and not used to filter.
+        ``files`` is keyed by ``source_uri`` within this instance's schema.
 
         Args:
-            ctx: Tenant context (unused).
+            ctx: Tenant context, validated when this instance is bound.
 
         Returns:
             The sorted pairs.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             rows = await conn.fetch(f"SELECT source_uri, sha1 FROM {self._schema}.files ORDER BY source_uri")
         return [(row["source_uri"], row["sha1"]) for row in rows]
@@ -669,9 +679,7 @@ class PostgresPersistence:
         """Check whether a source file needs re-extraction.
 
         Args:
-            ctx: Tenant context (unused — files are keyed by source_uri
-                within the shared schema, parity with the SQLite sibling's
-                per-tenant-file semantics).
+            ctx: Tenant context, validated when this instance is bound.
             source_uri: The file's source URI as stored in ``files``.
             mtime: Current filesystem modification time.
             sha1: SHA-1 hex digest of the current file content.
@@ -680,7 +688,7 @@ class PostgresPersistence:
             ``True`` if the file should be re-extracted; ``False`` if the
             stored snapshot is still valid.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
                 f"SELECT mtime, sha1 FROM {self._schema}.files WHERE source_uri = $1",
@@ -706,13 +714,12 @@ class PostgresPersistence:
         warning (forward-compat, sibling parity).
 
         Args:
-            ctx: Tenant context (unused — the schema is shared, not
-                per-tenant partitioned in v1).
+            ctx: Tenant context, validated when this instance is bound.
 
         Returns:
             ``(nodes, edges)`` lists of validated models.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         nodes: list[UniversalNode] = []
         edges: list[UniversalEdge] = []
         async with pool.acquire() as conn:
@@ -870,7 +877,7 @@ class PostgresPersistence:
         commit_id = uuid.uuid4().hex[:16]
         committed_at = datetime.now(tz=timezone.utc)
         warnings: list[str] = []
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
 
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -994,15 +1001,14 @@ class PostgresPersistence:
         """Return a recorded commit with its decoded payload and items.
 
         Args:
-            ctx: Tenant context (unused — the schema is shared, not
-                per-tenant partitioned in v1).
+            ctx: Tenant context, validated when this instance is bound.
             commit_id: The commit to fetch.
 
         Returns:
             A dict with the commit row, decoded ``payload``, and its
             ``items``, or ``None`` when unknown.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             row = await conn.fetchrow(f"SELECT * FROM {self._schema}.commits WHERE commit_id = $1", commit_id)
             if row is None:
@@ -1029,7 +1035,7 @@ class PostgresPersistence:
         """List recorded commits, newest (highest ``seq``) first.
 
         Args:
-            ctx: Tenant context (unused — see ``get_commit``).
+            ctx: Tenant context, validated when this instance is bound.
             run_id: Optional filter on the producing run.
             agent_id: Optional filter on the producing agent.
             limit: Maximum rows returned.
@@ -1038,7 +1044,7 @@ class PostgresPersistence:
             Commit summary rows (payload omitted) as dicts; ``[]`` when
             the schema has no commits yet.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         clauses: list[str] = []
         params: list[Any] = []
         if run_id is not None:
@@ -1075,7 +1081,7 @@ class PostgresPersistence:
             ``{"status": "reverted", ...}`` on success or
             ``{"error": ...}`` on refusal/unknown commit.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             async with conn.transaction():
                 commit_row = await conn.fetchrow(
@@ -1201,14 +1207,14 @@ class PostgresPersistence:
         differently (``upper_inf(validity)`` vs. ``validity @> $t``).
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
+            ctx: Tenant context, validated when this instance is bound.
             t: The point in time to snapshot (must be timezone-aware).
 
         Returns:
             ``(nodes, edges)`` valid at ``t``.
         """
         self._require_aware(t)
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         nodes: list[UniversalNode] = []
         edges: list[UniversalEdge] = []
         async with pool.acquire() as conn:
@@ -1246,14 +1252,14 @@ class PostgresPersistence:
         """Return every version row of a concept, ordered oldest first.
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
+            ctx: Tenant context, validated when this instance is bound.
             concept_id: The concept to list version history for.
 
         Returns:
             Ordered ``NodeVersionRow`` list (including closed ranges);
             ``[]`` for an unknown ``concept_id``.
         """
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
@@ -1281,7 +1287,7 @@ class PostgresPersistence:
         comparison.
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
+            ctx: Tenant context, validated when this instance is bound.
             concept_id: The concept to diff.
             t1: Start of the comparison window (timezone-aware).
             t2: End of the comparison window (timezone-aware).
@@ -1292,7 +1298,7 @@ class PostgresPersistence:
         """
         self._require_aware(t1)
         self._require_aware(t2)
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             version_rows = await conn.fetch(
                 f"""
@@ -1362,7 +1368,7 @@ class PostgresPersistence:
         node; callers persist the graph first).
 
         Args:
-            ctx: Tenant context (unused — see ``load_graph``).
+            ctx: Tenant context, validated when this instance is bound.
             items: ``(concept_id, vector)`` pairs.
             model: Embedding model identifier.
 
@@ -1378,7 +1384,7 @@ class PostgresPersistence:
         for _, vector in items:
             validate_embedding_dim(vector)
 
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         written = 0
         async with pool.acquire() as conn:
             async with conn.transaction():
@@ -1684,7 +1690,7 @@ class PostgresPersistence:
             LIMIT {limit_ph}::int
         """
 
-        pool = await self._ensure_pool()
+        pool = await self._ensure_pool(ctx)
         async with pool.acquire() as conn:
             rows = await conn.fetch(query, *params)
 

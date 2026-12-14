@@ -201,11 +201,15 @@ def _backend_options(
     dsn: Optional[str],
     schema: str,
     backend_explicit: bool,
+    tenant_id: str,
+    isolate_tenant: bool,
+    pool: Optional[Any],
 ) -> dict[str, Any]:
     """Map the toolkit builder arguments to ``create_graph_persistence`` options.
 
     Precedence: an explicit ``backend`` wins; ``db_dir`` alone implies sqlite;
-    ``db_dir`` with an explicit non-sqlite backend is a conflict.
+    ``db_dir`` with an explicit non-sqlite backend is a conflict. Tenant
+    isolation and caller-owned pools are Postgres-only.
 
     Args:
         backend: Resolved backend name.
@@ -213,19 +217,31 @@ def _backend_options(
         dsn: Postgres DSN, if given.
         schema: Postgres schema name.
         backend_explicit: Whether the caller named the backend.
+        tenant_id: Tenant identifier used for an isolated Postgres schema.
+        isolate_tenant: Whether to bind Postgres to ``tenant_id``.
+        pool: Optional caller-owned Postgres pool. It must have the pgvector
+            codec registered; ``create_pg_pool`` returns a configured pool.
 
     Returns:
         The option mapping for the registry factory.
 
     Raises:
-        ValueError: ``db_dir`` conflicts with an explicit non-sqlite backend.
+        ValueError: For conflicting backend, schema, isolation, or pool options.
     """
     if db_dir is not None and backend_explicit and backend != "sqlite":
         raise ValueError(f"build_graph_memory_toolkit: db_dir conflicts with backend={backend!r}")
+    if backend != "postgres" and (isolate_tenant or pool is not None):
+        raise ValueError(
+            f"build_graph_memory_toolkit: isolate_tenant and pool need backend='postgres', not {backend!r}"
+        )
+    if isolate_tenant and schema != "graphindex":
+        raise ValueError("build_graph_memory_toolkit: pass schema or isolate_tenant, not both")
     if backend == "sqlite":
         return {"db_dir": Path(db_dir) if db_dir is not None else None}
     if backend == "postgres":
-        return {"dsn": dsn, "schema": schema}
+        options: dict[str, Any] = {"dsn": dsn, "pool": pool}
+        options.update({"tenant_id": tenant_id} if isolate_tenant else {"schema": schema})
+        return options
     return {}
 
 
@@ -240,6 +256,8 @@ async def build_graph_memory_toolkit(
     backend: Optional[str] = None,
     dsn: Optional[str] = None,
     schema: str = "graphindex",
+    isolate_tenant: bool = False,
+    pool: Optional[Any] = None,
 ) -> "GraphIndexToolkit":
     """Open (or create) a persistent graph memory and return its toolkit.
 
@@ -251,8 +269,8 @@ async def build_graph_memory_toolkit(
         db_dir: Directory holding the per-tenant SQLite graph plane.
             Required (and only used) when ``backend="sqlite"``.
         tenant_id: Tenant identifier (one ``<tenant_id>.db`` per tenant
-            on the SQLite backend; ignored by the Postgres backend, whose
-            shared schema is not per-tenant partitioned in v1).
+            on the SQLite backend). With ``isolate_tenant=True``, Postgres
+            selects a tenant-specific schema and binds calls to this id.
         agent_id: Stable agent identity stamped onto writes.
         run_id: Optional run/session id stamped onto writes (mutable on
             the returned toolkit — set per ask).
@@ -263,19 +281,26 @@ async def build_graph_memory_toolkit(
         dimension: Vector dimension for the default embedder.
         backend: Registered backend name (``"sqlite"`` when omitted and
             ``db_dir`` is given). Explicit ``"sqlite"`` (per-tenant SQLite file) or
-            ``"postgres"`` (FEAT-520 — shared ``graphindex.*`` schema;
-            unlocks the toolkit's temporal/hybrid tools, see
+            ``"postgres"`` (shared or tenant-specific schema; unlocks the
+            toolkit's temporal/hybrid tools, see
             ``parrot_tools.graphindex.toolkit``).
         dsn: Postgres DSN. Only used when ``backend="postgres"``; defaults
             to ``pg_schema.GRAPHINDEX_PG_DSN`` when not given.
         schema: Postgres schema name. Only used when ``backend="postgres"``.
+            Mutually exclusive with ``isolate_tenant=True``.
+        isolate_tenant: Select a schema derived from ``tenant_id`` and bind
+            the Postgres persistence to that tenant.
+        pool: Caller-owned Postgres pool. It must have the pgvector codec
+            registered; ``create_pg_pool`` returns a configured pool. The
+            toolkit never closes a caller-owned pool.
 
     Returns:
         A write-enabled, persistence-backed ``GraphIndexToolkit``.
 
     Raises:
-        ValueError: For an unknown ``backend``, a missing ``db_dir`` on the
-            sqlite backend, or ``db_dir`` combined with an explicit non-sqlite backend.
+        ValueError: For an unknown ``backend``, invalid backend-specific
+            options, a missing ``db_dir`` on SQLite, or conflicting schema
+            and tenant isolation.
     """
     # Lazy import — keeps ai-parrot core free of a hard dependency on
     # the ai-parrot-tools distribution (same seam as ToolInterface).
@@ -286,7 +311,16 @@ async def build_graph_memory_toolkit(
     ctx = make_stub_tenant_context(tenant_id)
     persistence = await create_graph_persistence(
         backend,
-        **_backend_options(backend, db_dir=db_dir, dsn=dsn, schema=schema, backend_explicit=backend_explicit),
+        **_backend_options(
+            backend,
+            db_dir=db_dir,
+            dsn=dsn,
+            schema=schema,
+            backend_explicit=backend_explicit,
+            tenant_id=tenant_id,
+            isolate_tenant=isolate_tenant,
+            pool=pool,
+        ),
     )
     # Ownership: on success the toolkit keeps writing through ``persistence`` (via
     # the publisher), so it stays open; it is closed only if a later step raises.
