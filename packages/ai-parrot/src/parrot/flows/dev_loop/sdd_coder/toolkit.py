@@ -548,7 +548,8 @@ class SddCoderToolkit(AbstractToolkit):
         """Read a bounded page from evidence emitted for this execution only.
 
         Recovers a full `coder_plan`/`coder_wait`/`coder_status` snapshot (or
-        one of their paginated `pending`/`blocked` overflow pages) that a
+        one of their overflow pages: a paginated `pending`/`blocked` list, or a
+        `native_retry` text too large to stay inline) that a
         `compact` `response_mode` referenced by `evidence_ref`/
         `required_pages_remaining`. Confinement to one execution's own
         `artifacts/` directory happens inside `ExecutionEvidenceStore`
