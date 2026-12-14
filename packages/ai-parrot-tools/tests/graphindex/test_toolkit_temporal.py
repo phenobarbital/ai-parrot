@@ -75,6 +75,24 @@ async def test_temporal_tools_present_on_postgres(tmp_schema):
 
 
 @pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
+async def test_hybrid_tool_reports_legs(tmp_schema):
+    tk = await build_graph_memory_toolkit(
+        tenant_id="test_tenant", agent_id="ag", backend="postgres", dsn=PG_DSN, schema=tmp_schema
+    )
+    try:
+        await tk.create_concept("Widget", "a widget summary")
+        result = await tk.graph_hybrid_retrieve(query="widget")
+        assert "error" not in result
+        assert {"graph", "fts", "vectors"} >= set(result["legs"])
+        assert "fts" in result["legs"]
+    finally:
+        pool = await tk.publisher.persistence._ensure_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(f"DROP SCHEMA IF EXISTS {tmp_schema} CASCADE")
+        await tk.publisher.persistence.close()
+
+
+@pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
 async def test_graph_diff_tool_smoke(tmp_schema):
     tk = await build_graph_memory_toolkit(
         tenant_id="test_tenant", agent_id="ag", backend="postgres", dsn=PG_DSN, schema=tmp_schema
