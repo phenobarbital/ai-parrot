@@ -28,6 +28,7 @@ import math
 import random
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence, TypeVar
@@ -55,6 +56,15 @@ from .optimizer import (
 from .optimizer_llm import adapter_is_live, describe_document, run_llm_passes
 from .retriever import PageIndexRetriever
 from .locks import tree_lock
+from .partial import (
+    CanonicalUnit,
+    OffsetManifest,
+    PartialSearchError,
+    _manifest_id,
+    _units_from_revision,
+    build_offset_manifest,
+    canonical_revision_id,
+)
 from .store import JSONTreeStore
 from .segment_store import SegmentStore
 from .framing import frame_segments
@@ -93,6 +103,74 @@ from parrot.knowledge.pageindex.okf.concept_id import derive_concept_id, dedup_c
 logger = logging.getLogger("parrot.knowledge.pageindex.toolkit")
 
 _OPTIMIZER_LLM_CACHE_MAX = 4096
+
+#: Value of ``partial_action`` when a document cannot serve partial search without a full re-import.
+_REIMPORT_REQUIRED = "reimport_required"
+
+
+@dataclass(frozen=True)
+class _PartialPrep:
+    """Artifacts prepared before any tree lock: canonical units and the optional fragment matrix id."""
+
+    units: list[CanonicalUnit]
+    matrix_id: Optional[str]
+    semantic_status: str
+
+
+def _utc_now() -> str:
+    """Current UTC time as an ISO-8601 ``Z`` string."""
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _draft_revision(segments: list, source: SourceInfo) -> DocumentRevision:
+    """Throwaway v2 revision over ``segments``; only its segments matter to the canonical-unit builders."""
+    return DocumentRevision(
+        doc_id="draft",
+        revision="0" * 16,
+        source=source,
+        segmenter="v2",
+        created_at=_utc_now(),
+        segments=segments,
+    )
+
+
+def _canonical_units(
+    segments: list, source: SourceInfo, pages: Optional[Sequence[tuple[int, str]]] = None
+) -> list[CanonicalUnit]:
+    """Canonical units of ``segments``, keeping captured pages that produced no segment as empty units.
+
+    Pages come from the extraction step (``_pages``) before it is discarded; a blank page has no segment but
+    stays addressable. Nothing is reconstructed for text that was never captured.
+    """
+    units = _units_from_revision(_draft_revision(segments, source))
+    have = {unit.page for unit in units if unit.page is not None}
+    for page_no, _text in pages or ():
+        if page_no in have:
+            continue
+        have.add(page_no)
+        units.append(CanonicalUnit(unit_id=f"page:{page_no}", page=page_no, section=None, text="", spans=[], blocks=[]))
+    paged = sorted((unit for unit in units if unit.page is not None), key=lambda unit: unit.page)
+    return paged + [unit for unit in units if unit.page is None]
+
+
+def _with_matrix(manifest: OffsetManifest, matrix_id: str, model: str, dimension: int) -> OffsetManifest:
+    """``manifest`` referencing a fragment matrix; its id covers the matrix reference (no identity cycle)."""
+    manifest_id = _manifest_id(
+        manifest.doc_id, manifest.revision, manifest.units, manifest.windows, matrix_id, model, dimension
+    )
+    return manifest.model_copy(
+        update={
+            "matrix_id": matrix_id,
+            "embedding_model": model,
+            "embedding_dimension": dimension,
+            "manifest_id": manifest_id,
+        }
+    )
+
+
+def _document_roots(tree: dict[str, Any], doc_id: str) -> list[dict[str, Any]]:
+    """Top-level nodes of ``tree`` that belong to ``doc_id``."""
+    return [n for n in tree.get("structure") or [] if isinstance(n, dict) and n.get("doc_id") == doc_id]
 
 
 def _subtract_children(start: int, end: int, children: list[dict]) -> list[list[int]]:
@@ -284,6 +362,7 @@ class PageIndexToolkit(AbstractToolkit):
             "pageindex_vacuum_tree",
             "pageindex_optimize",
             "pageindex_index_segments",
+            "pageindex_index_partial",
             "pageindex_insert_markdown",
             "pageindex_insert_ebook",
             "pageindex_insert_content",
@@ -936,6 +1015,13 @@ class PageIndexToolkit(AbstractToolkit):
                         # instead of letting publish fail later with a less specific error.
                         raise ValueError(f"rename_tree: revision {doc_id}@{rev_id} of {src!r} is missing")
                     txn.set_revision(revision)
+                for doc_id, manifest_id in sorted(SegmentStore._live_partials(src_tree)):
+                    manifest = self._segment_store.load_partial(src, doc_id, manifest_id)
+                    if manifest is None:
+                        raise ValueError(f"rename_tree: manifest {manifest_id} of {src!r} is missing")
+                    if manifest.matrix_id is not None:
+                        await asyncio.to_thread(self._copy_fragment_matrix, src, dst, manifest)
+                    txn.set_partial(manifest)
                 try:
                     report = await txn.publish()
                     break
@@ -2126,7 +2212,10 @@ class PageIndexToolkit(AbstractToolkit):
         segments, own_by_id = await asyncio.to_thread(_section_segments, subtree.get("structure", []), node_markdown)
         report = await self._scan(segments)
         source = SourceInfo(name=doc_name or "ingested.md", kind="markdown", sha256=_texts_sha256(segments))
-        imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False}
+        # Section texts were consumed to build ``segments``; the canonical map is prepared from them here,
+        # before ``_mutate`` (no tree lock held). Nested imports stay legacy v1 (no top-level root to reference).
+        prep = await self._prepare_partial(tree_name, segments, source) if segments and parent_node_id is None else None
+        imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False, "partial_ready": False}
 
         async def apply(txn: WriteTransaction) -> list[str]:
             taken = await self._doc_ids_in(tree_name, txn.tree)
@@ -2141,7 +2230,10 @@ class PageIndexToolkit(AbstractToolkit):
                         hit["doc_id"],
                         hit["revision"],
                     )
-                    imported.update(doc_id=hit["doc_id"], revision=hit["revision"], reused=True)
+                    ready = await asyncio.to_thread(self._partial_ready, tree_name, txn.tree, hit["doc_id"])
+                    imported.update(
+                        doc_id=hit["doc_id"], revision=hit["revision"], reused=True, **self._partial_report(ready)
+                    )
                     return []
             fresh = copy.deepcopy(subtree)
             original_id_to_node = _capture_node_id_object_map(fresh)
@@ -2152,6 +2244,7 @@ class PageIndexToolkit(AbstractToolkit):
                     segments,
                     source,
                     report,
+                    units=prep.units if prep is not None else None,
                 )
                 by_node = {
                     id(original_id_to_node[bid]): rng for bid, rng in own_by_id.items() if bid in original_id_to_node
@@ -2162,7 +2255,11 @@ class PageIndexToolkit(AbstractToolkit):
                 self._stage_document(txn, revision, fresh["structure"])
                 if self._optimize_on_import:
                     await self._optimize_import(txn, revision, fresh["structure"], with_summaries=True)
-                imported.update(doc_id=revision.doc_id, revision=revision.revision)
+                if prep is not None:
+                    self._stage_partial(txn, revision, prep)
+                imported.update(
+                    doc_id=revision.doc_id, revision=revision.revision, **self._partial_report(prep is not None)
+                )
             else:
                 self._stage_node_markdown(txn, original_id_to_node, node_markdown)
             await self._run_t3_classification(txn.tree, original_id_to_node)
@@ -2197,7 +2294,10 @@ class PageIndexToolkit(AbstractToolkit):
             kind="ebook",
             sha256=_texts_sha256(segments),
         )
-        imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False}
+        # Section texts were consumed to build ``segments``; the canonical map is prepared from them here,
+        # before ``_mutate`` (no tree lock held). Nested imports stay legacy v1 (no top-level root to reference).
+        prep = await self._prepare_partial(tree_name, segments, source) if segments and parent_node_id is None else None
+        imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False, "partial_ready": False}
 
         async def apply(txn: WriteTransaction) -> list[str]:
             taken = await self._doc_ids_in(tree_name, txn.tree)
@@ -2212,7 +2312,10 @@ class PageIndexToolkit(AbstractToolkit):
                         hit["doc_id"],
                         hit["revision"],
                     )
-                    imported.update(doc_id=hit["doc_id"], revision=hit["revision"], reused=True)
+                    ready = await asyncio.to_thread(self._partial_ready, tree_name, txn.tree, hit["doc_id"])
+                    imported.update(
+                        doc_id=hit["doc_id"], revision=hit["revision"], reused=True, **self._partial_report(ready)
+                    )
                     return []
             fresh = copy.deepcopy(subtree)
             original_id_to_node = _capture_node_id_object_map(fresh)
@@ -2223,6 +2326,7 @@ class PageIndexToolkit(AbstractToolkit):
                     segments,
                     source,
                     report,
+                    units=prep.units if prep is not None else None,
                 )
                 by_node = {
                     id(original_id_to_node[bid]): rng for bid, rng in own_by_id.items() if bid in original_id_to_node
@@ -2233,7 +2337,11 @@ class PageIndexToolkit(AbstractToolkit):
                 self._stage_document(txn, revision, fresh["structure"])
                 if self._optimize_on_import:
                     await self._optimize_import(txn, revision, fresh["structure"], with_summaries=True)
-                imported.update(doc_id=revision.doc_id, revision=revision.revision)
+                if prep is not None:
+                    self._stage_partial(txn, revision, prep)
+                imported.update(
+                    doc_id=revision.doc_id, revision=revision.revision, **self._partial_report(prep is not None)
+                )
             else:
                 self._stage_node_markdown(txn, original_id_to_node, node_markdown)
             await self._run_t3_classification(txn.tree, original_id_to_node)
@@ -2357,7 +2465,15 @@ class PageIndexToolkit(AbstractToolkit):
             source = SourceInfo(
                 name=get_pdf_name(pdf_path), kind="pdf", path=str(pdf_path), sha256=sha, pages=len(pages)
             )
-        imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False}
+        # The canonical map is captured from the extraction output (``_pages``) before it is discarded and
+        # prepared (embeddings included) here, outside the tree lock. A nested import has no document root at
+        # the top of the tree to carry the reference, so it stays a legacy v1 revision.
+        prep = (
+            await self._prepare_partial(tree_name, segments, source, pages)
+            if segments and source is not None and parent_node_id is None
+            else None
+        )
+        imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False, "partial_ready": False}
 
         async def apply(txn: WriteTransaction) -> list[str]:
             taken = await self._doc_ids_in(tree_name, txn.tree)
@@ -2372,7 +2488,10 @@ class PageIndexToolkit(AbstractToolkit):
                         hit["doc_id"],
                         hit["revision"],
                     )
-                    imported.update(doc_id=hit["doc_id"], revision=hit["revision"], reused=True)
+                    ready = await asyncio.to_thread(self._partial_ready, tree_name, txn.tree, hit["doc_id"])
+                    imported.update(
+                        doc_id=hit["doc_id"], revision=hit["revision"], reused=True, **self._partial_report(ready)
+                    )
                     return []
             fresh = copy.deepcopy(subtree)
             original_id_to_node = _capture_node_id_object_map(fresh)
@@ -2383,6 +2502,7 @@ class PageIndexToolkit(AbstractToolkit):
                     segments,
                     source,
                     report,
+                    units=prep.units if prep is not None else None,
                 )
                 attach_pdf_document(fresh["structure"], revision)
             else:
@@ -2394,7 +2514,11 @@ class PageIndexToolkit(AbstractToolkit):
                     await self._optimize_import(txn, revision, fresh["structure"], with_summaries=with_summaries)
                     if with_doc_description and adapter_is_live(self._adapter):
                         subtree["doc_description"] = await describe_document(fresh["structure"], self._adapter)
-                imported.update(doc_id=revision.doc_id, revision=revision.revision)
+                if prep is not None:
+                    self._stage_partial(txn, revision, prep)
+                imported.update(
+                    doc_id=revision.doc_id, revision=revision.revision, **self._partial_report(prep is not None)
+                )
             else:
                 self._stage_node_markdown(txn, original_id_to_node, node_markdown)
             await self._run_t3_classification(txn.tree, original_id_to_node)
@@ -2611,16 +2735,206 @@ class PageIndexToolkit(AbstractToolkit):
 
     @staticmethod
     def _new_revision(
-        doc_id: str, segments: list, source: SourceInfo, report: Optional[ScanReport]
+        doc_id: str,
+        segments: list,
+        source: SourceInfo,
+        report: Optional[ScanReport],
+        units: Optional[Sequence[CanonicalUnit]] = None,
     ) -> DocumentRevision:
+        """Build a revision; with canonical ``units`` it is a v2 revision whose hash covers the layout."""
         return DocumentRevision(
             doc_id=doc_id,
-            revision=revision_id(segments),
+            revision=canonical_revision_id(segments, units) if units is not None else revision_id(segments),
             source=source,
+            segmenter="v2" if units is not None else "v1",
             scored_by=report.scored_by if report else None,
-            created_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            created_at=_utc_now(),
             segments=segments,
         )
+
+    # ---- partial search: canonical map preparation and lifecycle (FEAT-1028) ----
+
+    async def _prepare_matrix(
+        self, tree_name: str, manifest: OffsetManifest, *, strict: bool
+    ) -> tuple[Optional[str], str]:
+        """Embed ``manifest``'s windows (provider call, never under the tree lock).
+
+        Returns ``(matrix_id, semantic_status)``. Without a configured provider the status is
+        ``not_configured``. A provider failure raises when ``strict`` (explicit rebuild) and degrades to a
+        lexical-only manifest with status ``unavailable`` otherwise (imports must not fail on it).
+        """
+        store, embed_fn = self._embedding_store, self._embed_fn
+        if store is None or embed_fn is None:
+            return None, "not_configured"
+        try:
+            matrix_id = await asyncio.to_thread(store.build_fragment_matrix, tree_name, manifest, embed_fn)
+        except Exception as exc:  # noqa: BLE001 - provider/IO failure of the optional semantic index
+            if strict:
+                raise
+            logger.warning("fragment embeddings unavailable for %r (lexical-only manifest): %s", manifest.doc_id, exc)
+            return None, "unavailable"
+        return matrix_id, "ready"
+
+    async def _prepare_partial(
+        self,
+        tree_name: str,
+        segments: list,
+        source: SourceInfo,
+        pages: Optional[Sequence[tuple[int, str]]] = None,
+    ) -> Optional[_PartialPrep]:
+        """Canonical units and fragment matrix for a new import, computed before ``_mutate`` (no lock held).
+
+        Returns ``None`` (legacy v1 import, ``partial_ready=false``) when there is nothing to map, the tree is
+        missing or the segments cannot be mapped verbatim; that is logged, never reconstructed.
+        """
+        if not segments or not await asyncio.to_thread(self._store.exists, tree_name):
+            return None
+        try:
+            units = await asyncio.to_thread(_canonical_units, segments, source, pages)
+            manifest = await asyncio.to_thread(build_offset_manifest, _draft_revision(segments, source), units)
+        except (PartialSearchError, ValueError) as exc:
+            logger.warning("canonical map unavailable for %r; importing without partial support: %s", source.name, exc)
+            return None
+        matrix_id, status = await self._prepare_matrix(tree_name, manifest, strict=False)
+        return _PartialPrep(units=units, matrix_id=matrix_id, semantic_status=status)
+
+    def _stage_partial(self, txn: WriteTransaction, revision: DocumentRevision, prep: _PartialPrep) -> None:
+        """Stage the manifest of ``revision`` next to it; the references land in the same publication."""
+        manifest = build_offset_manifest(revision, prep.units)
+        if prep.matrix_id is not None and self._embedding_store is not None:
+            manifest = _with_matrix(
+                manifest, prep.matrix_id, self._embedding_store._model_id, self._embedding_store._dimension
+            )
+        txn.set_partial(manifest)
+
+    def _copy_fragment_matrix(self, src: str, dst: str, manifest: OffsetManifest) -> None:
+        """Copy the validated fragment matrix of ``manifest`` from tree ``src`` to ``dst`` (array, then sidecar).
+
+        An identical matrix already present in ``dst`` is reused; a missing or corrupt source matrix raises
+        ``ValueError`` before ``dst`` is published.
+        """
+        store = NodeEmbeddingStore(
+            self._storage_dir, str(manifest.embedding_model), int(manifest.embedding_dimension or 0)
+        )
+        matrix_id = str(manifest.matrix_id)
+        if store.load_fragment_matrix(src, matrix_id) is None:
+            raise ValueError(f"fragment matrix {matrix_id} of {src!r} is missing")
+        if store.load_fragment_matrix(dst, matrix_id) is not None:
+            return
+        src_npy, src_json = store._fragment_paths(src, matrix_id)
+        dst_npy, dst_json = store._fragment_paths(dst, matrix_id)
+        dst_npy.parent.mkdir(parents=True, exist_ok=True)
+        # Array first, sidecar last: a crash between them leaves no loadable matrix in ``dst``.
+        store._atomic_write(dst_npy, src_npy.read_bytes())
+        store._atomic_write(dst_json, src_json.read_bytes())
+
+    def _partial_ready(self, tree_name: str, tree: dict[str, Any], doc_id: str) -> bool:
+        """Whether every root of ``doc_id`` references an existing v2 manifest of its own revision."""
+        roots = _document_roots(tree, doc_id)
+        if not roots:
+            return False
+        for root in roots:
+            ref, revision = root.get("partial_ref"), root.get("revision")
+            if not isinstance(ref, dict) or ref.get("revision") != revision or not isinstance(revision, str):
+                return False
+            try:
+                rev = self._segment_store.load_revision(tree_name, doc_id, revision)
+                manifest = self._segment_store.load_partial(tree_name, doc_id, str(ref.get("manifest_id")))
+            except ValueError:
+                return False
+            if rev is None or rev.segmenter != "v2" or manifest is None:
+                return False
+        return True
+
+    @staticmethod
+    def _partial_report(ready: bool) -> dict[str, Any]:
+        """Import-result fields describing partial-search readiness (and the action when not ready)."""
+        return {"partial_ready": True} if ready else {"partial_ready": False, "partial_action": _REIMPORT_REQUIRED}
+
+    @staticmethod
+    def _invalidate_partial(txn: WriteTransaction, doc_id: str) -> None:
+        """Drop every ``partial_ref`` of ``doc_id`` (reason ``body_edited``) inside ``txn``."""
+        for node in structure_to_list(txn.tree.get("structure", [])):
+            if node.get("doc_id") == doc_id and "partial_ref" in node:
+                node.pop("partial_ref")
+                node["partial_invalid"] = "body_edited"
+        txn._staged_partials.pop(doc_id, None)
+
+    async def index_partial(self, tree_name: str, doc_id: str) -> dict[str, Any]:
+        """Rebuild a document's fragment windows and embeddings from its stored canonical units.
+
+        Explicit and idempotent: the same units, model and window format publish nothing new. It never reads
+        original sources; when the canonical units are not stored (legacy import, edited body, nested import)
+        it raises ``reindex_required`` and the document must be re-imported. Embeddings are prepared before the
+        tree lock is taken; the manifest and its references publish atomically with the generation.
+
+        Returns ``{tree_name, doc_id, revision, manifest_id, generation, windows, semantic_status}``.
+
+        Raises:
+            KeyError: For an unknown document.
+            PartialSearchError: ``reindex_required`` when no canonical units are stored for ``doc_id``.
+        """
+        self._authorize_write(tree_name, "index_partial")
+        tree = self._load_tree(tree_name)
+        roots = _document_roots(tree, doc_id)
+        if not roots:
+            if any(n.get("doc_id") == doc_id for n in structure_to_list(tree.get("structure", []))):
+                raise PartialSearchError("reindex_required", {"doc_id": doc_id})
+            raise KeyError(f"doc_id {doc_id!r} not found in tree {tree_name!r}")
+        refs = {
+            (root.get("revision"), (root.get("partial_ref") or {}).get("manifest_id"))
+            for root in roots
+            if isinstance(root.get("partial_ref"), dict)
+        }
+        if len(refs) != 1 or any(not isinstance(root.get("partial_ref"), dict) for root in roots):
+            raise PartialSearchError("reindex_required", {"doc_id": doc_id, "revision": roots[0].get("revision")})
+        revision_hash, manifest_id = next(iter(refs))
+
+        def load() -> tuple[DocumentRevision, OffsetManifest]:
+            rev = self._segment_store.load_revision(tree_name, doc_id, revision_hash)
+            stored = self._segment_store.load_partial(tree_name, doc_id, manifest_id)
+            if rev is None or stored is None or rev.segmenter != "v2":
+                raise PartialSearchError("reindex_required", {"doc_id": doc_id, "revision": revision_hash})
+            return rev, stored
+
+        rev, stored = await asyncio.to_thread(load)
+        rebuilt = await asyncio.to_thread(build_offset_manifest, rev, stored.units)
+        matrix_id, status = await self._prepare_matrix(tree_name, rebuilt, strict=True)
+        if matrix_id is not None and self._embedding_store is not None:
+            rebuilt = _with_matrix(
+                rebuilt, matrix_id, self._embedding_store._model_id, self._embedding_store._dimension
+            )
+        elif stored.matrix_id is not None and rebuilt.windows == stored.windows:
+            # No provider now: keep the matrix the identical windows already have rather than downgrade.
+            rebuilt = _with_matrix(
+                rebuilt, stored.matrix_id, str(stored.embedding_model), int(stored.embedding_dimension or 0)
+            )
+            status = "ready"
+
+        async def apply(txn: WriteTransaction) -> None:
+            live = {
+                (root.get("revision"), (root.get("partial_ref") or {}).get("manifest_id"))
+                for root in _document_roots(txn.tree, doc_id)
+            }
+            if live != {(revision_hash, manifest_id)}:
+                # An edit or another publication changed the document since the snapshot was pinned.
+                raise PartialSearchError("reindex_required", {"doc_id": doc_id, "revision": revision_hash})
+            if rebuilt.manifest_id == manifest_id:
+                txn.noop = True  # identical content: do not mint a generation
+                return
+            txn.set_partial(rebuilt)
+
+        await self._mutate(tree_name, apply)
+        generation = generation_of(self._load_tree(tree_name))
+        return {
+            "tree_name": tree_name,
+            "doc_id": doc_id,
+            "revision": rev.revision,
+            "manifest_id": rebuilt.manifest_id,
+            "generation": generation.id if generation else None,
+            "windows": len(rebuilt.windows),
+            "semantic_status": status,
+        }
 
     def _stage_node_markdown(
         self,
@@ -2848,6 +3162,9 @@ class PageIndexToolkit(AbstractToolkit):
             if node.get("doc_id"):
                 node["locked"] = True
                 node["locked_reason"] = "body_edited"
+                # The edited body may now diverge from the stored segments/map: the whole document stops being
+                # eligible for partial search in this same publication.
+                self._invalidate_partial(txn, node["doc_id"])
 
         await self._mutate(tree_name, apply)
         return {

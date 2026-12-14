@@ -551,3 +551,502 @@ def test_manifest_json_is_plain_data(tmp_path: Path) -> None:
     path = store.save_partial(TREE, manifest)
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["manifest_id"] == manifest.manifest_id and data["revision"] == rev.revision
+
+
+# --------------------------------------------------------------------------- toolkit: imports, rebuild, lifecycle
+# (TASK-6454) Real PageIndexToolkit writes; only the PDF builder and the embedding provider are stubbed.
+
+import copy  # noqa: E402
+from contextlib import asynccontextmanager  # noqa: E402
+
+from parrot.knowledge.pageindex import generation as generation_module  # noqa: E402
+from parrot.knowledge.pageindex.segments import revision_id, segment_pages as _segment_pages  # noqa: E402
+from parrot.knowledge.pageindex.toolkit import PageIndexToolkit  # noqa: E402
+from parrot.knowledge.pageindex.utils import structure_to_list  # noqa: E402
+
+OTHER_PAGES = [
+    (1, "# Ch 1\n\nOther intro.\n\n## 1.1 Scope\n\nOther scope."),
+    (2, "# Ch 2\n\nOther second chapter."),
+    (3, ""),
+]
+BOOK_PAGES = [(1, "# Ch 1\n\nIntro.\n\n## 1.1 Scope\n\nScope."), (2, "# Ch 2\n\nSecond chapter text."), (3, "")]
+MD = "# Guide\n\nOpening paragraph of the guide.\n\n## Setup\n\nInstall the tool.\n\nThen configure it.\n"
+EBOOK = [
+    {"section_id": "s1", "title": "Book", "content": "Opening words.", "toc_order": 0, "source_uri": "book.epub"},
+    {
+        "section_id": "s2",
+        "title": "Chapter",
+        "content": "Chapter text.\n\nSecond paragraph.",
+        "parent_id": "s1",
+        "toc_order": 1,
+        "source_uri": "book.epub",
+    },
+]
+
+
+@pytest.fixture
+def stubbed(monkeypatch: pytest.MonkeyPatch) -> None:
+    approx = lambda text, model="gpt-4o": max(1, len(text or ""))  # noqa: E731
+    monkeypatch.setattr("parrot.knowledge.pageindex.utils.count_tokens", approx)
+    monkeypatch.setattr("parrot.knowledge.pageindex.md_builder.count_tokens", approx)
+    monkeypatch.setattr(
+        "parrot.knowledge.pageindex.toolkit.get_injection_scoring_engine", lambda force_reresolve=False: None
+    )
+
+
+class Embedder:
+    """Counting embedding provider that can fail on demand and probe the tree lock while it runs."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.fail = 0
+        self.probe: Any = None
+
+    def __call__(self, texts: list[str]) -> np.ndarray:
+        self.calls += 1
+        if self.probe is not None:
+            self.probe()
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("provider down")
+        return _embed(texts)
+
+
+def _toolkit(tmp_path: Path, *, vec: bool = True, **kwargs: Any) -> tuple[PageIndexToolkit, Embedder]:
+    tk = PageIndexToolkit(
+        storage_dir=tmp_path, use_vec_rank=vec, embedding_model="m1", embedding_dimension=DIM, **kwargs
+    )
+    embedder = Embedder()
+    if vec:
+        tk._embed_fn = embedder
+    return tk, embedder
+
+
+def _book_structure() -> list[dict[str, Any]]:
+    return [
+        {
+            "title": "Ch 1",
+            "node_id": "0000",
+            "start_index": 1,
+            "end_index": 1,
+            "structure_source": "layout",
+            "anchor": {"page": 1, "ordinal": 0},
+            "nodes": [
+                {
+                    "title": "1.1 Scope",
+                    "node_id": "0001",
+                    "start_index": 1,
+                    "end_index": 1,
+                    "structure_source": "layout",
+                    "anchor": {"page": 1, "ordinal": 2},
+                }
+            ],
+        },
+        {
+            "title": "Ch 2",
+            "node_id": "0002",
+            "start_index": 2,
+            "end_index": 2,
+            "structure_source": "layout",
+            "anchor": {"page": 2, "ordinal": 0},
+        },
+    ]
+
+
+def _stub_builder(monkeypatch: pytest.MonkeyPatch, pages: list[tuple[int, str]] = BOOK_PAGES) -> None:
+    """Replace only the PDF extraction; ``_segments`` come from the real ``segment_pages`` like the builder's."""
+
+    async def fake_build(doc: Any, adapter: Any, options: Any = None, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "doc_name": "book.pdf",
+            "structure": _book_structure(),
+            "_node_markdown": {},
+            "_pages": list(pages),
+            "_segments": _segment_pages(pages),
+            "structure_source": "layout",
+            "structure_report": {"source": "layout", "confidence": 0.9},
+        }
+
+    monkeypatch.setattr("parrot.knowledge.pageindex.toolkit.build_page_index", fake_build)
+
+
+async def _import_book(tk: PageIndexToolkit, tmp_path: Path, name: str = "book.pdf", body: bytes = b"%PDF-1") -> dict:
+    pdf = tmp_path / name
+    pdf.write_bytes(body)
+    return await tk.import_pdf("t", str(pdf), structure_mode="layout")
+
+
+def _doc_roots(tk: PageIndexToolkit, doc_id: str) -> list[dict[str, Any]]:
+    return [n for n in tk._load_tree("t")["structure"] if n.get("doc_id") == doc_id]
+
+
+def _generation(tk: PageIndexToolkit) -> int:
+    return tk._load_tree("t")["generation"]["id"]
+
+
+def _tree_file(tmp_path: Path) -> bytes:
+    return (tmp_path / "t.json").read_bytes()
+
+
+def _lock_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Count how often, and for how long, the real tree lock is held."""
+    state = {"held": 0, "entered": 0}
+    real = generation_module.tree_lock
+
+    @asynccontextmanager
+    async def spy(*args: Any, **kwargs: Any):
+        async with real(*args, **kwargs):
+            state["held"] += 1
+            state["entered"] += 1
+            try:
+                yield
+            finally:
+                state["held"] -= 1
+
+    monkeypatch.setattr(generation_module, "tree_lock", spy)
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("optimize", [True, False])
+async def test_partial_index_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed: None, optimize: bool
+) -> None:
+    """Canonical rebuild is explicit, idempotent and denied under read-only."""
+    _stub_builder(monkeypatch)
+    lock = _lock_spy(monkeypatch)
+    tk, embedder = _toolkit(tmp_path, optimize_on_import=optimize)
+    held_seen: list[int] = []
+    embedder.probe = lambda: held_seen.append(lock["held"])
+    await tk.create_tree("t")
+
+    result = await _import_book(tk, tmp_path)
+
+    # AC-1: the import published a v2 revision, its manifest and a reference on EVERY root, atomically.
+    assert result["partial_ready"] is True and "partial_action" not in result
+    doc_id = result["doc_id"]
+    rev = SegmentStore(tmp_path).load_revision("t", doc_id, result["revision"])
+    assert rev is not None and rev.segmenter == "v2"
+    assert result["revision"] != revision_id(rev.segments)  # layout is part of the identity
+    # the trailing blank page exists only in the captured extraction: segments alone cannot rebuild it
+    assert [u.unit_id for u in _units_from_revision(rev)] == ["page:1", "page:2"]
+    roots = _doc_roots(tk, doc_id)
+    assert len(roots) == 2
+    refs = {(r["partial_ref"]["revision"], r["partial_ref"]["manifest_id"]) for r in roots}
+    assert len(refs) == 1 and next(iter(refs))[0] == rev.revision
+    manifest = tk._segment_store.load_partial("t", doc_id, next(iter(refs))[1])
+    assert manifest is not None and manifest.matrix_id is not None and manifest.embedding_model == "m1"
+    assert canonical_revision_id(rev.segments, manifest.units) == rev.revision
+    # canonical text is exact, blank pages are kept, and every span maps verbatim (no str.find involved)
+    assert [u.unit_id for u in manifest.units] == ["page:1", "page:2", "page:3"]
+    assert [u.text for u in manifest.units[:2]] == [BOOK_PAGES[0][1], BOOK_PAGES[1][1]]
+    assert manifest.units[2].text == "" and manifest.units[2].spans == []
+    by_seq = {s.seq: s for s in rev.segments}
+    for unit in manifest.units:
+        for span in unit.spans:
+            assert (
+                unit.text[span.unit_start : span.unit_end]
+                == by_seq[span.seq].text[span.segment_start : span.segment_end]
+            )
+    # the provider ran, and never while the tree lock was held; the publication itself did take the lock
+    assert embedder.calls >= 1 and held_seen and set(held_seen) == {0} and lock["entered"] >= 1
+
+    # explicit rebuild of unchanged content is idempotent: same artifacts, no new generation, no provider call
+    generation, calls, tree_bytes = _generation(tk), embedder.calls, _tree_file(tmp_path)
+    first = await tk.index_partial("t", doc_id)
+    second = await tk.index_partial("t", doc_id)
+    assert first == second
+    assert set(first) == {"tree_name", "doc_id", "revision", "manifest_id", "generation", "windows", "semantic_status"}
+    assert first["manifest_id"] == manifest.manifest_id and first["windows"] == len(manifest.windows)
+    assert first["revision"] == rev.revision and first["generation"] == generation
+    assert first["semantic_status"] == "ready"
+    assert _generation(tk) == generation and _tree_file(tmp_path) == tree_bytes and embedder.calls == calls
+
+
+@pytest.mark.asyncio
+async def test_index_partial_is_a_write_tool_denied_before_any_provider_or_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed: None
+) -> None:
+    _stub_builder(monkeypatch)
+    tk, embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+    doc_id = (await _import_book(tk, tmp_path))["doc_id"]
+    assert "pageindex_index_partial" in PageIndexToolkit.write_tools
+    read_only, ro_embedder = _toolkit(tmp_path, read_only=True)
+    assert "pageindex_index_partial" not in {tool.name for tool in read_only.get_tools()}
+    assert "pageindex_index_partial" in {tool.name for tool in tk.get_tools()}
+    before, calls = _tree_file(tmp_path), ro_embedder.calls
+    from parrot.knowledge.pageindex import PageIndexWriteDenied
+
+    with pytest.raises(PageIndexWriteDenied):
+        await read_only.index_partial("t", doc_id)
+    assert _tree_file(tmp_path) == before and ro_embedder.calls == calls == 0
+
+
+@pytest.mark.asyncio
+async def test_rebuild_retries_after_provider_failure_and_never_resurrects_edited_docs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed: None
+) -> None:
+    _stub_builder(monkeypatch)
+    lock = _lock_spy(monkeypatch)
+    tk, embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+    tk._embed_fn = None  # imported while no provider is configured: lexical-only manifest
+    result = await _import_book(tk, tmp_path)
+    doc_id = result["doc_id"]
+    ref = _doc_roots(tk, doc_id)[0]["partial_ref"]
+    assert tk._segment_store.load_partial("t", doc_id, ref["manifest_id"]).matrix_id is None
+
+    tk._embed_fn = embedder
+    embedder.fail = 1
+    before, generation = _tree_file(tmp_path), _generation(tk)
+    with pytest.raises(RuntimeError, match="provider down"):
+        await tk.index_partial("t", doc_id)
+    assert _tree_file(tmp_path) == before and _generation(tk) == generation  # snapshot untouched
+    assert lock["held"] == 0  # a failed attempt leaves nothing locked
+
+    done = await tk.index_partial("t", doc_id)  # retry succeeds
+    assert done["semantic_status"] == "ready" and done["generation"] == generation + 1
+    assert done["manifest_id"] != ref["manifest_id"]
+    assert {r["partial_ref"]["manifest_id"] for r in _doc_roots(tk, doc_id)} == {done["manifest_id"]}
+    assert (await tk.index_partial("t", doc_id)) == done  # and the retry itself is idempotent
+
+    # an edit that lands first wins: the rebuild must not resurrect eligibility
+    child = next(n for n in structure_to_list(tk._load_tree("t")["structure"]) if n["title"] == "1.1 Scope")
+    await tk.update_node_content("t", child["node_id"], "edited")
+    with pytest.raises(PartialSearchError) as err:
+        await tk.index_partial("t", doc_id)
+    assert err.value.code == "reindex_required"
+    assert all("partial_ref" not in r for r in _doc_roots(tk, doc_id))
+
+
+@pytest.mark.asyncio
+async def test_concurrent_rebuild_and_edit_never_leave_a_stale_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed: None
+) -> None:
+    _stub_builder(monkeypatch)
+    tk, embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+    tk._embed_fn = None
+    doc_id = (await _import_book(tk, tmp_path))["doc_id"]
+    tk._embed_fn = embedder  # the rebuild has real work (embeddings) to race the edit with
+    child = next(n for n in structure_to_list(tk._load_tree("t")["structure"]) if n["title"] == "1.1 Scope")
+
+    outcomes = await asyncio.gather(
+        tk.index_partial("t", doc_id),
+        tk.update_node_content("t", child["node_id"], "edited body"),
+        return_exceptions=True,
+    )
+
+    assert not isinstance(outcomes[1], BaseException)  # the edit always lands
+    if isinstance(outcomes[0], BaseException):
+        assert isinstance(outcomes[0], PartialSearchError) and outcomes[0].code == "reindex_required"
+    final = {r.get("partial_ref") and r["partial_ref"]["manifest_id"] for r in _doc_roots(tk, doc_id)}
+    assert final == {None}  # whichever order won, the edited document is not partial-eligible
+    tk._drop_cached("t")  # and the persisted tree says the same
+    assert all("partial_ref" not in r for r in _doc_roots(tk, doc_id))
+
+
+@pytest.mark.asyncio
+async def test_markdown_and_ebook_imports_capture_canonical_sections(tmp_path: Path, stubbed: None) -> None:
+    tk, embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+    md = await tk.insert_markdown("t", MD, doc_name="Guide.md")
+    ebook = await tk.insert_ebook("t", EBOOK)
+    store = SegmentStore(tmp_path)
+    for result in (md, ebook):
+        assert result["partial_ready"] is True
+        rev = store.load_revision("t", result["doc_id"], result["revision"])
+        assert rev.segmenter == "v2"
+        roots = _doc_roots(tk, result["doc_id"])
+        manifest = store.load_partial("t", result["doc_id"], roots[0]["partial_ref"]["manifest_id"])
+        assert manifest is not None and manifest.matrix_id is not None
+        assert all(unit.unit_id.startswith("section:") and unit.page is None for unit in manifest.units)
+        # every segment text is reachable verbatim through its span (no page invented for an unpaged source)
+        covered = {span.seq for unit in manifest.units for span in unit.spans}
+        assert covered == {segment.seq for segment in rev.segments}
+    assert embedder.calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_reimport_readiness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed: None) -> None:
+    """Legacy dedup reports required migration without duplicating a document."""
+    _stub_builder(monkeypatch)
+    tk, _embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+
+    # first import is v2; importing the same source again is a dedup that reports readiness, adds nothing
+    first = await _import_book(tk, tmp_path)
+    shape, generation = _tree_file(tmp_path), _generation(tk)
+    again = await _import_book(tk, tmp_path)
+    assert again["reused"] is True and again["doc_id"] == first["doc_id"] and again["partial_ready"] is True
+    assert _tree_file(tmp_path) == shape and _generation(tk) == generation
+
+    # a legacy (v1) document: produced by the real v1 path (no canonical map prepared)
+    async def no_map(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tk, "_prepare_partial", no_map)
+    legacy = await _import_book(tk, tmp_path, name="old.pdf", body=b"%PDF-legacy")
+    assert legacy["partial_ready"] is False and legacy["partial_action"] == "reimport_required"
+    rev = SegmentStore(tmp_path).load_revision("t", legacy["doc_id"], legacy["revision"])
+    assert rev.segmenter == "v1" and rev.revision == revision_id(rev.segments)  # v1 hash/format untouched
+    assert all("partial_ref" not in root for root in _doc_roots(tk, legacy["doc_id"]))
+
+    shape, generation = _tree_file(tmp_path), _generation(tk)
+    dedup = await _import_book(tk, tmp_path, name="old.pdf", body=b"%PDF-legacy")
+    assert dedup["reused"] is True and dedup["doc_id"] == legacy["doc_id"] and dedup["revision"] == legacy["revision"]
+    assert dedup["partial_ready"] is False and dedup["partial_action"] == "reimport_required"
+    assert _tree_file(tmp_path) == shape and _generation(tk) == generation  # no duplicate, no migration claimed
+    assert len(_doc_roots(tk, legacy["doc_id"])) == 2
+    # the v1 document stays readable through the legacy readers
+    read = await tk.read_segments("t", legacy["doc_id"])
+    assert read["segments"] and read["revision"] == legacy["revision"]
+
+    # explicit rebuild never invents the missing canonical text
+    with pytest.raises(PartialSearchError) as err:
+        await tk.index_partial("t", legacy["doc_id"])
+    assert err.value.code == "reindex_required" and err.value.details["doc_id"] == legacy["doc_id"]
+    assert _tree_file(tmp_path) == shape and _generation(tk) == generation
+    assert not (tmp_path / "t" / "segments" / "partial" / f"{legacy['doc_id']}.json").exists()
+    with pytest.raises(KeyError):
+        await tk.index_partial("t", "missing-doc")
+
+    # complete re-import: drop the legacy roots, import again, and the new revision is mapped
+    monkeypatch.delattr(tk, "_prepare_partial")
+    while _doc_roots(tk, legacy["doc_id"]):
+        await tk.delete_node("t", _doc_roots(tk, legacy["doc_id"])[0]["node_id"])
+    fresh = await _import_book(tk, tmp_path, name="old.pdf", body=b"%PDF-legacy")
+    assert fresh["reused"] is False and fresh["partial_ready"] is True
+    assert fresh["revision"] != legacy["revision"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_index_segments_document_requires_reimport(tmp_path: Path, stubbed: None) -> None:
+    """``index_segments`` never invents pages or canonical text; the rebuild reports reindex_required."""
+    tk, embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+    await tk.add_node("t", "Legacy", body="Legacy body text.\n\nSecond paragraph.")
+    indexed = await tk.index_segments("t")
+    doc_id = indexed["documents"][0]["doc_id"]
+    before = _tree_file(tmp_path)
+    with pytest.raises(PartialSearchError) as err:
+        await tk.index_partial("t", doc_id)
+    assert err.value.code == "reindex_required"
+    assert _tree_file(tmp_path) == before and embedder.calls == 0
+    assert tk._segment_store.load_revision("t", doc_id, indexed["documents"][0]["revision"]).segmenter == "v1"
+
+
+@pytest.mark.asyncio
+async def test_edit_delete_optimize_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed: None) -> None:
+    """Document edits invalidate partial eligibility and tree mutations retain ownership."""
+    _stub_builder(monkeypatch)
+    tk, embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+    book = await _import_book(tk, tmp_path)
+    _stub_builder(monkeypatch, OTHER_PAGES)
+    other = await _import_book(tk, tmp_path, name="other.pdf", body=b"%PDF-other")
+    doc_id, other_id = book["doc_id"], other["doc_id"]
+    manifest_id = _doc_roots(tk, doc_id)[0]["partial_ref"]["manifest_id"]
+    matrix_id = tk._segment_store.load_partial("t", doc_id, manifest_id).matrix_id
+    old_snapshot = copy.deepcopy(tk._load_tree("t"))  # a reader holding the previous generation
+
+    # optimize keeps text and maps: references and artifacts of every document survive it
+    await tk.optimize("t", apply=True)
+    for identifier in (doc_id, other_id):
+        roots = _doc_roots(tk, identifier)
+        assert roots and all(r["partial_ref"]["manifest_id"] for r in roots)
+        assert len({r["partial_ref"]["manifest_id"] for r in roots}) == 1
+        assert tk._partial_ready("t", tk._load_tree("t"), identifier)
+    manifest_id = _doc_roots(tk, doc_id)[0]["partial_ref"]["manifest_id"]
+
+    # editing ONE child body retires EVERY root of that document, in one publication, and only that document
+    generation = _generation(tk)
+    child = next(
+        n
+        for n in structure_to_list(tk._load_tree("t")["structure"])
+        if n["title"] == "1.1 Scope" and n["doc_id"] == doc_id
+    )
+    await tk.update_node_content("t", child["node_id"], "A different body.")
+    assert _generation(tk) == generation + 1
+    edited_roots = _doc_roots(tk, doc_id)
+    assert len(edited_roots) == 2
+    assert all("partial_ref" not in r and r["partial_invalid"] == "body_edited" for r in edited_roots)
+    assert all("partial_ref" in r for r in _doc_roots(tk, other_id))
+    assert tk._partial_ready("t", tk._load_tree("t"), doc_id) is False
+    with pytest.raises(PartialSearchError) as err:
+        await tk.index_partial("t", doc_id)
+    assert err.value.code == "reindex_required"
+    # the previous snapshot still resolves its manifest during the grace period
+    old_ref = _doc_roots_of(old_snapshot, doc_id)[0]["partial_ref"]["manifest_id"]
+    assert old_ref == manifest_id and tk._segment_store.load_partial("t", doc_id, old_ref) is not None
+    # once aged past the grace period the superseded manifest and its matrix are swept
+    store = tk._segment_store
+    for path in list((tmp_path / "t" / "segments" / "partial").iterdir()) + list(
+        (tmp_path / "t" / "embeddings" / "fragments").iterdir()
+    ):
+        _age(path, 10_000)
+    assert store.sweep_unreferenced("t", tk._load_tree("t"), max_age_s=3600) >= 2
+    assert store.load_partial("t", doc_id, manifest_id) is None
+    assert NodeEmbeddingStore(tmp_path, "m1", DIM).load_fragment_matrix("t", matrix_id) is None
+    other_ref = _doc_roots(tk, other_id)[0]["partial_ref"]["manifest_id"]
+    assert store.load_partial("t", other_id, other_ref) is not None  # the untouched document keeps its artifacts
+
+    # deleting one root keeps the remaining roots' references; deleting all of them drops the document
+    first_root, second_root = _doc_roots(tk, other_id)
+    await tk.delete_node("t", first_root["node_id"])
+    assert [r["partial_ref"]["manifest_id"] for r in _doc_roots(tk, other_id)] == [other_ref]
+    assert tk._partial_ready("t", tk._load_tree("t"), other_id)
+    calls = embedder.calls
+    await tk.rename_tree("t", "moved")
+    moved = tk._load_tree("moved")
+    moved_roots = _document_roots_of(moved, other_id)
+    assert [r["partial_ref"]["manifest_id"] for r in moved_roots] == [other_ref]
+    assert tk._segment_store.load_partial("moved", other_id, other_ref) is not None
+    assert tk._segment_store.load_partial("t", other_id, other_ref) is None
+    rebuilt = await tk.index_partial("moved", other_id)  # artifacts moved with the tree: nothing to embed again
+    assert rebuilt["manifest_id"] == other_ref and embedder.calls == calls
+    await tk.delete_tree("moved")
+    assert not (tmp_path / "moved").exists()
+
+
+def _doc_roots_of(tree: dict[str, Any], doc_id: str) -> list[dict[str, Any]]:
+    return [n for n in tree["structure"] if n.get("doc_id") == doc_id]
+
+
+_document_roots_of = _doc_roots_of
+
+
+@pytest.mark.asyncio
+async def test_unmappable_or_nested_imports_stay_legacy_and_never_fake_a_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubbed: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """When no verbatim canonical map can be built the import still succeeds as v1, reporting the action."""
+    _stub_builder(monkeypatch)
+    tk, embedder = _toolkit(tmp_path)
+    await tk.create_tree("t")
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise PartialSearchError("source_map_mismatch", {"doc_id": "draft", "limit": 0})
+
+    with monkeypatch.context() as patch:
+        patch.setattr("parrot.knowledge.pageindex.toolkit.build_offset_manifest", refuse)
+        with caplog.at_level("WARNING", logger="parrot.knowledge.pageindex.toolkit"):
+            result = await _import_book(tk, tmp_path)
+    assert result["partial_ready"] is False and result["partial_action"] == "reimport_required"
+    assert "importing without partial support" in caplog.text
+    rev = SegmentStore(tmp_path).load_revision("t", result["doc_id"], result["revision"])
+    assert rev.segmenter == "v1" and rev.revision == revision_id(rev.segments)
+    assert embedder.calls == 0  # no embeddings are spent on a document that cannot be mapped
+    assert all("partial_ref" not in root for root in _doc_roots(tk, result["doc_id"]))
+    assert not (tmp_path / "t" / "segments" / "partial").exists()
+
+    # an import nested under another node has no top-level root to carry the reference: legacy v1 as well
+    folder = await tk.add_node("t", "Folder")
+    nested = await tk.insert_markdown("t", MD, parent_node_id=folder["node_id"], doc_name="Nested.md")
+    assert nested["partial_ready"] is False and nested["partial_action"] == "reimport_required"
+    nested_rev = SegmentStore(tmp_path).load_revision("t", nested["doc_id"], nested["revision"])
+    assert nested_rev.segmenter == "v1"
+    with pytest.raises(PartialSearchError) as err:
+        await tk.index_partial("t", nested["doc_id"])
+    assert err.value.code == "reindex_required"
