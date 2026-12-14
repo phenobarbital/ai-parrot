@@ -1,4 +1,5 @@
 """HOTFIX-tool-source-documents-1 — tool source_documents through the bot entry points."""
+
 from __future__ import annotations
 
 import uuid

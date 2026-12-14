@@ -1,4 +1,5 @@
 """HOTFIX-tool-source-documents-1 — collector and merge tests for parrot.tools.sources."""
+
 from __future__ import annotations
 
 import asyncio

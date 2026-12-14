@@ -124,7 +124,6 @@ After gathering responses from one or more agents:
         This method should be overridden by subclasses to create and add
         specialist agents to the orchestrator.
         """
-        pass
 
     def add_agent(
         self,
