@@ -118,9 +118,7 @@ class DatasetRefreshPolicy(BaseModel):
     def _validate_timeout(cls, value: int) -> int:
         """Enforce the inclusive 1-300 second timeout bound."""
         if not MIN_TIMEOUT_SECONDS <= value <= MAX_TIMEOUT_SECONDS:
-            raise ValueError(
-                f"timeout_seconds must be between {MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS} seconds"
-            )
+            raise ValueError(f"timeout_seconds must be between {MIN_TIMEOUT_SECONDS} and {MAX_TIMEOUT_SECONDS} seconds")
         return value
 
     @field_validator("max_stale_seconds")

@@ -96,7 +96,9 @@ class TestRefreshContracts:
     def test_recipe_rejects_blank_identities(self, field: str, value: str) -> None:
         """Reject empty and whitespace-only scope/revision identities."""
         with pytest.raises(ValidationError):
-            DatasetRefreshRecipe(**{field: value, **({"source_revision": "r"} if field == "scope_id" else {"scope_id": "s"})})
+            DatasetRefreshRecipe(
+                **{field: value, **({"source_revision": "r"} if field == "scope_id" else {"scope_id": "s"})}
+            )
 
     @pytest.mark.parametrize("reserved", sorted(RESERVED_CONDITION_KEYS))
     def test_recipe_rejects_reserved_condition_keys(self, reserved: str) -> None:
