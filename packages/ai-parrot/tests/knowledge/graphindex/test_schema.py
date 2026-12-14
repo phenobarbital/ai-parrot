@@ -1,5 +1,7 @@
 """Unit tests for parrot.knowledge.graphindex.schema."""
 
+from datetime import datetime, timezone
+
 import pytest
 from pydantic import ValidationError
 
@@ -37,10 +39,21 @@ class TestEdgeKind:
     def test_all_values(self):
         kinds = {k.value for k in EdgeKind}
         # FEAT-240 (TASK-1571) added "extends"; graph-knowledge-persistence
-        # added the lineage/grounding kinds.
+        # added the lineage/grounding kinds; FEAT-498 added the structural
+        # kinds "calls" and "implements".
         assert kinds == {
-            "contains", "references", "defines", "mentions", "explains",
-            "extends", "produced", "about", "supported_by", "contradicts",
+            "contains",
+            "references",
+            "defines",
+            "mentions",
+            "explains",
+            "extends",
+            "produced",
+            "about",
+            "supported_by",
+            "contradicts",
+            "calls",
+            "implements",
         }
 
 
@@ -109,6 +122,39 @@ class TestUniversalNode:
         with pytest.raises(ValidationError):
             UniversalNode(kind=NodeKind.DOCUMENT, title="x", source_uri="y")
 
+    def test_source_date_requires_timezone(self):
+        with pytest.raises(ValidationError):
+            UniversalNode(
+                node_id="n1",
+                kind=NodeKind.DOCUMENT,
+                title="doc",
+                source_uri="doc.pdf",
+                source_date=datetime(2026, 1, 15, 10, 30),
+            )
+
+    def test_source_date_and_body_default_to_none(self):
+        node = UniversalNode(
+            node_id="n1",
+            kind=NodeKind.DOCUMENT,
+            title="doc",
+            source_uri="doc.pdf",
+        )
+        assert node.body is None
+        assert node.source_date is None
+
+    def test_source_date_and_body_accepted(self):
+        when = datetime(2026, 1, 15, 10, 30, tzinfo=timezone.utc)
+        node = UniversalNode(
+            node_id="n1",
+            kind=NodeKind.DOCUMENT,
+            title="doc",
+            source_uri="doc.pdf",
+            body="full text",
+            source_date=when,
+        )
+        assert node.body == "full text"
+        assert node.source_date == when
+
 
 class TestUniversalEdge:
     def test_extracted_no_confidence(self):
@@ -163,6 +209,29 @@ class TestUniversalEdge:
         for kind in EdgeKind:
             edge = UniversalEdge(source_id="a", target_id="b", kind=kind)
             assert edge.kind == kind
+
+    def test_source_date_requires_timezone(self):
+        with pytest.raises(ValidationError):
+            UniversalEdge(
+                source_id="a",
+                target_id="b",
+                kind=EdgeKind.REFERENCES,
+                source_date=datetime(2026, 1, 15, 10, 30),
+            )
+
+    def test_source_date_defaults_to_none(self):
+        edge = UniversalEdge(source_id="a", target_id="b", kind=EdgeKind.REFERENCES)
+        assert edge.source_date is None
+
+    def test_source_date_accepted(self):
+        when = datetime(2026, 1, 15, 10, 30, tzinfo=timezone.utc)
+        edge = UniversalEdge(
+            source_id="a",
+            target_id="b",
+            kind=EdgeKind.REFERENCES,
+            source_date=when,
+        )
+        assert edge.source_date == when
 
 
 class TestSourceConfig:
