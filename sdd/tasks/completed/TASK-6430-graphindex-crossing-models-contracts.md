@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1022 — GraphIndex: source-dated versions, queryable attributes, working vectors and entity crossing
 **Spec**: `sdd/specs/graphindex-attributes-temporal-crossing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -412,10 +412,15 @@ def test_crossing_protocol_is_runtime_checkable(): ...
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6430
+- Feature: graphindex-attributes-temporal-crossing
+- Implementation SHA: b09cc73cbc61f314354341eb9ec93572cb37821f
+- Closed at (UTC): 2026-12-14T18:44:06+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 168.53s · Tokens: 985436 in / 8831 out |

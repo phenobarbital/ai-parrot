@@ -67,7 +67,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -75,8 +75,9 @@
       "parallelism_notes": "No dependency: first task of the graph. Creates the models and protocol signatures that TASK-6431, TASK-6432, TASK-6435, TASK-6439, TASK-6441 and TASK-6442 import.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6430-graphindex-crossing-models-contracts.md"
+      "completed_at": "2026-12-14T18:44:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6430-graphindex-crossing-models-contracts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6431",
