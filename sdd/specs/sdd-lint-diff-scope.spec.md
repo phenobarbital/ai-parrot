@@ -70,8 +70,9 @@ Extend the existing engine-owned lint pass rather than building a second fixer.
 Keep `LintConfig.autofix=True`, but make its default write permission conditional
 on configuration and a verified pre-transform diff. Reuse `format_scope` for the
 scope of **both** lint fixes and formatting: `changed-lines` remains the default;
-`file` is an explicit legacy opt-in for already configured repositories. No normal
-worker, hook or closeout invocation may select `file` automatically.
+`file` is an explicit legacy opt-in for already configured repositories, honoured
+only by the engine path. No worker, hook or closeout invocation may select `file`:
+the CLI always runs `changed-lines`, whatever the roster says (see "Policy source").
 
 The contract is conservative: permission to fix a diagnostic is determined by
 every edit in its fix, not by the diagnostic's first line or range intersection.
@@ -89,6 +90,17 @@ leak into policy. Preserve per-file ignores, fixable/unfixable selections, targe
 version and local `extend` chains. Reject malformed, cyclic or outside-checkout
 extensions and symlink escapes with a report; never fall back to default fixes.
 
+With `--config`, Ruff resolves the path-based settings of that file
+(`per-file-ignores`, `exclude`, `extend-exclude`, `src`) against the process
+working directory, not against the configuration's own directory (probed on Ruff
+0.17.4: a nested `per-file-ignores` entry is honoured by plain discovery and
+ignored by `--config` run from the checkout root). Therefore group the selected
+files by resolved configuration and run every Ruff child (`check` and `format`,
+stdin included) with its working directory set to that configuration's directory
+and file arguments / `--stdin-filename` relative to it. Map the paths in Ruff's
+output back to checkout-relative paths before using them as write authority or
+report keys. Never run a pinned nested configuration from the checkout root.
+
 Without Ruff configuration, skip Ruff autofix and configured-style diagnostics;
 retain the existing explicit correctness selection through a read-only
 `--isolated --select <error_select>` invocation. If that selection is empty,
@@ -102,8 +114,15 @@ counts as opt-in, while `auto` requires the existing repository declaration.
 1. Require a clean tracked worktree and empty index before an apply pass; refuse
    selected untracked paths. Snapshot HEAD, selected file bytes and configuration
    bytes. Resolve the supplied base to a commit before deriving any scope. The
-   engine retains its existing `_consolidate_diff_base` result, including re-merge
-   semantics; the CLI resolves `merge-base <base> HEAD` once.
+   CLI resolves `merge-base <base> HEAD` once. The engine keeps passing its
+   existing `_consolidate_diff_base` result, which stays the base of the fidelity
+   and banned-import gates. For **write ownership**, the pass accepts that base
+   only when it is an ancestor of HEAD (`git merge-base --is-ancestor`). In the
+   re-merge case the function returns the pre-merge feature tip, which is not an
+   ancestor of the attempt branch, and a two-tree diff against it would present
+   sibling tasks' hunks as lines this task modified. For a non-ancestor base the
+   pass derives ownership from `merge-base(<base>, HEAD)`; if that cannot be
+   resolved it authorizes no writes and reports `scope_unavailable`.
 2. Derive added/modified post-image ranges from Git against that snapshot, before
    Ruff or formatting. Empty ranges and deletion-only changes authorize no writes.
    A genuinely added file authorizes its whole content. Detect renames/copies
@@ -138,6 +157,20 @@ counts as opt-in, while `auto` requires the existing repository declaration.
    staging or checkout a file another process changed. A repeated pass with no
    remaining eligible edits must be a no-op; residual findings never justify
    widening the original delivery scope.
+6. The write phase must survive being killed (a hook timeout sends no catchable
+   failure). Before the first write, record a journal in the worktree's own Git
+   directory (`git rev-parse --git-dir`): the snapshot HEAD and, per path, the
+   pre-image and candidate blob ids, both stored with `git hash-object -w`. Remove
+   the journal only after the commit succeeds or the rollback completes. Every
+   apply pass looks for a journal before its clean-tree check. If HEAD still
+   equals the journaled HEAD and each journaled path holds exactly its pre-image
+   or its candidate bytes, restore the pre-images (worktree and index entries of
+   those paths only), delete the journal and continue with a fresh pass. Otherwise
+   touch nothing, report `interrupted_pass` and authorize no writes.
+7. An optional overall deadline bounds the whole pass. Each child's timeout is
+   the smaller of `LINT_TIMEOUT_S` and the time left; the write phase starts only
+   if the deadline has not passed. On expiry before the write phase the pass
+   writes nothing and reports `deadline_exceeded`.
 
 Ruff coordinates are 1-based with exclusive ends; an end at `(next_row, 1)`
 does not consume that next row. Zero-width insertions at a boundary must be
@@ -155,7 +188,8 @@ Add `LintReport.skipped: List[str]` with an empty default. Each entry is
 `<repo-relative-path>: <reason-code> <detail>` (use `.` for pass-level skips).
 Reason codes: `ruff_not_configured`, `invalid_config`, `scope_unavailable`,
 `out_of_scope`, `conflicting_fixes`, `unsupported_file`, `dirty_worktree`,
-`stale_snapshot`, `tool_unavailable`, `tool_failed`. Scope skips are visible;
+`stale_snapshot`, `tool_unavailable`, `tool_failed`, `interrupted_pass`,
+`deadline_exceeded`. Scope skips are visible;
 they do not imply a clean lint result. Actual tool/Git failures also populate
 the existing `tool_error`. Existing `errors`, `residual`, `residual_count`,
 `formatter`, `fixed_files` and `commit` retain their shapes and meaning.
@@ -207,15 +241,54 @@ with `skipped`; document broadened `format_scope` semantics. New CLI:
 parrot sdd lint check --worktree <path> --base <ref> [--path <relative.py>]...
 parrot sdd lint apply --worktree <path> --base <ref> [--path <relative.py>]...
                      [--commit-message <message>]
+(both verbs)         [--deadline-s <seconds>]
 ```
 
 Paths are repeatable literal files; with no paths, derive changed Python files
 from the resolved merge base. An explicit unchanged path grants no write scope.
 Both verbs emit `LintReport` JSON. `apply` commits accepted changes through the
 existing pass; default commit message is `style: apply diff-scoped SDD lint`.
-Exit 0: completed (style residuals and policy skips may remain); 1: reported
-correctness errors; 2: invalid invocation or operational/configuration/scope
-failure. `check` cannot accept a commit message. No CLI flag to widen scope.
+`check` cannot accept a commit message. `--deadline-s` sets the overall deadline
+of step 7; without it only the per-child timeout applies. No CLI flag to widen scope.
+
+#### Policy source
+
+The CLI builds its `LintConfig` from the same roster the engine reads
+(`RosterConfig.lint`, `models.py:342`; the engine passes `self.roster.lint` at
+`engine.py:3356`), loaded through the engine's existing roster-loading path. Task
+generation must pin that loader symbol in the M2 Codebase Contract; the CLI must
+not parse the roster by its own means.
+
+| Field | CLI rule |
+|---|---|
+| `autofix` | From the roster. `false` makes `apply` behave as `check`: no source, index or commit writes |
+| `autofix_unfixable` | From the roster, added to the repository's own unfixable rules |
+| `formatter` | From the roster, resolved through `detect_formatter` |
+| `error_select` | From the roster |
+| `format_scope` | Always `changed-lines`. A roster value of `file` is ignored by the CLI and noted once as `.: out_of_scope format_scope=file is engine-only` |
+
+No roster in the checkout: use `LintConfig()` defaults. A roster that exists but
+cannot be loaded or validated: no writes, `.: invalid_config <detail>`.
+
+#### Exit codes
+
+| Exit | Condition |
+|---|---|
+| 1 | `errors` is non-empty (reported correctness errors), whatever else happened |
+| 2 | No correctness errors, and either the invocation is invalid or the report carries a failure-class reason or a `tool_error` |
+| 0 | Neither of the above; style residuals and policy-class skips may remain |
+
+| Reason code | Class | Exit when alone |
+|---|---|---|
+| `ruff_not_configured`, `out_of_scope`, `conflicting_fixes`, `unsupported_file` | policy | 0 |
+| `scope_unavailable`, `invalid_config`, `dirty_worktree`, `stale_snapshot`, `tool_unavailable`, `tool_failed`, `interrupted_pass`, `deadline_exceeded` | failure | 2 |
+
+Precedence is 1, then 2, then 0, so a tool failure never hides a correctness
+error. Exit 1 does not mean the pass completed: callers read `skipped` and
+`tool_error` on every exit code. An argument error exits 2 without a report.
+`tool_unavailable` applies only to a tool the repository configures; an
+unconfigured tool is not a skip. On exit 2, or on exit 1 with a failure-class
+reason, a caller must not record the lint pass as performed.
 
 ## 3. Module Breakdown
 
@@ -301,9 +374,15 @@ existing lint pass; subprocess I/O remains asynchronous.
 
 - **Paths**: create `packages/ai-parrot/src/parrot/sdd/scripts/lint_scope.py`;
   modify `packages/ai-parrot/src/parrot/sdd/cli.py`; create
-  `packages/ai-parrot/tests/sdd/test_lint_scope_contract.py` (shared M2/M3 tests).
-- **Responsibility**: resolve checkout/base/paths, dispatch the single lint pass,
-  serialize its report and preserve exit semantics. No Git fetch or branch switch.
+  `packages/ai-parrot/tests/sdd/test_lint_scope_contract.py` (shared M2/M3 tests);
+  modify `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` to add a
+  `lint_scope` entry to `SCENARIOS`. That test (line 745) fails for any helper
+  behind a documented `parrot sdd <noun> <verb>` invocation that has no scenario,
+  and M3 documents `parrot sdd lint` in installed assets. The scenario lands with
+  M2, before M3 documents the verbs.
+- **Responsibility**: resolve checkout/base/paths, build the `LintConfig` per
+  "Policy source", dispatch the single lint pass, serialize its report and apply
+  the exit-code table. No Git fetch or branch switch.
 - **Depends on**: M1, existing lazy `VERBS` registration.
 - **Interface Skeleton**:
 
@@ -339,15 +418,38 @@ sdd-worker engine path / sdd-coder:
 
 sdd-worker-format.sh:
   stdin: existing JSON {agent_type, cwd}; other agents remain no-op.
-  resolve configured feature base; parrot sdd lint apply --worktree <cwd> --base <base>.
-  missing CLI/base, dirty tree, tool error: report and skip; never direct Black fallback.
+  base: the flow's own base_branch, read from the per-spec or per-brief index
+    header that belongs to this worktree's branch (exactly one match by feature
+    id / brief key / slug); use origin/<base_branch>. Never the repo-wide
+    sdd/config.json value, never origin/HEAD, never HEAD~1. No single match, or
+    an unresolvable ref: report and skip.
+  parrot: PATH first, then the hook's existing venv chain ($CWD/.venv/bin,
+    $CLAUDE_PROJECT_DIR/.venv/bin, <git-common-dir>/../.venv/bin). A worktree has
+    no .venv and a worker PATH often lacks the shared one.
+  parrot sdd lint apply --worktree <cwd> --base origin/<base_branch> --deadline-s 120.
+  missing CLI/base, dirty tree, tool error, exit 2: report and skip; never direct
+    Black fallback.
+  time budget: 120 s lint deadline + the retained 150 s pylint cap stay under the
+    300 s hook timeout registered in .claude/settings.json; do not raise either.
   retain PARROT_SKIP_SDD_FORMAT, protected-branch and in-progress-Git-operation guards;
   retain advisory exit 0 and read-only pylint behavior.
 
 sdd-done Step 4.5 (all hosts):
   normal: parrot sdd lint apply --worktree <wt> --base origin/<base_branch>.
   dry-run: parrot sdd lint check with the same worktree and base.
+  base_branch is the feature's own, from its index (as the step already does).
+  exit 2, or a failure-class reason on exit 1: show the reasons and do not report
+    the lint pass as performed; keep the step's existing tool-failure handling.
   preserve existing correctness-error issue path and validation/checkpoint refresh.
+
+sdd-fix Fast lane, inline build (all hosts):
+  replace "`ruff check --fix` only when it configures ruff" with: commit the fix,
+  then parrot sdd lint apply --worktree <wt> --base origin/<base_branch>.
+
+docs/sdd/WORKFLOW.md, "Implementing a task by hand":
+  step 7: parrot sdd lint check --worktree <wt> --base origin/<base_branch>
+          --path <files> replaces `ruff check --fix <files>`.
+  step 8: after the code commit, parrot sdd lint apply with the same arguments.
 ```
 
 The hook/closeout owns the cumulative feature diff, while each standalone task
@@ -391,8 +493,17 @@ Names below describe planned regressions, not existing pytest nodes.
 | Owned file classification | M1 | New file may be fully fixed; unchanged/deletion-only file untouched; rename/copy skipped; traversal/symlink rejected |
 | Snapshot and commit failures | M1 | Dirty/staged input refused; stale HEAD/file/config preserves external edits; failed add/commit restores only owned state |
 | Bounded explicit stdin | M1 | Input round trip; default DEVNULL unchanged; timeout/cancellation still kill owned children with a pending pipe |
-| CLI check/apply | M2 | Literal paths including spaces; base resolution; JSON/exit 0/1/2; check has no mutations; apply stages only its changes |
-| Hook policy | M3 | Shared CLI invoked once with correct base; missing CLI/base and dirty tree never invoke Black or stage changes |
+| Nested config from the root | M1 | `sub/ruff.toml` with a `per-file-ignores` glob; pass invoked with the checkout root as `cwd`: the ignored rule is neither reported as fixable nor fixed; report paths are checkout-relative |
+| Re-merge ownership | M1 | Non-ancestor `diff_base` holding a sibling task's edits to the same file: those lines get no Ruff or formatter writes; unresolvable merge base yields `scope_unavailable` and zero writes |
+| Interrupted pass | M1 | Process killed after some candidates are written and before the commit: the next apply restores the pre-images, removes the journal and proceeds; a journaled path with foreign bytes or a moved HEAD yields `interrupted_pass` and zero writes |
+| Deadline | M1 | Expired deadline before the write phase writes nothing and reports `deadline_exceeded`; child timeouts never exceed the time left |
+| CLI check/apply | M2 | Literal paths including spaces; base resolution; check has no mutations; apply stages only its changes |
+| CLI policy source | M2 | Roster `autofix: false` and `autofix_unfixable` are honoured; roster `format_scope: file` never produces a whole-file write; missing roster uses defaults; malformed roster yields `invalid_config` and zero writes |
+| CLI exit codes | M2 | One case per reason code against the exit table; correctness errors plus a tool failure exit 1 with both in the report |
+| Foreign-repo scenario | M2 | `lint_scope` has a `SCENARIOS` entry; `test_install_then_every_documented_helper_invocation` passes with the `parrot sdd lint` invocations M3 documents |
+| Hook policy | M3 | Shared CLI invoked once with `--deadline-s`; missing CLI/base and dirty tree never invoke Black or stage changes |
+| Hook base | M3 | Feature index with `base_branch: staging` while `sdd/config.json` says `dev`: the hook passes `origin/staging`; no matching index means skip, never `origin/dev` or `HEAD~1` |
+| Hook CLI lookup | M3 | `parrot` absent from PATH and present in the shared venv is found and invoked; absent everywhere reports and skips |
 
 ### Integration Tests
 
@@ -404,7 +515,7 @@ Names below describe planned regressions, not existing pytest nodes.
 | Configured Black without Ruff | Scoped formatting works independently of Ruff binary/config availability |
 | Added file, legacy opt-in, disabled mode | Verified added file supports full processing; explicit file scope documented; autofix=False writes nothing |
 | Multiple passes | Engine apply followed by hook and closeout does not expand beyond the delivery diff; a pass with no eligible edits creates no commit |
-| Cross-host distribution | Source and shipped worker/coder/hook/closeout instructions use the shared command; no whole-file fallback or blanket legacy cleanup directive remains |
+| Cross-host distribution | Source and shipped worker/coder/hook/closeout/sdd-fix instructions and `docs/sdd/WORKFLOW.md` use the shared command; no `ruff check --fix` instruction, whole-file fallback or blanket legacy cleanup directive remains in any file of §6 |
 | Engine merge | Existing native merge tests still pass; lint does not bypass banned-import or task-validation gates |
 
 ### Validation Contract
@@ -416,6 +527,7 @@ tests:
 - packages/ai-parrot/tests/sdd/test_sdd_worker_format_hook.py
 - packages/ai-parrot/tests/sdd/test_sdd_cli.py
 - packages/ai-parrot/tests/sdd/test_sdd_cli_import_light.py
+- packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py
 markers: none
 
 ### Test Data / Fixtures
@@ -451,10 +563,20 @@ Do not run a whole-file autofix over implementation files as a validation shortc
   remain intact. Out-of-scope diagnostics are reported without authorizing cleanup.
 - [ ] AC9: Read-only/disabled modes never change source, index or commits; apply
   with no eligible edits creates no commit. Explicit stdin retains subprocess timeout/cancellation guarantees.
-- [ ] AC10: Engine, standalone worker, hook and all closeout hosts use the same
-  executable policy; task and feature bases are selected as specified.
+- [ ] AC10: Engine, standalone worker, hook, all closeout hosts, the `/sdd-fix`
+  Fast lane and the hand-implementation steps of `docs/sdd/WORKFLOW.md` use the
+  same executable policy and the same roster-derived `LintConfig`; task and
+  feature bases are selected as specified, and the CLI never runs `file` scope.
 - [ ] AC11: Hook absence/error paths never execute direct Black/Ruff writes or use
   a guessed base; its existing advisory and protected-branch behavior is retained.
+  The hook takes its base from the flow's own index, finds `parrot` in the shared
+  venv when PATH lacks it, and bounds the lint call under the hook timeout.
+- [ ] AC14: Nested Ruff configuration keeps its path-based settings when the pass
+  starts from the checkout root; a non-ancestor engine base never authorizes writes
+  to lines the task did not change.
+- [ ] AC15: A pass killed mid-write is restored by the next apply or reported as
+  `interrupted_pass`; it never leaves a permanently dirty tree that later passes
+  silently skip. Exit codes follow the reason-code table, with 1 over 2 over 0.
 - [ ] AC12: Declared source/shipped assets pass parity and installation contract checks;
   `sdd-done` no longer authorizes incidental cleanup of old findings.
 - [ ] AC13: All declared tests and asset checks pass; the wiki page explains behavior,
@@ -513,7 +635,9 @@ from parrot.flows.dev_loop.sdd_coder.models import LintConfig, LintReport
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against `2c7ee160c4b525503b44606602f62959933dbda1`. Exact line counts
+Verified against `2c7ee160c4b525503b44606602f62959933dbda1`; the `sdd-fix`,
+`docs/sdd/WORKFLOW.md` and `test_wheel_only_foreign_repo.py` rows were added in
+review and verified against `ac732bc115d42b15c4d700c1fc6aa8c441d00784`. Exact line counts
 were checked on 2026-12-14; task generation must recheck anchors. Paths below
 are the complete implementation file allowlist. M1 owns core/procs tests; M2
 owns CLI/contract tests; M3 owns instructions, hook, mirrors and hook tests;
@@ -545,6 +669,14 @@ M4 owns the wiki page. M3 extends M2's contract test sequentially.
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md` | MODIFY | `### 4.5. Full Lint Pass (once per feature)` | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md:172` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md` | MODIFY | `### 4.5. Full Lint Pass (once per feature)` | `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md:171` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-done/SKILL.md` | MODIFY | ``4.5. Full lint pass, once per feature, only when the repository configures ruff (`ruff.toml`,`` | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-done/SKILL.md:91` | 1 |
+| `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | `SCENARIOS: dict[str, Scenario] = {` | `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py:424` | 1 |
+| `docs/sdd/WORKFLOW.md` | MODIFY | ``7. **Validate**: `ruff check --fix <files>`; run the task's`` | `docs/sdd/WORKFLOW.md:78` | 1 |
+| `.claude/commands/sdd-fix.md` | MODIFY | ``     the linters the repository configures (`ruff check --fix` only when it configures ruff), `git -C <wt> commit`,`` | `.claude/commands/sdd-fix.md:99` | 1 |
+| `.agent/workflows/sdd-fix.md` | MODIFY | ``     the linters the repository configures (`ruff check --fix` only when it configures ruff), `git -C <wt> commit`,`` | `.agent/workflows/sdd-fix.md:103` | 1 |
+| `.agents/skills/sdd-fix/SKILL.md` | MODIFY | ``     the linters the repository configures (`ruff check --fix` only when it configures ruff), `git -C <wt> commit`,`` | `.agents/skills/sdd-fix/SKILL.md:110` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md` | MODIFY | ``     the linters the repository configures (`ruff check --fix` only when it configures ruff), `git -C <wt> commit`,`` | `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md:99` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md` | MODIFY | ``     the linters the repository configures (`ruff check --fix` only when it configures ruff), `git -C <wt> commit`,`` | `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md:103` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md` | MODIFY | ``     the linters the repository configures (`ruff check --fix` only when it configures ruff), `git -C <wt> commit`,`` | `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md:110` | 1 |
 | `packages/ai-parrot/src/parrot/sdd/scripts/lint_scope.py` | CREATE | — | — | — |
 | `packages/ai-parrot/tests/sdd/test_lint_scope_contract.py` | CREATE | — | — | — |
 
@@ -584,6 +716,10 @@ M4 owns the wiki page. M3 extends M2's contract test sequentially.
 | Stop hook runs after task validation | Preserve review/checkpoint invalidation and final feature validation after edits; never claim an old HEAD was tested |
 | Existing tests encode unsafe fallback | Replace those expectations deliberately; keep explicit file-mode coverage separate |
 | Distributed prompts drift | Edit declared host sources then regenerate mirrors and run asset/contract checks |
+| `--config` re-anchors path-based settings to the working directory | Run each Ruff child from its configuration's directory; nested per-file-ignore test started from the root |
+| Hook killed at its 300 s timeout mid-write | `--deadline-s 120` in the hook; journal plus restore on the next apply; kill-mid-write test |
+| Engine re-merge base is not an ancestor of HEAD | Ownership from `merge-base` or `scope_unavailable`; gates keep the engine base |
+| CLI and engine drift onto different lint policy | One roster-derived `LintConfig`; `format_scope` forced to `changed-lines` in the CLI |
 
 ### External Dependencies
 
