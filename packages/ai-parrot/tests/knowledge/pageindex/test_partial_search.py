@@ -1,15 +1,19 @@
 """Fragment matrix identity and localization regressions."""
 
+import asyncio
 import hashlib
 import json
 from pathlib import Path
+from typing import NoReturn
 
 import numpy as np
 import pytest
 
 from parrot.knowledge.pageindex.embedding_store import NodeEmbeddingStore
+from parrot.knowledge.pageindex.hybrid_search import HybridPageIndexSearch
 from parrot.knowledge.pageindex.partial import (
     OffsetManifest,
+    PartialSearchError,
     _build_windows,
     _units_from_pages,
 )
@@ -17,11 +21,16 @@ from parrot.knowledge.pageindex.partial import (
 DIM = 4
 
 
-def _manifest(pages: list[tuple[int, str]]) -> OffsetManifest:
+def _manifest(
+    pages: list[tuple[int, str]],
+    *,
+    doc_id: str = "doc",
+    manifest_id: str = "m" * 64,
+) -> OffsetManifest:
     """Manifest built from the real unit/window producers."""
     units = _units_from_pages(pages)
     windows = [w for unit in units for w in _build_windows(unit)]
-    return OffsetManifest(doc_id="doc", revision="rev", manifest_id="m" * 64, units=units, windows=windows)
+    return OffsetManifest(doc_id=doc_id, revision="rev", manifest_id=manifest_id, units=units, windows=windows)
 
 
 def _texts(manifest: OffsetManifest) -> dict[str, str]:
@@ -289,3 +298,281 @@ def test_node_matrix_untouched(tmp_path: Path) -> None:
     assert {p.name: p.read_bytes() for p in node_dir.glob("tree.*")} == before
     loaded = store.load_tree_matrix("tree")
     assert loaded is not None and loaded[1] == ["a"]
+
+
+def _eligible(manifest: OffsetManifest) -> set[int]:
+    """All source sequences represented by one test manifest."""
+    return {span.seq for unit in manifest.units for span in unit.spans}
+
+
+def _must_not_run(*_args: object, **_kwargs: object) -> NoReturn:
+    """Fail if a fragment query attempts a write/build path."""
+    raise AssertionError("fragment search must not build indexes, write artifacts, or call an LLM")
+
+
+@pytest.mark.asyncio
+async def test_tail_hit_and_distinct_terms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tail evidence and distinct rare terms survive legacy node truncation."""
+    prefix = "relleno español " * 340
+    target = _manifest(
+        [(1, f"{prefix}\n\nevidencia zafiro cóndor al final")],
+        doc_id="doc-target",
+        manifest_id=f"{1:064x}",
+    )
+    repeated = _manifest(
+        [(1, "zafiro " * 700)],
+        doc_id="doc-repeated",
+        manifest_id=f"{2:064x}",
+    )
+    fillers = [
+        _manifest(
+            [(1, f"correo español de relleno número {index}")],
+            doc_id=f"doc-{index:02d}",
+            manifest_id=f"{index + 3:064x}",
+        )
+        for index in range(33)
+    ]
+    manifests = [target, repeated, *fillers]
+    eligible_seqs = {manifest.manifest_id: _eligible(manifest) for manifest in manifests}
+    tail_window = next(
+        window
+        for window in target.windows
+        if "cóndor" in target.units[0].text[window.start : window.end]
+    )
+    assert tail_window.start > 4000
+
+    monkeypatch.setattr(NodeEmbeddingStore, "build_fragment_matrix", _must_not_run)
+    monkeypatch.setattr(NodeEmbeddingStore, "build_tree_matrix", _must_not_run)
+    monkeypatch.setattr(HybridPageIndexSearch, "_llm_rank", _must_not_run)
+    engine = HybridPageIndexSearch(
+        tree={"doc_name": "tree", "structure": [{"node_id": "unrelated", "title": "No match"}]},
+        default_bm25_k=1,
+    )
+
+    hits, semantic_status = await engine.search_fragments(
+        "zafiro cóndor",
+        manifests,
+        eligible_seqs=eligible_seqs,
+        top_k=5,
+        use_vec=False,
+    )
+
+    assert semantic_status == "disabled"
+    assert hits[0].doc_id == target.doc_id
+    assert hits[0].window_id == tail_window.window_id
+    assert hits[0].signals == ["lexical"]
+    assert any(hit.doc_id == repeated.doc_id for hit in hits)
+
+    tie_hits, _ = await engine.search_fragments(
+        "correo español",
+        manifests,
+        eligible_seqs=eligible_seqs,
+        top_k=3,
+        use_vec=False,
+    )
+    assert [hit.doc_id for hit in tie_hits] == ["doc-00", "doc-01", "doc-02"]
+
+    # Changing ownership without changing text must not reuse stale cached candidates.
+    filtered = dict(eligible_seqs)
+    filtered[target.manifest_id] = {0}
+    filtered_hits, _ = await engine.search_fragments(
+        "zafiro cóndor",
+        manifests,
+        eligible_seqs=filtered,
+        top_k=5,
+        use_vec=False,
+    )
+    assert all(hit.doc_id != target.doc_id for hit in filtered_hits)
+
+    # A window crossing allowed and denied source spans is denied as a whole.
+    mixed_window = target.windows[0].model_copy(update={"end": len(target.units[0].text)})
+    mixed_manifest = target.model_copy(update={"windows": [mixed_window]})
+    assert HybridPageIndexSearch._eligible_fragment_inputs([mixed_manifest], {target.manifest_id: {0}}) == ()
+
+    # Concurrent cold-cache callers share one guarded corpus build.
+    corpus_builds = 0
+    original_inputs = HybridPageIndexSearch._eligible_fragment_inputs
+
+    def counted_inputs(
+        selected_manifests: list[OffsetManifest],
+        selected_seqs: dict[str, set[int]],
+    ) -> tuple[tuple[str, str, str, str, int, int, str], ...]:
+        nonlocal corpus_builds
+        corpus_builds += 1
+        return original_inputs(selected_manifests, selected_seqs)
+
+    monkeypatch.setattr(HybridPageIndexSearch, "_eligible_fragment_inputs", staticmethod(counted_inputs))
+    concurrent_engine = HybridPageIndexSearch(tree={"doc_name": "tree", "structure": []})
+    first, second = await asyncio.gather(
+        concurrent_engine.search_fragments(
+            "zafiro cóndor",
+            manifests,
+            eligible_seqs=eligible_seqs,
+            top_k=1,
+            use_vec=False,
+        ),
+        concurrent_engine.search_fragments(
+            "zafiro cóndor",
+            manifests,
+            eligible_seqs=eligible_seqs,
+            top_k=1,
+            use_vec=False,
+        ),
+    )
+    assert first == second
+    assert corpus_builds == 1
+
+
+@pytest.mark.asyncio
+async def test_semantic_window_provenance(tmp_path: Path) -> None:
+    """A token-disjoint paraphrase resolves the correct fake-vector window."""
+    manifest = _manifest(
+        [(1, "El vehículo veloz cruza la ciudad.\n\nLa factura vence mañana.")],
+        doc_id="semantic-doc",
+        manifest_id=f"{41:064x}",
+    )
+    query = "automóvil rápido"
+    calls: list[list[str]] = []
+
+    def embed(texts: list[str]) -> np.ndarray:
+        calls.append(list(texts))
+        vectors = np.zeros((len(texts), 2), dtype=np.float32)
+        for index, text in enumerate(texts):
+            if text == query or "vehículo veloz" in text:
+                vectors[index] = [1.0, 0.0]
+            elif "factura" in text:
+                vectors[index] = [0.0, 1.0]
+        return vectors
+
+    store = NodeEmbeddingStore(tmp_path, "fake-model", 2)
+    matrix_id = store.build_fragment_matrix("tree", manifest, embed)
+    manifest = manifest.model_copy(
+        update={"matrix_id": matrix_id, "embedding_model": "fake-model", "embedding_dimension": 2}
+    )
+    expected = next(
+        window
+        for window in manifest.windows
+        if "vehículo veloz" in manifest.units[0].text[window.start : window.end]
+    )
+    before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    calls.clear()
+    engine = HybridPageIndexSearch(
+        tree={"doc_name": "tree", "structure": []},
+        embedding_store=store,
+        embed_fn=embed,
+    )
+
+    hits, semantic_status = await engine.search_fragments(
+        query,
+        [manifest],
+        eligible_seqs={manifest.manifest_id: _eligible(manifest)},
+        top_k=2,
+        use_bm25=False,
+        use_vec=True,
+    )
+
+    assert semantic_status == "available"
+    assert calls == [[query]], "search may embed only the query, never document windows"
+    assert [(hit.doc_id, hit.window_id, hit.signals) for hit in hits] == [
+        (manifest.doc_id, expected.window_id, ["semantic"])
+    ]
+    after = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_filtered_localization_and_no_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scope-limited statistics and semantic degradation never write indices."""
+    manifest = _manifest(
+        [(1, "evidencia española verificable")],
+        doc_id="degraded-doc",
+        manifest_id=f"{51:064x}",
+    )
+    eligible_seqs = {manifest.manifest_id: _eligible(manifest)}
+
+    no_provider = HybridPageIndexSearch(tree={"doc_name": "tree", "structure": []})
+    hits, status = await no_provider.search_fragments(
+        "evidencia",
+        [manifest],
+        eligible_seqs=eligible_seqs,
+        top_k=1,
+    )
+    assert hits and status == "not_configured"
+
+    store = NodeEmbeddingStore(tmp_path, "fake-model", 2)
+
+    def unavailable_embed(_texts: list[str]) -> np.ndarray:
+        raise AssertionError("a missing matrix must degrade before embedding the query")
+
+    unavailable = HybridPageIndexSearch(
+        tree={"doc_name": "tree", "structure": []},
+        embedding_store=store,
+        embed_fn=unavailable_embed,
+    )
+    hits, status = await unavailable.search_fragments(
+        "evidencia",
+        [manifest],
+        eligible_seqs=eligible_seqs,
+        top_k=1,
+    )
+    assert hits and status == "unavailable"
+
+    def document_embed(texts: list[str]) -> np.ndarray:
+        return np.tile(np.array([[1.0, 0.0]], dtype=np.float32), (len(texts), 1))
+
+    matrix_id = store.build_fragment_matrix("tree", manifest, document_embed)
+    configured = manifest.model_copy(
+        update={"matrix_id": matrix_id, "embedding_model": "fake-model", "embedding_dimension": 2}
+    )
+
+    def failed_query(_texts: list[str]) -> np.ndarray:
+        raise RuntimeError("provider failed")
+
+    failed = HybridPageIndexSearch(
+        tree={"doc_name": "tree", "structure": []},
+        embedding_store=store,
+        embed_fn=failed_query,
+    )
+    before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    monkeypatch.setattr(NodeEmbeddingStore, "build_fragment_matrix", _must_not_run)
+    monkeypatch.setattr(NodeEmbeddingStore, "build_tree_matrix", _must_not_run)
+    monkeypatch.setattr(HybridPageIndexSearch, "_llm_rank", _must_not_run)
+    hits, status = await failed.search_fragments(
+        "evidencia",
+        [configured],
+        eligible_seqs=eligible_seqs,
+        top_k=1,
+    )
+    assert hits and status == "failed"
+    after = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    assert after == before
+
+    incompatible = configured.model_copy(update={"embedding_model": "other-model"})
+    hits, status = await failed.search_fragments(
+        "evidencia",
+        [incompatible],
+        eligible_seqs=eligible_seqs,
+        top_k=1,
+    )
+    assert hits and status == "unavailable"
+
+    with pytest.raises(PartialSearchError, match="no_localization_signal") as disabled:
+        await failed.search_fragments(
+            "evidencia",
+            [configured],
+            eligible_seqs=eligible_seqs,
+            top_k=1,
+            use_bm25=False,
+            use_vec=False,
+        )
+    assert disabled.value.code == "no_localization_signal"
+
+    with pytest.raises(PartialSearchError, match="no_localization_signal"):
+        await unavailable.search_fragments(
+            "evidencia",
+            [manifest],
+            eligible_seqs=eligible_seqs,
+            top_k=1,
+            use_bm25=False,
+            use_vec=True,
+        )
