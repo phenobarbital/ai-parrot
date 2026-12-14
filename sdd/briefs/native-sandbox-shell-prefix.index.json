@@ -38,7 +38,7 @@
       "feature_id": "BRIEF-native-sandbox-shell-prefix",
       "feature": "native-sandbox-shell-prefix",
       "spec": "sdd/briefs/native-sandbox-shell-prefix.brief.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -48,8 +48,9 @@
       "parallelism_notes": "edits _wrap_bash after task 1",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/briefs/native-sandbox-shell-prefix/tasks/HOTFIX-native-sandbox-shell-prefix-2-native-prefix.md"
+      "completed_at": "2026-12-14T21:57:05+00:00",
+      "file": "sdd/briefs/native-sandbox-shell-prefix/tasks/HOTFIX-native-sandbox-shell-prefix-2-native-prefix.md",
+      "verification": "verified"
     },
     {
       "id": "HOTFIX-native-sandbox-shell-prefix-3",

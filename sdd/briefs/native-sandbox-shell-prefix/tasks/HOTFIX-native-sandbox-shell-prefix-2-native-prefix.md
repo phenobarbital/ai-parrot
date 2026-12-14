@@ -2,7 +2,7 @@
 
 **Feature**: native-sandbox-shell-prefix — stop the native sandbox hook from rewriting Bash calls under auto mode
 **Spec**: `sdd/briefs/native-sandbox-shell-prefix.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: HOTFIX-native-sandbox-shell-prefix-1
@@ -142,4 +142,8 @@ the worker sandbox.
 
 ## Completion Note
 
-*(filled in when the task closes)*
+Implemented from a host session (Opus 5.5). The native prefix sets the task worktree's environment and applies RTK;
+the hook returns ordinary commands unchanged when the policy token is valid. `_eval_payload` reads both preamble
+shapes, so heredoc and stdin-redirect commands also get their own worktree's imports. Validation: 488 passed, 1 skipped
+(the opt-in live test) over the four suites plus `test_codex_review_exception.py`. Measured cost: ~65 ms per command.
+`_shell_prefix_environment` was extracted from `launch_worker` to hold the version gate for both modes.
