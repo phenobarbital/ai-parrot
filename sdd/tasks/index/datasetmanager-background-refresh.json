@@ -131,7 +131,7 @@
       "feature_id": "FEAT-1027",
       "feature": "datasetmanager-background-refresh",
       "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -141,8 +141,9 @@
       "parallelism_notes": "Extends DatasetRefreshService and the shared service tests from TASK-6421; consumes its fenced claim/publication and trusted binding records.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:23:25+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6422-dataset-refresh-execution.md"
+      "completed_at": "2026-12-14T21:49:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6422-dataset-refresh-execution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6423",
