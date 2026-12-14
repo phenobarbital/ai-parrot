@@ -34,6 +34,7 @@ La estimación es la fila del módulo completo, compartida entre sus tareas; no 
 |---|---|---|
 | `packages/ai-parrot/src/parrot/knowledge/pageindex/toolkit.py` | MODIFY | Preparación, index_partial y lifecycle de imports |
 | `packages/ai-parrot/tests/knowledge/pageindex/test_partial_publication.py` | MODIFY | Reindexado, deduplicación e invalidación |
+| `packages/ai-parrot/src/parrot/knowledge/bookstore/pageindex.py` | MODIFY | Integración (orquestador): delegar index_partial en _WRITE_DELEGATES para que la fachada sirva los mismos nombres que PageIndexToolkit; TASK-6457 conserva el resto de la fachada |
 
 ## Codebase Contract (Anti-Hallucination)
 
