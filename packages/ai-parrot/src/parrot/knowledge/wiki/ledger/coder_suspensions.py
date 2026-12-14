@@ -36,8 +36,9 @@ from parrot.knowledge.wiki.store import estimate_tokens
 
 logger = logging.getLogger(__name__)
 
-#: Same convention as `sdd_coder.models._TASK_ID_RE` / `coder_feedback.CoderFeedback.task_id`.
-_TASK_ID_RE = re.compile(r"^TASK-\d{1,5}$")
+#: Same convention as `sdd_coder.models._TASK_ID_RE` / `coder_feedback.CoderFeedback.task_id`:
+#: a `TASK-<n>` id or the local `HOTFIX-<key>-<n>` id of a brief task.
+_TASK_ID_RE = re.compile(r"^(?:TASK-\d{1,5}|HOTFIX-[A-Za-z0-9][A-Za-z0-9._-]*-\d{1,5})$")
 
 CODER_SUSPENSION_CATEGORY = "coder_suspension"
 

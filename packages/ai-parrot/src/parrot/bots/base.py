@@ -62,6 +62,7 @@ from parrot.core.events.lifecycle.events import (
 from parrot.observability.cost import backfill_estimated_cost as _backfill_estimated_cost
 from parrot.observability.cost import last_call_cost as _last_call_cost
 from ..tools.ambient_context import bind_ambient_permission_context, scoped_permission_context
+from ..tools.sources import bind_tool_sources, merge_source_documents, reset_tool_sources
 from .internal_call import in_internal_llm_call
 from parrot.observability.context import (
     current_agent_name,
@@ -555,6 +556,7 @@ class BaseBot(AbstractBot):
         _session_token = current_session_id.set(session_id)
         _memkey_token = current_memory_key_id.set(self.memory_key_id)
         _tenant_token = self._bind_call_tenant(kwargs.get("tenant"), ctx if ctx is not None else _current_ctx.get())
+        _tool_sources_list, _tool_sources_token = bind_tool_sources()
         try:
             return await self._conversation_body(
                 question=question,
@@ -576,9 +578,11 @@ class BaseBot(AbstractBot):
                 system_prompt=system_prompt,
                 use_tools=use_tools,
                 trace_context=trace_context,
+                _tool_sources=_tool_sources_list,
                 **kwargs,
             )
         finally:
+            reset_tool_sources(_tool_sources_token)
             if _tenant_token is not None:
                 current_tenant.reset(_tenant_token)
             current_memory_key_id.reset(_memkey_token)
@@ -607,6 +611,7 @@ class BaseBot(AbstractBot):
         system_prompt: Optional[str] = None,
         use_tools: Optional[bool] = None,
         trace_context=None,
+        _tool_sources: Optional[List[Any]] = None,
         **kwargs,
     ) -> AIMessage:
         """Internal implementation of conversation(); called inside agent_identity scope."""
@@ -898,6 +903,9 @@ class BaseBot(AbstractBot):
                         if extracted_data and not response.data:
                             response.data = extracted_data
 
+                    # Merge the turn's tool sources (vector store first) before
+                    # get_response renders the sources block (FEAT tool-source-documents).
+                    self._apply_tool_source_documents(response, _tool_sources, return_sources)
                     # `get_response` runs the output pipeline: save + publish AFTER it, once, from the response
                     # the caller receives (single shared step, FEAT-886).
                     _plain_answer = response.to_text  # before get_response writes its markdown wrapper
@@ -1400,6 +1408,34 @@ class BaseBot(AbstractBot):
                 return surface_id
         return None
 
+    def _apply_tool_source_documents(
+        self,
+        response: AIMessage,
+        tool_sources: Optional[List[Any]],
+        return_sources: bool,
+    ) -> None:
+        """Merge the turn's tool sources into the response (vector store first).
+
+        Sets ``response.source_documents`` to the deduplicated merge of the
+        vector-store sources (already on the response) and the sources the
+        tools collected during this turn, and ``response.context_sources`` to
+        the file names of the merged list without repeats. With
+        ``return_sources=False`` no tool sources are added.
+        """
+        if not return_sources or not tool_sources:
+            return
+        merged = merge_source_documents(list(response.source_documents or []), list(tool_sources))
+        response.source_documents = merged
+        filenames: List[str] = []
+        for entry in merged:
+            if isinstance(entry, dict):
+                filename = entry.get("filename") or entry.get("source")
+            else:
+                filename = getattr(entry, "filename", None) or getattr(entry, "source", None)
+            if filename and filename not in filenames:
+                filenames.append(filename)
+        response.context_sources = filenames
+
     @scoped_permission_context
     async def ask(
         self,
@@ -1527,6 +1563,7 @@ class BaseBot(AbstractBot):
         _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
         turn_id = None  # FEAT-971: assigned inside the try; the failure handlers read it
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
+        _tool_sources_list, _tool_sources_token = bind_tool_sources()
         try:
             if ctx is None:
                 ctx = _current_ctx.get()
@@ -1995,6 +2032,9 @@ class BaseBot(AbstractBot):
                     response.source_documents = vector_info["source_documents"]
                     response.context_sources = vector_info.get("context_sources", [])
 
+                # Merge the turn's tool sources (vector store first, no duplicates).
+                self._apply_tool_source_documents(response, _tool_sources_list, return_sources)
+
                 response.session_id = session_id
                 response.turn_id = turn_id
 
@@ -2361,6 +2401,7 @@ class BaseBot(AbstractBot):
             if _user_token is not None:
                 current_user_id.reset(_user_token)
             current_agent_name.reset(_agent_token)  # FEAT-228
+            reset_tool_sources(_tool_sources_token)
 
     async def _prepare_stream_request(
         self,
@@ -2484,6 +2525,7 @@ class BaseBot(AbstractBot):
         _trace_ctx_stream = trace_context or TraceContext.new_root()
         _stream_started_ms = time.perf_counter()
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
+        _tool_sources_list, _tool_sources_token = bind_tool_sources()
         try:
             if ctx is None:
                 ctx = _current_ctx.get()
@@ -2992,6 +3034,21 @@ class BaseBot(AbstractBot):
                     # FEAT-971: the final message carries the bot's turn id, whatever id the client produced.
                     ai_message.turn_id = _turn_id
 
+                    # tool-source-documents: ask_stream fills the vector context info
+                    # with the same arguments as ask(), then merges the turn's tool
+                    # sources (vector store first, no duplicates).
+                    _stream_vector_info = vector_metadata.get("vector", {})
+                    ai_message.set_vector_context_info(
+                        used=bool(vector_context),
+                        context_length=len(vector_context) if vector_context else 0,
+                        search_results_count=_stream_vector_info.get("search_results_count", 0),
+                        search_type=_stream_vector_info.get("search_type", search_type) if vector_context else None,
+                        score_threshold=_stream_vector_info.get("score_threshold", score_threshold),
+                        sources=_stream_vector_info.get("sources", []),
+                        source_documents=_stream_vector_info.get("source_documents", []),
+                    )
+                    self._apply_tool_source_documents(ai_message, _tool_sources_list, return_sources)
+
                     # FEAT-1003: expose the routing outcome on the final AIMessage.
                     if _intent_routed is not None:
                         if ai_message.metadata is None:
@@ -3169,3 +3226,4 @@ class BaseBot(AbstractBot):
             if _user_token is not None:
                 current_user_id.reset(_user_token)
             current_agent_name.reset(_agent_token)  # FEAT-228
+            reset_tool_sources(_tool_sources_token)

@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence, TypeVar
 
 from parrot.clients.base import AbstractClient
+from parrot.tools.abstract import ToolResult
+from parrot.tools.sources import SOURCE_DOCUMENTS_KEY
 from parrot.tools.toolkit import AbstractToolkit, ToolkitTool
 from .builder import build_page_index
 from .agentic import AgenticRetriever, EvidenceBundle, clone_for_tools, require_tool_loop
@@ -78,6 +80,11 @@ from .segments import (
     segment_text,
 )
 from .injection_scan import ScanReport, scan_segments
+from .source_documents import (
+    sources_from_ledger_entries,
+    sources_from_nodes,
+    sources_from_read_result,
+)
 from parrot.security.prompt_injection import PromptInjectionDetector, get_injection_scoring_engine
 from .tree_ops import (
     delete_node as _delete_node,
@@ -93,6 +100,14 @@ from parrot.knowledge.pageindex.okf.concept_id import derive_concept_id, dedup_c
 logger = logging.getLogger("parrot.knowledge.pageindex.toolkit")
 
 _OPTIMIZER_LLM_CACHE_MAX = 4096
+
+#: Nodes whose text the current ``retrieve`` call returned, per task. ``retrieve``
+#: leaves them here and ``_post_execute`` reads and clears them in the same task —
+#: never on ``self``: one toolkit serves many requests at once.
+_retrieve_nodes: ContextVar[Optional[list[dict[str, Any]]]] = ContextVar(
+    "parrot_pageindex_retrieve_nodes",
+    default=None,
+)
 
 
 def _subtract_children(start: int, end: int, children: list[dict]) -> list[list[int]]:
@@ -573,6 +588,16 @@ class PageIndexToolkit(AbstractToolkit):
         """True when an LLM adapter is configured (LLM walk and ingest tools available)."""
         return self._adapter is not None
 
+    @staticmethod
+    def _whole_parts_kept(parts: list[str], limit: int) -> int:
+        """How many leading ``parts`` fit whole in ``limit`` characters once joined by a blank line."""
+        kept = 0
+        for index in range(len(parts)):
+            if len("\n\n".join(parts[: index + 1])) > limit:
+                break
+            kept = index + 1
+        return kept
+
     def _bound_text(self, parts: list[str]) -> str:
         """Join ``parts`` and apply ``max_result_chars``.
 
@@ -587,12 +612,7 @@ class PageIndexToolkit(AbstractToolkit):
         limit = self._max_result_chars
         if limit is None or len(joined) <= limit:
             return joined
-        kept_parts: list[str] = []
-        for part in parts:
-            candidate = "\n\n".join([*kept_parts, part])
-            if len(candidate) > limit:
-                break
-            kept_parts.append(part)
+        kept_parts = parts[: self._whole_parts_kept(parts, limit)]
         first_cut = not kept_parts
         if kept_parts:
             kept = "\n\n".join(kept_parts)
@@ -1900,6 +1920,9 @@ class PageIndexToolkit(AbstractToolkit):
         back to summary text only when the content sidecar is missing
         (e.g. a tree imported before this feature).
         """
+        # Nodes of an earlier call in this context must never outlive it: a call
+        # that returns nothing (or fails) leaves no sources behind.
+        _retrieve_nodes.set(None)
         engine = self._search_for(tree_name)
         tree = engine._tree
         candidates = await engine.search(
@@ -1914,6 +1937,7 @@ class PageIndexToolkit(AbstractToolkit):
             return ""
         structure = tree.get("structure", [])
         parts: list[str] = []
+        part_nodes: list[dict[str, Any]] = []
         for cand in candidates:
             node = find_node_by_id(structure, cand["node_id"])
             if not node:
@@ -1924,7 +1948,113 @@ class PageIndexToolkit(AbstractToolkit):
                 body = node.get("text") or node.get("summary") or node.get("prefix_summary") or ""
             if body:
                 parts.append(f"## {title}\n{body}")
-        return self._bound_text(parts)
+                part_nodes.append(node)
+        text = self._bound_text(parts)
+        # A section _bound_text dropped was not read, so it gives no source.
+        # ``_bound_text`` keeps whole sections from the start, so the kept
+        # sections are a prefix of ``part_nodes``. Count them with the same rule
+        # ``_bound_text`` applies, never by re-parsing its text: a body may
+        # itself contain ``## `` headings. When the first section alone exceeds
+        # the bound it is returned cut, so it was still (partly) read.
+        limit = self._max_result_chars
+        if limit is None or len("\n\n".join(parts)) <= limit:
+            kept = len(part_nodes)
+        else:
+            kept = self._whole_parts_kept(parts, limit) or 1
+        _retrieve_nodes.set(part_nodes[:kept])
+        return text
+
+    # ---- source_documents (HOTFIX-tool-source-documents-3) ---------------
+
+    #: Tools whose result carries document text the model read; everything else
+    #: (``search``, ``outline``, ``list_documents``, ``get_tree``) adds no sources.
+    _SOURCE_TOOLS: frozenset[str] = frozenset(
+        {
+            "pageindex_read_pages",
+            "pageindex_read_segments",
+            "pageindex_agentic_retrieve",
+            "pageindex_retrieve",
+        }
+    )
+
+    async def _post_execute(self, tool_name: str, result: Any, /, **kwargs) -> Any:
+        """Attach ``source_documents`` to the retrieval tools that read document text.
+
+        Returns ``ToolResult(result=result, metadata={"source_documents": [...]})``
+        for ``read_pages`` / ``read_segments`` / ``agentic_retrieve`` / ``retrieve``;
+        any other tool, or a call without sources, returns ``result`` unchanged.
+        Attaching sources never breaks a read: an unexpected error logs a warning
+        and the plain result is returned.
+        """
+        if tool_name not in self._SOURCE_TOOLS:
+            return result
+        try:
+            sources = await self._sources_for(tool_name, result, kwargs)
+        except Exception as exc:  # noqa: BLE001 — sources must never break a read
+            self.logger.warning("pageindex source_documents failed for %s: %s", tool_name, exc)
+            return result
+        if not sources:
+            return result
+        return ToolResult(result=result, metadata={SOURCE_DOCUMENTS_KEY: sources})
+
+    async def _sources_for(self, tool_name: str, result: Any, kwargs: dict[str, Any]) -> list[dict[str, Any]]:
+        """Build the source entries of one tool call; empty when there is nothing to cite."""
+        tree_name = kwargs.get("tree_name")
+        if tool_name in ("pageindex_read_pages", "pageindex_read_segments"):
+            if not isinstance(result, dict):
+                return []
+            revision = await self._revision_of_result(result)
+            return sources_from_read_result(result, revision)
+        if tool_name == "pageindex_agentic_retrieve":
+            if not isinstance(result, dict):
+                return []
+            entries = result.get("reads") or []
+            revisions = await self._revisions_of_entries(entries, tree_name)
+            return sources_from_ledger_entries(entries, revisions, tree_name=tree_name)
+        if tool_name == "pageindex_retrieve":
+            # Read and clear in the same task: the ContextVar is per-async-context,
+            # so two concurrent retrieve calls never mix their nodes.
+            nodes = _retrieve_nodes.get() or []
+            _retrieve_nodes.set(None)
+            if not nodes:
+                return []
+            revisions = await self._revisions_of_nodes(nodes, tree_name)
+            return sources_from_nodes(nodes, revisions, tree_name=tree_name)
+        return []
+
+    async def _revision_of_result(self, result: dict[str, Any]) -> Optional[DocumentRevision]:
+        """Revision a dumped ``ReadResult`` names; ``None`` when the file is gone."""
+        doc_id, revision = result.get("doc_id"), result.get("revision")
+        tree_name = result.get("tree_name")
+        if not (isinstance(tree_name, str) and isinstance(doc_id, str) and isinstance(revision, str)):
+            return None
+        return await asyncio.to_thread(self._segment_store.load_revision, tree_name, doc_id, revision)
+
+    async def _revisions_of_entries(
+        self, entries: list[Any], tree_name: Optional[str]
+    ) -> dict[Any, Optional[DocumentRevision]]:
+        """``(doc_id, revision) -> DocumentRevision | None`` for ledger entries."""
+        revisions: dict[Any, Optional[DocumentRevision]] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            key = (entry.get("doc_id"), entry.get("revision"))
+            if not all(isinstance(part, str) for part in key) or key in revisions or not isinstance(tree_name, str):
+                continue
+            revisions[key] = await asyncio.to_thread(self._segment_store.load_revision, tree_name, key[0], key[1])
+        return revisions
+
+    async def _revisions_of_nodes(
+        self, nodes: list[dict[str, Any]], tree_name: Optional[str]
+    ) -> dict[Any, Optional[DocumentRevision]]:
+        """``(doc_id, revision) -> DocumentRevision | None`` for tree nodes."""
+        revisions: dict[Any, Optional[DocumentRevision]] = {}
+        for node in nodes:
+            key = (node.get("doc_id"), node.get("revision"))
+            if not all(isinstance(part, str) for part in key) or key in revisions or not isinstance(tree_name, str):
+                continue
+            revisions[key] = await asyncio.to_thread(self._segment_store.load_revision, tree_name, key[0], key[1])
+        return revisions
 
     async def search_documents_scoped(
         self,
