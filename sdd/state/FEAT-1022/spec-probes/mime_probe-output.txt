@@ -1,0 +1,13 @@
+MIME  from [('Steven, Jr', 'Steven@X.com')] | to [('Maria', 'maria@x.com'), ('', 'STEVEN@X.com')] | refs ['<root@x>', '<mid@x>'] | date 2026-01-05T10:00:00+02:00 | body 'Hola, hablamos de Pokémon'
+LOADER PDFLoader hierarchical: True
+DOCS 1 '# Returns guide\n\nReturn within 30 days with the receipt.\n## Exceptions\n\n\nOpened cards cannot be returned.\n\n\n'
+NODES [('document', '<tmp>/2499be869180d'), ('section', 'Returns guide'), ('section', 'Exceptions')] | tree c5d0d653721a7833 | summary '# Returns guide\n\nReturn within 30 days with the receipt.\n## '
+MIME  from [('', 'steven@x.com')] | to [('Maria', 'maria@x.com'), ('', 'STEVEN@X.com')] | refs ['<root@x>', '<mid@x>'] | date 2026-01-05T10:00:00+02:00 | body 'Hola Pikachu'
+LOADER PDFLoader hierarchical: True
+DOCS 1 '# Returns guide\n\nReturn within 30 days with the receipt.\n## Exceptions\n\n\nOpened cards cannot be returned.\n\n\n'
+NODES [('document', '<tmp>/2499be869180d'), ('section', 'Returns guide'), ('section', 'Exceptions')] | tree c5d0d653721a7833 | summary '# Returns guide\n\nReturn within 30 days with the receipt.\n## '
+BODY ["'Return within 30 days with the receipt.\\n\\n<!-- continues i", "'Opened cards cannot be returned.'"]
+TREES ['c5d0d653721a7833'] | same id: True | adapter calls: 2
+BROKEN bad date -> ValueError Invalid date value or format "not a date"
+BROKEN no date -> ValueError Invalid date value or format "None"
+BROKEN bad from -> [('', 'unterminated <a@b')]

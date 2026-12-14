@@ -1,0 +1,36 @@
+### 1 placement and exact undo
+  late january load   : jan[01-01,05-01) | may[05-01,now…)
+  middle march load   : jan[01-01,03-01) | mar[03-01,05-01) | may[05-01,now…)
+  same content again  : (None, None)
+  equal date          : jan[01-01,03-01) | mar-v2[03-01,05-01) | may[05-01,now…)
+  equal date, undone  : jan[01-01,03-01) | mar[03-01,05-01) | may[05-01,now…)
+  newest, undone      : jan[01-01,03-01) | mar[03-01,05-01) | may[05-01,now…)
+  late feb            : jan[01-01,02-01) | feb[02-01,03-01) | mar[03-01,05-01) | may[05-01,now…)
+  late feb, undone    : jan[01-01,03-01) | mar[03-01,05-01) | may[05-01,now…)
+  future date clamped : current = future
+### 2 re-adding a removed dated node
+  after removal       : v1[01-01,12-14)
+  same load again     : v1[01-01,now…)
+### 3 history() with a same-instant version (today's code)
+  history() today     : ValidationError on a row superseded at the same instant
+### 4 identical edge with assertion written twice (today's code)
+  rows after 2 identical writes: 2 | raw jsonb: {"asserted_at": "2026-01-01T00:00:00+00:
+### 5 identical slice replaced three times (today's code)
+  versions of d1 after 3 identical slices: 3
+### 6 one pool, two tenant schemas (today's code)
+  t1: ['Steven ACME'] t2: ['Steven GLOBEX']
+  vectors through the shared pool: 1
+  hybrid on t2: ['Steven GLOBEX']
+  close() leaves the shared pool open: True
+### 7 tsvector size limit
+  tsvector of 0.7 MB: ok
+  tsvector of 3.1 MB: ProgramLimitExceededError string is too long for tsvector (4597980 bytes, max 1048575 bytes)
+### 8 jsonb containment for attributes
+   {'to': ['a', 'b']} @> {'to': ['a']} = True
+   {'to': ['a', 'b']} @> {'to': 'a'} = False
+   {'o': 'x'} @> {'o': 'x'} = True
+### 9 sqlite full-text index across writes (today's code)
+  'alpha' findable after a second persist_graph: False
+  fts rows of b after one edit: ['beta two', 'gamma three']
+### 10 builder passes ctx=None to is_stale (today's code)
+  is_stale(None): AttributeError 'NoneType' object has no attribute 'tenant_id'
