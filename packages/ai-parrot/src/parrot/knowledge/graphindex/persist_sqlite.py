@@ -14,6 +14,7 @@ Public API mirrors ``ArangoPersistence``:
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -25,6 +26,14 @@ import uuid
 import aiosqlite
 import orjson
 
+from parrot.knowledge.graphindex.crossing import (
+    AttributeValue,
+    EntityHit,
+    EntityPage,
+    EntityQuery,
+    decode_cursor,
+    encode_cursor,
+)
 from parrot.knowledge.graphindex.schema import (
     AssertionMeta,
     CommitReceipt,
@@ -186,6 +195,24 @@ def _assertion_json(item: UniversalNode | UniversalEdge) -> str | None:
 def _edge_key(source_id: str, target_id: str, kind: str) -> str:
     """Compose the canonical ``item_key`` string for an edge."""
     return edge_key(source_id, target_id, kind)
+
+
+#: Date of the rows written before source dates existed.
+_NO_DATE = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _attribute_condition(column: str, name: str, value: AttributeValue) -> tuple[str, list[Any]]:
+    """SQL and parameters for "a scalar equal to ``value``, or a list that contains it".
+
+    ``json_each`` gives 1 for ``true``, so booleans are compared by type; the members of an object never match.
+    """
+    path = f'$."{name}"'
+    if isinstance(value, bool):
+        match, bound = "type = ?", ["true" if value else "false"]
+    else:
+        match, bound = "type NOT IN ('true', 'false') AND value = ?", [value]
+    clause = f"(json_type({column}, ?) <> 'object'" f" AND EXISTS (SELECT 1 FROM json_each({column}, ?) WHERE {match}))"
+    return clause, [path, path, *bound]
 
 
 class SQLitePersistence:
@@ -525,6 +552,73 @@ class SQLitePersistence:
             if row["mtime"] != mtime:
                 return True
             return False
+
+    async def find_by_entities(self, ctx: TenantContext, query: EntityQuery) -> EntityPage:
+        """Return the nodes that satisfy every part of ``query``, newest first, with the exact total.
+
+        Args:
+            ctx: Tenant context. An unknown tenant reads as an empty page.
+            query: The validated request. Every value travels as a parameter, attribute names included.
+
+        Raises:
+            ValueError: When ``query.cursor`` is not valid.
+        """
+        after = decode_cursor(query.cursor) if query.cursor else None
+        if not self._db_path(ctx).exists():
+            return EntityPage(total=0)
+
+        date = f"coalesce(n.valid_from, '{_utc_text(_NO_DATE)}')"
+        where: list[str] = ["1"]
+        params: list[Any] = []
+        for condition in query.entities:
+            ids = orjson.dumps(condition.any_of).decode()
+            extra, values = "", []
+            if condition.relation:
+                extra, values = " AND e.kind = ?", [condition.relation.value]
+            for name, value in condition.attributes.items():
+                clause, bound = _attribute_condition("e.domain_tags", name, value)
+                extra, values = f"{extra} AND {clause}", [*values, *bound]
+            where.append(
+                "n.node_id IN ("
+                f"SELECT e.source_id FROM edges e WHERE e.target_id IN (SELECT value FROM json_each(?)){extra}"
+                f" UNION SELECT e.target_id FROM edges e WHERE e.source_id IN (SELECT value FROM json_each(?)){extra})"
+            )
+            params += [ids, *values, ids, *values]
+        # shortcut: json_each reads the candidate nodes; index an attribute when a crossing shows up in profiling
+        for name, value in query.attributes.items():
+            clause, bound = _attribute_condition("n.domain_tags", name, value)
+            where.append(clause)
+            params += bound
+        if query.text:
+            words = re.findall(r"\w+", query.text)
+            where.append("n.node_id IN (SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?)" if words else "0")
+            params += [" AND ".join(f'"{word}"' for word in words)] if words else []
+        for operator, limit in ((">=", query.since), ("<", query.until)):
+            if limit:
+                where.append(f"{date} {operator} ?")
+                params.append(_utc_text(limit))
+        matches = f"FROM nodes n WHERE {' AND '.join(where)}"
+        page, page_params = (
+            ("", []) if after is None else (f" AND ({date}, n.node_id) < (?, ?)", [_utc_text(after[0]), after[1]])
+        )
+
+        async with self._connect(ctx) as conn:
+            await conn.execute("BEGIN")  # one snapshot for the total and the page
+            async with conn.execute(f"SELECT count(*) {matches}", params) as cur:
+                total = (await cur.fetchone())[0]
+            async with conn.execute(
+                f"SELECT n.*, {date} AS date {matches}{page} ORDER BY date DESC, n.node_id DESC LIMIT ?",
+                [*params, *page_params, query.limit + 1],
+            ) as cur:
+                rows = list(await cur.fetchall())
+        more, rows = len(rows) > query.limit, rows[: query.limit]
+        hits = [
+            EntityHit(node=node, date=datetime.fromisoformat(row["date"]))
+            for row in rows
+            if (node := self._row_to_node(row)) is not None
+        ]
+        cursor = encode_cursor(datetime.fromisoformat(rows[-1]["date"]), rows[-1]["node_id"]) if more else None
+        return EntityPage(total=total, hits=hits, next_cursor=cursor)
 
     # ------------------------------------------------------------------
     # Agent write path — GraphUpdate commits (durable graph memory)
