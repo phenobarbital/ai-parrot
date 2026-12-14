@@ -76,7 +76,7 @@ import hashlib
 import logging
 import math
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -85,8 +85,16 @@ import asyncpg
 import orjson
 from pydantic import BaseModel, Field
 
-from parrot.knowledge.graphindex.crossing import fts_document
+from parrot.knowledge.graphindex.crossing import (
+    EntityHit,
+    EntityPage,
+    EntityQuery,
+    decode_cursor,
+    encode_cursor,
+    fts_document,
+)
 from parrot.knowledge.graphindex.pg_schema import (
+    GRAPHINDEX_FTS_REGCONFIG,
     create_pg_pool,
     ensure_schema,
     resolve_regconfig,
@@ -2009,3 +2017,89 @@ class PostgresPersistence:
             candidates = await self._apply_hybrid_reranker(reranker, fts_terms, candidates, rerank_top_k, bodies)
 
         return candidates
+
+    async def find_by_entities(self, ctx: TenantContext, query: EntityQuery) -> EntityPage:
+        """Return the current nodes that satisfy every part of ``query``, newest first, with the exact total.
+
+        Args:
+            ctx: Tenant context.
+            query: The validated request. Every value travels as a parameter.
+
+        Raises:
+            ValueError: When ``query.cursor`` is not valid.
+        """
+        after = decode_cursor(query.cursor) if query.cursor else None
+        params: list[Any] = []
+
+        def ph(value: Any) -> str:
+            params.append(value)
+            return f"${len(params)}"
+
+        def has(column: str, attributes: Mapping[str, Any]) -> list[str]:
+            """A scalar equal to the value, or a list that contains it. Both forms use the GIN index."""
+            return [
+                f"({column} @> {ph(orjson.dumps({name: value}).decode())}::jsonb"
+                f" OR {column} @> {ph(orjson.dumps({name: [value]}).decode())}::jsonb)"
+                for name, value in attributes.items()
+            ]
+
+        where = ["upper_inf(nv.validity)"]
+        for condition in query.entities:
+            ids = ph(condition.any_of)
+            tail = [f"e.rel = {ph(condition.relation.value)}"] if condition.relation else []
+            extra = "".join(f" AND {part}" for part in tail + has("e.domain_tags", condition.attributes))
+            where.append(f"""nv.concept_id IN (
+                    SELECT e.src FROM {self._schema}.edges e
+                    WHERE e.dst = ANY({ids}::text[]) AND upper_inf(e.validity){extra}
+                    UNION
+                    SELECT e.dst FROM {self._schema}.edges e
+                    WHERE e.src = ANY({ids}::text[]) AND upper_inf(e.validity){extra})""")
+        where += has("nv.domain_tags", query.attributes)
+        if query.text:
+            where.append(self._text_condition(query.text, ph))
+        if query.since:
+            where.append(f"lower(nv.validity) >= {ph(query.since)}")
+        if query.until:
+            where.append(f"lower(nv.validity) < {ph(query.until)}")
+        matches = f"""
+            FROM {self._schema}.node_versions nv JOIN {self._schema}.nodes n USING (concept_id)
+            WHERE {" AND ".join(where)}"""
+        count_params = list(params)
+        page = (
+            f" AND (lower(nv.validity), nv.concept_id) < ({ph(after[0])}::timestamptz, {ph(after[1])}::text)"
+            if after
+            else ""
+        )
+        limit = ph(query.limit + 1)
+
+        pool = await self._ensure_pool(ctx)
+        async with pool.acquire() as conn, conn.transaction(isolation="repeatable_read", readonly=True):
+            total = await conn.fetchval(f"SELECT count(*) {matches}", *count_params)
+            rows = await conn.fetch(
+                f"""
+                SELECT nv.concept_id, n.category, nv.title, nv.summary, nv.body, nv.body_ref, nv.source_id,
+                       nv.provenance, nv.assertion, nv.domain_tags, lower(nv.validity) AS date
+                {matches}{page}
+                ORDER BY lower(nv.validity) DESC, nv.concept_id DESC LIMIT {limit}::int
+                """,
+                *params,
+            )
+        more, rows = len(rows) > query.limit, rows[: query.limit]
+        hits = [EntityHit(node=node, date=row["date"]) for row in rows if (node := self._row_to_node(row)) is not None]
+        cursor = encode_cursor(rows[-1]["date"], rows[-1]["concept_id"]) if more else None
+        return EntityPage(total=total, hits=hits, next_cursor=cursor)
+
+    @staticmethod
+    def _text_condition(text: str, ph: Callable[[Any], str]) -> str:
+        """Every word of ``text``, as written or without accents, in the language each node was indexed with."""
+        from parrot.knowledge.retrieval.lexicon import normalize_text  # its package loads about 200 modules
+
+        raw, folded = ph(text), ph(normalize_text(text))
+        legs = []
+        for language in sorted({"simple", *GRAPHINDEX_FTS_REGCONFIG.values()}):
+            name = f"{ph(language)}::text"
+            legs.append(
+                f"(n.lang = {name} AND nv.fts @@ (plainto_tsquery(({name})::regconfig, {raw}::text)"
+                f" || plainto_tsquery(({name})::regconfig, {folded}::text)))"
+            )
+        return f"({' OR '.join(legs)})"
