@@ -102,7 +102,7 @@
       "feature_id": "FEAT-1025",
       "feature": "sdd-lint-diff-scope",
       "spec": "sdd/specs/sdd-lint-diff-scope.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "Consumes TASK-6413's safe run_lint_pass and private invocation deadline mechanism (transitively TASK-6412 LintReport.skipped); creates lint_scope.py and test_lint_scope_contract.py for downstream hook/instruction tasks.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:22:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6414-lint-scope-cli.md"
+      "completed_at": "2026-12-14T19:13:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6414-lint-scope-cli.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6415",
