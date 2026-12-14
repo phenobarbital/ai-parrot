@@ -74,7 +74,7 @@ on a disposable PostgreSQL 16 + pgvector with synthetic emails (`sdd/state/FEAT-
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:acd0baaa804ee28ff801d5fc004aa8e2821efd1f6f843356886e24b727549844 evaluation_digest=sha256:47ccf2f195ade168a6c6cd0253b6b6d3a5c5585598e2e0d4a0df95bd78c64dc9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d2c5bcc00f1c0c9bbdad7205ac3e5f537590061d21fcd31570aa78c8d3555b24 evaluation_digest=sha256:19298809e5ba893adfb045c15f66c51a061dfc7e8f6ba0fdcc1be447eb162468 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -675,6 +675,9 @@ tests:
 - packages/ai-parrot/tests/knowledge/graphindex/test_embedder_adapter.py
 - packages/ai-parrot/tests/knowledge/graphindex/test_builder.py
 - packages/ai-parrot/tests/knowledge/graphindex/test_builder_protocols.py
+- packages/ai-parrot/tests/knowledge/graphindex/test_builder_odoo.py
+- packages/ai-parrot/tests/knowledge/graphindex/test_builder_loader_sources.py
+- packages/ai-parrot/tests/knowledge/graphindex/test_loader_precedence.py
 - packages/ai-parrot/tests/knowledge/graphindex/test_pg_schema.py
 - packages/ai-parrot/tests/knowledge/graphindex/test_persistence_dispatch.py
 - packages/ai-parrot/tests/knowledge/graphindex/test_tenant_isolation.py
@@ -691,6 +694,7 @@ tests:
 - packages/ai-parrot/tests/knowledge/graphindex/test_graph_backends.py
 - packages/ai-parrot/tests/knowledge/graphindex/test_email_extractor.py
 - packages/ai-parrot/tests/knowledge/graphindex/test_email_graph.py
+- packages/ai-parrot/tests/knowledge/graphindex/test_email_graph_docs.py
 - packages/ai-parrot/tests/knowledge/wiki/test_postgres_store.py
 - packages/ai-parrot-tools/tests/graphindex/test_toolkit.py
 - packages/ai-parrot-tools/tests/graphindex/test_toolkit_persistence.py
@@ -1046,7 +1050,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:acd0baaa804ee28ff801d5fc004aa8e2821efd1f6f843356886e24b727549844 evaluation_digest=sha256:47ccf2f195ade168a6c6cd0253b6b6d3a5c5585598e2e0d4a0df95bd78c64dc9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d2c5bcc00f1c0c9bbdad7205ac3e5f537590061d21fcd31570aa78c8d3555b24 evaluation_digest=sha256:19298809e5ba893adfb045c15f66c51a061dfc7e8f6ba0fdcc1be447eb162468 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -1093,10 +1097,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:47ccf2f195ade168a6c6cd0253b6b6d3a5c5585598e2e0d4a0df95bd78c64dc9",
+  "evaluation_digest": "sha256:19298809e5ba893adfb045c15f66c51a061dfc7e8f6ba0fdcc1be447eb162468",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:acd0baaa804ee28ff801d5fc004aa8e2821efd1f6f843356886e24b727549844",
+  "input_digest": "sha256:d2c5bcc00f1c0c9bbdad7205ac3e5f537590061d21fcd31570aa78c8d3555b24",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
