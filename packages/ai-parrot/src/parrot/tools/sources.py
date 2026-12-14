@@ -18,6 +18,15 @@ Contract (owner request 2026-12-14, brief ``tool-source-documents``):
 - The model sees no difference: results, prompts and tool schemas stay the
   same.
 
+Deduplication note: :func:`merge_source_documents` treats two entries as the same
+when ``(parent_document_id or source or filename, chunk_id, page_number,
+chunk_index)`` are equal, while :func:`source_documents_from_results` dedupes the
+chunks of one search on ``filename#chunk_index``. A producer whose sources must
+collapse with the vector-store copies of the same passage (as
+``VectorStoreSearchTool`` does by calling the same conversion) has to fill those
+four fields the same way; a new producer (for example GraphIndex) should either do
+so or align the two rules.
+
 This module must not import ``parrot.bots`` or ``parrot.clients`` (import
 cycle with ``tools/manager.py``).
 """
