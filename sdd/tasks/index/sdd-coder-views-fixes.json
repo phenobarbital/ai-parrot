@@ -37,14 +37,14 @@
       "feature_id": "FEAT-1023",
       "feature": "sdd-coder-views-fixes",
       "spec": "sdd/specs/sdd-coder-views-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "single task; edits only its three declared files, no shared resource",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:01:14+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6404-compact-view-native-retry.md"
     }
