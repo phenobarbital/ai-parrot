@@ -2,7 +2,7 @@
 
 **Feature**: tool-source-documents — source_documents from retrieval tools
 **Spec**: `sdd/briefs/tool-source-documents.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: HOTFIX-tool-source-documents-1
@@ -161,4 +161,12 @@ Offline. Reuse the fixtures of `test_read_tools.py` (two pages, stub adapter) an
 
 ## Completion Note
 
-*(filled in by the implementing agent)*
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 (attempt 1 salvaged, attempt 2 delivered) · Duration: 673s · Tokens: 6391537 in / 26988 out
+
+Route: the first dispatch went to the native sonnet seat, which could not run any command (auto mode refused the hook-rewritten Bash calls) and changed nothing. `coder_suspend_model` could not record it: its record only accepts `TASK-<n>` ids (filed in the ledger). After `coder_merge` released the reservation (`empty_delivery`), the re-plan assigned kimi-k3.
+
+Delivered: `pageindex/source_documents.py`, `PageIndexToolkit._post_execute` + `retrieve` bookkeeping, and `test_source_documents.py`. Attempt 2 left an undeclared debug script (`probe_task3.py`, untracked); the engine flagged `fidelity_violation`, and on the owner's instruction it was deleted and `coder_merge` re-run. The declared `wiki/knowledge/pageindex.md` section was not delivered by the coder; the orchestrating worker wrote it (owner's instruction).
+
+Validation on the merged tree: new tests 7, `test_read_tools` 10, plus the suites of tasks 1 and 2, all pass; ruff clean.
+
+Known weakness (ledger): when a result bound is set, `retrieve` counts kept sections by counting `\n\n## ` in the bounded text; a node body can contain such lines, so a source may be attached for a section the bound dropped.

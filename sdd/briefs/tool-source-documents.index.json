@@ -5,7 +5,7 @@
   "type": "brief",
   "base_branch": "dev",
   "created_at": "2026-12-14",
-  "completed_at": null,
+  "completed_at": "2026-12-14T22:34:27+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "review_profile": "full",
@@ -57,7 +57,7 @@
       "feature_id": "BRIEF-tool-source-documents",
       "feature": "tool-source-documents",
       "spec": "sdd/briefs/tool-source-documents.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -67,7 +67,7 @@
       "parallelism_notes": "shares no file with task 2",
       "assigned_to": null,
       "started_at": "2026-12-14T17:14:00+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-14T22:34:27+00:00",
       "file": "sdd/briefs/tool-source-documents/tasks/HOTFIX-tool-source-documents-3-pageindex.md"
     }
   ]
