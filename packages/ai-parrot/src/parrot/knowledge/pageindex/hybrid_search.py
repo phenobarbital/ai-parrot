@@ -140,17 +140,11 @@ def _lexical_fragment_ranking(corpus: _FragmentCorpus, query: str) -> list[int]:
         return []
 
     document_count = len(corpus.document_terms)
-    document_frequency = {
-        term: sum(term in terms for _, terms in corpus.document_terms)
-        for term in query_terms
-    }
+    document_frequency = {term: sum(term in terms for _, terms in corpus.document_terms) for term in query_terms}
     candidate_term_sets = [frozenset(token.value for token in candidate.tokens) for candidate in corpus.candidates]
     window_count = len(corpus.candidates)
     average_length = sum(len(candidate.tokens) for candidate in corpus.candidates) / window_count
-    window_frequency = {
-        term: sum(term in terms for terms in candidate_term_sets)
-        for term in query_terms
-    }
+    window_frequency = {term: sum(term in terms for terms in candidate_term_sets) for term in query_terms}
 
     ranked: list[tuple[int, float, float]] = []
     for index, (candidate, candidate_terms) in enumerate(zip(corpus.candidates, candidate_term_sets, strict=True)):
@@ -158,8 +152,7 @@ def _lexical_fragment_ranking(corpus: _FragmentCorpus, query: str) -> list[int]:
         if not matched_terms:
             continue
         coverage = sum(
-            math.log(1.0 + (document_count + 1.0) / (document_frequency[term] + 1.0))
-            for term in matched_terms
+            math.log(1.0 + (document_count + 1.0) / (document_frequency[term] + 1.0)) for term in matched_terms
         )
         token_values = [token.value for token in candidate.tokens]
         length_ratio = len(token_values) / average_length if average_length else 0.0
@@ -533,9 +526,7 @@ class HybridPageIndexSearch:
                         {"doc_id": manifest.doc_id, "manifest_id": manifest.manifest_id},
                     )
                 overlapping_spans = [
-                    span
-                    for span in unit.spans
-                    if span.unit_start < window.end and window.start < span.unit_end
+                    span for span in unit.spans if span.unit_start < window.end and window.start < span.unit_end
                 ]
                 if not overlapping_spans or any(span.seq not in allowed for span in overlapping_spans):
                     continue
@@ -590,8 +581,7 @@ class HybridPageIndexSearch:
             return [], "unavailable"
 
         candidate_indices = {
-            (candidate.manifest_id, candidate.window_id): index
-            for index, candidate in enumerate(corpus.candidates)
+            (candidate.manifest_id, candidate.window_id): index for index, candidate in enumerate(corpus.candidates)
         }
         rows: list[np.ndarray] = []
         row_candidates: list[int] = []

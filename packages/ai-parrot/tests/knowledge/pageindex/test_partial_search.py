@@ -335,9 +335,7 @@ async def test_tail_hit_and_distinct_terms(tmp_path: Path, monkeypatch: pytest.M
     manifests = [target, repeated, *fillers]
     eligible_seqs = {manifest.manifest_id: _eligible(manifest) for manifest in manifests}
     tail_window = next(
-        window
-        for window in target.windows
-        if "cóndor" in target.units[0].text[window.start : window.end]
+        window for window in target.windows if "cóndor" in target.units[0].text[window.start : window.end]
     )
     assert tail_window.start > 4000
 
@@ -450,9 +448,7 @@ async def test_semantic_window_provenance(tmp_path: Path) -> None:
         update={"matrix_id": matrix_id, "embedding_model": "fake-model", "embedding_dimension": 2}
     )
     expected = next(
-        window
-        for window in manifest.windows
-        if "vehículo veloz" in manifest.units[0].text[window.start : window.end]
+        window for window in manifest.windows if "vehículo veloz" in manifest.units[0].text[window.start : window.end]
     )
     before = {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
     calls.clear()
