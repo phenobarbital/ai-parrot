@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6423
@@ -205,4 +205,15 @@ Use deterministic barriers for simultaneous scopes and a child-task explicit ref
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6424
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: 066c82d27b03b997bb5a1b0d6803ce5d8b33e812
+- Closed at (UTC): 2026-12-14T23:28:09+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3→gpt-5.6-sol · Backend: nova/codex · Model: us.moonshotai.kimi-k3/gpt-5.6-sol · Attempts: 3 · Duration: 26m · Tokens: 6.9M in / 26k out (kimi) |
