@@ -905,9 +905,11 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
     if action in ("rewrite", "verdict") and value:
         command = value
     # After the guard, which must see the raw runner (`pytest`, not `rtk pytest`).
-    # A token-authenticated RTK prefix already handles the exact command payload.
+    # A token-authenticated RTK prefix already handles the exact command payload. It cannot see into the wrapper that
+    # an explicit bound needs, so a native session, which rewrites that call anyway, applies RTK here.
     prefix_policy = _shell_prefix_policy()
-    if not (prefix_policy and prefix_policy.rtk):
+    explicit = bool(tool_input.get("timeout") or tool_input.get("run_in_background"))
+    if not (prefix_policy and prefix_policy.rtk) or (explicit and prefix_policy.mode == "native"):
         if optimized := rtk_rewrite(command):
             command = optimized
     degraded = bool(native) and os.environ.get(native.DEGRADED_ENV) == "1"
@@ -920,7 +922,6 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
         # A plain command with nothing to change is returned as is: no rewrite, no auto-mode refusal.
         env = native.native_command_environment(task_cwd)
         diff = {key: value for key, value in env.items() if os.environ.get(key) != value}
-        explicit = bool(tool_input.get("timeout") or tool_input.get("run_in_background"))
         # A native shell prefix sets the task worktree's environment itself, below auto-mode review.
         prefixed = prefix_policy is not None and prefix_policy.mode == "native" and not degraded
         if not explicit and (not diff or prefixed):
@@ -1219,9 +1220,10 @@ def hook_response(payload: dict[str, Any], *, backend: str = "bubblewrap") -> di
       legacy shell prefix is active, in which case the prefix already applies Bubblewrap and a plain command
       is left unchanged.
     * ``claude-native`` (launcher): never nest ``bwrap``. The launcher's backend variable is trusted (the
-      hook cannot see the sandbox), so there is no runtime check; the command is rewritten only when its
-      environment differs from the inherited one, the guard/RTK changed it, or it carries an explicit
-      ``timeout``/``run_in_background``. A hand-written ``bwrap`` command is denied.
+      hook cannot see the sandbox), so there is no runtime check; the command is rewritten only when the
+      guard changed it or it carries an explicit ``timeout``/``run_in_background`` and, without a
+      token-authenticated native shell prefix, also when its environment differs from the inherited one or RTK
+      changed it. A hand-written ``bwrap`` command is denied.
     * ``auto`` (what ``main()`` selects when the backend is unset): one wrapper that runs natively
       inside the native sandbox and through ``bwrap`` outside it.
 

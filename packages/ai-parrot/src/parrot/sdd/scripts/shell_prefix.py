@@ -31,10 +31,13 @@ TOKEN_ENV = "PARROT_SDD_SHELL_PREFIX_TOKEN"
 _POLICY_KEYS = {"schema_version", "mode", "worktree", "hook_commands", "mcp_argv", "rtk"}
 # The alternatives must stay disjoint (only ``\\.`` may consume a backslash), or matching backtracks exponentially.
 # Claude Code redirects stdin from /dev/null unless the command supplies its own (a heredoc or a ``<`` redirect); then
-# its cwd probe follows the word directly (measured on 2.1.347).
+# its cwd probe follows the word directly (measured on 2.1.347). A bare ``$`` is refused: it would start a ``$'…'``
+# word, which Bash decodes differently from ``shlex``.
 _EVAL_PAYLOAD = re.compile(
-    r""" && eval (?P<word>(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"<\\])+?)(?: < /dev/null|(?= && pwd -P >\| ))"""
+    r""" && eval (?P<word>(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^\s'"<\\$])+?)(?: < /dev/null|(?= && pwd -P >\| ))"""
 )
+#: An ``eval`` word tells a Bash preamble from a hook or an MCP server command.
+_EVAL_WORD = re.compile(r"(?:^|\s)eval\s")
 
 
 @dataclass(frozen=True)
@@ -190,21 +193,20 @@ def task_environment(arg: str, cwd: Path) -> dict[str, str]:
         cwd: The session's current directory.
 
     Returns:
-        The variables to set, empty when ``arg`` carries no recognised user command.
-
-    Raises:
-        ValueError: If the command selects a worktree outside the session's policy. The hook denies it first.
+        The variables to set. Empty, with a warning on stderr, when the Bash preamble is not recognised or its worktree
+        cannot be resolved: the native sandbox is the boundary here, so the command still runs.
     """
     payload = _eval_payload(arg)
     if payload is None:
-        if " eval " in arg:
-            print(
-                "sdd shell prefix: unrecognised Claude Code preamble; PYTHONPATH was not adjusted to the command's worktree",
-                file=sys.stderr,
-            )
+        if _EVAL_WORD.search(arg):
+            _warn("unrecognised Claude Code preamble; PYTHONPATH was not adjusted to the command's worktree")
         return {}
     native = _load_native_sandbox()
-    return native.native_command_environment(native.native_task_cwd(cwd, payload[1]))
+    try:
+        return native.native_command_environment(native.native_task_cwd(cwd, payload[1]))
+    except (OSError, RuntimeError, ValueError) as exc:
+        _warn(f"PYTHONPATH was not adjusted to the command's worktree ({exc})")
+        return {}
 
 
 def rtk_payload(arg: str) -> str:
@@ -227,13 +229,22 @@ def rtk_payload(arg: str) -> str:
     return f"{arg[:match.start('word')]}{shlex.quote(rewritten)}{arg[match.end('word') :]}"
 
 
+def _warn(reason: str) -> None:
+    """Report a prefix problem on the command's stderr.
+
+    Args:
+        reason: The explanation.
+    """
+    print(f"sdd shell prefix: {reason}", file=sys.stderr)
+
+
 def _fail(reason: str) -> NoReturn:
     """Report a fail-closed prefix error and terminate.
 
     Args:
         reason: The failure explanation.
     """
-    print(f"sdd shell prefix: {reason}", file=sys.stderr)
+    _warn(reason)
     raise SystemExit(2)
 
 

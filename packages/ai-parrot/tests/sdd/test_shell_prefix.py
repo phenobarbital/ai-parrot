@@ -161,8 +161,23 @@ def test_task_environment_warns_only_for_an_unknown_bash_preamble(
     """Hooks and MCP servers are silent; an unreadable Bash preamble is reported, never blocked."""
     assert shell_prefix.task_environment("/usr/bin/server --stdio", tmp_path) == {}
     assert capsys.readouterr().err == ""
-    assert shell_prefix.task_environment("source /tmp/s && eval 'cd /task && true' ; new-suffix", tmp_path) == {}
-    assert "unrecognised Claude Code preamble" in capsys.readouterr().err
+    for preamble in (
+        "source /tmp/s && eval 'cd /task && true' ; new-suffix",
+        "eval 'cd /task && true'",
+        "source /tmp/s &&\neval 'cd /task && true' < /dev/null",
+        "source /tmp/s && eval $'cd /task && true' < /dev/null && pwd -P >| /tmp/cwd-1",
+    ):
+        assert shell_prefix.task_environment(preamble, tmp_path) == {}
+        assert "unrecognised Claude Code preamble" in capsys.readouterr().err
+
+
+def test_task_environment_never_blocks_an_unresolvable_worktree(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A call that no hook vetted still runs: in native mode the prefix is not the boundary."""
+    preamble = "source /tmp/s && eval 'cd ~ && true' < /dev/null && pwd -P >| /tmp/cwd-1"
+    assert shell_prefix.task_environment(preamble, tmp_path) == {}
+    assert "PYTHONPATH was not adjusted" in capsys.readouterr().err
 
 
 def test_rtk_payload_respects_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:

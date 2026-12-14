@@ -1241,7 +1241,8 @@ def _prefix_mcp_argv(document: Mapping[str, Any], environ: Mapping[str, str]) ->
 #: Oldest Claude Code on which the prefix was verified live to receive every Bash call
 #: (HOTFIX-legacy-sandbox-shell-prefix-3). An older CLI could run hooks through the prefix but not Bash.
 MIN_PREFIX_CLAUDE_VERSION = (2, 1, 321)
-#: Oldest Claude Code on which the prefix was verified live to run inside the native sandbox; 2.1.321 did not call it there.
+#: Oldest Claude Code on which the prefix was verified live to run inside the native sandbox; 2.1.321 did not
+#: call it there.
 MIN_NATIVE_PREFIX_CLAUDE_VERSION = (2, 1, 347)
 
 
@@ -1256,7 +1257,7 @@ def _claude_version(claude: str) -> tuple[int, int, int] | None:
     """
     try:
         result = subprocess.run([claude, "--version"], capture_output=True, text=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):  # ValueError: undecodable output
         return None
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", result.stdout) if result.returncode == 0 else None
     if match is None:
@@ -1298,10 +1299,11 @@ def _remove_expired_prefix_sessions(state_root: Path) -> None:
                 pass
 
 
-#: The prefix entry point and the one sibling module it imports; copied into every session directory.
+#: The prefix entry point and the sibling modules it imports; copied into every session directory.
 _PREFIX_RUNTIME_FILES = ("shell_prefix.py", "worktree_environment.py", "native_claude_sandbox.py")
-#: Agents whose frontmatter hooks run in a worker session: the worker itself and its native coder seats.
-_PREFIX_HOOK_AGENTS = ("sdd-worker.md", "sdd-coder.md")
+#: Agents whose frontmatter hooks a policy lists, by mode. A legacy entry runs outside Bubblewrap, so that list holds
+#: the worker only; a native entry just gets the token, and native coder seats need it too.
+_PREFIX_HOOK_AGENTS = {"legacy": ("sdd-worker.md",), "native": ("sdd-worker.md", "sdd-coder.md")}
 
 
 def load_prefix_mcp_config(cwd: Path) -> dict[str, Any]:
@@ -1382,7 +1384,7 @@ def prepare_shell_prefix(
     hook_commands = _hook_commands(settings.get("hooks", {}))
     for path in (cwd / ".claude" / "settings.json", cwd / ".claude" / "settings.local.json"):
         hook_commands.extend(_hook_commands(_load_json(path).get("hooks", {})))
-    for agent in _PREFIX_HOOK_AGENTS:
+    for agent in _PREFIX_HOOK_AGENTS[mode]:
         hook_commands.extend(_agent_hook_commands(cwd / ".claude" / "agents" / agent))
     if legacy:
         mcp_path = session_dir / "mcp.json"
@@ -1578,7 +1580,7 @@ def launch_worker(
     if legacy or not degraded:
         try:
             env.update(_shell_prefix_environment(claude, cwd, settings, "legacy" if legacy else "native", env))
-        except (OSError, RuntimeError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:  # ValueError: undecodable settings or agent file
             if legacy:  # the prefix is the sandbox boundary there
                 print(f"launch_worker: shell prefix unavailable ({exc})", file=sys.stderr)
                 return 1

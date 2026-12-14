@@ -276,17 +276,22 @@ It costs about 65 ms per command. Differences from legacy mode:
 - It needs Claude Code >= 2.1.347, the version on which the prefix was verified live inside the native sandbox
   (2.1.321 did not call it there). On an older CLI, or when the state directory is unsafe, the launcher prints
   `WARNING native shell prefix unavailable` and starts without it; legacy refuses to start.
-- MCP loading does not change: no snapshot, no `--mcp-config` and no `--strict-mcp-config`.
+- Which MCP servers load does not change: no snapshot, no `--mcp-config` and no `--strict-mcp-config`. Claude Code
+  starts stdio servers through the prefix, which runs them as they are.
 - The policy lists the frontmatter hooks of `sdd-worker.md` and `sdd-coder.md`, so a native coder seat's hook also gets
-  the token.
+  the token. A legacy policy lists the worker's only, because there a listed command runs outside Bubblewrap.
+- It never blocks a command: if the task worktree cannot be resolved, the command runs with the session's environment
+  and a warning on stderr. Denials stay with the hook.
 
 Claude Code ends its preamble with `eval '<command>' < /dev/null && pwd -P >| …`, and leaves out `< /dev/null` when the
 command has its own stdin (a heredoc or a `<` redirect). The prefix reads both forms. Any other preamble runs unchanged
 with `unrecognised Claude Code preamble` on stderr; that command then imports from the session worktree, so treat the
-message as a defect after a Claude Code update.
+message as a defect after a Claude Code update. A preamble without an `eval` word gives no warning: it cannot be told
+from a hook or an MCP server command.
 
 Calls with an explicit `timeout` or `run_in_background`, and calls the test-scope guard changes, are still rewritten and
-refused once. `sdd-worker.md` and `sdd-coder.md` say how to resend them. Live result:
+refused once; the hook applies RTK to them, because the prefix cannot see into that wrapper. `sdd-worker.md` and
+`sdd-coder.md` say how to resend them. Live result:
 `sdd/state/BRIEF-native-sandbox-shell-prefix/prefix-qualification.md`.
 
 An agent frontmatter `permissionMode` does not apply to a `claude --agent <name>` session: the session keeps the

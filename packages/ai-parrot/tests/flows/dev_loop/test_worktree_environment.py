@@ -1697,7 +1697,9 @@ def test_native_prefix_keeps_guard_denials_and_timeout_backstop(
     denied = policy.hook_response(outside, backend="claude-native")["hookSpecificOutput"]
     assert denied["permissionDecision"] == "deny"
 
-    command = f'cd {task} && printf %s "$PYTHONPATH"'
+    # The prefix cannot see into the bounded wrapper, so RTK runs in the hook for this call.
+    monkeypatch.setattr(policy, "rtk_rewrite", lambda command: command.replace("printf-raw", "printf"))
+    command = f'cd {task} && printf-raw %s "$PYTHONPATH"'
     bounded = {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": command, "timeout": 30_000}}
     emitted = policy.hook_response(bounded, backend="claude-native")["hookSpecificOutput"]["updatedInput"]["command"]
     assert "timeout" in shlex.split(emitted)[2]

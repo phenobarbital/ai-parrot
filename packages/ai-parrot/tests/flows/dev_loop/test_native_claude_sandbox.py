@@ -472,6 +472,11 @@ def test_native_shell_prefix_policy_covers_coder_hooks_and_leaves_mcp_alone(
     assert not policy_path.with_name("mcp.json").exists()
     assert "no MCP servers" not in capsys.readouterr().err
 
+    (main / ".mcp.json").unlink()
+    legacy = native.prepare_shell_prefix(feature, {}, "legacy", rtk=True)
+    document = json.loads(Path(legacy["PARROT_SDD_SHELL_PREFIX_POLICY"]).read_text())
+    assert document["hook_commands"] == ["worker-guard"]  # a legacy entry runs outside Bubblewrap
+
 
 @pytest.mark.parametrize(
     ("command", "redirect"),
@@ -565,6 +570,32 @@ def test_launch_worker_native_starts_without_an_unavailable_prefix(
     assert not {key for key in env if "SHELL_PREFIX" in key}
     err = capsys.readouterr().err
     assert "WARNING native shell prefix unavailable" in err and reason in err
+
+
+@pytest.mark.parametrize("name", ["settings.local.json", "agents/sdd-coder.md"])
+def test_launch_worker_native_survives_an_undecodable_file(
+    linked: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    """A stray Latin-1 byte in a file the policy is built from costs the prefix, not the session."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    path = linked[0] / ".claude" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"a\xf1o")
+    _command, env = _launch_native(linked[0], monkeypatch, version=native.MIN_NATIVE_PREFIX_CLAUDE_VERSION)
+    assert not {key for key in env if "SHELL_PREFIX" in key}
+    assert "WARNING native shell prefix unavailable" in capsys.readouterr().err
+
+
+def test_claude_version_is_unknown_when_its_output_is_undecodable(tmp_path: Path) -> None:
+    """Undecodable ``claude --version`` output reads as an unknown version instead of raising."""
+    claude = tmp_path / "claude"
+    claude.write_text("#!/bin/sh\nprintf '2.1.347 \\361\\n'\n")
+    claude.chmod(0o755)
+    assert _REAL_CLAUDE_VERSION(str(claude)) is None
 
 
 def test_launch_worker_degraded_never_gets_the_prefix(
