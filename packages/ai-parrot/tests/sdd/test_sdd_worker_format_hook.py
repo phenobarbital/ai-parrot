@@ -49,7 +49,7 @@ def _executable(path: Path, body: str) -> Path:
 def _fake_parrot(path: Path) -> Path:
     return _executable(
         path,
-        '#!/usr/bin/env bash\n'
+        "#!/usr/bin/env bash\n"
         'printf "CALL\\n" >> "$FAKE_PARROT_LOG"\n'
         'for a in "$@"; do printf "%s\\n" "$a" >> "$FAKE_PARROT_LOG"; done\n'
         'echo "banner line before the report"\n'
@@ -120,9 +120,7 @@ def _repo(
     return repo, env
 
 
-def _run(
-    repo: Path, env: dict[str, str], *, agent: str = "sdd-worker"
-) -> subprocess.CompletedProcess[str]:
+def _run(repo: Path, env: dict[str, str], *, agent: str = "sdd-worker") -> subprocess.CompletedProcess[str]:
     payload = json.dumps({"agent_type": agent, "cwd": str(repo)})
     return subprocess.run(
         ["bash", str(HOOK)], input=payload, env=env, capture_output=True, text=True, timeout=120
@@ -211,9 +209,7 @@ def test_hook_finds_shared_venv_cli(tmp_path: Path) -> None:
         pytest.param({"parrot_on_path": False}, "not found", id="missing-cli"),
     ],
 )
-def test_hook_refusals_before_cli_never_mutate(
-    tmp_path: Path, kwargs: dict[str, object], expected: str
-) -> None:
+def test_hook_refusals_before_cli_never_mutate(tmp_path: Path, kwargs: dict[str, object], expected: str) -> None:
     """Missing base, index, ref or CLI is a reported skip: no CLI call, no fallback."""
     repo, env = _repo(tmp_path, "[project]\nname = 'x'\n\n[tool.black]\nline-length = 120\n", **kwargs)
     head = _git(repo, "rev-parse", "HEAD")
@@ -255,9 +251,7 @@ def test_hook_ambiguous_index_never_mutates(tmp_path: Path) -> None:
         pytest.param({"errors": [], "skipped": [".: deadline_exceeded"]}, 0, id="failure-reason-on-exit-0"),
     ],
 )
-def test_hook_failure_reports_are_not_a_performed_pass(
-    tmp_path: Path, report: dict[str, object], rc: int
-) -> None:
+def test_hook_failure_reports_are_not_a_performed_pass(tmp_path: Path, report: dict[str, object], rc: int) -> None:
     """Failure-class reports are read on every exit code and never claim a pass ran."""
     repo, env = _repo(tmp_path, "[project]\nname = 'x'\n", report=report, rc=rc)
     head = _git(repo, "rev-parse", "HEAD")
@@ -315,8 +309,7 @@ def test_hook_runs_pylint_read_only_with_cap(tmp_path: Path) -> None:
     bindir = Path(env["PATH"].split(os.pathsep)[0])
     _executable(
         bindir / "pylint",
-        '#!/usr/bin/env bash\necho "$@" > "$FAKE_PYLINT_LOG"\n'
-        'echo "Your code has been rated at 9.50/10"\n',
+        '#!/usr/bin/env bash\necho "$@" > "$FAKE_PYLINT_LOG"\n' 'echo "Your code has been rated at 9.50/10"\n',
     )
     env["FAKE_PYLINT_LOG"] = str(tmp_path / "pylint.log")
     head = _git(repo, "rev-parse", "HEAD")
