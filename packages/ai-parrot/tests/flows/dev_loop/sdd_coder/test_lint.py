@@ -603,9 +603,7 @@ def test_lint_config_autofix_unfixable_default():
 async def test_autofix_keeps_unused_import_and_reports_it(tmp_path):
     repo = await _repo_with_python_file(tmp_path, _RUFF_CFG, "from os import path\nx = {'a':1}\n")
 
-    report = await run_lint_pass(
-        str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style"
-    )
+    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style")
 
     # The re-export-shaped import survives; formatting (incl. the blank line after imports) is committed.
     assert (repo / "t.py").read_text() == 'from os import path\n\nx = {"a": 1}\n'
@@ -635,9 +633,7 @@ async def test_autofix_unfixable_keeps_repo_unfixable(tmp_path):
     content = 'from os import path\ny = f"a"\n'
     repo = await _repo_with_python_file(tmp_path, cfg, content)
 
-    report = await run_lint_pass(
-        str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style"
-    )
+    report = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style")
 
     # `--unfixable F401` adds to the repo's `unfixable = ["F541"]`; it never re-enables the F541 fix.
     assert (repo / "t.py").read_text() == content
@@ -773,9 +769,7 @@ async def test_lint_pass_dirty_and_expired_are_read_only(tmp_path: Path) -> None
     head = (await _git("rev-parse", "HEAD", cwd=repo))[1].strip()
     (repo / "other.txt").write_text("staged\n")
     assert (await _git("add", "other.txt", cwd=repo))[0] == 0
-    dirty = await run_lint_pass(
-        str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style"
-    )
+    dirty = await run_lint_pass(str(repo), ["t.py"], config=LintConfig(format_scope="file"), commit_message="style")
     assert any("dirty_worktree" in reason for reason in dirty.skipped)
     assert (repo / "t.py").read_bytes() == before
     assert (await _git("diff", "--cached", "--name-only", cwd=repo))[1].strip() == "other.txt"

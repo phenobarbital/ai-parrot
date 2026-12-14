@@ -251,9 +251,7 @@ async def changed_line_ranges(cwd: str, diff_base: str, path: str) -> Tuple[Opti
         file has no base version (added by the task) or git failed, in which case ``error``
         names the failure (empty otherwise).
     """
-    rc, out, err = await _run(
-        ["git", "--literal-pathspecs", "diff", "-U0", "--no-color", diff_base, "--", path], cwd
-    )
+    rc, out, err = await _run(["git", "--literal-pathspecs", "diff", "-U0", "--no-color", diff_base, "--", path], cwd)
     if rc != 0:
         return None, f"line ranges unavailable for {path}: {err.strip() or f'git exit {rc}'}"
     if re.search(r"^--- /dev/null", out, re.MULTILINE):
@@ -317,9 +315,7 @@ async def _format_files(
     # original snapshot by the caller, so formatter expansion cannot broaden write authority.
     candidate = source
     for start, end in reversed(ranges):
-        rc, out, err = await _run(
-            [*base, "--range", f"{start}-{end + 1}", "-"], run_dir, input_text=candidate
-        )
+        rc, out, err = await _run([*base, "--range", f"{start}-{end + 1}", "-"], run_dir, input_text=candidate)
         if rc != 0:
             return source, f"ruff format exit {rc}: {err.strip()}"
         candidate = out
@@ -720,9 +716,7 @@ async def _clean_for_apply(cwd: str, files: List[str]) -> str:
         if rc != 0:
             return err.strip() or f"git exit {rc} while checking {label}"
     for path in files:
-        rc, _out, err = await _run(
-            ["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", path], cwd
-        )
+        rc, _out, err = await _run(["git", "--literal-pathspecs", "ls-files", "--error-unmatch", "--", path], cwd)
         if rc != 0:
             return f"selected path is untracked: {path} ({err.strip()})"
     return ""
@@ -887,9 +881,7 @@ async def _recover_journal(cwd: str) -> Tuple[bool, str]:
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return False, f"journal cannot be verified ({type(exc).__name__})"
     paths = [rel for _target, _pre, rel in restore]
-    rc, _out, err = await _run(
-        ["git", "--literal-pathspecs", "reset", "--quiet", "HEAD", "--", *paths], cwd
-    )
+    rc, _out, err = await _run(["git", "--literal-pathspecs", "reset", "--quiet", "HEAD", "--", *paths], cwd)
     if rc != 0:
         return False, err.strip() or "cannot restore interrupted index entries"
     for target, pre, _rel in restore:
@@ -1011,9 +1003,7 @@ async def run_lint_pass(
     if config.formatter == "auto" and formatter == "none":
         for config_path in (path for path in config_for.values() if path):
             path = Path(config_path)
-            table, error = await asyncio.to_thread(
-                _read_ruff_table, path, pyproject=path.name == "pyproject.toml"
-            )
+            table, error = await asyncio.to_thread(_read_ruff_table, path, pyproject=path.name == "pyproject.toml")
             if not error and table is not None and "format" in table:
                 formatter = report.formatter = "ruff"
                 break
@@ -1201,9 +1191,7 @@ async def run_lint_pass(
                         for path, _before, after in candidates:
                             await asyncio.to_thread(Path(cwd, path).write_bytes, after)
                         fixed = [path for path, _before, _after in candidates]
-                        rc, _out, err = await _run(
-                            ["git", "--literal-pathspecs", "add", "--", *fixed], cwd
-                        )
+                        rc, _out, err = await _run(["git", "--literal-pathspecs", "add", "--", *fixed], cwd)
                         if rc == 0:
                             rc, _out, err = await _run(
                                 [
@@ -1228,9 +1216,7 @@ async def run_lint_pass(
                             rolled_back = await _rollback_owned(cwd, head, journal_path, candidates)
                             detail = err.strip() or f"git exit {rc}"
                             tool_errors.append(f"autofix transaction failed: {detail}")
-                            report.skipped.append(
-                                f".: {'tool_failed' if rolled_back else 'interrupted_pass'} {detail}"
-                            )
+                            report.skipped.append(f".: {'tool_failed' if rolled_back else 'interrupted_pass'} {detail}")
 
     errors: List[str] = []
     residual: List[str] = []
@@ -1238,9 +1224,7 @@ async def run_lint_pass(
         for path in py_files:
             ruff_config = None if path in invalid_config else config_for[path]
             if config.error_select:
-                items, error = await _ruff_json(
-                    ruff, cwd, [path], select=config.error_select, config_path=ruff_config
-                )
+                items, error = await _ruff_json(ruff, cwd, [path], select=config.error_select, config_path=ruff_config)
                 if error:
                     tool_errors.append(error)
                 else:
