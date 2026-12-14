@@ -1,9 +1,10 @@
 """GraphIndex extractors sub-package.
 
-Five extractors feed UniversalNode/UniversalEdge instances into the
+Six extractors feed UniversalNode/UniversalEdge instances into the
 pipeline:
 
 - ``code.CodeExtractor``         — tree-sitter Python parsing
+- ``email_message.EmailExtractor`` — stdlib MIME email mapping (imported lazily below)
 - ``odoo_code.OdooCodeExtractor`` — Odoo-aware extension of CodeExtractor (FEAT-240)
 - ``loader.LoaderExtractor``     — ai-parrot-loaders + PageIndex integration
 - ``skill.SkillExtractor``       — SKILL.md frontmatter parsing
@@ -23,6 +24,7 @@ from parrot.knowledge.graphindex.extractors.skill import SkillExtractor
 
 __all__ = [
     "CodeExtractor",
+    "EmailExtractor",
     "LoaderExtractor",
     "OdooCodeExtractor",
     "PlainTextLoader",
@@ -34,6 +36,7 @@ __all__ = [
 ]
 
 _LAZY_ATTRS = {
+    "EmailExtractor": "parrot.knowledge.graphindex.extractors.email_message",
     "LLMGraphExtractor": "parrot.knowledge.graphindex.extractors.llm",
     "ExtractedGraph": "parrot.knowledge.graphindex.extractors.llm",
     "ExtractedEntity": "parrot.knowledge.graphindex.extractors.llm",
