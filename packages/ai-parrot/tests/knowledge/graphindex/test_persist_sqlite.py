@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -12,11 +14,11 @@ import pytest
 from parrot.knowledge.graphindex.persist_sqlite import SQLitePersistence
 from parrot.knowledge.graphindex.schema import (
     EdgeKind,
+    GraphUpdate,
     NodeKind,
     UniversalEdge,
     UniversalNode,
 )
-
 
 # ---------------------------------------------------------------------------
 # Helpers / fixtures
@@ -374,3 +376,125 @@ class TestSQLitePersistence:
             [sample_edge],
         )
         assert result == {"nodes_persisted": 2, "edges_persisted": 1}
+
+
+class TestDatedWrites:
+    """Regression tests for dated SQLite writes and migrated content columns."""
+
+    @staticmethod
+    def _node(node_id: str, title: str, *, body: str | None = None, day: int = 1) -> UniversalNode:
+        """Build a source-dated node for a deterministic January 2026 day."""
+        return UniversalNode(
+            node_id=node_id,
+            kind=NodeKind.DOCUMENT,
+            title=title,
+            source_uri="mailbox.mbox",
+            body=body,
+            source_date=datetime(2026, 1, day, tzinfo=timezone.utc),
+        )
+
+    @pytest.mark.asyncio
+    async def test_text_index_survives_second_persist(self, persistence, ctx):
+        """A later persist keeps prior FTS rows and never duplicates either id."""
+        await persistence.persist_graph(ctx, [self._node("first", "Alpha")], [])
+        await persistence.persist_graph(ctx, [self._node("second", "Beta")], [])
+
+        async with aiosqlite.connect(str(persistence._db_path(ctx))) as conn:
+            async with conn.execute("SELECT node_id, COUNT(*) FROM nodes_fts GROUP BY node_id") as cur:
+                counts = dict(await cur.fetchall())
+
+        assert counts == {"first": 1, "second": 1}
+
+    @pytest.mark.asyncio
+    async def test_opens_database_of_previous_version(self, persistence, ctx):
+        """A pre-feature database migrates nullable columns and its undated row loses to a dated write."""
+        db_path = persistence._db_path(ctx)
+        with sqlite3.connect(db_path) as conn:
+            conn.execute(
+                "CREATE TABLE nodes ("
+                "node_id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, source_uri TEXT NOT NULL, "
+                "parent_id TEXT, summary TEXT, content_ref TEXT, embedding_ref TEXT, provenance TEXT NOT NULL, "
+                "domain_tags TEXT, assertion TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO nodes (node_id, kind, title, source_uri, provenance, domain_tags) VALUES (?, ?, ?, ?, ?, ?)",
+                ("legacy", "document", "Legacy", "legacy.txt", "extracted", "{}"),
+            )
+
+        nodes, _ = await persistence.load_graph(ctx)
+        assert len(nodes) == 1
+        assert nodes[0].body is None
+        assert nodes[0].source_date is None
+
+        replacement = self._node("legacy", "Dated replacement", body="new body")
+        await persistence.persist_graph(ctx, [replacement], [])
+        nodes, _ = await persistence.load_graph(ctx)
+        assert nodes == [replacement]
+
+    @pytest.mark.asyncio
+    async def test_late_load_keeps_row_and_index(self, persistence, ctx):
+        """An older source cannot replace either the stored node or its FTS text."""
+        newest = self._node("message", "Freshword", body="currentbody", day=20)
+        late = self._node("message", "Staleword", body="obsoletebody", day=5)
+        await persistence.persist_graph(ctx, [newest], [])
+        await persistence.persist_graph(ctx, [late], [])
+
+        nodes, _ = await persistence.load_graph(ctx)
+        async with aiosqlite.connect(str(persistence._db_path(ctx))) as conn:
+            async with conn.execute(
+                "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY node_id", ("freshword",)
+            ) as cur:
+                fresh_ids = [row[0] for row in await cur.fetchall()]
+            async with conn.execute(
+                "SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY node_id", ("staleword",)
+            ) as cur:
+                stale_ids = [row[0] for row in await cur.fetchall()]
+
+        assert nodes == [newest]
+        assert fresh_ids == ["message"]
+        assert stale_ids == []
+
+    @pytest.mark.asyncio
+    async def test_body_is_searchable(self, persistence, ctx):
+        """FTS finds an accented word that appears only in the node body, with either spelling."""
+        await persistence.persist_graph(ctx, [self._node("mail", "Unrelated", body="Hablamos de Pokémon")], [])
+
+        async with aiosqlite.connect(str(persistence._db_path(ctx))) as conn:
+            for term in ('"pokemon"', '"pokémon"'):
+                async with conn.execute("SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", (term,)) as cur:
+                    assert [row[0] for row in await cur.fetchall()] == ["mail"]
+
+    @pytest.mark.asyncio
+    async def test_revert_restores_body_and_dates(self, persistence, ctx):
+        """Reverting an update restores node body/date, edge attributes/date, and stored FTS text."""
+        original_node = self._node("mail", "Original", body="originaltoken", day=5)
+        target = self._node("person", "Person", day=5)
+        original_edge = UniversalEdge(
+            source_id="mail",
+            target_id="person",
+            kind=EdgeKind.REFERENCES,
+            domain_tags={"roles": ["from"]},
+            source_date=datetime(2026, 1, 5, tzinfo=timezone.utc),
+        )
+        await persistence.persist_graph(ctx, [original_node, target], [original_edge])
+
+        changed_node = self._node("mail", "Changed", body="changedtoken", day=20)
+        changed_edge = original_edge.model_copy(
+            update={
+                "domain_tags": {"roles": ["cc"]},
+                "source_date": datetime(2026, 1, 20, tzinfo=timezone.utc),
+            }
+        )
+        receipt = await persistence.apply_update(
+            ctx,
+            GraphUpdate(nodes=[changed_node], edges=[changed_edge], agent_id="test", asserted_by="test"),
+        )
+        assert (await persistence.revert_commit(ctx, receipt.commit_id))["status"] == "reverted"
+
+        nodes, edges = await persistence.load_graph(ctx)
+        restored = next(node for node in nodes if node.node_id == "mail")
+        assert (restored.body, restored.source_date) == (original_node.body, original_node.source_date)
+        assert edges == [original_edge]
+        async with aiosqlite.connect(str(persistence._db_path(ctx))) as conn:
+            async with conn.execute("SELECT node_id FROM nodes_fts WHERE nodes_fts MATCH ?", ("originaltoken",)) as cur:
+                assert [row[0] for row in await cur.fetchall()] == ["mail"]
