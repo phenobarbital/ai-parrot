@@ -231,7 +231,9 @@ def _backend_options(
     if db_dir is not None and backend_explicit and backend != "sqlite":
         raise ValueError(f"build_graph_memory_toolkit: db_dir conflicts with backend={backend!r}")
     if backend != "postgres" and (isolate_tenant or pool is not None):
-        raise ValueError(f"build_graph_memory_toolkit: isolate_tenant and pool need backend='postgres', not {backend!r}")
+        raise ValueError(
+            f"build_graph_memory_toolkit: isolate_tenant and pool need backend='postgres', not {backend!r}"
+        )
     if isolate_tenant and schema != "graphindex":
         raise ValueError("build_graph_memory_toolkit: pass schema or isolate_tenant, not both")
     if backend == "sqlite":
