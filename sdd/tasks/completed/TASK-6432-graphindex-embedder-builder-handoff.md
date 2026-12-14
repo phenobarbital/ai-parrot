@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1022 — GraphIndex: source-dated versions, queryable attributes, working vectors and entity crossing
 **Spec**: `sdd/specs/graphindex-attributes-temporal-crossing.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6430
@@ -292,10 +292,15 @@ contract, where a vector of an unrelated node was sent.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6432
+- Feature: graphindex-attributes-temporal-crossing
+- Implementation SHA: f8b658392137e95a9f7e66a4d62748f38766cd39
+- Closed at (UTC): 2026-12-14T23:00:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet (native) · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: 155993 total |
