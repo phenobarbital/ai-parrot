@@ -297,7 +297,7 @@
       "feature_id": "FEAT-1022",
       "feature": "graphindex-attributes-temporal-crossing",
       "spec": "sdd/specs/graphindex-attributes-temporal-crossing.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -309,8 +309,9 @@
       "parallelism_notes": "needs GraphIndexEmbedder.model_key from TASK-6432 (embeddings/graphindex.py), the model and nodes arguments from TASK-6435 (persist_postgres.py) and SQLitePersistence.find_by_entities from TASK-6440 as a backend without a server to test on; the models come from TASK-6430 through them.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:37:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6441-graphindex-toolkit-crossing-vectors.md"
+      "completed_at": "2026-12-14T23:08:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6441-graphindex-toolkit-crossing-vectors.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6442",
