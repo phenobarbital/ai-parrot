@@ -19,14 +19,14 @@
       "feature_id": "BRIEF-google-embedding-model-ctor",
       "feature": "google-embedding-model-ctor",
       "spec": "sdd/briefs/google-embedding-model-ctor.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "single task: google.py + one new test file",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-14T16:11:41+00:00",
       "completed_at": null,
       "file": "sdd/briefs/google-embedding-model-ctor/tasks/HOTFIX-google-embedding-model-ctor-1-google-embedding-usable.md"
     }
