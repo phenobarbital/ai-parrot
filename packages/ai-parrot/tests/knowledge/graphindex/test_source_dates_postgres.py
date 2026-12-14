@@ -34,7 +34,9 @@ def _day(day: int) -> datetime:
     return datetime(2020, 1, 1, tzinfo=timezone.utc) + timedelta(days=day)
 
 
-def _node(node_id: str, title: str, *, source_date: datetime | None = None, source_uri: str = "dated.py") -> UniversalNode:
+def _node(
+    node_id: str, title: str, *, source_date: datetime | None = None, source_uri: str = "dated.py"
+) -> UniversalNode:
     """Build a source-date test node."""
     return UniversalNode(
         node_id=node_id,
