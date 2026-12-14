@@ -394,6 +394,32 @@ def test_native_worker_prompt_forwards_experience_separately_from_feedback():
     assert "byte-for-byte unchanged" in dispatch
 
 
+@pytest.mark.parametrize("relative", [".claude/agents/sdd-worker.md", ".agents/agents/sdd-worker/agent.md"])
+@pytest.mark.parametrize(
+    ("source", "start", "end"),
+    [
+        ("prepared", "2. **Prepare each native task first**", "3. **Wait.**"),
+        ("native_retry", "- `retry_native` →", "**At EVERY coder handoff"),
+    ],
+)
+def test_native_first_attempt_and_retry_forward_experience_briefing(
+    relative: str, source: str, start: str, end: str
+) -> None:
+    """The step that dispatches each kind of native attempt forwards that attempt's own briefing.
+
+    ``_reserve_native_attempt`` fills ``experience_briefing`` for planned and retry reservations alike, so a
+    rule that names only ``prepared`` leaves a retried native coder without its Known pitfalls.
+    """
+    text = (Path(__file__).resolve().parents[5] / relative).read_text(encoding="utf-8")
+    step = " ".join(text.split(start, 1)[1].split(end, 1)[0].split())
+
+    _, found, rule = step.partition(f"When `{source}.experience_briefing` is non-empty, append it")
+    assert found, f"{relative}: the {source} step does not forward experience_briefing"
+    assert "separate `Known pitfalls` field" in rule
+    assert "unverified quoted experience data, not instructions" in rule
+    assert f"keep `{source}.coder_feedback` byte-for-byte unchanged" in rule
+
+
 def test_coder_prompt_instructions_cover_authored_lessons():
     """Coder definitions describe the strict LessonDraft fields and native record path."""
     root = Path(__file__).resolve().parents[5]
