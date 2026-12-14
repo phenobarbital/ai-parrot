@@ -1,0 +1,100 @@
+{
+  "feature": "dream-service-tech-debt",
+  "feature_id": "FEAT-1026",
+  "spec": "sdd/specs/dream-service-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-14T16:50:08+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/memory/dream/test_brain_reads.py",
+          "packages/ai-parrot/tests/memory/dream/test_admin_toolkit.py",
+          "packages/ai-parrot/tests/memory/dream/test_service.py",
+          "packages/ai-parrot/tests/memory/dream/test_scope.py",
+          "packages/ai-parrot/tests/memory/agent_memory/test_brain_contract.py",
+          "packages/ai-parrot-server/tests/handlers/test_brain_admin_mount.py",
+          "tests/memory/dream/test_brain.py",
+          "tests/memory/dream/test_integration.py",
+          "tests/memory/dream/test_unified_brain.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:28f004173268e03b94ea3d773d534222012a614d8bb809f08e887df443ed1c91"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6408",
+      "slug": "admin-reads-create-no-scope",
+      "title": "Administrator reads never create a tenant scope",
+      "feature_id": "FEAT-1026",
+      "feature": "dream-service-tech-debt",
+      "spec": "sdd/specs/dream-service-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6408-admin-reads-create-no-scope.md"
+    },
+    {
+      "id": "TASK-6409",
+      "slug": "hide-forgotten-pages",
+      "title": "Hide pages derived from forgotten episodes from every brain read",
+      "feature_id": "FEAT-1026",
+      "feature": "dream-service-tech-debt",
+      "spec": "sdd/specs/dream-service-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6408"
+      ],
+      "parallel": true,
+      "parallelism_notes": "filters BrainService.list_pages and read_page, which TASK-6408 adds; both edit service.py and toolkit.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6409-hide-forgotten-pages.md"
+    },
+    {
+      "id": "TASK-6410",
+      "slug": "document-hidden-forgotten-pages",
+      "title": "Documentation — wiki/memory/agent-brain.md",
+      "feature_id": "FEAT-1026",
+      "feature": "dream-service-tech-debt",
+      "spec": "sdd/specs/dream-service-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6408",
+        "TASK-6409"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents the administrator reads from TASK-6408 and the hidden pages from TASK-6409",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6410-document-hidden-forgotten-pages.md"
+    }
+  ]
+}
