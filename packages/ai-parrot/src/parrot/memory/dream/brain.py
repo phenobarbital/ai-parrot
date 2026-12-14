@@ -174,31 +174,11 @@ class BrainStore:
             )
             return None
 
-    async def delete_pages(self, page_ids: Sequence[str]) -> list[str]:
-        """Delete the given pages and return the ids actually deleted, in input order."""
-        deleted: list[str] = []
-        seen: set[str] = set()
-        for page_id in page_ids:
-            if page_id in seen:
-                continue
-            seen.add(page_id)
-            try:
-                if await self._store.delete_page(page_id):
-                    deleted.append(page_id)
-            except Exception as exc:  # noqa: BLE001 - memory must never raise
-                self.logger.warning(
-                    "BrainStore.delete_pages failed for %s in %s: %s",
-                    page_id,
-                    self.wiki_name,
-                    exc,
-                )
-        return deleted
-
     async def remove_pages(self, page_ids: Sequence[str]) -> tuple[list[str], list[str]]:
         """Delete pages, telling a page that is gone apart from one that could not be deleted.
 
-        Unlike :meth:`delete_pages`, an absent page counts as handled — the goal is that it no longer
-        exists — and a failed deletion is reported instead of being only logged, so a caller can retry.
+        An absent page counts as handled — the goal is that it no longer exists — and a failed deletion
+        is reported, not only logged, so a caller can retry.
 
         Args:
             page_ids: Page ids to delete. Duplicates are handled once.

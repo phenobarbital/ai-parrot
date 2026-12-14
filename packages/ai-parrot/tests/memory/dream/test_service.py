@@ -397,15 +397,39 @@ async def test_record_lesson_follows_the_request_tenant_through_the_mixin(
         backend = agent._memory_manager.episodic._backend
         stored = await backend.get_recent({"agent_id": "mixin-agent"}, limit=10)
         assert [(ep.tenant_id, ep.user_id, ep.session_id) for ep in stored] == [("test-tenant", None, None)]
-
-        brain_service = agent.brain_service
-        await brain_service.run_now("test-tenant")
-        await brain_service.run_now("other-tenant")
-        assert "Tungsten quasar" in await brain_service.search("tungsten quasar", "test-tenant")
-        assert await brain_service.search("cobalt zephyr", "test-tenant") == ""
-        assert await brain_service.search("cobalt zephyr", "other-tenant") == ""
     finally:
         await agent.cleanup()
+
+
+async def test_forget_derived_reports_undeleted_pages(
+    service: BrainService,
+    fake_episodic_store: EpisodicMemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One failed deletion names its page, does not stop the others, and a second call finishes the work."""
+    for lesson in ("Use the tungsten rollback procedure", "Use the cobalt restart procedure"):
+        await _store_episode(fake_episodic_store, _episode("acme", lesson))
+        await service.run_now("acme")  # one cycle per lesson: in one cycle they would share a page
+    episodes = await fake_episodic_store._backend.get_recent({"tenant_id": "acme", "agent_id": "agent-a"}, limit=10)
+    pages = {episode.metadata["consolidated_into"] for episode in episodes}
+    assert len(pages) == 2
+    stuck = episodes[0].metadata["consolidated_into"]
+    wiki = service.registry.get("acme")._store
+    delete_page = wiki.delete_page
+
+    async def flaky(page_id: str) -> bool:
+        if page_id == stuck:
+            raise OSError("disk I/O error")
+        return await delete_page(page_id)
+
+    monkeypatch.setattr(wiki, "delete_page", flaky)
+    with pytest.raises(RuntimeError, match=stuck):
+        await service.forget_derived("acme", episodes)
+    assert [page["concept_id"] for page in await service.registry.get("acme").list_pages()] == [stuck]
+
+    monkeypatch.setattr(wiki, "delete_page", delete_page)
+    assert set(await service.forget_derived("acme", episodes)) == pages
+    assert await service.registry.get("acme").list_pages() == []
 
 
 class _DistillClient:

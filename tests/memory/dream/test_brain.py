@@ -73,14 +73,15 @@ class TestBrainStore:
         assert page["title"] == "Interop"
         assert page["body"] == "interop text"
 
-    async def test_brain_delete_pages(self, brain):
-        """Deletes existing ids, ignores unknown ids, and reports actual deletions."""
+    async def test_brain_remove_pages(self, brain):
+        """Deletes existing ids once and counts an unknown id as already gone."""
         first = await brain.remember("first brain page", title="First")
         second = await brain.remember("second brain page", title="Second")
 
-        deleted = await brain.delete_pages([first["page_id"], "mem-unknown", first["page_id"]])
+        handled, failed = await brain.remove_pages([first["page_id"], "mem-unknown", first["page_id"]])
 
-        assert deleted == [first["page_id"]]
+        assert handled == [first["page_id"], "mem-unknown"]
+        assert failed == []
         assert "first brain page" not in await brain.search("first brain")
         assert "second brain page" in await brain.search("second brain")
         assert await brain.get_page(second["page_id"]) is not None

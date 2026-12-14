@@ -187,7 +187,21 @@ class BrainService:
         )
 
     async def forget_derived(self, tenant_id: str, episodes: Sequence[EpisodicMemory]) -> list[str]:
-        """Delete finalized pages and every page an interrupted publication may have written."""
+        """Delete finalized pages and every page an interrupted publication may have written.
+
+        Every page is attempted before a failure is reported, and repeating the call is safe.
+
+        Args:
+            tenant_id: Tenant scope that owns the pages.
+            episodes: Source episodes whose derived pages must go.
+
+        Returns:
+            The page ids that no longer exist: deleted, or already absent.
+
+        Raises:
+            ValueError: If the tenant id is invalid.
+            RuntimeError: If any page could not be deleted; the message names the page ids left.
+        """
         page_ids: list[str] = []
         seen: set[str] = set()
         for episode in episodes:
@@ -200,9 +214,11 @@ class BrainService:
             return []
 
         store = self._registry.get(tenant_id)
-        deleted = await store.delete_pages(page_ids)
-        self.logger.info("Deleted %d derived brain page(s) for tenant %s", len(deleted), tenant_id)
-        return deleted
+        removed, failed = await store.remove_pages(page_ids)
+        self.logger.info("Removed %d derived brain page(s) for tenant %s", len(removed), tenant_id)
+        if failed:
+            raise RuntimeError(f"Could not delete {len(failed)} derived brain page(s): {', '.join(failed)}")
+        return removed
 
     async def drain_forgotten(self, limit: int = 500) -> list[str]:
         """Delete the pages derived from episodes their users forgot (FEAT-889 R7). Never raises.
