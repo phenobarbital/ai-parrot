@@ -152,11 +152,17 @@ async def test_attribute_types(tmp_path: Path) -> None:
     persistence = SQLitePersistence(tmp_path)
     ctx = _ctx()
     nodes = [
-        UniversalNode(node_id="bool_true", kind=NodeKind.SYMBOL, title="bt", source_uri="x.py", domain_tags={"read": True}),
+        UniversalNode(
+            node_id="bool_true", kind=NodeKind.SYMBOL, title="bt", source_uri="x.py", domain_tags={"read": True}
+        ),
         UniversalNode(node_id="int_one", kind=NodeKind.SYMBOL, title="i1", source_uri="x.py", domain_tags={"read": 1}),
-        UniversalNode(node_id="bool_false", kind=NodeKind.SYMBOL, title="bf", source_uri="x.py", domain_tags={"read": False}),
+        UniversalNode(
+            node_id="bool_false", kind=NodeKind.SYMBOL, title="bf", source_uri="x.py", domain_tags={"read": False}
+        ),
         UniversalNode(node_id="int_zero", kind=NodeKind.SYMBOL, title="i0", source_uri="x.py", domain_tags={"read": 0}),
-        UniversalNode(node_id="nested", kind=NodeKind.SYMBOL, title="n", source_uri="x.py", domain_tags={"a": {"b": "x"}}),
+        UniversalNode(
+            node_id="nested", kind=NodeKind.SYMBOL, title="n", source_uri="x.py", domain_tags={"a": {"b": "x"}}
+        ),
         UniversalNode(node_id="scalar", kind=NodeKind.SYMBOL, title="s", source_uri="x.py", domain_tags={"a": "x"}),
     ]
     await persistence.persist_graph(ctx, nodes, [])
