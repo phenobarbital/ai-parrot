@@ -90,6 +90,30 @@ async def test_search_and_pages_default_to_request_tenant(service: BrainService)
         await toolkit.read_page(remembered["page_id"])
 
 
+async def test_an_administrator_read_never_creates_a_scope(service: BrainService) -> None:
+    """A tenant id typed by an administrator leaves no directory behind for the scheduler to visit."""
+    toolkit = service.admin_toolkit()
+
+    assert await toolkit.search("anything", "typo") == ""
+    assert await toolkit.list_pages("typo") == []
+    assert await toolkit.read_page("mem-x", "typo") is None
+    assert service.registry.known_tenants() == []
+
+    for call in (
+        toolkit.search("anything", "../escape"),
+        toolkit.list_pages("../escape"),
+        toolkit.read_page("mem-x", "../escape"),
+    ):
+        with pytest.raises(ValueError):
+            await call
+
+
+async def test_the_agents_own_search_still_registers_its_tenant(service: BrainService) -> None:
+    """The scheduler learns a tenant from the directory the agent's first search creates."""
+    assert await service.search("anything", "acme") == ""
+    assert service.registry.known_tenants() == ["acme"]
+
+
 async def test_cycle_status_and_run_cycle(service: BrainService) -> None:
     """cycle_status lists known tenants and lease flag; run_cycle returns JSON reports."""
     await service.registry.get("acme").remember("Acme tungsten procedure", title="Acme procedure")

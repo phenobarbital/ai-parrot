@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +123,7 @@ class BrainStore:
         query: str,
         top_k: int = 5,
         max_tokens: int = 600,
+        exclude: Collection[str] = (),
     ) -> str:
         """Search the brain wiki and pack results under a token budget.
 
@@ -133,15 +134,18 @@ class BrainStore:
             query: Free-form natural-language query.
             top_k: Maximum number of results to consider.
             max_tokens: Token budget for the packed text.
+            exclude: Page ids never returned; they do not use up ``top_k``.
 
         Returns:
             Packed, budgeted text block, or ``""`` on no results / error.
         """
         try:
-            results = await self._store.search_fts(query, limit=top_k)
+            results = await self._store.search_fts(query, limit=top_k + len(exclude))
         except Exception as exc:  # noqa: BLE001 - memory must never raise
             self.logger.warning("BrainStore.search failed for query %r: %s", query, exc)
             return ""
+
+        results = [page for page in results if page["concept_id"] not in exclude][:top_k]
 
         if not results:
             return ""
@@ -153,10 +157,18 @@ class BrainStore:
         self,
         category: str | None = None,
         limit: int = 100,
+        exclude: Collection[str] = (),
     ) -> list[dict[str, Any]]:
-        """Return page stubs without bodies, or ``[]`` when the read fails."""
+        """Return page stubs without bodies, or ``[]`` when the read fails.
+
+        Args:
+            category: Optional category filter.
+            limit: Maximum number of stubs returned.
+            exclude: Page ids never returned; they do not use up ``limit``.
+        """
         try:
-            return await self._store.list_pages(category=category, limit=limit)
+            pages = await self._store.list_pages(category=category, limit=limit + len(exclude))
+            return [page for page in pages if page["concept_id"] not in exclude][:limit]
         except Exception as exc:  # noqa: BLE001 - memory must never raise
             self.logger.warning("BrainStore.list_pages failed in %s: %s", self.wiki_name, exc)
             return []

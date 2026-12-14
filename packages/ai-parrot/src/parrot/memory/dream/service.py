@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import re
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -155,17 +156,79 @@ class BrainService:
         await self._scheduler.stop()
         self._started = False
 
+    async def pending_forgotten_pages(self, tenant_id: str) -> frozenset[str]:
+        """Return the pages derived from forgotten episodes that the drain has not removed yet.
+
+        Every read of the brain leaves these pages out, so a forget takes effect on the next read and
+        does not wait for the drain. A read must call this before it reads the pages: the drain clears
+        the pending mark only after the page is gone.
+
+        Args:
+            tenant_id: The tenant scope to look in.
+
+        Returns:
+            The page ids still to be removed, without a limit.
+
+        Raises:
+            Exception: Whatever the episodic store raises; a caller must not read the pages then.
+        """
+        episodes = await self._episodic_store.get_forgotten_derivations(
+            {"agent_id": self.agent_id, "tenant_id": tenant_id}, sys.maxsize
+        )
+        return frozenset(page_id for episode in episodes for page_id in self._derived_page_ids(episode))
+
     async def search(self, query: str, tenant_id: str, max_tokens: int = 600) -> str:
-        """Return packed pages for one scope, or an empty string on any read failure."""
+        """Return packed pages for one scope, or an empty string on any read failure.
+
+        Pages derived from a forgotten episode are left out. If they cannot be listed, the search fails
+        closed and returns an empty string.
+        """
         try:
             store = self._registry.get(tenant_id)
-            return await store.search(query, max_tokens=max_tokens)
+            pending = await self.pending_forgotten_pages(tenant_id)
+            return await store.search(query, max_tokens=max_tokens, exclude=pending)
         except ValueError as exc:
             self.logger.warning("BrainService.search rejected tenant %r: %s", tenant_id, exc)
             return ""
         except Exception as exc:  # noqa: BLE001 - memory must never break the read path
             self.logger.warning("BrainService.search failed for tenant %r: %s", tenant_id, exc)
             return ""
+
+    async def list_pages(self, tenant_id: str, category: str | None = None) -> list[dict[str, Any]]:
+        """List the pages of an existing scope, without the ones derived from a forgotten episode.
+
+        Args:
+            tenant_id: The tenant scope to read. An unknown one is not created.
+            category: Optional category filter.
+
+        Returns:
+            Page stubs without bodies; empty when the scope does not exist.
+
+        Raises:
+            ValueError: If the tenant id is invalid.
+        """
+        store = self._registry.find(tenant_id)
+        if store is None:
+            return []
+        return await store.list_pages(category=category, exclude=await self.pending_forgotten_pages(tenant_id))
+
+    async def read_page(self, tenant_id: str, page_id: str) -> dict[str, Any] | None:
+        """Read one page of an existing scope in full.
+
+        Args:
+            tenant_id: The tenant scope to read. An unknown one is not created.
+            page_id: The page to read.
+
+        Returns:
+            The page, or ``None`` when it or its scope does not exist, or a forgotten episode produced it.
+
+        Raises:
+            ValueError: If the tenant id is invalid.
+        """
+        store = self._registry.find(tenant_id)
+        if store is None or page_id in await self.pending_forgotten_pages(tenant_id):
+            return None
+        return await store.get_page(page_id)
 
     async def run_now(self, tenant_id: str | None = None) -> list[DreamCycleReport]:
         """Run a cycle now for one scope or all known scopes."""

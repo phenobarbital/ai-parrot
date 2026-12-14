@@ -809,7 +809,7 @@ async def test_drain_retries_a_failed_deletion_and_removes_pages_written_after_t
         tenant_brain = brain.registry.get("test-tenant")
         page = await tenant_brain.remember("Cinder aurora routing suits user-1", title="Cinder aurora routing")
         await store.mark_consolidated([episode.episode_id], page["page_id"])
-        assert "Cinder aurora" in await brain.search("cinder aurora", "test-tenant")
+        assert await brain.search("cinder aurora", "test-tenant") == ""
 
         async def _refuse(_page_id: str) -> bool:
             raise RuntimeError("wiki store unavailable")
@@ -817,7 +817,8 @@ async def test_drain_retries_a_failed_deletion_and_removes_pages_written_after_t
         with monkeypatch.context() as patched:
             patched.setattr(tenant_brain._store, "delete_page", _refuse)
             assert await brain.drain_forgotten() == []
-        assert "Cinder aurora" in await brain.search("cinder aurora", "test-tenant")
+        assert await tenant_brain.get_page(page["page_id"]) is not None
+        assert await brain.search("cinder aurora", "test-tenant") == ""
 
         assert await brain.drain_forgotten() == [page["page_id"]]
         assert await brain.search("cinder aurora", "test-tenant") == ""
@@ -854,7 +855,8 @@ async def test_drain_does_not_let_a_failing_tenant_starve_another(
 
         assert await brain.drain_forgotten(limit=1) == [pages["test-tenant"]]
         assert await brain.search("frost lattice", "test-tenant") == ""
-        assert "Ember lattice" in await brain.search("ember lattice", "acme")
+        assert await brain.registry.get("acme").get_page(pages["acme"]) is not None
+        assert await brain.search("ember lattice", "acme") == ""
     finally:
         await agent.cleanup()
 

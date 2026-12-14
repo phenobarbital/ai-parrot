@@ -140,9 +140,14 @@ itself authorised, because a shared agent can expose one request's `ToolManager`
 # - brain_admin_search(query, tenant_id=None)
 # - brain_admin_list_pages(tenant_id=None, category=None)
 # - brain_admin_read_page(page_id, tenant_id=None)
-# - brain_admin_cycle_status()  — lease held, known tenants, per-scope state
+# - brain_admin_cycle_status()  — lease held, per-scope state, forgotten pages still to delete
 # - brain_admin_run_cycle(tenant_id=None)  — trigger a cycle now
 ```
+
+`search`, `list_pages` and `read_page` never create a scope: an unknown tenant id gives an empty result.
+(The agent's own search does create it; that is how the scheduler learns a tenant.) A
+`pending_forgotten_pages` count that stays above zero in `cycle_status` means the deletion of those
+pages keeps failing, or no process holds the scheduler lease.
 
 ### Forget Derived Pages
 
@@ -156,7 +161,8 @@ removed_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 
 It returns the ids that no longer exist, whether it deleted them or they were already gone. If a page
 cannot be deleted it raises `RuntimeError` naming the ids left, after trying all the others. Call it
-again to retry.
+again to retry. AI-Parrot itself never calls it: the memory mixin only checks that a brain service
+offers it. Code that does call it has to catch that error and retry.
 
 A user's forget reaches the brain without calling it directly. `AgentMemoryToolkit.memory_forget`
 (and `wikitoolkit memory forget`) goes through `UnifiedMemoryManager.forget_user_knowledge`, which
@@ -195,14 +201,18 @@ cycle wrote after the forget, and records `forgotten_page_removed` on the episod
 gone. A deletion that fails stays pending for the next drain; each tenant scope is drained on its own,
 so one failing scope never holds up another. So:
 
-- a derived page stays readable until the next drain, a few minutes, and only while the agent runs;
+- a derived page is hidden from every read, the agent's search and the administrator tools alike, as
+  soon as its episodes are marked `forgotten`. Its text stays in `wiki.db` until a drain deletes it,
+  which takes a few minutes and a running agent;
+- a read that cannot list the forgotten episodes shows nothing: the agent's search returns no brain
+  knowledge, and an administrator read fails;
 - the brain's own root is used, wherever it lives;
 - a failure on either side never undoes the committed forget: the queue (forget side, retried on the
   principal's next forget, the next `configure()` or the next toolkit open) or the episode flags (brain
   side) keep the work for a retry.
 
 Listing forgotten episodes needs the SQLite episode backend, the one `create_memory_manager` builds;
-another backend logs one WARNING and its derived pages are not removed.
+another backend logs one WARNING and its derived pages are neither hidden nor removed.
 
 ## Gotchas
 

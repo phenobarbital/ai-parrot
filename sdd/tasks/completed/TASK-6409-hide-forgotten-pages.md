@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1026 — brain reads honour a pending forget
 **Spec**: `sdd/specs/dream-service-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6408
@@ -569,10 +569,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6409
+- Feature: dream-service-tech-debt
+- Implementation SHA: a8ec9f32813193a36eb16cef1e1c5f8e95053ee2
+- Closed at (UTC): 2026-12-14T17:00:47+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 230s · Tokens: 2374814 in / 10546 out |
