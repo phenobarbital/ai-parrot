@@ -69,7 +69,7 @@
       "feature_id": "FEAT-1027",
       "feature": "datasetmanager-background-refresh",
       "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -77,8 +77,9 @@
       "parallelism_notes": "No dependency: modifies scheduler/base.py and creates scheduler/test_dataset_refresh.py using the existing schedule decorator; no refresh service is imported.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:23:25+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6419-scheduler-local-object-jobs.md"
+      "completed_at": "2026-12-14T18:35:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6419-scheduler-local-object-jobs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6420",
@@ -292,4 +293,3 @@
     }
   ]
 }
-
