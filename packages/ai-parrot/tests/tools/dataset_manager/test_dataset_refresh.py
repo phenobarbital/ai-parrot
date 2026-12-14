@@ -24,7 +24,6 @@ from parrot.tools.dataset_manager.refresh import (
     RESERVED_CONDITION_KEYS,
 )
 
-
 class TestRefreshContracts:
     """Boundary cases for the Python-only registration contract."""
 
@@ -320,9 +319,7 @@ class TestRefreshCandidates:
             ),
         ],
     )
-    def test_object_and_native_datetimes_share_family(
-        self, previous: pd.DataFrame, current: pd.DataFrame
-    ) -> None:
+    def test_object_and_native_datetimes_share_family(self, previous: pd.DataFrame, current: pd.DataFrame) -> None:
         """Object/native dtype changes do not reject equivalent datetime families."""
         family = "datetime-aware" if current["when"].dt.tz is not None else "datetime-naive"
         prepared = self.prepare(current, previous_frame=previous, previous_families={"when": family})
