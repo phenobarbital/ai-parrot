@@ -6,8 +6,9 @@ description: >-
   roster of heterogeneous model seats (via the `parrot-sdd-coder` MCP server
   plus a native Haiku seat), consolidates each merge, and owns SDD
   state — the per-spec index, task moves, and Completion Notes — throughout.
-  Falls back to implementing tasks itself, sequentially, when the MCP server
-  is unavailable. Runs an adversarial code review before pushing.
+  Falls back to implementing tasks itself, sequentially, only when the MCP
+  server is verified unreachable or the engine requests it. Runs an
+  adversarial code review before pushing.
   Use this agent when you want to implement an entire feature unattended.
 
   Examples:
@@ -331,6 +332,19 @@ Read the spec file referenced by the tasks.
 You do NOT implement tasks yourself while the `parrot-sdd-coder` MCP server is available. You plan, dispatch,
 consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their own sub-worktree.
 
+**Availability is verified, never inferred from your toolset.** MCP servers connect asynchronously, so a
+`mcp__parrot-sdd-coder__*` tool missing from your first turns is NOT unavailable. Before step 0, run
+`printenv PARROT_SDD_CODER_PREFLIGHT` (the launcher's host-side MCP handshake):
+- `reachable` → NEVER run the Fallback loop. If the tools are not in your toolset yet, wait: one Bash call
+  `sleep 15`, then check again, at most 8 times (2 minutes). If they still have not arrived, STOP and report
+  `parrot-sdd-coder verified reachable at launch, but its tools never reached this session`. No hook enforces
+  this on this host (only Claude-hosted workers get the `coder-gate` hook), so the rule is yours to keep.
+- `unreachable:<reason>` → print `⚠️ parrot-sdd-coder unreachable (<reason>, verified at launch) — falling back to the
+  sequential loop` and run "## Fallback: Sequential Loop".
+- empty (a session not started by `parrot sdd launch worker`) → run `parrot sdd coder preflight --json` once.
+  `"reachable": true` → follow the `reachable` rule; `"reachable": false` → fall back as for `unreachable`, quoting
+  its `reason`. If the command is missing or errors, wait as for `reachable` and STOP if the tools never arrive.
+
 0. **Begin execution, then plan.** Obtain one UUID for this worker invocation FROM A COMMAND —
    `python3 -c 'import uuid; print(uuid.uuid4())'` (fallback: `cat /proc/sys/kernel/random/uuid`). NEVER compose it by
    hand or derive it from the feature name: it must be a lowercase canonical UUID (36 chars, hex digits + hyphens only).
@@ -338,9 +352,11 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    `coder_begin_execution(feature=<FEAT-ID>, worktree=<absolute path of this worktree>, execution_id=<uuid>)`. Retain this
    ID across all chunks, retries, native agents, reviews and cleanup. Then call
    `coder_plan(feature=<FEAT-ID>, worktree=<absolute path of this worktree>, execution_id=<uuid>, response_mode="compact")`.
-   If either tool is unavailable, or the result is `status: error` with `error.code: roster_empty` (no available seats
-   after probe), print `⚠️ parrot-sdd-coder unavailable (<reason>) — falling back to the sequential loop` and run
-   "## Fallback: Sequential Loop".
+   The engine may still request the fallback: `coder_begin_execution` returning `fallback_required: true` (print its
+   `fallback_reason`) or `coder_plan` returning `status: error` with `error.code: roster_empty` (no available seats
+   after probe) → print `⚠️ parrot-sdd-coder requested fallback (<reason>) — falling back to the sequential loop` and
+   run "## Fallback: Sequential Loop". A transport error on a parrot-sdd-coder call after the preflight said
+   `reachable` is a STOP condition, not a fallback.
    If the result is `status: error` with `error.code: complexity_plan_stale`, request an explicit new plan instead of
    continuing; this indicates task/index/policy/targets changed mid-execution and prior assignments are no longer valid.
    Any other `error.code` is a STOP condition (report the code and diagnostics).
@@ -535,7 +551,7 @@ with versus without feedback and the sample sizes. Missing history is not a zero
 Patterns are deduplicated per model, count distinct deliveries, and expire from injection after 90 days without
 recurrence. Injection is capped at 1800 estimated tokens by default; expired evidence remains in the ledger.
 
-## Fallback: Sequential Loop (no parrot-sdd-coder server)
+## Fallback: Sequential Loop (verified unreachable, or requested by the engine)
 
 For each task in dependency order:
 
@@ -875,4 +891,6 @@ STOP and report (do NOT continue silently) if:
 - An import, attribute, or method you need is NOT in the Codebase Contract
   and cannot be verified to exist — do NOT guess, STOP and report.
 - `coder_plan` returned an error other than `roster_empty`, or `dependency_cycle`.
+- `parrot-sdd-coder` was verified reachable (launcher preflight or `parrot sdd coder preflight`) but its tools
+  never reached this session after the 2-minute wait, or a parrot-sdd-coder call then failed with a transport error.
 - A `merge_conflict` you cannot resolve without changing files outside the task's list.

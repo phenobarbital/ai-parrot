@@ -347,6 +347,10 @@ def _control_files(root: Path) -> list[Path]:
         "experience_hook.py",
         "procedure_advice.py",
         "procedure_sources.py",
+        # The sdd-worker's coder fallback gate / engine mark hooks and the preflight they import (brief
+        # worker-coder-fallback-gate): a worker that could rewrite them could unlock its own fallback.
+        "coder_fallback_gate.py",
+        "coder_preflight.py",
     )
     found: list[Path] = []
     shim_dir = here.parent.parent / "flows" / "dev_loop"

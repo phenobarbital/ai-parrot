@@ -11,6 +11,8 @@ from parrot.flows.dev_loop.dispatchers.codex import _strict_output_schema
 from parrot.flows.dev_loop.models.base import DevelopmentOutput, TaskScopedBrief
 from parrot.flows.dev_loop.sdd_coder.models import NativePrep
 from parrot.knowledge.wiki.experience.models import LessonDraft
+from parrot.sdd import installer
+from parrot.sdd.scripts import coder_fallback_gate, native_claude_sandbox
 
 TOOLS = [
     f"mcp__parrot-sdd-coder__coder_{n}"
@@ -190,6 +192,58 @@ def test_worker_prompt_has_new_stop_conditions():
     assert "roster_empty" in stop_section
     assert "dependency_cycle" in stop_section
     assert "merge_conflict" in stop_section
+
+
+def _worker_prompt_twins() -> list[tuple[str, str]]:
+    """Return ``(relative path, text)`` for the Claude and agy sdd-worker definitions."""
+    root = Path(__file__).resolve().parents[5]
+    return [
+        (rel, (root / rel).read_text(encoding="utf-8"))
+        for rel in (".claude/agents/sdd-worker.md", ".agents/agents/sdd-worker/agent.md")
+    ]
+
+
+def test_worker_prompt_fallback_requires_verified_unreachable():
+    """The Fallback loop runs only after a verified failure (brief worker-coder-fallback-gate).
+
+    A ``mcp__parrot-sdd-coder__*`` tool missing from the first turns is a server still connecting, not an
+    unavailable one: the rule reads the launcher's preflight verdict, waits, and STOPs instead of falling back.
+    """
+    for rel, body in _worker_prompt_twins():
+        loop = _orchestrator_loop(body)
+        assert "If either tool is unavailable" not in loop, rel
+        for marker in (
+            "printenv PARROT_SDD_CODER_PREFLIGHT",
+            "parrot sdd coder preflight --json",
+            "NEVER run the Fallback loop",
+            "its tools never reached this session",
+            "fallback_required",
+            "roster_empty",
+            "is a STOP condition, not a fallback",
+        ):
+            assert marker in loop, (rel, marker)
+        assert "## Fallback: Sequential Loop (verified unreachable, or requested by the engine)" in body, rel
+        stop_section = body.split("## STOP Conditions", 1)[1]
+        assert "never reached this session" in stop_section, rel
+        assert "roster_empty" in stop_section, rel
+
+
+def test_worker_frontmatter_wires_the_coder_fallback_gate():
+    """The Claude worker registers the gate (PreToolUse) and the engine mark (PostToolUse) next to the guard.
+
+    The legacy shell-prefix policy allowlists every ``command:`` in the agent's ``hooks:`` block, so all three
+    lines must be found there; the PostToolUse matcher must cover exactly the tools the mark parses.
+    """
+    path = _repo_agents_dir() / "sdd-worker.md"
+    assert native_claude_sandbox._agent_hook_commands(path) == [
+        installer.GUARD_HOOK_LINE,
+        installer.CODER_GATE_HOOK_LINE,
+        installer.CODER_MARK_HOOK_LINE,
+    ]
+    frontmatter = path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
+    post = frontmatter.split("\n  PostToolUse:\n", 1)[1]
+    assert f'matcher: "{"|".join(coder_fallback_gate.ENGINE_TOOLS)}"' in post
+    assert installer.CODER_MARK_HOOK_LINE in post
 
 
 def test_worker_prompt_preserves_read_only_ledger_findings():
