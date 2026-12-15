@@ -8,10 +8,17 @@ import pytest
 from pydantic import ValidationError
 
 from parrot_tools.odoo.models.fieldservice_entities import FsmLocation, FsmOrder
-from parrot_tools.odoo.models.fieldservice_envelopes import FsmStageResult, FsmValidationResult
+from parrot_tools.odoo.models.fieldservice_envelopes import (
+    FsmMoveLine,
+    FsmOrderDetail,
+    FsmPickingDetail,
+    FsmStageResult,
+    FsmValidationResult,
+)
 from parrot_tools.odoo.models.fieldservice_inputs import (
     CompleteFsoInput,
     CreateReturnDraftInput,
+    GetFsoDetailInput,
     GetLoadingSummaryInput,
     GetTodayFsosInput,
     ReturnLine,
@@ -90,9 +97,11 @@ def test_entities_preserve_extras_and_nulls() -> None:
     assert loc.latitude is None and loc.longitude is None and loc.planogram_ref is None
 
 
-def test_order_requires_representative() -> None:
+def test_order_rep_id_optional_never_fabricated() -> None:
+    assert FsmOrder(id=5).rep_id is None
+    assert FsmOrder(id=5, rep_id=3).rep_id == 3
     with pytest.raises(ValidationError):
-        FsmOrder(id=5)
+        FsmOrder(id=5, rep_id="x")
 
 
 def test_envelope_defaults() -> None:
@@ -101,3 +110,28 @@ def test_envelope_defaults() -> None:
     assert FsmValidationResult(ok=False, status="no_work").outcomes == []
     with pytest.raises(ValidationError):
         FsmStageResult(order_id=1, status="returns_pending", applied=False)
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_fso_detail_input_validation(bad: int) -> None:
+    with pytest.raises(ValidationError):
+        GetFsoDetailInput(order_id=bad)
+    assert GetFsoDetailInput(order_id=1).order_id == 1
+
+
+def test_detail_envelopes_shape_and_defaults() -> None:
+    with pytest.raises(ValidationError):
+        FsmPickingDetail(picking_id=1, state="assigned", picking_type_code="internal")
+    picking = FsmPickingDetail(picking_id=1, state="assigned", picking_type_code="incoming")
+    assert picking.lines == []
+    assert picking.name is None
+    assert picking.location_id is None
+    assert picking.location_dest_id is None
+    assert picking.date_done is None
+    line = FsmMoveLine(move_id=1, product_id=2, product_name="P", uom_id=1, demand_qty=1, done_qty=0, state="done")
+    assert line.returned_move_id is None
+    detail = FsmOrderDetail(order=FsmOrder(id=5))
+    assert detail.deliveries == []
+    assert detail.returns == []
+    assert detail.returns_pending is False
+    assert detail.location is None
