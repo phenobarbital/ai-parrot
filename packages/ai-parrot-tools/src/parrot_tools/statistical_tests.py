@@ -4,14 +4,16 @@ StatisticalTestsTool — t-test, ANOVA, chi-square, normality.
 Validates whether differences between groups or scenarios are
 statistically significant.
 """
-from typing import Dict, List, Optional, Type
+
+from typing import Any, List, Literal, Optional, Type
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 from scipy import stats as scipy_stats
 
-from .abstract import AbstractTool, ToolResult
+from .abstract import ToolResult
+from ._analysis_data import AnalysisDataTool
 
 
 class StatisticalTestInput(BaseModel):
@@ -19,22 +21,26 @@ class StatisticalTestInput(BaseModel):
 
     df_name: str = Field(description="Name or alias of the dataset")
     test_type: str = Field(
-        description=(
-            "Test type: 'ttest', 'anova', 'chi_square', "
-            "'mann_whitney', 'kruskal_wallis', 'normality'"
-        )
+        description=("Test type: 'ttest', 'anova', 'chi_square', " "'mann_whitney', 'kruskal_wallis', 'normality'")
     )
     target_column: str = Field(description="Column to test")
     group_column: Optional[str] = Field(
         default=None,
         description="Categorical column defining groups (required for ttest, anova, etc.)",
     )
-    groups: Optional[List[str]] = Field(
+    groups: Optional[List[str | float | bool]] = Field(
         default=None,
         description="Specific group values to compare (default: all groups)",
     )
-    alpha: float = Field(default=0.05, description="Significance level")
-    alternative: str = Field(
+    alpha: float = Field(default=0.05, gt=0, lt=1, description="Family-wise significance level")
+    number_of_tests: int = Field(
+        default=1,
+        ge=1,
+        strict=True,
+        description="Total hypotheses in the analysis family (e.g. 18 questions), including other calls; "
+        "Bonferroni correction is applied when greater than 1. Independent calls are not tracked.",
+    )
+    alternative: Literal["two-sided", "less", "greater"] = Field(
         default="two-sided",
         description="Alternative hypothesis: 'two-sided', 'less', 'greater'",
     )
@@ -50,7 +56,7 @@ TEST_DISPATCH = {
 }
 
 
-class StatisticalTestsTool(AbstractTool):
+class StatisticalTestsTool(AnalysisDataTool):
     """Run statistical hypothesis tests on dataset groups.
 
     Supports t-test, ANOVA, chi-square, Mann-Whitney, Kruskal-Wallis,
@@ -60,29 +66,21 @@ class StatisticalTestsTool(AbstractTool):
 
     args_schema: Type[BaseModel] = StatisticalTestInput
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(
             name="statistical_tests",
             description=(
                 "Run statistical hypothesis tests (t-test, ANOVA, chi-square, "
                 "normality) to validate whether differences between groups "
-                "are statistically significant."
+                "are statistically significant. Specify number_of_tests for multiple comparisons; "
+                "two-sample tests require exactly two groups."
             ),
             **kwargs,
         )
-        self._parent_agent = None
-
-    def _get_dataframe(self, df_name: str) -> pd.DataFrame:
-        """Resolve DataFrame from parent agent."""
-        if self._parent_agent and hasattr(self._parent_agent, "dataframes"):
-            df = self._parent_agent.dataframes.get(df_name)
-            if df is not None:
-                return df
-        raise ValueError(f"Dataset '{df_name}' not found")
 
     def _extract_groups(
         self, df: pd.DataFrame, input_data: StatisticalTestInput
-    ) -> List[np.ndarray]:
+    ) -> tuple[List[np.ndarray], List[str | float | bool]]:
         """Extract group data arrays from DataFrame."""
         if not input_data.group_column:
             raise ValueError("group_column is required for this test")
@@ -91,14 +89,19 @@ class StatisticalTestsTool(AbstractTool):
 
         group_values = input_data.groups
         if group_values is None:
-            group_values = df[input_data.group_column].unique().tolist()
+            group_values = df[input_data.group_column].dropna().unique().tolist()
 
+        if len(set(group_values)) != len(group_values):
+            raise ValueError("groups must contain distinct values")
         groups = []
         for gv in group_values:
             mask = df[input_data.group_column] == gv
             data = df.loc[mask, input_data.target_column].dropna().values.astype(float)
-            if len(data) > 0:
-                groups.append(data)
+            if len(data) == 0:
+                raise ValueError(f"Group {gv!r} has no non-null observations or does not exist")
+            if not np.isfinite(data).all():
+                raise ValueError(f"Group {gv!r} must contain finite numeric values")
+            groups.append(data)
 
         return groups, group_values
 
@@ -115,9 +118,7 @@ class StatisticalTestsTool(AbstractTool):
     @staticmethod
     def _eta_squared(f_stat: float, df_between: int, df_within: int) -> float:
         """Eta-squared for ANOVA."""
-        return float(
-            (f_stat * df_between) / (f_stat * df_between + df_within)
-        )
+        return float((f_stat * df_between) / (f_stat * df_between + df_within))
 
     def _interpret_effect_size(self, d: float) -> str:
         """Interpret Cohen's d."""
@@ -131,10 +132,7 @@ class StatisticalTestsTool(AbstractTool):
         else:
             return "large"
 
-    def _interpret_pvalue(
-        self, p_value: float, alpha: float, test_name: str,
-        metric: str, groups: List[str]
-    ) -> str:
+    def _interpret_pvalue(self, p_value: float, alpha: float, test_name: str, metric: str, groups: List[str]) -> str:
         """Generate plain-language interpretation."""
         group_str = " and ".join(str(g) for g in groups[:4])
         if p_value < alpha:
@@ -143,28 +141,30 @@ class StatisticalTestsTool(AbstractTool):
                 f"is statistically significant (p={p_value:.4f} < {alpha})"
             )
         return (
-            f"No statistically significant difference in {metric} "
-            f"between {group_str} (p={p_value:.4f} >= {alpha})"
+            f"No statistically significant difference in {metric} " f"between {group_str} (p={p_value:.4f} >= {alpha})"
         )
 
-    def _run_ttest(
-        self, df: pd.DataFrame, input_data: StatisticalTestInput
-    ) -> ToolResult:
+    def _run_ttest(self, df: pd.DataFrame, input_data: StatisticalTestInput) -> ToolResult:
         """Run independent two-sample t-test."""
         groups, group_names = self._extract_groups(df, input_data)
-        if len(groups) < 2:
-            return ToolResult(
-                success=False, result={},
-                error="t-test requires exactly 2 groups with data",
+        if len(groups) != 2 or any(len(group) < 2 for group in groups):
+            raise ValueError(
+                "t-test requires exactly 2 groups with at least 2 observations each; "
+                "select groups explicitly or use ANOVA/Kruskal-Wallis"
             )
         g1, g2 = groups[0], groups[1]
 
         stat, p_value = scipy_stats.ttest_ind(g1, g2, alternative=input_data.alternative)
+        raw_p_value = float(p_value)
+        p_value = min(raw_p_value * input_data.number_of_tests, 1.0)
         d = self._cohens_d(g1, g2)
         effect_label = self._interpret_effect_size(d)
         interpretation = self._interpret_pvalue(
-            p_value, input_data.alpha, "T-Test",
-            input_data.target_column, group_names[:2],
+            p_value,
+            input_data.alpha,
+            "T-Test",
+            input_data.target_column,
+            group_names[:2],
         )
 
         lines = [
@@ -176,26 +176,31 @@ class StatisticalTestsTool(AbstractTool):
             "",
             f"Interpretation: {interpretation}",
         ]
-        return ToolResult(success=True, result="\n".join(lines))
+        return self._test_result(lines, stat, raw_p_value, input_data, group_names)
 
-    def _run_anova(
-        self, df: pd.DataFrame, input_data: StatisticalTestInput
-    ) -> ToolResult:
+    def _run_anova(self, df: pd.DataFrame, input_data: StatisticalTestInput) -> ToolResult:
         """Run one-way ANOVA."""
         groups, group_names = self._extract_groups(df, input_data)
         if len(groups) < 2:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                status="error",
+                result={},
                 error="ANOVA requires at least 2 groups with data",
             )
 
         f_stat, p_value = scipy_stats.f_oneway(*groups)
+        raw_p_value = float(p_value)
+        p_value = min(raw_p_value * input_data.number_of_tests, 1.0)
         df_between = len(groups) - 1
         df_within = sum(len(g) for g in groups) - len(groups)
         eta_sq = self._eta_squared(f_stat, df_between, df_within)
         interpretation = self._interpret_pvalue(
-            p_value, input_data.alpha, "ANOVA",
-            input_data.target_column, group_names,
+            p_value,
+            input_data.alpha,
+            "ANOVA",
+            input_data.target_column,
+            group_names,
         )
 
         lines = [
@@ -207,61 +212,83 @@ class StatisticalTestsTool(AbstractTool):
             "",
             f"Interpretation: {interpretation}",
         ]
-        return ToolResult(success=True, result="\n".join(lines))
+        return self._test_result(lines, f_stat, raw_p_value, input_data, group_names)
 
-    def _run_chi_square(
-        self, df: pd.DataFrame, input_data: StatisticalTestInput
-    ) -> ToolResult:
+    def _run_chi_square(self, df: pd.DataFrame, input_data: StatisticalTestInput) -> ToolResult:
         """Run chi-squared test of independence."""
         if not input_data.group_column:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                status="error",
+                result={},
                 error="group_column is required for chi-square test",
             )
 
-        contingency = pd.crosstab(
-            df[input_data.target_column], df[input_data.group_column]
-        )
-        chi2, p_value, dof, expected = scipy_stats.chi2_contingency(contingency)
-
+        if input_data.groups is not None:
+            available = df[input_data.group_column].dropna().unique().tolist()
+            if len(set(input_data.groups)) != len(input_data.groups) or any(
+                group not in available for group in input_data.groups
+            ):
+                raise ValueError("groups must contain distinct observed values")
+            df = df[df[input_data.group_column].isin(input_data.groups)]
+        contingency = pd.crosstab(df[input_data.target_column], df[input_data.group_column])
+        if min(contingency.shape) < 2:
+            raise ValueError("Chi-square requires at least two observed levels in each column")
+        chi2, raw_p_value, dof, expected = scipy_stats.chi2_contingency(contingency)
+        minimum = float(expected.min())
+        below_five = int((expected < 5).sum())
+        valid = below_five == 0
+        p_value = min(float(raw_p_value) * input_data.number_of_tests, 1.0)
         lines = [
             f"Chi-Square Test: {input_data.target_column} vs {input_data.group_column}",
             f"  Chi-square statistic: {chi2:.4f}",
-            f"  p-value: {p_value:.4f}",
             f"  Degrees of freedom: {dof}",
-            "",
+            f"  Minimum expected frequency: {minimum:.4f}; cells below 5: {below_five}/{expected.size}",
         ]
-        if p_value < input_data.alpha:
-            lines.append(
-                f"Interpretation: Significant association between "
-                f"{input_data.target_column} and {input_data.group_column} "
-                f"(p={p_value:.4f} < {input_data.alpha})"
+        warnings = []
+        if not valid:
+            warning = (
+                "Chi-square approximation is unreliable: expected frequencies below 5. "
+                "No significance conclusion is reported. Use an exact test (Fisher for 2x2), "
+                "a permutation test, or collect more observations."
             )
+            warnings.append(warning)
         else:
+            decision = "Significant association" if p_value < input_data.alpha else "No significant association"
             lines.append(
-                f"Interpretation: No significant association between "
-                f"{input_data.target_column} and {input_data.group_column} "
-                f"(p={p_value:.4f} >= {input_data.alpha})"
+                f"Interpretation: {decision} between {input_data.target_column} "
+                f"and {input_data.group_column} (decision p={p_value:.4g})"
             )
-        return ToolResult(success=True, result="\n".join(lines))
+        result = self._test_result(
+            lines, chi2, raw_p_value, input_data, contingency.columns.tolist(), inference_valid=valid, warnings=warnings
+        )
+        result.metadata.update(
+            expected_frequencies=expected.tolist(),
+            minimum_expected_frequency=minimum,
+            cells_below_five=below_five,
+            degrees_of_freedom=int(dof),
+            contingency=contingency.to_numpy().tolist(),
+            target_levels=contingency.index.tolist(),
+        )
+        return result
 
-    def _run_mann_whitney(
-        self, df: pd.DataFrame, input_data: StatisticalTestInput
-    ) -> ToolResult:
+    def _run_mann_whitney(self, df: pd.DataFrame, input_data: StatisticalTestInput) -> ToolResult:
         """Run Mann-Whitney U test (non-parametric two-sample)."""
         groups, group_names = self._extract_groups(df, input_data)
-        if len(groups) < 2:
-            return ToolResult(
-                success=False, result={},
-                error="Mann-Whitney requires exactly 2 groups with data",
+        if len(groups) != 2:
+            raise ValueError(
+                "Mann-Whitney requires exactly 2 groups with data; " "select groups explicitly or use Kruskal-Wallis"
             )
         g1, g2 = groups[0], groups[1]
-        stat, p_value = scipy_stats.mannwhitneyu(
-            g1, g2, alternative=input_data.alternative
-        )
+        stat, p_value = scipy_stats.mannwhitneyu(g1, g2, alternative=input_data.alternative)
+        raw_p_value = float(p_value)
+        p_value = min(raw_p_value * input_data.number_of_tests, 1.0)
         interpretation = self._interpret_pvalue(
-            p_value, input_data.alpha, "Mann-Whitney",
-            input_data.target_column, group_names[:2],
+            p_value,
+            input_data.alpha,
+            "Mann-Whitney",
+            input_data.target_column,
+            group_names[:2],
         )
 
         lines = [
@@ -271,22 +298,27 @@ class StatisticalTestsTool(AbstractTool):
             "",
             f"Interpretation: {interpretation}",
         ]
-        return ToolResult(success=True, result="\n".join(lines))
+        return self._test_result(lines, stat, raw_p_value, input_data, group_names)
 
-    def _run_kruskal_wallis(
-        self, df: pd.DataFrame, input_data: StatisticalTestInput
-    ) -> ToolResult:
+    def _run_kruskal_wallis(self, df: pd.DataFrame, input_data: StatisticalTestInput) -> ToolResult:
         """Run Kruskal-Wallis test (non-parametric ANOVA)."""
         groups, group_names = self._extract_groups(df, input_data)
         if len(groups) < 2:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                status="error",
+                result={},
                 error="Kruskal-Wallis requires at least 2 groups with data",
             )
         stat, p_value = scipy_stats.kruskal(*groups)
+        raw_p_value = float(p_value)
+        p_value = min(raw_p_value * input_data.number_of_tests, 1.0)
         interpretation = self._interpret_pvalue(
-            p_value, input_data.alpha, "Kruskal-Wallis",
-            input_data.target_column, group_names,
+            p_value,
+            input_data.alpha,
+            "Kruskal-Wallis",
+            input_data.target_column,
+            group_names,
         )
 
         lines = [
@@ -296,29 +328,35 @@ class StatisticalTestsTool(AbstractTool):
             "",
             f"Interpretation: {interpretation}",
         ]
-        return ToolResult(success=True, result="\n".join(lines))
+        return self._test_result(lines, stat, raw_p_value, input_data, group_names)
 
-    def _run_normality(
-        self, df: pd.DataFrame, input_data: StatisticalTestInput
-    ) -> ToolResult:
+    def _run_normality(self, df: pd.DataFrame, input_data: StatisticalTestInput) -> ToolResult:
         """Run Shapiro-Wilk normality test."""
         if input_data.target_column not in df.columns:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                status="error",
+                result={},
                 error=f"Column '{input_data.target_column}' not found",
             )
         data = df[input_data.target_column].dropna().values.astype(float)
         if len(data) < 3:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                status="error",
+                result={},
                 error="At least 3 observations needed for normality test",
             )
+        if not np.isfinite(data).all() or np.ptp(data) == 0:
+            raise ValueError("Normality requires finite, nonconstant data")
         # Shapiro-Wilk has a sample size limit of 5000
         if len(data) > 5000:
             data = data[:5000]
 
         stat, p_value = scipy_stats.shapiro(data)
 
+        raw_p_value = float(p_value)
+        p_value = min(raw_p_value * input_data.number_of_tests, 1.0)
         lines = [
             f"Shapiro-Wilk Normality Test: {input_data.target_column}",
             f"  W-statistic: {stat:.4f}",
@@ -335,33 +373,92 @@ class StatisticalTestsTool(AbstractTool):
                 f"Interpretation: Cannot reject normality for "
                 f"{input_data.target_column} (p={p_value:.4f} >= {input_data.alpha})"
             )
-        return ToolResult(success=True, result="\n".join(lines))
+        return self._test_result(lines, stat, raw_p_value, input_data, [])
 
-    async def _execute(self, **kwargs) -> ToolResult:
+    def _test_result(
+        self,
+        lines: list[str],
+        statistic: float,
+        p_value: float,
+        args: StatisticalTestInput,
+        groups: list[Any],
+        *,
+        inference_valid: bool = True,
+        warnings: list[str] | None = None,
+    ) -> ToolResult:
+        """Apply family-size correction and make the scope of inference explicit."""
+        if not np.isfinite(statistic) or not np.isfinite(p_value):
+            raise ValueError("Test is undefined for these data (non-finite statistic or p-value)")
+        adjusted = min(float(p_value) * args.number_of_tests, 1.0)
+        warnings = list(warnings or [])
+        if args.number_of_tests == 1:
+            warnings.append(
+                "Single-test inference; no multiple-comparison correction. "
+                "For a family of questions set number_of_tests to the total, including other calls."
+            )
+        lines.extend(
+            [
+                f"Raw p-value: {p_value:.6g}",
+                f"Decision p-value: {adjusted:.6g} "
+                f"({'Bonferroni' if args.number_of_tests > 1 else 'uncorrected'}; "
+                f"number_of_tests={args.number_of_tests}; alpha={args.alpha})",
+            ]
+        )
+        lines.extend(f"Warning: {warning}" for warning in warnings)
+        return ToolResult(
+            success=True,
+            result="\n".join(lines),
+            metadata={
+                "test_type": args.test_type,
+                "statistic": float(statistic),
+                "p_value": float(p_value),
+                "adjusted_p_value": adjusted,
+                "number_of_tests": args.number_of_tests,
+                "correction": "bonferroni" if args.number_of_tests > 1 else "none",
+                "alpha": args.alpha,
+                "significant": bool(adjusted < args.alpha) if inference_valid else None,
+                "inference_valid": inference_valid,
+                "groups": groups,
+                "warnings": warnings,
+            },
+        )
+
+    async def _execute(self, **kwargs: Any) -> ToolResult:
         """Execute the selected statistical test."""
         try:
             input_data = StatisticalTestInput(**kwargs)
         except Exception as e:
-            return ToolResult(success=False, result={}, error=f"Invalid input: {e}")
+            return ToolResult(success=False, status="error", result={}, error=f"Invalid input: {e}")
 
         try:
             df = self._get_dataframe(input_data.df_name)
         except ValueError as e:
-            return ToolResult(success=False, result={}, error=str(e))
+            return ToolResult(success=False, status="error", result={}, error=str(e))
 
         method_name = TEST_DISPATCH.get(input_data.test_type)
         if not method_name:
             return ToolResult(
-                success=False, result={},
-                error=f"Unknown test type: '{input_data.test_type}'. "
-                f"Available: {list(TEST_DISPATCH.keys())}",
+                success=False,
+                status="error",
+                result={},
+                error=f"Unknown test type: '{input_data.test_type}'. " f"Available: {list(TEST_DISPATCH.keys())}",
             )
 
         try:
+            if not df.columns.is_unique:
+                raise ValueError("Dataset column names must be unique")
+            required = [input_data.target_column]
+            if input_data.group_column is not None:
+                required.append(input_data.group_column)
+            for column in required:
+                if column not in df.columns:
+                    raise ValueError(f"Column '{column}' not found")
             method = getattr(self, method_name)
             return method(df, input_data)
         except Exception as e:
             return ToolResult(
-                success=False, result={},
+                success=False,
+                status="error",
+                result={},
                 error=f"Error running {input_data.test_type}: {e}",
             )

@@ -7,13 +7,14 @@ instead of single-point estimates.
 
 import math
 import secrets
-from typing import Dict, List, Literal, Optional, Type
+from typing import Any, Dict, List, Literal, Optional, Type
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
-from .abstract import AbstractTool, ToolResult
+from .abstract import ToolResult
+from ._analysis_data import AnalysisDataTool
 from .whatif import DerivedMetric, MetricsCalculator
 
 
@@ -122,7 +123,7 @@ MIN_SIMULATIONS = 100
 # correlated-distribution contract with deterministic acceptance oracles is approved (spec §7).
 
 
-class MonteCarloSimulationTool(AbstractTool):
+class MonteCarloSimulationTool(AnalysisDataTool):
     """Run Monte Carlo simulations to provide probability distributions of outcomes.
 
     Answers questions like 'what is the range of possible EBITDA values if
@@ -131,7 +132,7 @@ class MonteCarloSimulationTool(AbstractTool):
 
     args_schema: Type[BaseModel] = MonteCarloInput
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(
             name="montecarlo",
             description=(
@@ -140,15 +141,6 @@ class MonteCarloSimulationTool(AbstractTool):
             ),
             **kwargs,
         )
-        self._parent_agent = None
-
-    def _get_dataframe(self, df_name: str) -> pd.DataFrame:
-        """Resolve DataFrame from parent agent."""
-        if self._parent_agent and hasattr(self._parent_agent, "dataframes"):
-            df = self._parent_agent.dataframes.get(df_name)
-            if df is not None:
-                return df
-        raise ValueError(f"Dataset '{df_name}' not found")
 
     @staticmethod
     def _sample_multiplier(rng: np.random.Generator, var: VariableDistribution) -> float:
@@ -245,23 +237,25 @@ class MonteCarloSimulationTool(AbstractTool):
 
         return results
 
-    async def _execute(self, **kwargs) -> ToolResult:
+    async def _execute(self, **kwargs: Any) -> ToolResult:
         """Execute Monte Carlo simulation."""
         try:
             input_data = MonteCarloInput(**kwargs)
         except Exception as e:
-            return ToolResult(success=False, result={}, error=f"Invalid input: {e}")
+            return ToolResult(success=False, status="error", result={}, error=f"Invalid input: {e}")
 
         # Validate n_simulations
         if input_data.n_simulations > MAX_SIMULATIONS:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error=f"n_simulations ({input_data.n_simulations}) exceeds maximum ({MAX_SIMULATIONS})",
             )
         if input_data.n_simulations < MIN_SIMULATIONS:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error=f"n_simulations ({input_data.n_simulations}) below minimum ({MIN_SIMULATIONS})",
             )
@@ -269,7 +263,7 @@ class MonteCarloSimulationTool(AbstractTool):
         try:
             df = self._get_dataframe(input_data.df_name)
         except ValueError as e:
-            return ToolResult(success=False, result={}, error=str(e))
+            return ToolResult(success=False, status="error", result={}, error=str(e))
 
         # Setup calculator
         calculator = MetricsCalculator()
@@ -283,6 +277,7 @@ class MonteCarloSimulationTool(AbstractTool):
             except Exception as e:
                 return ToolResult(
                     success=False,
+                    status="error",
                     result={},
                     error=f"Cannot calculate metric '{metric}': {e}",
                 )
@@ -292,6 +287,7 @@ class MonteCarloSimulationTool(AbstractTool):
             if var.column is None or var.column not in df.columns:
                 return ToolResult(
                     success=False,
+                    status="error",
                     result={},
                     error=f"Variable column '{var.column}' not found in dataset",
                 )
@@ -311,6 +307,7 @@ class MonteCarloSimulationTool(AbstractTool):
         except Exception as e:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error=f"Simulation error: {e}",
             )
@@ -324,6 +321,7 @@ class MonteCarloSimulationTool(AbstractTool):
         if valid_count == 0:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error="Simulation error: no valid samples were produced",
                 metadata={"seed": seed, "valid_samples": 0, "invalid_samples": invalid_count},

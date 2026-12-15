@@ -27,10 +27,12 @@ from .toolkit import (
     OdooToolkit,
 )
 from .helpdesk import OdooHelpdeskToolkit
+from .fieldservice import OdooFieldServiceToolkit
 
 __all__ = [
     "OdooToolkit",
     "OdooHelpdeskToolkit",
+    "OdooFieldServiceToolkit",
     "OdooError",
     "OdooAuthenticationError",
     "OdooConnectionError",

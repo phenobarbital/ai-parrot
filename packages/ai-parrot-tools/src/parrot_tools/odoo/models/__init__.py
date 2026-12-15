@@ -124,8 +124,54 @@ from .helpdesk_inputs import (
     UpdateSlaPolicyInput,
     UpdateTicketInput,
 )
+from .fieldservice_entities import FsmLocation, FsmOrder
+from .fieldservice_envelopes import (
+    FsmMoveLine,
+    FsmOrderDetail,
+    FsmPickingDetail,
+    FsmPickingOutcome,
+    FsmReturnDraftResult,
+    FsmStageResult,
+    FsmValidationResult,
+    LoadingSummaryLine,
+    ReturnSummaryLine,
+)
+from .fieldservice_inputs import (
+    CompleteFsoInput,
+    CreateReturnDraftInput,
+    GetFsoDetailInput,
+    GetKioskInput,
+    GetLoadingSummaryInput,
+    GetReturnSummaryInput,
+    GetTodayFsosInput,
+    ReturnLine,
+    ValidateLoadingPickInput,
+    ValidateReturnsInput,
+)
 
 __all__ = [
+    # fieldservice (FEAT-936)
+    "FsmOrder",
+    "FsmLocation",
+    "ReturnLine",
+    "GetTodayFsosInput",
+    "GetLoadingSummaryInput",
+    "GetKioskInput",
+    "CreateReturnDraftInput",
+    "ValidateLoadingPickInput",
+    "ValidateReturnsInput",
+    "GetReturnSummaryInput",
+    "CompleteFsoInput",
+    "LoadingSummaryLine",
+    "ReturnSummaryLine",
+    "FsmReturnDraftResult",
+    "FsmPickingOutcome",
+    "FsmValidationResult",
+    "FsmStageResult",
+    "GetFsoDetailInput",
+    "FsmMoveLine",
+    "FsmPickingDetail",
+    "FsmOrderDetail",
     # entities
     "Many2one",
     "ResPartner",

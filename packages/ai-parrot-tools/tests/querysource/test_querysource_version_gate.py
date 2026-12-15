@@ -1,4 +1,4 @@
-"""FEAT-611 M1: the environment runs querysource >= 5.1.2 (spec §4 test_querysource_version_gate)."""
+"""FEAT-611 M1: the environment runs querysource >= 5.3.0 (spec §4 test_querysource_version_gate)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from packaging.version import Version
 
 from parrot_tools.querysource._qs import installed_version
 
-MIN_QUERYSOURCE = Version("5.1.2")
+MIN_QUERYSOURCE = Version("5.3.0")
 
 
 def test_querysource_version_gate() -> None:

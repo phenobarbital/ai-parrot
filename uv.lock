@@ -1075,8 +1075,8 @@ requires-dist = [
     { name = "python-statemachine", specifier = "==2.5.0" },
     { name = "python-xmp-toolkit", marker = "extra == 'images'", specifier = "==2.1.0" },
     { name = "pyyaml", specifier = ">=6.0.2" },
-    { name = "querysource", marker = "extra == 'db'", specifier = ">=5.1.2" },
-    { name = "querysource", marker = "extra == 'integrations'", specifier = ">=5.1.2" },
+    { name = "querysource", marker = "extra == 'db'", specifier = ">=5.3.0" },
+    { name = "querysource", marker = "extra == 'integrations'", specifier = ">=5.3.0" },
     { name = "questionary", specifier = ">=2.1.1" },
     { name = "rank-bm25", marker = "extra == 'retrieval'", specifier = "==0.2.2" },
     { name = "rapidfuzz", specifier = ">=3.0" },
@@ -2394,7 +2394,7 @@ requires-dist = [
     { name = "python-pptx", marker = "extra == 'powerpoint'", specifier = ">=1.0.2" },
     { name = "pyyaml", marker = "extra == 'hooba'", specifier = ">=6.0" },
     { name = "pyyaml", marker = "extra == 'kubernetes'", specifier = ">=6.0" },
-    { name = "querysource", marker = "extra == 'db'", specifier = ">=5.1.2" },
+    { name = "querysource", marker = "extra == 'db'", specifier = ">=5.3.0" },
     { name = "rank-bm25", marker = "extra == 'bm25'", specifier = ">=0.2.2" },
     { name = "rapidfuzz", marker = "extra == 'scraping'", specifier = ">=3.0" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
@@ -13859,7 +13859,7 @@ wheels = [
 
 [[package]]
 name = "querysource"
-version = "5.2.6"
+version = "5.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiocsv" },
@@ -13927,14 +13927,14 @@ dependencies = [
     { name = "xlrd" },
     { name = "xlsxwriter" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9c/76/0c2b238bc27a2b13a4d2c240c84ed71d7d03bf33affaa6ad77d8c1961424/querysource-5.2.6.tar.gz", hash = "sha256:c55b038de85b511834c971af1ca69b0935002bd7076ebc814e88d21107b4ba7f", size = 3638697, upload-time = "2026-11-02T19:14:45.654Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f6/60/4ae7a052b6e88aee2308817d21fd8a51f78be160001ba0816c465f4bae6f/querysource-5.3.0.tar.gz", hash = "sha256:5c16eff34b9c8ce3fcc74ee60d4cdebb00d36f2cf79df9851ca18e672d5fdbe0", size = 3668281, upload-time = "2026-12-03T23:16:30.869Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f0/f9/88cd65520c0da9e91b103fc16deaf9e98b6de008abae5c822d0ea58100ee/querysource-5.2.6-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:f66a961372f6f0bd3d4fdc83f939ee43ba7a3de68b6aab55148601a2d75e07f5", size = 4123407, upload-time = "2026-11-02T19:14:32.335Z" },
-    { url = "https://files.pythonhosted.org/packages/75/ad/51467bb31db8ef171584e54ed30283019a2e642f0a7a67c97f6ffb0ed61c/querysource-5.2.6-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:a1e93e23658b51eb244768d8aff6ecffb2ec2b5518d671af197fe5fb39940672", size = 4222309, upload-time = "2026-11-02T19:14:34.696Z" },
-    { url = "https://files.pythonhosted.org/packages/01/ca/92d4e5d432d2ea7a41c5c214356d69dbb61c1307e8126f3162bfec19ac09/querysource-5.2.6-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:5c378e4a501f0bf65502f08114a3db8bf110a17c40575694e4b8544e4d295061", size = 4062380, upload-time = "2026-11-02T19:14:36.114Z" },
-    { url = "https://files.pythonhosted.org/packages/07/8a/120f6938505863782a3d521f5db4962ee6ef5cf4695879e8fb4f3b1f5ce7/querysource-5.2.6-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:5467d68bf128f17245773d68734acdc373f82c9324c2851471eaf1026b7350f3", size = 4157742, upload-time = "2026-11-02T19:14:37.762Z" },
-    { url = "https://files.pythonhosted.org/packages/9a/ab/e139d92c7cc8deca9267d2988a6c3ca5636c93e42a467b6399259783eac3/querysource-5.2.6-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:d62dceeb88eda4ca25f5237b20a2f33df5a6990e18b693e03a3419ff11eda7ae", size = 4054286, upload-time = "2026-11-02T19:14:39.397Z" },
-    { url = "https://files.pythonhosted.org/packages/71/d2/5fbf3b69827577d0eab1a655ed86bd81d326827edb942a97c512451ff16d/querysource-5.2.6-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:6fd9c3a8cde0521dc7b76391ad31bc085e39d89180d7430f0d978befc8bc8aae", size = 4152222, upload-time = "2026-11-02T19:14:40.952Z" },
+    { url = "https://files.pythonhosted.org/packages/78/d1/0d4ae45cef1aad39832e445f891e8c7de5f1e00647cf896a8398dec9ac5f/querysource-5.3.0-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:24df6d4c5b45ecc51b8c9c1f5df451dd074f58725464182948f7831c9165019c", size = 4139883, upload-time = "2026-12-03T23:16:16.844Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/76/3450dbbe5bea8d836d1ac0d6f8a76434327690912b9ee46a301e84115d13/querysource-5.3.0-cp311-cp311-musllinux_1_2_x86_64.whl", hash = "sha256:2126f4c9f1f31d06023d9753ff4cc2409811b1ee2cec22c7c92929d746d16f0b", size = 4237740, upload-time = "2026-12-03T23:16:19.062Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/07/dc4f23ef8c074be495ff50307bfc73836bfb4ce1d8185c0642b07be816ae/querysource-5.3.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:886fbdf3efa79ef2403bf7b5798a68e21aa080ededf03d0e1593eea7fc26208b", size = 4080119, upload-time = "2026-12-03T23:16:20.6Z" },
+    { url = "https://files.pythonhosted.org/packages/94/a6/bcaaa64c5d9b865f1a9256a607b861c300404b171eec31021764e20343e9/querysource-5.3.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:33d2fecc3bc6d31d6cf4bb83c3b305d2fcc9110f0fbd59f2f91942552e8b9bf1", size = 4175532, upload-time = "2026-12-03T23:16:22.225Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/db/897f635e696349d0d8f92ff1642c464e8035a689e72e515e25464cec59c5/querysource-5.3.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:0272630f6d3202e2bc63b72bd94c3bbfe98965d19f2cdfb7815a2bde6a465cae", size = 4069736, upload-time = "2026-12-03T23:16:23.76Z" },
+    { url = "https://files.pythonhosted.org/packages/ae/c1/35a516a2b76f3b62f2300f0f2e98eb94edf2d940629b2af73b210529472b/querysource-5.3.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:cf4c29d706f7d37e5df0f33ddb0d39afa15ea08d4c94d88c6cf415b985b3dc39", size = 4168214, upload-time = "2026-12-03T23:16:25.289Z" },
 ]
 
 [[package]]

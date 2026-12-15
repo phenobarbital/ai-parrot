@@ -2,7 +2,7 @@
 
 import sys
 from types import ModuleType
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -22,8 +22,8 @@ except ModuleNotFoundError:
     toml_parser.TOMLParser = object
     sys.modules["parrot.utils.parsers.toml"] = toml_parser
 
-from parrot.tools.dataset_manager.tool import DatasetManager
-from parrot.tools.dataset_manager.config import FileDatasource
+from parrot.tools.dataset_manager.tool import DatasetManager  # noqa: E402 -- extension fallback must run first.
+from parrot.tools.dataset_manager.config import FileDatasource  # noqa: E402 -- extension fallback must run first.
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -206,3 +206,36 @@ def test_config_schema_and_replay_exclusion() -> None:
     assert DatasetManager.config_schema("dataset_manager")["source"] == "model"
     manager = DatasetManager(data_catalog=None)
     assert not any("replay_datasources" in tool.name for tool in manager.get_tools_sync())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("partial_failure", [False, True])
+async def test_replay_notifies_after_successful_batch(dm: DatasetManager, partial_failure: bool) -> None:
+    """Listeners see the complete successful batch even if another descriptor failed."""
+    observed_calls: list[int] = []
+    dm.set_on_change(lambda: observed_calls.append(dm.add_dataset.await_count))
+    if partial_failure:
+        dm.add_dataset.side_effect = ["ok", RuntimeError("unavailable")]
+
+    names = await dm.replay_datasources(
+        [
+            {"kind": "query_slug", "name": "first", "slug": "first"},
+            {"kind": "query_slug", "name": "second", "slug": "second"},
+        ]
+    )
+
+    assert names == (["first"] if partial_failure else ["first", "second"])
+    assert observed_calls == [2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed_entry", [False, True])
+async def test_replay_without_registrations_does_not_notify(dm: DatasetManager, failed_entry: bool) -> None:
+    """Empty and entirely failed batches leave listeners untouched."""
+    on_change = Mock()
+    dm.set_on_change(on_change)
+    dm.add_dataset.side_effect = RuntimeError("unavailable")
+    descriptors = [{"kind": "query_slug", "name": "failed", "slug": "failed"}] if failed_entry else []
+
+    assert await dm.replay_datasources(descriptors) == []
+    on_change.assert_not_called()

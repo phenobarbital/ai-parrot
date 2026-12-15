@@ -5,6 +5,8 @@ FEAT-423: matplotlib/seaborn replaced with altair. Heatmap and bar chart
 outputs are Vega-Lite JSON specs the frontend renders natively, instead of
 base64-encoded PNG images.
 """
+
+import asyncio
 from typing import Any, ClassVar, Dict, Optional, List
 from enum import Enum
 from pathlib import Path
@@ -14,11 +16,12 @@ import altair as alt
 import pandas as pd
 import numpy as np
 from pydantic import BaseModel, Field
-from .abstract import AbstractTool
+from ._analysis_data import AnalysisDataTool
 
 
 class CorrelationMethod(str, Enum):
     """Available correlation methods."""
+
     PEARSON = "pearson"
     SPEARMAN = "spearman"
     KENDALL = "kendall"
@@ -26,6 +29,7 @@ class CorrelationMethod(str, Enum):
 
 class OutputFormat(str, Enum):
     """Available output formats."""
+
     JSON = "json"
     DATAFRAME = "dataframe"
     HEATMAP = "heatmap"
@@ -36,54 +40,47 @@ class CorrelationAnalysisArgs(BaseModel):
     """Arguments schema for Correlation Analysis."""
 
     dataframe: Any = Field(
-        description="Pandas DataFrame to analyze"
+        description="Name or alias (df1, df2, ...) of a loaded dataset; Python callers may also pass a DataFrame",
+        json_schema_extra={"type": "string"},
     )
-    key_column: str = Field(
-        description="Column name to use as the key for correlation comparison"
-    )
+    key_column: str = Field(description="Column name to use as the key for correlation comparison")
     comparison_columns: Optional[List[str]] = Field(
         default=None,
-        description="List of column names to compare with key column. If None, uses all numeric columns except key column"
+        description="List of column names to compare with key column. If None, uses all numeric columns except key column",
     )
     correlation_method: CorrelationMethod = Field(
-        default=CorrelationMethod.PEARSON,
-        description="Correlation method to use: pearson, spearman, or kendall"
+        default=CorrelationMethod.PEARSON, description="Correlation method to use: pearson, spearman, or kendall"
     )
     output_format: OutputFormat = Field(
-        default=OutputFormat.ALL,
-        description="Output format: json, dataframe, heatmap, or all"
+        default=OutputFormat.ALL, description="Output format: json, dataframe, heatmap, or all"
     )
     min_correlation_threshold: float = Field(
-        default=0.0,
-        description="Minimum absolute correlation value to include in results"
+        default=0.0, ge=0.0, le=1.0, description="Minimum absolute correlation value to include in results"
     )
     sort_by_correlation: bool = Field(
-        default=True,
-        description="Sort results by absolute correlation value (descending)"
+        default=True, description="Sort results by absolute correlation value (descending)"
     )
     exclude_self_correlation: bool = Field(
-        default=True,
-        description="Exclude the key column from correlation with itself"
+        default=True, description="Exclude the key column from correlation with itself"
     )
     filename: Optional[str] = Field(
-        default=None,
-        description="Optional filename to save the heatmap Vega-Lite spec as JSON (without extension)"
+        default=None, description="Optional filename to save the heatmap Vega-Lite spec as JSON (without extension)"
     )
     heatmap_style: str = Field(
         default="coolwarm",
         description="Vega-Lite color scheme for the heatmap: coolwarm (mapped "
-                     "to 'redblue'), viridis, plasma, turbo, etc. — see "
-                     "https://vega.github.io/vega/docs/schemes/"
+        "to 'redblue'), viridis, plasma, turbo, etc. — see "
+        "https://vega.github.io/vega/docs/schemes/",
     )
-    figure_size: tuple = Field(
-        default=(10, 8),
-        description="Figure size for heatmap (width, height)"
-    )
+    figure_size: tuple = Field(default=(10, 8), description="Figure size for heatmap (width, height)")
 
 
-class CorrelationAnalysisTool(AbstractTool):
+class CorrelationAnalysisTool(AnalysisDataTool):
     """
-    Tool for analyzing correlations between a key column and other columns in a DataFrame.
+    Analyze correlations between a key column and other columns in a named dataset or DataFrame.
+
+    Returns pairwise sample counts and reasons for undefined coefficients. Names and aliases
+    resolve against the current request's catalog.
 
     This tool helps identify relationships between a target variable and potential
     predictor variables, useful for business analytics, feature selection, and
@@ -114,57 +111,48 @@ class CorrelationAnalysisTool(AbstractTool):
         df: pd.DataFrame,
         key_column: str,
         comparison_columns: List[str],
-        method: str
-    ) -> pd.Series:
-        """
-        Calculate correlations between key column and comparison columns.
+        method: str,
+    ) -> tuple[pd.Series, Dict[str, int], Dict[str, str]]:
+        """Calculate coefficients using pairwise complete observations, preserving undefined results.
 
-        Args:
-            df: DataFrame to analyze
-            key_column: Key column name
-            comparison_columns: List of columns to compare with
-            method: Correlation method
-
-        Returns:
-            Series with correlation values
+        Counts are the rows where both values are non-null. Non-finite numeric values invalidate
+        a coefficient instead of silently changing its sample. Reasons remain separate from values.
         """
-        correlations = {}
+        correlations: Dict[str, Optional[float]] = {}
+        pairwise_n: Dict[str, int] = {}
+        reasons: Dict[str, str] = {}
         key_data = df[key_column]
-
-        for col in comparison_columns:
+        for column in comparison_columns:
+            other = df[column]
+            mask = key_data.notna() & other.notna()
+            left, right = key_data[mask], other[mask]
+            pairwise_n[column] = int(mask.sum())
+            correlations[column] = None
             try:
-                # Skip if column doesn't exist
-                if col not in df.columns:
-                    self.logger.warning(f"Column '{col}' not found in DataFrame")
-                    continue
-
-                # Skip non-numeric columns for pearson correlation
-                if method == 'pearson' and not pd.api.types.is_numeric_dtype(df[col]):
-                    self.logger.info(f"Skipping non-numeric column '{col}' for Pearson correlation")
-                    continue
-
-                # Calculate correlation
-                corr_value = key_data.corr(df[col], method=method)
-
-                # Handle NaN correlations
-                if pd.isna(corr_value):
-                    self.logger.warning(f"Correlation between '{key_column}' and '{col}' is NaN")
-                    correlations[col] = 0.0
+                if pairwise_n[column] < 2:
+                    reasons[column] = "insufficient_pairs"
+                elif not pd.api.types.is_numeric_dtype(left) or not pd.api.types.is_numeric_dtype(right):
+                    reasons[column] = "non_numeric_column"
+                elif (
+                    not np.isfinite(left.to_numpy(dtype=float)).all()
+                    or not np.isfinite(right.to_numpy(dtype=float)).all()
+                ):
+                    reasons[column] = "non_finite_values"
+                elif left.nunique() < 2 or right.nunique() < 2:
+                    reasons[column] = "constant_column"
                 else:
-                    correlations[col] = corr_value
-
-            except Exception as e:
-                self.logger.error(f"Error calculating correlation for column '{col}': {e}")
-                correlations[col] = 0.0
-
-        return pd.Series(correlations)
+                    value = float(left.corr(right, method=method))
+                    if np.isfinite(value):
+                        correlations[column] = value
+                    else:
+                        reasons[column] = "undefined_coefficient"
+            except Exception as exc:
+                self.logger.warning("Correlation calculation failed for %s: %s", column, exc)
+                reasons[column] = f"calculation_error: {exc}"
+        return pd.Series(correlations, dtype=float), pairwise_n, reasons
 
     def _create_correlation_heatmap(
-        self,
-        correlations: pd.Series,
-        key_column: str,
-        style: str = "coolwarm",
-        figure_size: tuple = (10, 8)
+        self, correlations: pd.Series, key_column: str, style: str = "coolwarm", figure_size: tuple = (10, 8)
     ) -> Dict[str, Any]:
         """
         Create a correlation heatmap using altair (FEAT-423).
@@ -180,26 +168,33 @@ class CorrelationAnalysisTool(AbstractTool):
             Vega-Lite JSON spec (dict) for the heatmap, or ``{}`` on error.
         """
         try:
-            heatmap_df = pd.DataFrame({
-                "key": key_column,
-                "variable": correlations.index,
-                "correlation": correlations.values,
-            })
+            heatmap_df = pd.DataFrame(
+                {
+                    "key": key_column,
+                    "variable": correlations.index,
+                    "correlation": correlations.values,
+                }
+            )
 
             scheme = self._CMAP_TO_VEGA_SCHEME.get(style, style)
-            chart = alt.Chart(heatmap_df).mark_rect().encode(
-                x=alt.X("variable:N", title="Variables", sort=None),
-                y=alt.Y("key:N", title="Key Variable"),
-                color=alt.Color(
-                    "correlation:Q",
-                    scale=alt.Scale(scheme=scheme, domain=[-1, 1]),
-                    legend=alt.Legend(title="Correlation Coefficient"),
-                ),
-                tooltip=["variable", alt.Tooltip("correlation:Q", format=".3f")],
-            ).properties(
-                title=f"Correlation Analysis: {key_column} vs Other Variables",
-                width=min(60 * max(len(correlations), 1), int(figure_size[0] * 80)),
-                height=int(figure_size[1] * 15),
+            chart = (
+                alt.Chart(heatmap_df)
+                .mark_rect()
+                .encode(
+                    x=alt.X("variable:N", title="Variables", sort=None),
+                    y=alt.Y("key:N", title="Key Variable"),
+                    color=alt.Color(
+                        "correlation:Q",
+                        scale=alt.Scale(scheme=scheme, domain=[-1, 1]),
+                        legend=alt.Legend(title="Correlation Coefficient"),
+                    ),
+                    tooltip=["variable", alt.Tooltip("correlation:Q", format=".3f")],
+                )
+                .properties(
+                    title=f"Correlation Analysis: {key_column} vs Other Variables",
+                    width=min(60 * max(len(correlations), 1), int(figure_size[0] * 80)),
+                    height=int(figure_size[1] * 15),
+                )
             )
 
             return chart.to_dict()
@@ -209,10 +204,7 @@ class CorrelationAnalysisTool(AbstractTool):
             return {}
 
     def _create_bar_chart(
-        self,
-        correlations: pd.Series,
-        key_column: str,
-        figure_size: tuple = (12, 6)
+        self, correlations: pd.Series, key_column: str, figure_size: tuple = (12, 6)
     ) -> Dict[str, Any]:
         """
         Create a bar chart of correlations using altair (FEAT-423).
@@ -227,28 +219,33 @@ class CorrelationAnalysisTool(AbstractTool):
         """
         try:
             # Sort by absolute correlation value
-            sorted_corr = correlations.reindex(
-                correlations.abs().sort_values(ascending=True).index
+            sorted_corr = correlations.reindex(correlations.abs().sort_values(ascending=True).index)
+
+            bar_df = pd.DataFrame(
+                {
+                    "variable": sorted_corr.index,
+                    "correlation": sorted_corr.values,
+                }
             )
 
-            bar_df = pd.DataFrame({
-                "variable": sorted_corr.index,
-                "correlation": sorted_corr.values,
-            })
-
-            chart = alt.Chart(bar_df).mark_bar().encode(
-                y=alt.Y("variable:N", sort=None, title=None),
-                x=alt.X("correlation:Q", title="Correlation Coefficient"),
-                color=alt.condition(
-                    alt.datum.correlation < 0,
-                    alt.value("#E74C3C"),
-                    alt.value("#4A90D9"),
-                ),
-                tooltip=["variable", alt.Tooltip("correlation:Q", format=".3f")],
-            ).properties(
-                title=f"Correlation Analysis: {key_column} vs Other Variables",
-                width=int(figure_size[0] * 40),
-                height=max(200, 25 * len(sorted_corr)),
+            chart = (
+                alt.Chart(bar_df)
+                .mark_bar()
+                .encode(
+                    y=alt.Y("variable:N", sort=None, title=None),
+                    x=alt.X("correlation:Q", title="Correlation Coefficient"),
+                    color=alt.condition(
+                        alt.datum.correlation < 0,
+                        alt.value("#E74C3C"),
+                        alt.value("#4A90D9"),
+                    ),
+                    tooltip=["variable", alt.Tooltip("correlation:Q", format=".3f")],
+                )
+                .properties(
+                    title=f"Correlation Analysis: {key_column} vs Other Variables",
+                    width=int(figure_size[0] * 40),
+                    height=max(200, 25 * len(sorted_corr)),
+                )
             )
 
             return chart.to_dict()
@@ -259,7 +256,7 @@ class CorrelationAnalysisTool(AbstractTool):
 
     async def _execute(
         self,
-        dataframe: pd.DataFrame,
+        dataframe: str | pd.DataFrame,
         key_column: str,
         comparison_columns: Optional[List[str]] = None,
         correlation_method: CorrelationMethod = CorrelationMethod.PEARSON,
@@ -270,7 +267,7 @@ class CorrelationAnalysisTool(AbstractTool):
         filename: Optional[str] = None,
         heatmap_style: str = "coolwarm",
         figure_size: tuple = (10, 8),
-        **kwargs
+        **kwargs: Any,
     ) -> Dict[str, Any]:
         """
         Execute correlation analysis.
@@ -279,9 +276,16 @@ class CorrelationAnalysisTool(AbstractTool):
             Dictionary containing correlation results in requested formats
         """
 
-        # Validate input
+        # Names resolve lazily; direct DataFrames remain supported for Python callers.
+        dataset_name = dataframe if isinstance(dataframe, str) else None
+        if dataset_name is not None:
+            dataframe = self._get_dataframe(dataset_name)
         if not isinstance(dataframe, pd.DataFrame):
-            raise ValueError("Input must be a pandas DataFrame")
+            raise ValueError("Input must be a dataset name/alias or a pandas DataFrame")
+        if not dataframe.columns.is_unique:
+            raise ValueError("Dataset column names must be unique")
+        correlation_method = CorrelationMethod(correlation_method)
+        output_format = OutputFormat(output_format)
 
         if dataframe.empty:
             raise ValueError("DataFrame is empty")
@@ -314,75 +318,76 @@ class CorrelationAnalysisTool(AbstractTool):
         if not comparison_columns:
             raise ValueError("No valid comparison columns found")
 
-        # Calculate correlations
-        correlations = self._calculate_correlations(
+        # Calculate all requested pairs; diagnostics also survive numeric threshold filtering.
+        correlations, pairwise_n, reasons = self._calculate_correlations(
             dataframe, key_column, comparison_columns, correlation_method.value
         )
-
-        # Apply minimum threshold filter
         if min_correlation_threshold > 0:
-            correlations = correlations[correlations.abs() >= min_correlation_threshold]
-            self.logger.info(f"Filtered to {len(correlations)} correlations above threshold {min_correlation_threshold}")
-
-        # Sort by correlation if requested
+            correlations = correlations[correlations.isna() | (correlations.abs() >= min_correlation_threshold)]
         if sort_by_correlation:
             correlations = correlations.reindex(correlations.abs().sort_values(ascending=False).index)
-
-        # Generate timestamp
+        valid = correlations.dropna()
+        positive, negative = valid[valid > 0], valid[valid < 0]
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-
-        # Prepare base result
+        records = [
+            {
+                "column": column,
+                "correlation": float(value) if pd.notna(value) else None,
+                "n": pairwise_n[column],
+                "reason": reasons.get(column),
+            }
+            for column, value in correlations.items()
+        ]
         result = {
+            "dataset": dataset_name,
+            "rows": len(dataframe),
+            "pairwise_n": pairwise_n,
+            "undefined_correlations": reasons,
             "key_column": key_column,
             "correlation_method": correlation_method.value,
             "comparison_columns_count": len(comparison_columns),
-            "valid_correlations_count": len(correlations),
+            "valid_correlations_count": len(valid),
             "timestamp": timestamp,
             "analysis_summary": {
                 "highest_positive_correlation": {
-                    "column": correlations.idxmax() if len(correlations) > 0 else None,
-                    "value": correlations.max() if len(correlations) > 0 else None
+                    "column": positive.idxmax() if len(positive) else None,
+                    "value": float(positive.max()) if len(positive) else None,
                 },
                 "highest_negative_correlation": {
-                    "column": correlations.idxmin() if len(correlations) > 0 else None,
-                    "value": correlations.min() if len(correlations) > 0 else None
+                    "column": negative.idxmin() if len(negative) else None,
+                    "value": float(negative.min()) if len(negative) else None,
                 },
-                "mean_absolute_correlation": correlations.abs().mean() if len(correlations) > 0 else 0,
-                "strong_correlations_count": len(correlations[correlations.abs() >= 0.7]) if len(correlations) > 0 else 0
-            }
+                "mean_absolute_correlation": float(valid.abs().mean()) if len(valid) else None,
+                "strong_correlations_count": int((valid.abs() >= 0.7).sum()),
+            },
         }
-
-        # Generate outputs based on requested format
         if output_format in [OutputFormat.JSON, OutputFormat.ALL]:
             result["json_output"] = {
-                "correlations": correlations.to_dict(),
-                "sorted_correlations": [
-                    {"column": col, "correlation": float(corr)}
-                    for col, corr in correlations.items()
-                ]
+                "correlations": {entry["column"]: entry["correlation"] for entry in records},
+                "sorted_correlations": records,
             }
-
         if output_format in [OutputFormat.DATAFRAME, OutputFormat.ALL]:
-            correlation_df = pd.DataFrame({
-                'column': correlations.index,
-                'correlation': correlations.values,
-                'abs_correlation': correlations.abs().values
-            }).reset_index(drop=True)
-
+            table_records = [
+                {**entry, "abs_correlation": abs(entry["correlation"]) if entry["correlation"] is not None else None}
+                for entry in records
+            ]
+            correlation_df = pd.DataFrame(
+                table_records, columns=["column", "correlation", "abs_correlation", "n", "reason"]
+            )
             result["dataframe_output"] = {
-                "correlation_dataframe": correlation_df.to_dict('records'),
+                "correlation_dataframe": table_records,
                 "dataframe_shape": correlation_df.shape,
-                "dataframe_html": correlation_df.to_html(classes='correlation-table', table_id='correlation-results')
+                "dataframe_html": correlation_df.to_html(classes="correlation-table", table_id="correlation-results"),
             }
 
         if output_format in [OutputFormat.HEATMAP, OutputFormat.ALL]:
             # Create heatmap
-            heatmap_spec = self._create_correlation_heatmap(
-                correlations, key_column, heatmap_style, figure_size
+            heatmap_spec = (
+                self._create_correlation_heatmap(valid, key_column, heatmap_style, figure_size) if len(valid) else {}
             )
 
             # Create bar chart
-            bar_chart_spec = self._create_bar_chart(correlations, key_column, figure_size)
+            bar_chart_spec = self._create_bar_chart(valid, key_column, figure_size) if len(valid) else {}
 
             result["heatmap_output"] = {
                 # Vega-Lite JSON specs (FEAT-423) — the frontend renders
@@ -390,13 +395,13 @@ class CorrelationAnalysisTool(AbstractTool):
                 "heatmap_vegalite": heatmap_spec,
                 "bar_chart_vegalite": bar_chart_spec,
                 "heatmap_style": heatmap_style,
-                "figure_size": figure_size
+                "figure_size": figure_size,
             }
 
             # Save heatmap spec to file if filename provided
             if filename and heatmap_spec:
                 try:
-                    if not filename.endswith('.json'):
+                    if not filename.endswith(".json"):
                         filename = f"{filename}_{timestamp}.json"
 
                     # Ensure output directory exists
@@ -406,16 +411,17 @@ class CorrelationAnalysisTool(AbstractTool):
                     else:
                         file_path = Path(filename)
 
-                    with open(file_path, 'w', encoding='utf-8') as f:
-                        json.dump(heatmap_spec, f, indent=2)
+                    await asyncio.to_thread(file_path.write_text, json.dumps(heatmap_spec, indent=2), encoding="utf-8")
 
                     self.logger.info(f"Heatmap Vega-Lite spec saved to: {file_path}")
 
-                    result["heatmap_output"].update({
-                        "file_path": str(file_path),
-                        "file_url": self.to_static_url(file_path),
-                        "file_size": file_path.stat().st_size
-                    })
+                    result["heatmap_output"].update(
+                        {
+                            "file_path": str(file_path),
+                            "file_url": self.to_static_url(file_path),
+                            "file_size": file_path.stat().st_size,
+                        }
+                    )
 
                 except Exception as e:
                     self.logger.error(f"Failed to save heatmap: {e}")

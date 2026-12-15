@@ -2910,7 +2910,8 @@ class DatasetManager(AbstractToolkit):
         """Register agent-level datasource descriptors (FEAT-593). Returns registered names.
 
         Each item is a ``DatasourceSpec`` model or dict. A failing entry is logged at WARNING
-        (never with secret values) and skipped.
+        (never with secret values) and skipped. After a batch with successful registrations,
+        notify listeners so the agent and REPL reflect the loaded datasets before returning.
 
         Args:
             datasources: Validated datasource models or their dictionary representations.
@@ -3021,6 +3022,8 @@ class DatasetManager(AbstractToolkit):
             except Exception as exc:  # noqa: BLE001 — one bad descriptor must not abort the rest
                 name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", "?")
                 self.logger.warning("replay_datasources: skipped %r (%s)", name, type(exc).__name__)
+        if registered:
+            self._notify_change()
         return registered
 
     async def create_deltatable_from_parquet(

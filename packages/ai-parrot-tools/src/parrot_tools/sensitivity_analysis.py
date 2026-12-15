@@ -6,12 +6,13 @@ Generates tornado-style rankings and elasticity coefficients.
 """
 
 import math
-from typing import Dict, List, Literal, Optional, Type
+from typing import Any, Dict, List, Literal, Optional, Type
 
 import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
-from .abstract import AbstractTool, ToolResult
+from .abstract import ToolResult
+from ._analysis_data import AnalysisDataTool
 from .whatif import DerivedMetric, MetricsCalculator
 
 
@@ -60,7 +61,7 @@ class SensitivityAnalysisInput(BaseModel):
         return self
 
 
-class SensitivityAnalysisTool(AbstractTool):
+class SensitivityAnalysisTool(AnalysisDataTool):
     """Analyze which variables have the greatest impact on a target metric.
 
     Performs one-at-a-time sensitivity analysis: varies each input variable
@@ -70,7 +71,7 @@ class SensitivityAnalysisTool(AbstractTool):
 
     args_schema: Type[BaseModel] = SensitivityAnalysisInput
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(
             name="sensitivity_analysis",
             description=(
@@ -79,15 +80,6 @@ class SensitivityAnalysisTool(AbstractTool):
             ),
             **kwargs,
         )
-        self._parent_agent = None
-
-    def _get_dataframe(self, df_name: str) -> pd.DataFrame:
-        """Resolve DataFrame from parent agent."""
-        if self._parent_agent and hasattr(self._parent_agent, "dataframes"):
-            df = self._parent_agent.dataframes.get(df_name)
-            if df is not None:
-                return df
-        raise ValueError(f"Dataset '{df_name}' not found")
 
     @staticmethod
     def _apply_variation(df: pd.DataFrame, variable: str, variation: float, mode: str) -> pd.DataFrame:
@@ -139,17 +131,17 @@ class SensitivityAnalysisTool(AbstractTool):
         results.sort(key=lambda result: float(result["range"]), reverse=True)
         return base_value, results
 
-    async def _execute(self, **kwargs) -> ToolResult:
+    async def _execute(self, **kwargs: Any) -> ToolResult:
         """Execute sensitivity analysis."""
         try:
             input_data = SensitivityAnalysisInput(**kwargs)
         except Exception as e:
-            return ToolResult(success=False, result={}, error=f"Invalid input: {e}")
+            return ToolResult(success=False, status="error", result={}, error=f"Invalid input: {e}")
 
         try:
             df = self._get_dataframe(input_data.df_name)
         except ValueError as e:
-            return ToolResult(success=False, result={}, error=str(e))
+            return ToolResult(success=False, status="error", result={}, error=str(e))
 
         # Setup calculator
         calculator = MetricsCalculator()
@@ -162,6 +154,7 @@ class SensitivityAnalysisTool(AbstractTool):
         except Exception as e:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error=f"Cannot calculate target metric '{input_data.target_metric}': {e}",
             )
@@ -176,7 +169,7 @@ class SensitivityAnalysisTool(AbstractTool):
                     input_data.variation_mode,
                 )
             except ValueError as exc:
-                return ToolResult(success=False, result={}, error=str(exc))
+                return ToolResult(success=False, status="error", result={}, error=str(exc))
             return ToolResult(
                 success=True,
                 result={"target_metric": input_data.target_metric, "base_value": base_value, "ranking": results},
@@ -191,6 +184,7 @@ class SensitivityAnalysisTool(AbstractTool):
         if not variables:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error="No numeric input variables found to analyze",
             )
