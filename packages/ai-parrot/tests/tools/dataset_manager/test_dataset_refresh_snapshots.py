@@ -8,7 +8,12 @@ from typing import Any
 import pandas as pd
 import pytest
 
+import inspect
+
+from parrot.bots.agent import BasicAgent
+from parrot.bots.base import BaseBot
 from parrot.bots.data import PandasAgent, _agent_refresh_operation
+from parrot.tools.dataset_manager.tool import _refresh_snapshot_holder
 from parrot.clients.base import AbstractClient
 from parrot.models import AIMessage, CompletionUsage
 from parrot.tools.dataset_manager import DatasetEntry, DatasetManager
@@ -598,3 +603,305 @@ class TestRefreshAgentAsk:
         assert session_tool.dataframes["orders"] is not session.service._snapshots["orders"].frame
         assert _repl_value(agent) == 1  # the shared REPL still serves the agent's own manager
         assert agent._refresh_active_count() == 0
+
+
+class _StreamProbe:
+    """Records what each step of a scripted inherited stream observes."""
+
+    def __init__(self, harness: _Harness, agent: PandasAgent) -> None:
+        """Bind the probe to one harness/agent pair."""
+        self.harness = harness
+        self.agent = agent
+        self.steps: list[dict[str, Any]] = []
+        self.gates: list[Callable[[], Awaitable[None]]] = []
+        self.closed = False
+        self.operations: list[Any] = []
+
+    def observe(self) -> dict[str, Any]:
+        """Capture the pinned version, REPL value and bound operation seen by the running step."""
+        holder = _refresh_snapshot_holder.get()
+        pinned = [snapshot.version for snapshot in holder.snapshots.values()] if holder is not None else []
+        operation = _agent_refresh_operation.get()
+        self.operations.append(operation)
+        record = {"pinned": pinned, "repl": _repl_value(self.agent), "operation": operation is not None}
+        self.steps.append(record)
+        return record
+
+    async def inner(self, agent: PandasAgent, question: str, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        """Stand-in for the inherited stream: adopts like the real one, then yields scripted steps."""
+        try:
+            await agent._prepare_stream_request(
+                question,
+                llm=agent._llm,
+                rendered_history=[],
+                output_mode=None,
+                use_tools=False,
+                structured_output=None,
+            )
+            for index, gate in enumerate(self.gates):
+                self.observe()
+                await gate()
+                yield f"step-{index}"
+        finally:
+            self.closed = True
+
+
+@pytest.fixture
+def stream_env(monkeypatch: pytest.MonkeyPatch) -> tuple[_Harness, PandasAgent, _StreamProbe]:
+    """Build an agent whose inherited stream is the scripted probe."""
+    harness = _Harness()
+
+    async def on_ask() -> None:
+        """The scripted stream never reaches the provider."""
+
+    agent = _make_agent(harness, on_ask)
+    probe = _StreamProbe(harness, agent)
+    monkeypatch.setattr(BaseBot, "ask_stream", lambda self, *a, **kw: probe.inner(self, *a, **kw))
+    return harness, agent, probe
+
+
+async def _noop() -> None:
+    """Gate that never blocks."""
+
+
+def _assert_idle(agent: PandasAgent) -> None:
+    """The caller's context and the agent bookkeeping hold nothing from a stream."""
+    assert _agent_refresh_operation.get() is None
+    assert _refresh_snapshot_holder.get() is None
+    assert agent._refresh_active_count() == 0
+
+
+class TestRefreshAgentStream:
+    """Pin lifetime and context hygiene across async-generator boundaries."""
+
+    @pytest.mark.asyncio
+    async def test_signature_is_inherited(self) -> None:
+        """The override keeps the inherited, introspectable signature."""
+        assert inspect.signature(PandasAgent.ask_stream) == inspect.signature(BasicAgent.ask_stream)
+        assert inspect.isasyncgenfunction(PandasAgent.ask_stream)
+
+    @pytest.mark.asyncio
+    async def test_context_is_reset_between_stream_yields(
+        self, stream_env: tuple[_Harness, PandasAgent, _StreamProbe]
+    ) -> None:
+        """Steps run from distinct tasks keep the v1 pin; the consumer never inherits the stream's ContextVars."""
+        harness, agent, probe = stream_env
+        probe.gates = [_noop, _noop, _noop]
+        stream = agent.ask_stream("q")
+
+        async def step() -> Any:
+            """Advance the stream one step inside the running task."""
+            item = await stream.__anext__()
+            _assert_no_leak_in_task()
+            return item
+
+        def _assert_no_leak_in_task() -> None:
+            """The task that resumed the stream sees none of its snapshot ContextVars."""
+            assert _agent_refresh_operation.get() is None
+            assert _refresh_snapshot_holder.get() is None
+
+        assert await asyncio.create_task(step()) == "step-0"
+        _assert_idle_context = (_agent_refresh_operation.get(), _refresh_snapshot_holder.get())
+        assert _assert_idle_context == (None, None)
+        assert agent._refresh_active_count() == 1
+
+        harness.publish("generation:2", harness.frame(2))
+        assert await asyncio.create_task(step()) == "step-1"
+        assert probe.steps[1]["pinned"] == ["generation:1"]  # v2 was published; the stream stays on v1
+        assert probe.steps[1]["operation"] is True
+        assert probe.operations[0] is probe.operations[1]
+
+        await asyncio.create_task(stream.aclose())  # closed from a third task
+        assert probe.closed
+        _assert_idle(agent)
+        assert _repl_value(agent) == 1
+
+        async with agent._refresh_operation():  # the next idle operation adopts the newest version
+            pass
+        assert _repl_value(agent) == 2
+
+    @pytest.mark.asyncio
+    async def test_exhaustion_error_and_early_close_release_everything(
+        self, stream_env: tuple[_Harness, PandasAgent, _StreamProbe]
+    ) -> None:
+        """Every exit path returns the agent to idle, sequentially in one task."""
+        harness, agent, probe = stream_env
+
+        probe.gates = [_noop, _noop]
+        assert [item async for item in agent.ask_stream("q")] == ["step-0", "step-1"]
+        _assert_idle(agent)
+
+        async def boom() -> None:
+            """Fail inside the second step."""
+            raise RuntimeError("stream failed")
+
+        probe.gates = [_noop, boom]
+        with pytest.raises(RuntimeError, match="stream failed"):
+            async for _ in agent.ask_stream("q"):
+                pass
+        _assert_idle(agent)
+
+        probe.gates = [_noop, _noop, _noop]
+        probe.closed = False
+        stream = agent.ask_stream("q")
+        async for _ in stream:
+            break
+        assert agent._refresh_active_count() == 1
+        await stream.aclose()
+        assert probe.closed
+        _assert_idle(agent)
+
+        never_started = agent.ask_stream("q")
+        await never_started.aclose()
+        _assert_idle(agent)
+
+    @pytest.mark.asyncio
+    async def test_cancellation_releases_and_a_later_stream_runs(
+        self, stream_env: tuple[_Harness, PandasAgent, _StreamProbe]
+    ) -> None:
+        """Cancelling a blocked step releases the operation; a retry afterwards works."""
+        harness, agent, probe = stream_env
+        blocked = asyncio.Event()
+
+        async def hold() -> None:
+            """Block the step until cancelled."""
+            blocked.set()
+            await asyncio.Event().wait()
+
+        probe.gates = [hold]
+        stream = agent.ask_stream("q")
+
+        async def consume() -> Any:
+            """Drive the stream from its own task."""
+            return await stream.__anext__()
+
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(blocked.wait(), timeout=5)
+        assert agent._refresh_active_count() == 1
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        _assert_idle(agent)
+
+        probe.gates = [_noop]
+        assert [item async for item in agent.ask_stream("q")] == ["step-0"]
+        _assert_idle(agent)
+
+    @pytest.mark.asyncio
+    async def test_slow_stream_delays_adoption_without_blocking_new_calls(
+        self, stream_env: tuple[_Harness, PandasAgent, _StreamProbe]
+    ) -> None:
+        """An open stream keeps the REPL on its version; other asks run and the next idle one adopts."""
+        harness, agent, probe = stream_env
+        release = asyncio.Event()
+
+        async def slow() -> None:
+            """Hold the stream open until released."""
+            await release.wait()
+
+        probe.gates = [slow]
+        stream = agent.ask_stream("q")
+        pending = asyncio.create_task(stream.__anext__())
+        while not probe.steps:
+            await asyncio.sleep(0)
+        assert agent._refresh_active_count() == 1
+
+        harness.publish("generation:2", harness.frame(2))
+        async with agent._refresh_operation():  # a new call is not blocked by the slow stream
+            assert agent._refresh_active_count() == 2
+        assert _repl_value(agent) == 1
+        assert not pending.done()
+
+        release.set()
+        assert await pending == "step-0"
+        await stream.aclose()
+        _assert_idle(agent)
+        async with agent._refresh_operation():
+            pass
+        assert _repl_value(agent) == 2
+
+    @pytest.mark.asyncio
+    async def test_adoption_failure_is_reported_and_retried(
+        self, stream_env: tuple[_Harness, PandasAgent, _StreamProbe]
+    ) -> None:
+        """A failed adoption surfaces from the stream, leaks nothing, and the next stream retries."""
+        harness, agent, probe = stream_env
+        probe.gates = [_noop]
+        tool = agent._get_python_pandas_tool()
+        real_register = tool.register_dataframes
+        failures = {"left": 1}
+
+        def flaky(dataframes: dict[str, pd.DataFrame], alias_map: dict[str, str] | None = None) -> None:
+            """Fail once, then behave normally."""
+            if failures["left"]:
+                failures["left"] -= 1
+                raise RuntimeError("repl unavailable")
+            real_register(dataframes, alias_map=alias_map)
+
+        tool.register_dataframes = flaky  # type: ignore[method-assign]
+        harness.publish("generation:2", harness.frame(2))
+
+        with pytest.raises(RuntimeError, match="repl unavailable"):
+            async for _ in agent.ask_stream("q"):
+                pass
+        _assert_idle(agent)
+        assert _repl_value(agent) == 1
+
+        assert [item async for item in agent.ask_stream("q")] == ["step-0"]
+        assert probe.steps[-1]["repl"] == 2
+        _assert_idle(agent)
+
+    @pytest.mark.asyncio
+    async def test_nested_ask_inside_a_step_and_sequential_streams(
+        self, stream_env: tuple[_Harness, PandasAgent, _StreamProbe]
+    ) -> None:
+        """A stream step that asks reuses the stream's operation; sequential streams do not interfere."""
+        harness, agent, probe = stream_env
+        inner_ops: list[Any] = []
+
+        async def nested() -> None:
+            """Open a nested operation inside the running step."""
+            outer = _agent_refresh_operation.get()
+            async with agent._refresh_operation():
+                inner_ops.append(_agent_refresh_operation.get() is outer)
+                assert agent._refresh_active_count() == 1
+
+        probe.gates = [nested]
+        assert [item async for item in agent.ask_stream("q")] == ["step-0"]
+        assert inner_ops == [True]
+        _assert_idle(agent)
+
+        probe.gates = [_noop]
+        first = [item async for item in agent.ask_stream("q")]
+        second = [item async for item in agent.ask_stream("q")]
+        assert first == second == ["step-0"]
+        _assert_idle(agent)
+
+    @pytest.mark.asyncio
+    async def test_real_inherited_stream_keeps_events_and_adopts(self) -> None:
+        """The unmocked inherited stream still yields its events and ends with the agent idle."""
+        harness = _Harness()
+        seen: list[int] = []
+
+        async def on_ask() -> None:
+            """Unused: streaming goes through the client's ask_stream."""
+
+        agent = _make_agent(harness, on_ask)
+        harness.publish("generation:2", harness.frame(2))
+
+        async def client_stream(prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+            """Record the REPL version visible while the real stream runs."""
+            seen.append(_repl_value(agent))
+            yield "ok"
+
+        agent._llm.ask_stream = client_stream  # type: ignore[method-assign]
+        events = [
+            event
+            async for event in agent.ask_stream(
+                "how many orders?", use_conversation_history=False, use_tools=False, persist_turn=False
+            )
+        ]
+        assert "ok" in events
+        assert isinstance(events[-1], AIMessage)
+        assert seen == [2]  # adopted before routing and prompt construction
+        _assert_idle(agent)
