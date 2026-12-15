@@ -1270,6 +1270,7 @@ class TelegramHumanChannel(HumanChannel):
         state: PromptState,
         respondent: Optional[str] = None,
         decided_at: Optional[datetime] = None,
+        comment: Optional[str] = None,
     ) -> bool:
         """Prune matching terminal delivery memory without replacing Telegram cards.
 
@@ -1286,6 +1287,7 @@ class TelegramHumanChannel(HumanChannel):
             state: What the prompt must now show.
             respondent: Display name (or id) of who decided, for terminal states.
             decided_at: When the state was reached (UTC).
+            comment: Deciding comment (unused: Telegram cards are not replaced).
 
         Returns:
             ``False`` always: no Telegram card is edited here.
