@@ -10,15 +10,14 @@ Covers:
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 
-from parrot.conf import default_dsn
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.factory import build_graph_memory_toolkit
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN") or default_dsn
+PG_DSN = GRAPHINDEX_PG_DSN
 
 _TEMPORAL_TOOL_NAMES = {"graph_as_of", "graph_concept_history", "graph_diff", "graph_hybrid_retrieve"}
 

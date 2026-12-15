@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import os
 import random
 import uuid
 from collections.abc import AsyncIterator
@@ -13,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import orjson
 import pytest
 
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.factory import make_stub_tenant_context
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence, _assertion_json, _node_content_hash
 from parrot.knowledge.graphindex.pg_schema import resolve_pg_settings
@@ -26,7 +26,7 @@ from parrot.knowledge.graphindex.schema import (
 )
 from parrot.knowledge.ontology.schema import TenantContext
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN")
+PG_DSN = GRAPHINDEX_PG_DSN
 
 
 def _day(day: int) -> datetime:

@@ -80,6 +80,10 @@ else:
 # Admin DSN for schema migrations; defaults to the runtime DSN, which is already read/write.
 PARROT_ADMIN_DSN = config.get("PARROT_ADMIN_DSN", fallback=default_dsn)
 
+# GraphIndex Postgres DSN used by the live GraphIndex test suites; defaults to the runtime DSN,
+# which is read/write. An exported GRAPHINDEX_PG_DSN still takes precedence.
+GRAPHINDEX_PG_DSN = config.get("GRAPHINDEX_PG_DSN", fallback=default_dsn)
+
 # Redis:
 CACHE_HOST = config.get("CACHE_HOST", fallback="localhost")
 CACHE_PORT = config.get("CACHE_PORT", fallback=6379)

@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.factory import make_stub_tenant_context
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 
 from .persistence_conformance import ALL_CASES, CROSSING_CASES, DATED_CASES, EMBEDDING_CASES
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN")
+PG_DSN = GRAPHINDEX_PG_DSN
 pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs a disposable pgvector database in GRAPHINDEX_PG_DSN")
 
 CASES = [*ALL_CASES, *DATED_CASES, *CROSSING_CASES, *EMBEDDING_CASES]
