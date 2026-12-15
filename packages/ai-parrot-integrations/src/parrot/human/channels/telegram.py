@@ -64,6 +64,7 @@ except ImportError:
 
 
 _CANCEL_RETRY_TEXT = "⚠️ Cancellation not recorded. Please try again."
+_COMMENT_DISMISSED_TEXT = "🛑 Comment prompt dismissed."
 _COMMENT_PROMPT_INACTIVE_TEXT = "⌛ This prompt is no longer active."
 _RESPONSE_RETRY_TEXT = "⚠️ Response not recorded. Please try again."
 
@@ -230,8 +231,9 @@ class TelegramHumanChannel(HumanChannel):
         return chat_id in self._awaiting_text or self._live_comment(chat_id) is not None
 
     def _has_pending_filter(self, message: "Message") -> bool:
-        """Filter: only handle /cancel when there is something to cancel."""
-        return bool(self._pending_by_chat.get(message.chat.id))
+        """Filter: only handle /cancel when there is something to cancel (an interaction or a reason prompt)."""
+        chat_id = message.chat.id
+        return bool(self._pending_by_chat.get(chat_id)) or self._live_comment(chat_id) is not None
 
     def _live_comment(self, chat_id: int) -> Optional[_PendingComment]:
         """Return the chat's pending comment entry while it is live, else None.
@@ -254,6 +256,20 @@ class TelegramHumanChannel(HumanChannel):
             )
             return None
         return pending
+
+    def _drop_comment(self, chat_id: int, interaction_id: str, *, held_only: bool = False) -> bool:
+        """Remove the chat's pending entry when it belongs to interaction_id.
+
+        With held_only=True only a strict hold (held is not None) is removed. Returns True when an
+        entry was removed. Never raises.
+        """
+        pending = self._awaiting_comment.get(chat_id)
+        if pending is None or pending.interaction_id != interaction_id:
+            return False
+        if held_only and pending.held is None:
+            return False
+        del self._awaiting_comment[chat_id]
+        return True
 
     async def _send_comment_prompt(self, chat_id: int, pending: _PendingComment, *, required: bool) -> None:
         """Send the reason prompt for pending and record pending.prompt_message_id.
@@ -416,6 +432,9 @@ class TelegramHumanChannel(HumanChannel):
         if self._awaiting_text.get(chat_id) == interaction_id:
             del self._awaiting_text[chat_id]
             self._awaiting_delivery.pop(chat_id, None)
+
+        # FEAT-1032: a cancelled interaction no longer takes a reason
+        self._drop_comment(chat_id, interaction_id)
 
         # Prune the in-memory delivery mapping for this recipient; durable
         # provenance in Redis is left untouched.
@@ -1317,6 +1336,7 @@ class TelegramHumanChannel(HumanChannel):
         Only terminal states prune the in-memory delivery mapping, and only
         when the stored mapping still points at the same delivery attempt — a
         superseded (newer) delivery mapping is never removed by a stale pass.
+        A terminal state also releases a strict reason hold for the recipient.
         Durable provenance in Redis is left untouched.
 
         Args:
@@ -1336,6 +1356,8 @@ class TelegramHumanChannel(HumanChannel):
             current = self._delivery_ids.get(key)
             if current is not None and current == delivery_id:
                 self._delivery_ids.pop(key, None)
+            # FEAT-1032: resolution releases a strict reason hold; soft prompts stay for late comments
+            self._drop_comment(int(recipient), interaction_id, held_only=True)
         return False
 
     async def _handle_voice_reply(self, message: Message) -> None:
@@ -1464,7 +1486,11 @@ class TelegramHumanChannel(HumanChannel):
 
         if not pending:
             self._awaiting_text.pop(chat_id, None)
-            return  # Filter should prevent this, but be defensive.
+            # FEAT-1032: only a reason prompt is left — dismiss it; "/cancel" is never attached as a comment
+            if self._live_comment(chat_id) is not None:
+                self._awaiting_comment.pop(chat_id, None)
+                await message.reply(_COMMENT_DISMISSED_TEXT)
+            return  # Filter should prevent the empty case, but be defensive.
 
         cancelled = 0
         for interaction_id in pending:
@@ -1487,6 +1513,9 @@ class TelegramHumanChannel(HumanChannel):
             self._untrack_pending(chat_id, interaction_id)
             if resolved:
                 cancelled += 1
+
+        # FEAT-1032: any reason prompt still pending for this chat goes with the rest
+        self._awaiting_comment.pop(chat_id, None)
 
         await message.reply(
             f"🛑 Cancelled {cancelled} pending interaction(s)."
@@ -1557,6 +1586,8 @@ class TelegramHumanChannel(HumanChannel):
         if self._awaiting_text.get(chat_id) == interaction_id:
             self._awaiting_text.pop(chat_id, None)
             self._awaiting_delivery.pop(chat_id, None)
+
+        self._drop_comment(chat_id, interaction_id)
 
         self._untrack_pending(chat_id, interaction_id)
 
