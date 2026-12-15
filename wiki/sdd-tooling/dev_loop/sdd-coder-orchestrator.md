@@ -636,6 +636,15 @@ cannot have its argv rewritten transparently, so `parrot_tools.tool_optimization
 (wired through `.codex/hooks.json` + `scripts/sdd/codex_hook.sh`) **denies** the call instead,
 returning the scoped command the seat should run in its place.
 
+`guard_bash` decides on one runner command, bare or wrapped the way native coders write it. It peels, in this order:
+
+- a leading `cd <worktree root> &&`;
+- `source <path>/bin/activate &&`, which the rewritten command keeps;
+- a trailing `2>&1` and a final `| tail …` or `| head …`, which the rewritten command drops.
+
+Anything else that is compound is allowed untouched and left to the engine gate: a second command, `;`, `||`, another
+pipe, a redirection to a file, or a `cd` to any other directory (FEAT-1029).
+
 ### Core detection and escalation
 
 A changed source module is *core* when its **direct** source fan-in — the number of source
