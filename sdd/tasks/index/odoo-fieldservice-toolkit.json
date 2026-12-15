@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-15T04:24:56+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-15T04:43:04+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -190,7 +190,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -202,8 +202,9 @@
       "parallelism_notes": "documents complete_fso from TASK-6484 and the import path exported by TASK-6485; depends on TASK-6487 so the page describes the tested surface (docs policy: last in the graph)",
       "assigned_to": null,
       "started_at": "2026-12-15T04:31:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6488-fieldservice-docs-page.md"
+      "completed_at": "2026-12-15T04:43:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6488-fieldservice-docs-page.md",
+      "verification": "verified"
     }
   ]
 }
