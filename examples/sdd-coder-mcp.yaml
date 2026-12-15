@@ -43,8 +43,6 @@
 #       the probe only checks the binary is on PATH.
 #     - `google_antigravity` (Antigravity managed agent, remote sandbox): GEMINI_API_KEY or
 #       GOOGLE_API_KEY (navconfig env/.env).
-#     - `google_coding` (agy CLI): the official agy login; the probe refuses the community snap and
-#       every attempt refuses to start without the managed hook in its checkout.
 #     - `haiku`         (native seat): no credentials — a Claude Code
 #       sub-agent (`.claude/agents/sdd-coder.md`), not an MCP dispatch.
 
@@ -77,7 +75,6 @@ toolkits:
         # their exact (backend, model) is listed under complexity.strong_models.
         # Every seat above is plain and serves only standard tasks.
         - {label: antigravity, kind: mcp,    backend: google_antigravity, model: gemini-4-neon}
-        - {label: agy,         kind: mcp,    backend: google_coding,      model: gemini-4-neon-high}
         - {label: gpt-5.6-sol,  kind: mcp,   backend: codex,         model: gpt-5.6-sol}
         - {label: kimi-k3,      kind: mcp,   backend: nova,          model: us.moonshotai.kimi-k3}
         - {label: opus,         kind: native, model: opus}
@@ -98,5 +95,4 @@ toolkits:
           - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
           - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
           - {canonical_model: gemini-4-neon, backend: google_antigravity, model: gemini-4-neon}
-          - {canonical_model: gemini-4-neon, backend: google_coding, model: gemini-4-neon-high}
           - {canonical_model: opus-4, backend: native, model: opus}
