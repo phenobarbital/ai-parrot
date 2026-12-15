@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6483
@@ -317,8 +317,16 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-15
+**Notes**: `_confirm_rep`, `complete_fso`, `_read_order_stage`, `_is_completed_stage`, `_returns_pending` per blueprint.
+To keep complexity <= 10 I extracted four more private helpers: `_stage_flags` (one `fsm.stage` read giving name and
+is_closed), `_stage_result`, `_refuse_complete` (steps 1-5, all read-only, run before anyone is asked to approve) and
+`_verify_completed` (step 9). Statuses/warnings: out_of_company, already_complete, conflict
+(order_closed_not_completed), blocked (returns_pending), denied (no_representative / approval_not_granted),
+conflict (stage_changed_after_approval), error (action_failed:<ExcType> / no_state_change). No write on stage_id.
+Validation: test_odoo_toolkit green; ruff clean; fake-manager smoke over 14 scenarios (happy path, already complete,
+cancelled, returns pending, no rep, denied, consensus-conflict dict, timeout, journal RuntimeError, no targets,
+stale stage, unchanged stage, wrong company): `action_complete` was only called in the happy and no-state-change cases.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

@@ -104,7 +104,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -114,8 +114,9 @@
       "parallelism_notes": "modifies fieldservice.py after TASK-6483 (same file, serialized) and uses its _search_all helper",
       "assigned_to": null,
       "started_at": "2026-12-15T04:31:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6484-rep-approval-and-complete-fso.md"
+      "completed_at": "2026-12-15T04:36:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6484-rep-approval-and-complete-fso.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6485",
