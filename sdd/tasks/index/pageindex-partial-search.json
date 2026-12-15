@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-14T19:22:31.524204+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-15T01:32:48+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -301,7 +301,7 @@
       "feature_id": "FEAT-1028",
       "feature": "pageindex-partial-search",
       "spec": "sdd/specs/pageindex-partial-search.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -322,8 +322,9 @@
       "parallelism_notes": "Consumes documented split_blocks_with_spans from TASK-6446; Consumes documented canonical models/manifests from TASK-6447; Consumes documented selection/result models from TASK-6448; Consumes documented fragment matrix methods from TASK-6449; Consumes documented manifest publication methods from TASK-6450; Consumes documented search_fragments from TASK-6451; Consumes documented extract_range from TASK-6452; Consumes documented select_excerpts from TASK-6453; Consumes documented index_partial/import behavior from TASK-6454; Consumes documented PageIndex public API from TASK-6455; Consumes documented Bookstore public API from TASK-6456; Consumes documented LibraryPageIndexToolkit delegates from TASK-6457",
       "assigned_to": null,
       "started_at": "2026-12-14T20:52:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6458-pageindex-partial-documentation.md"
+      "completed_at": "2026-12-15T01:32:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6458-pageindex-partial-documentation.md",
+      "verification": "verified"
     }
   ]
 }
