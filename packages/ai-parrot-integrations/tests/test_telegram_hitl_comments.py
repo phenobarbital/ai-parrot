@@ -3,6 +3,7 @@
 Tests for TASK-6461: Telegram reason flow — prompt + Skip (soft amendment),
 strict hold, plain-text notice fallback.
 """
+
 from __future__ import annotations
 
 import sys
@@ -36,7 +37,6 @@ from parrot.human.models import (
     InteractionType,
     ChoiceOption,
 )
-
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
 
@@ -265,9 +265,7 @@ class TestSendNotificationFallback:
     @pytest.mark.asyncio
     async def test_fallback_to_plain_text_on_failure(self, channel):
         # First call fails, second call succeeds
-        channel.bot.send_message = AsyncMock(
-            side_effect=[Exception("Markdown error"), None]
-        )
+        channel.bot.send_message = AsyncMock(side_effect=[Exception("Markdown error"), None])
         channel.parse_mode = "Markdown"
         result = await channel.send_notification("12345", "Test message")
         assert result is True

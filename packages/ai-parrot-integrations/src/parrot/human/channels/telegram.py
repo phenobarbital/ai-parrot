@@ -1159,7 +1159,9 @@ class TelegramHumanChannel(HumanChannel):
             # Tombstone the token and untrack
             if pending.token and pending.token_data:
                 await self._tombstone_response_token(pending.token, pending.token_data)
-            if not self._superseded(chat_id, pending.interaction_id, pending.token_data.get("delivery_id") if pending.token_data else None):
+            if not self._superseded(
+                chat_id, pending.interaction_id, pending.token_data.get("delivery_id") if pending.token_data else None
+            ):
                 self._untrack_pending(chat_id, pending.interaction_id)
 
     async def _handle_poll_answer(self, poll_answer: PollAnswer) -> None:
