@@ -12,12 +12,15 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from parrot.knowledge.bookstore.config import LibraryLocation
-from parrot.knowledge.bookstore.library import Bookstore
+from parrot.knowledge.bookstore.library import NOTEBOOK_SUFFIX, Bookstore
 from parrot.knowledge.bookstore.models import BookCard
+from parrot.knowledge.bookstore.pageindex import LibraryPageIndexToolkit
 from parrot.knowledge.bookstore.toolkit import BookstoreToolkit
 from parrot.knowledge.pageindex._pymupdf import pymupdf
+from parrot.knowledge.pageindex.content_store import NodeContentStore
 from parrot.knowledge.pageindex.partial import PartialSearchError
 from parrot.knowledge.pageindex.segments import segment_pages
+from parrot.knowledge.pageindex.toolkit import PageIndexToolkit, PageIndexWriteDenied
 
 TREE = "handbook"
 PROJECT_PAGES = [
@@ -334,3 +337,137 @@ async def test_bookstore_toolkit_surface_is_read_only(library: tuple[Bookstore, 
     spy.search_book = AsyncMock(return_value=[])
     await BookstoreToolkit(spy).search_book("alpha", "q", top_k=500)
     assert spy.search_book.await_args.kwargs["top_k"] == 50
+
+
+@pytest.fixture
+def facade(tmp_path: Path, library: tuple[Bookstore, dict[str, str]], monkeypatch: pytest.MonkeyPatch):
+    """The routed library facade over the two real scopes of ``library`` (no ambient library directories)."""
+    monkeypatch.setenv("PARROT_LIBRARY_DIR", str(tmp_path / "ambient" / "library"))
+    monkeypatch.setenv("PARROT_HOME", str(tmp_path / "ambient" / "home"))
+    store, _ = library
+    routed = LibraryPageIndexToolkit(project_root=tmp_path / "ambient")
+    routed._store = store
+    return routed
+
+
+def _params(owner: Any, name: str) -> list[tuple[str, Any, Any]]:
+    """``(name, kind, default)`` of ``owner.<name>`` with ``self`` excluded."""
+    return [
+        (p.name, p.kind, p.default)
+        for p in inspect.signature(getattr(owner, name)).parameters.values()
+        if p.name != "self"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_facade_partial_signatures_match_pageindex(tmp_path: Path, facade: LibraryPageIndexToolkit) -> None:
+    """Facade search/retrieve/extract/index_partial keep PageIndex's exact parameters and their tool schemas."""
+    plain = PageIndexToolkit(storage_dir=tmp_path / "plain")
+    for name in ("search", "retrieve", "extract", "index_partial"):
+        assert _params(facade, name) == _params(plain, name), name
+        assert getattr(facade, name).__doc__, name
+    # Legacy positional order is untouched; partial options are keyword-only with the PageIndex defaults.
+    search_params = {p.name: p for p in inspect.signature(facade.search).parameters.values()}
+    assert list(search_params)[:4] == ["tree_name", "query", "top_k", "use_bm25"]
+    assert search_params["partial"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert (search_params["max_chars"].default, search_params["max_passage_chars"].default) == (12000, 4000)
+    assert search_params["max_fragments"].default == 3 and search_params["cursor"].default is None
+    tools_facade = {tool.name: set(tool.args_schema.model_fields) for tool in facade.get_tools()}
+    tools_plain = {tool.name: set(tool.args_schema.model_fields) for tool in plain.get_tools()}
+    for name in ("pageindex_search", "pageindex_retrieve", "pageindex_extract", "pageindex_index_partial"):
+        assert tools_facade[name] == tools_plain[name], name
+    assert {"partial", "max_chars", "max_passage_chars", "max_fragments", "cursor"} <= tools_facade["pageindex_search"]
+
+
+@pytest.mark.asyncio
+async def test_facade_partial_parity_without_body_load(
+    library: tuple[Bookstore, dict[str, str]], facade: LibraryPageIndexToolkit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Partial search/retrieve through the facade equal the PageIndex toolkit and never load a full body."""
+    store, ids = library
+    direct = store._toolkit("project")
+    query = "zephyr protocol outages"
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("partial path must not load node bodies or aggregate them")
+
+    for attr in ("load_current", "load_node", "load_body"):
+        monkeypatch.setattr(NodeContentStore, attr, forbidden)
+    monkeypatch.setattr("parrot.knowledge.bookstore.pageindex._bound_parts", forbidden)
+
+    hits = await facade.search(TREE, query, partial=True)
+    assert hits == await direct.search(TREE, query, partial=True)
+    assert len(hits) == 1 and hits[0]["source"] == "partial"
+    assert hits[0]["partial"]["doc_id"] == ids["project"]
+    assert "zephyr protocol for outages" in hits[0]["partial"]["text"]
+
+    text = await facade.retrieve(TREE, query, partial=True)
+    assert text == await direct.retrieve(TREE, query, partial=True)
+    assert "zephyr protocol" in text
+
+    # Budgets are forwarded unchanged: a too-small budget fails with the same stable code on both layers.
+    for call in (facade.search, direct.search):
+        with pytest.raises(PartialSearchError) as err:
+            await call(TREE, query, partial=True, max_chars=10)
+        assert err.value.code == "budget_too_small"
+
+    # A continuation cursor is only valid for partial calls on the facade too.
+    with pytest.raises(PartialSearchError) as err:
+        await facade.search(TREE, query, cursor="ps1:bogus")
+    assert err.value.code == "cursor_mismatch"
+    with pytest.raises(PartialSearchError) as err:
+        await facade.retrieve(TREE, query, cursor="ps1:bogus")
+    assert err.value.code == "cursor_mismatch"
+
+    # No provider call: partial mode never needs or uses the LLM.
+    store.adapter.client.ask.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_facade_partial_permissions_and_routing(
+    library: tuple[Bookstore, dict[str, str]],
+    facade: LibraryPageIndexToolkit,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Writes are authorized before delegation; reads are routed; unknown trees fail before any scope work."""
+    store, ids = library
+    seen: list[tuple[str, str]] = []
+    original_authorize = LibraryPageIndexToolkit._aauthorize
+
+    async def record(self: LibraryPageIndexToolkit, tree_name: str, op: str) -> None:
+        seen.append((tree_name, op))
+        await original_authorize(self, tree_name, op)
+
+    delegated: list[str] = []
+
+    async def spy_index_partial(self: PageIndexToolkit, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        delegated.append("index_partial")
+        return {}
+
+    # Required arguments come from the real PageIndex signature, read before the spy replaces it.
+    required = [
+        p.name
+        for p in inspect.signature(PageIndexToolkit.index_partial).parameters.values()
+        if p.name != "self" and p.default is inspect.Parameter.empty and p.name != "tree_name"
+    ]
+    monkeypatch.setattr(LibraryPageIndexToolkit, "_aauthorize", record)
+    monkeypatch.setattr(PageIndexToolkit, "index_partial", spy_index_partial)
+
+    # Denied write on a catalogued book: refused with the notebook hint and never delegated.
+    with pytest.raises(PageIndexWriteDenied) as denied:
+        await facade.index_partial(TREE, **dict.fromkeys(required, "x"))
+    assert f"alpha{NOTEBOOK_SUFFIX}" in str(denied.value)
+    assert seen == [(TREE, "index_partial")] and delegated == []
+
+    # Reads are not write-authorized and reach the PageIndex toolkit with the same result.
+    seen.clear()
+    extracted = await facade.extract(TREE, ids["project"], page=2, paragraph=3)
+    assert extracted == await store._toolkit("project").extract(TREE, ids["project"], page=2, paragraph=3)
+    assert seen == []
+
+    # A name that exists nowhere fails before any scope directory or delegate is touched.
+    with pytest.raises(FileNotFoundError):
+        await facade.retrieve("no-such-tree", "zephyr", partial=True)
+    with pytest.raises(FileNotFoundError):
+        await facade.search("no-such-tree", "zephyr", partial=True)
+    assert delegated == []
