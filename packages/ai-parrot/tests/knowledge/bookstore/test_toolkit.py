@@ -28,6 +28,7 @@ EXPECTED_TOOLS = {
     "bookstore_read_pages",
     "bookstore_read_segments",
     "bookstore_outline",
+    "bookstore_extract",
 }
 
 
@@ -282,7 +283,7 @@ async def test_search_expand_related_respects_max_books(toolkit, bookstore, monk
 
 def test_find_books_is_a_read_tool():
     assert "find_books" in BookstoreToolkit.read_tools
-    assert len(BookstoreToolkit.read_tools) == 15
+    assert len(BookstoreToolkit.read_tools) == 16
 
 
 @pytest.mark.asyncio
