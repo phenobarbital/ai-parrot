@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1030 — Codex scope hook denies the guard's verdict action
 **Spec**: `sdd/specs/tool-optimizations-hooks-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -256,3 +256,16 @@ blueprint, run the Validation Commands, commit only the listed files and close t
 
 ## Completion Note
 
+
+
+- Task: TASK-6465
+- Feature: tool-optimizations-hooks-fixes
+- Implementation SHA: e7f4dd49dd0e9d1b0091a8aa03c6b22b0462c6b3
+- Closed at (UTC): 2026-12-15T01:05:04+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 52.5s · Tokens: 422874 in / 4301 out |
