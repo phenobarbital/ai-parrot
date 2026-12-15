@@ -1,0 +1,698 @@
+"""FEAT-936 — OdooFieldServiceToolkit behavior with a fake transport and a fake approval manager."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any, Callable
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from parrot.human import InteractionStatus, InteractionType, TimeoutAction
+from parrot.human.models import InteractionResult
+from parrot.interfaces.odoointerface import OdooConfig, OdooError
+from parrot.tools.manager import ToolManager, ToolNameCollisionError
+from parrot_tools.odoo import OdooFieldServiceToolkit, OdooToolkit
+from parrot_tools.odoo.models import FsmLocation, FsmOrder, FsmStageResult
+from parrot_tools.odoo.transport.json2 import Json2Transport
+
+Handler = Callable[[list[Any] | None, dict[str, Any] | None], Any]
+
+# Frozen "now": 2026-12-15 07:30 UTC = 2026-12-14 23:30 in Los Angeles, 02:30 on the 15th in New York.
+_NOW = datetime(2026, 12, 15, 7, 30, 0, tzinfo=UTC)
+_TODAY_UTC_SLOT = "2026-12-15 01:00:00"  # 2026-12-14 17:00 in Los Angeles
+
+
+class _FrozenDatetime(datetime):
+    """``datetime`` whose ``now`` is pinned, so day-boundary tests are deterministic."""
+
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[override]
+        return _NOW.astimezone(tz) if tz else _NOW.replace(tzinfo=None)
+
+
+@pytest.fixture()
+def frozen_now(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """Pin the clock used by the toolkit module."""
+    import parrot_tools.odoo.fieldservice as module
+
+    monkeypatch.setattr(module, "datetime", _FrozenDatetime)
+    return _NOW
+
+
+def _fake_transport(routes: dict[tuple[str, str], Handler] | None = None, uid: int = 2241) -> MagicMock:
+    """Transport double; execute_kw dispatches on (model, method) and records every call."""
+    transport = MagicMock()
+    transport.config = OdooConfig(
+        url="https://odoo.example.com", database="testdb", username="u", password="p", timeout=10, verify_ssl=False
+    )
+    transport.uid = uid
+    transport.name = "xmlrpc"
+    transport.authenticate = AsyncMock(return_value=uid)
+    transport.close = AsyncMock(return_value=None)
+    table = routes or {}
+
+    async def _execute_kw(model, method, args=None, kwargs=None):
+        handler = table.get((model, method))
+        return handler(args, kwargs) if handler else []
+
+    transport.execute_kw = AsyncMock(side_effect=_execute_kw)
+    return transport
+
+
+def _approval(status=InteractionStatus.COMPLETED, value: Any = True, timed_out: bool = False) -> MagicMock:
+    """Fake HumanInteractionManager answering every request with the given result."""
+    manager = MagicMock()
+    manager.request_human_input = AsyncMock(
+        return_value=InteractionResult(
+            interaction_id="i1", status=status, consolidated_value=value, timed_out=timed_out
+        )
+    )
+    return manager
+
+
+def _make_fieldservice_toolkit(transport=None, human_manager=None, approval_targets=None, company_id=None):
+    """Toolkit wired to fakes only: no Odoo, Redis, Telegram or LLM."""
+    return OdooFieldServiceToolkit(
+        url="https://odoo.example.com",
+        database="testdb",
+        username="u",
+        password="p",
+        transport=transport or _fake_transport(),
+        human_manager=human_manager,
+        approval_targets=approval_targets,
+        company_id=company_id,
+    )
+
+
+def _calls(transport: MagicMock, method: str, model: str | None = None) -> list[tuple]:
+    """Recorded ``execute_kw`` call tuples for *method* (optionally one model)."""
+    return [
+        c.args
+        for c in transport.execute_kw.await_args_list
+        if c.args[1] == method and (model is None or c.args[0] == model)
+    ]
+
+
+BATCH1 = {
+    "odoo_get_today_fsos",
+    "odoo_get_loading_summary",
+    "odoo_get_kiosk",
+    "odoo_get_return_summary",
+    "odoo_complete_fso",
+}
+DEFERRED = {"odoo_create_return_draft", "odoo_validate_loading_pick", "odoo_validate_returns"}
+_STAGES = {1: ("New", False), 2: ("Completed", True), 3: ("Cancelled", True)}
+
+
+def test_surface_batch1_and_inherited() -> None:
+    names = {t.name for t in _make_fieldservice_toolkit().get_tools()}
+    assert BATCH1 <= names and not (DEFERRED & names)
+    assert {"odoo_search_records", "odoo_list_models"} <= names
+    assert not any(n.startswith("odoo__") for n in names)  # private helpers never exposed
+    private = {"_confirm_rep", "_search_all", "_day_rows", "_sum_moves", "_refuse_complete", "_stage_flags"}
+    assert not any(n.removeprefix("odoo_") in private for n in names)
+
+
+def test_exports_are_importable() -> None:
+    from parrot_tools.odoo import OdooFieldServiceToolkit as exported
+    from parrot_tools.odoo.models import (
+        CompleteFsoInput,
+        CreateReturnDraftInput,
+        FsmPickingOutcome,
+        FsmReturnDraftResult,
+        FsmValidationResult,
+        GetKioskInput,
+        GetLoadingSummaryInput,
+        GetReturnSummaryInput,
+        GetTodayFsosInput,
+        LoadingSummaryLine,
+        ReturnLine,
+        ReturnSummaryLine,
+        ValidateLoadingPickInput,
+        ValidateReturnsInput,
+    )
+
+    assert exported is OdooFieldServiceToolkit and issubclass(exported, OdooToolkit)
+    assert all(
+        [
+            CompleteFsoInput,
+            CreateReturnDraftInput,
+            FsmPickingOutcome,
+            FsmReturnDraftResult,
+            FsmValidationResult,
+            GetKioskInput,
+            GetLoadingSummaryInput,
+            GetReturnSummaryInput,
+            GetTodayFsosInput,
+            LoadingSummaryLine,
+            ReturnLine,
+            ReturnSummaryLine,
+            ValidateLoadingPickInput,
+            ValidateReturnsInput,
+        ]
+    )
+
+
+def test_inherited_confirmation_metadata() -> None:
+    assert OdooToolkit.confirming_tools <= OdooFieldServiceToolkit.confirming_tools
+    tools = {t.name: t for t in _make_fieldservice_toolkit().get_tools()}
+    for method in OdooToolkit.confirming_tools:
+        name = f"odoo_{method}"
+        if name in tools:
+            assert (tools[name].routing_meta or {}).get("requires_confirmation") is True, name
+
+
+def test_write_tool_carries_permission_metadata() -> None:
+    tools = {t.name: t for t in _make_fieldservice_toolkit().get_tools()}
+    assert tools["odoo_complete_fso"]._required_permissions == frozenset({"odoo.write"})
+    for read_tool in ("odoo_get_today_fsos", "odoo_get_kiosk", "odoo_get_loading_summary", "odoo_get_return_summary"):
+        assert not getattr(tools[read_tool], "_required_permissions", None)
+
+
+def test_construction_is_lazy() -> None:
+    transport = _fake_transport()
+    _make_fieldservice_toolkit(transport=transport)
+    transport.authenticate.assert_not_awaited()
+    transport.execute_kw.assert_not_awaited()
+
+
+def test_configuration_uses_generic_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    import parrot_tools.odoo.helpdesk as helpdesk
+    import parrot_tools.odoo.toolkit as base
+
+    monkeypatch.setattr(base, "ODOO_URL", "https://generic.example.com")
+    monkeypatch.setattr(base, "ODOO_DATABASE", "generic_db")
+    monkeypatch.setattr(helpdesk, "ODOO_HELPDESK_URL", "https://helpdesk.example.com")
+
+    toolkit = OdooFieldServiceToolkit(username="u", password="p", transport=_fake_transport())
+    assert toolkit.config.url == "https://generic.example.com"  # never the ODOO_HELPDESK_* value
+
+    explicit = OdooFieldServiceToolkit(url="https://explicit.example.com", database="db", transport=_fake_transport())
+    assert (explicit.config.url, explicit.config.database) == ("https://explicit.example.com", "db")
+
+    # Inherited base behavior (documented, not repaired here): an empty database falls back to the generic one.
+    empty = OdooFieldServiceToolkit(database="", transport=_fake_transport())
+    assert empty.config.database == "generic_db"
+
+
+def test_constructor_copies_trusted_routing() -> None:
+    targets = {7: ["manager-1"]}
+    toolkit = _make_fieldservice_toolkit(approval_targets=targets)
+    targets[7].append("intruder")
+    targets[8] = ["x"]
+    assert toolkit._approval_targets == {7: ["manager-1"]}
+
+
+async def test_catalog_is_local_and_unique() -> None:
+    def denied(args, kwargs):
+        raise OdooError("access denied")
+
+    transport = _fake_transport(
+        {("fsm.order", "check_access_rights"): denied, ("fsm.location", "check_access_rights"): lambda a, k: True}
+    )
+    toolkit = _make_fieldservice_toolkit(transport=transport)
+    result = await toolkit.list_models()
+    names = [m.model for m in result.models]
+    assert names[:2] == ["fsm.order", "fsm.location"]
+    assert len(names) == len(set(names)) and result.total == len(names)
+    assert "res.partner" in names
+
+    by_name = {m.model: m.operations for m in result.models}
+    assert not any(
+        [
+            by_name["fsm.order"].read,
+            by_name["fsm.order"].write,
+            by_name["fsm.order"].create,
+            by_name["fsm.order"].unlink,
+        ]
+    )
+    assert by_name["fsm.location"].read is True
+
+    base_names = [m.model for m in (await OdooToolkit(transport=_fake_transport()).list_models()).models]
+    assert "fsm.order" not in base_names and "fsm.location" not in base_names
+
+
+def _order_row(order_id: int, location: tuple[int, str] | None, start: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": order_id,
+        "name": f"FSO/{order_id:05d}",
+        "person_id": [7, "Rep One"],
+        "location_id": list(location) if location else False,
+        "stage_id": [1, "New"],
+        "scheduled_date_start": start,
+        "company_id": [5, "Company"],
+        **extra,
+    }
+
+
+async def test_today_fsos_local_day_company_and_pages(frozen_now: datetime) -> None:
+    la = (20, "Beta Kiosk")
+    alpha = (10, "Alpha Kiosk")
+    ny = (30, "Gamma Kiosk")
+    rows = [_order_row(i, la, "2026-12-15 06:30:00") for i in range(1, 202)]  # 201 rows -> two pages
+    rows += [_order_row(500, alpha, "2026-12-15 06:30:00")]
+    rows += [_order_row(501, alpha, "2026-12-15 08:30:00")]  # 00:30 on the 15th in LA: tomorrow there
+    rows += [_order_row(502, ny, "2026-12-15 03:00:00")]  # 22:00 on the 14th in NY: yesterday there
+    rows += [
+        _order_row(503, ny, "2026-12-15 10:00:00")
+    ]  # 05:00 on the 15th in NY: today there, though 02:30 is still 'now' in NY
+
+    def search_orders(args, kwargs):
+        return rows[kwargs["offset"] : kwargs["offset"] + kwargs["limit"]]
+
+    def locations(args, kwargs):
+        return [
+            {"id": 10, "tz": "America/Los_Angeles"},
+            {"id": 20, "tz": "America/Los_Angeles"},
+            {"id": 30, "tz": "America/New_York"},
+        ]
+
+    transport = _fake_transport(
+        {("fsm.order", "search_read"): search_orders, ("fsm.location", "search_read"): locations}
+    )
+    toolkit = _make_fieldservice_toolkit(transport=transport, company_id=5)
+    result = await toolkit.get_today_fsos(7)
+
+    assert all(isinstance(order, FsmOrder) and order.rep_id == 7 for order in result)
+    ids = [order.id for order in result]
+    assert ids[0] == 500  # "Alpha Kiosk" sorts before "Beta Kiosk"
+    assert ids[1:-1] == list(range(1, 202))  # then by id within a location
+    assert ids[-1] == 503  # "Gamma Kiosk" last: today in New York (07:30 UTC is 02:30 on the 15th there)
+    assert 501 not in ids and 502 not in ids  # kiosk-local date decides, not the UTC date
+    assert result[0].scheduled_start == "2026-12-15 06:30:00"
+
+    order_calls = _calls(transport, "search_read", "fsm.order")
+    assert [c[3]["offset"] for c in order_calls] == [0, 200]  # every page was fetched
+    domain = order_calls[0][2][0]
+    assert ("person_id", "=", 7) in domain and ("company_id", "=", 5) in domain
+    assert ("scheduled_date_start", ">=", "2026-12-13 07:30:00") in domain
+    assert ("scheduled_date_start", "<", "2026-12-17 07:30:00") in domain
+    assert order_calls[0][3]["order"] == "id"
+
+
+async def test_today_fsos_without_company_scope_and_empty_route(frozen_now: datetime) -> None:
+    transport = _fake_transport()
+    toolkit = _make_fieldservice_toolkit(transport=transport)
+    assert await toolkit.get_today_fsos(7) == []
+    domain = _calls(transport, "search_read", "fsm.order")[0][2][0]
+    assert not any(clause[0] == "company_id" for clause in domain)
+    assert _calls(transport, "search_read", "fsm.location") == []  # nothing to resolve
+
+
+async def test_today_fsos_rpc_errors_are_not_empty_success(frozen_now: datetime) -> None:
+    def broken(args, kwargs):
+        raise OdooError("Invalid field 'person_id' on model 'fsm.order'")
+
+    toolkit = _make_fieldservice_toolkit(transport=_fake_transport({("fsm.order", "search_read"): broken}))
+    with pytest.raises(OdooError):
+        await toolkit.get_today_fsos(7)
+
+
+def _summary_routes(moves: list[dict[str, Any]]) -> dict[tuple[str, str], Handler]:
+    return {
+        ("fsm.order", "search_read"): lambda a, k: [
+            _order_row(1, (10, "Alpha Kiosk"), _TODAY_UTC_SLOT),
+            _order_row(2, (10, "Alpha Kiosk"), _TODAY_UTC_SLOT),
+        ],
+        ("fsm.location", "search_read"): lambda a, k: [{"id": 10, "tz": "UTC"}],
+        ("stock.picking", "search_read"): lambda a, k: [{"id": 100}, {"id": 101}],
+        ("stock.move", "search_read"): lambda a, k: moves,
+    }
+
+
+async def test_summaries_group_by_product_and_uom(frozen_now: datetime) -> None:
+    moves = [
+        {"product_id": [1, "Cola"], "product_uom": [1, "Unit"], "product_uom_qty": 3},
+        {"product_id": [1, "Cola"], "product_uom": [1, "Unit"], "product_uom_qty": 2.5},
+        {"product_id": [1, "Cola"], "product_uom": [2, "Box"], "product_uom_qty": 1},
+        {"product_id": [3, "Ale"], "product_uom": [1, "Unit"], "product_uom_qty": 4},
+        {"product_id": False, "product_uom": [1, "Unit"], "product_uom_qty": 9},
+    ]
+    transport = _fake_transport(_summary_routes(moves))
+    toolkit = _make_fieldservice_toolkit(transport=transport)
+
+    loading = await toolkit.get_loading_summary(7)
+    assert [(line.product_name, line.uom_id, line.total_qty) for line in loading] == [
+        ("Ale", 1, 4.0),
+        ("Cola", 1, 5.5),
+        ("Cola", 2, 1.0),
+    ]  # units never summed together; moves without a product skipped
+
+    picking_domains = [c[2][0] for c in _calls(transport, "search_read", "stock.picking")]
+    assert ("fsm_order_id", "in", [1, 2]) in picking_domains[0]
+    assert ("picking_type_code", "=", "outgoing") in picking_domains[0]
+    assert ("state", "!=", "cancel") in picking_domains[0]
+    move_domain = _calls(transport, "search_read", "stock.move")[0][2][0]
+    assert ("picking_id", "in", [100, 101]) in move_domain and ("state", "!=", "cancel") in move_domain
+
+    returns = await toolkit.get_return_summary(7, date="2026-12-15")
+    assert [(line.product_name, line.uom_id, line.qty_to_return) for line in returns] == [
+        ("Ale", 1, 4.0),
+        ("Cola", 1, 5.5),
+        ("Cola", 2, 1.0),
+    ]
+    return_domain = [c[2][0] for c in _calls(transport, "search_read", "stock.picking")][1]
+    assert ("picking_type_code", "=", "incoming") in return_domain
+    assert ("state", "not in", ["done", "cancel"]) in return_domain
+
+
+async def test_summaries_empty_day_reads_no_stock(frozen_now: datetime) -> None:
+    transport = _fake_transport()
+    toolkit = _make_fieldservice_toolkit(transport=transport)
+    assert await toolkit.get_loading_summary(7) == []
+    assert await toolkit.get_return_summary(7, date="2001-01-01") == []
+    assert _calls(transport, "search_read", "stock.picking") == []
+    assert _calls(transport, "search_read", "stock.move") == []
+
+
+async def test_summaries_use_explicit_date_window(frozen_now: datetime) -> None:
+    transport = _fake_transport()
+    toolkit = _make_fieldservice_toolkit(transport=transport)
+    await toolkit.get_loading_summary(7, date="2026-03-08")  # a DST-change day in the US
+    domain = _calls(transport, "search_read", "fsm.order")[0][2][0]
+    assert ("scheduled_date_start", ">=", "2026-03-07 00:00:00") in domain
+    assert ("scheduled_date_start", "<", "2026-03-10 00:00:00") in domain
+
+
+_KIOSK_FIELDS = {
+    "name": {},
+    "ref": {},
+    "street": {},
+    "city": {},
+    "zip": {},
+    "state_id": {},
+    "country_id": {},
+    "partner_latitude": {},
+    "partner_longitude": {},
+    "tz": {},
+}
+
+
+async def test_kiosk_relations_and_missing() -> None:
+    row = {
+        "id": 10,
+        "name": "Alpha Kiosk",
+        "partner_id": [4, "Acme"],
+        "street": "1 Main St",
+        "city": "Springfield",
+        "zip": "90000",
+        "state_id": [1, "Texas"],
+        "country_id": [2, "United States"],
+        "partner_latitude": 0.0,
+        "partner_longitude": 0,
+        "tz": "America/Los_Angeles",
+    }
+    transport = _fake_transport(
+        {
+            ("fsm.location", "fields_get"): lambda a, k: _KIOSK_FIELDS,
+            ("fsm.location", "read"): lambda a, k: [row] if a == [[10]] else [],
+        }
+    )
+    toolkit = _make_fieldservice_toolkit(transport=transport)
+    kiosk = await toolkit.get_kiosk(10)
+    assert isinstance(kiosk, FsmLocation)
+    assert kiosk.address == "1 Main St, Springfield, 90000, Texas, United States"
+    assert kiosk.latitude is None and kiosk.longitude is None  # zero coordinates are "unknown", never 0.0
+    assert kiosk.planogram_ref is None and kiosk.partner_id == [4, "Acme"]
+    requested = _calls(transport, "read", "fsm.location")[0][3]["fields"]
+    assert "replenishment_product_template_id" not in requested  # absent from fields_get: not requested
+
+    with pytest.raises(OdooError):
+        await toolkit.get_kiosk(99)
+
+
+async def test_kiosk_planogram_and_real_coordinates() -> None:
+    fields = {**_KIOSK_FIELDS, "replenishment_product_template_id": {}}
+    row = {
+        "id": 10,
+        "name": "Alpha Kiosk",
+        "partner_latitude": 34.05,
+        "partner_longitude": -118.24,
+        "replenishment_product_template_id": [8, "Standard Planogram"],
+        "street": False,
+    }
+    transport = _fake_transport(
+        {("fsm.location", "fields_get"): lambda a, k: fields, ("fsm.location", "read"): lambda a, k: [row]}
+    )
+    kiosk = await _make_fieldservice_toolkit(transport=transport).get_kiosk(10)
+    assert kiosk.planogram_ref == "Standard Planogram"
+    assert (kiosk.latitude, kiosk.longitude) == (34.05, -118.24)
+    assert kiosk.address is None
+    assert "replenishment_product_template_id" in _calls(transport, "read", "fsm.location")[0][3]["fields"]
+
+
+def _complete_routes(
+    stages: list[int],
+    *,
+    pending: bool = False,
+    person: Any = (7, "Rep One"),
+    company: tuple[int, str] = (5, "Company"),
+    action_result: Any = True,
+) -> dict[tuple[str, str], Handler]:
+    """fsm.order reads walk through *stages* (the last one repeats); fsm.stage reads follow the _STAGES table."""
+    queue = list(stages)
+
+    def read_order(args, kwargs):
+        stage_id = queue.pop(0) if len(queue) > 1 else queue[0]
+        return [
+            {
+                "id": 1,
+                "name": "FSO/00001",
+                "stage_id": [stage_id, _STAGES[stage_id][0]],
+                "person_id": list(person) if person else False,
+                "company_id": list(company),
+            }
+        ]
+
+    def read_stage(args, kwargs):
+        name, closed = _STAGES[args[0][0]]
+        return [{"id": args[0][0], "name": name, "is_closed": closed}]
+
+    return {
+        ("fsm.order", "read"): read_order,
+        ("fsm.stage", "read"): read_stage,
+        ("stock.picking", "search_read"): lambda a, k: [{"id": 9}] if pending else [],
+        ("fsm.order", "action_complete"): lambda a, k: action_result,
+    }
+
+
+@pytest.mark.parametrize(
+    "manager_kind", ["none", "no_targets", "raises", "rejected", "timeout", "conflict", "cancelled", "timed_out_flag"]
+)
+async def test_rep_approval_fails_closed(manager_kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    import parrot_tools.odoo.fieldservice as module
+
+    monkeypatch.setattr(module, "get_default_human_manager", lambda: None)
+    manager: MagicMock | None = _approval()
+    targets: dict[int, list[str]] | None = {7: ["manager-1"]}
+    if manager_kind == "none":
+        manager = None
+    elif manager_kind == "no_targets":
+        targets = {}
+    elif manager_kind == "raises":
+        manager.request_human_input = AsyncMock(side_effect=RuntimeError("journal unavailable"))
+    elif manager_kind == "rejected":
+        manager = _approval(value=False)
+    elif manager_kind == "timeout":
+        manager = _approval(status=InteractionStatus.TIMEOUT, value=None, timed_out=True)
+    elif manager_kind == "conflict":
+        manager = _approval(value={"conflict": True})
+    elif manager_kind == "timed_out_flag":  # COMPLETED and True, yet flagged as timed out: still not approved
+        manager = _approval(status=InteractionStatus.COMPLETED, value=True, timed_out=True)
+    elif manager_kind == "cancelled":
+        manager = _approval(status=InteractionStatus.CANCELLED, value=True)
+
+    transport = _fake_transport(_complete_routes([1]))
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets=targets)
+    result = await toolkit.complete_fso(1)
+
+    assert isinstance(result, FsmStageResult)
+    assert result.status == "denied" and result.applied is False
+    assert _calls(transport, "action_complete") == []
+    assert _calls(transport, "write") == []
+
+
+@pytest.mark.parametrize("bad_value", [1, "yes", "true", [True], {"approved": True}])
+async def test_rep_approval_requires_literal_true(bad_value: Any) -> None:
+    transport = _fake_transport(_complete_routes([1]))
+    toolkit = _make_fieldservice_toolkit(
+        transport=transport, human_manager=_approval(value=bad_value), approval_targets={7: ["m"]}
+    )
+    assert (await toolkit.complete_fso(1)).status == "denied"
+    assert _calls(transport, "action_complete") == []
+
+
+async def test_rep_approval_binds_payload() -> None:
+    manager = _approval()
+    transport = _fake_transport(_complete_routes([1, 1, 2]))
+    toolkit = _make_fieldservice_toolkit(
+        transport=transport, human_manager=manager, approval_targets={7: ["manager-1", "manager-2"]}
+    )
+    await toolkit.complete_fso(1)  # a direct call takes the same gate
+
+    manager.request_human_input.assert_awaited_once()
+    interaction = manager.request_human_input.await_args.args[0]
+    assert manager.request_human_input.await_args.kwargs["channel"] == "telegram"
+    assert interaction.interaction_type == InteractionType.APPROVAL
+    assert interaction.timeout_action == TimeoutAction.CANCEL
+    assert interaction.target_humans == ["manager-1", "manager-2"]  # trusted routing, keyed by the order's rep
+    assert "FSO/00001" in interaction.question and "#1" in interaction.question
+
+
+async def test_approval_channel_is_configurable() -> None:
+    manager = _approval()
+    toolkit = OdooFieldServiceToolkit(
+        url="https://odoo.example.com",
+        database="d",
+        transport=_fake_transport(_complete_routes([1, 1, 2])),
+        human_manager=manager,
+        approval_channel="teams",
+        approval_targets={7: ["m"]},
+    )
+    await toolkit.complete_fso(1)
+    assert manager.request_human_input.await_args.kwargs["channel"] == "teams"
+
+
+async def test_complete_fso_success_is_read_back() -> None:
+    manager = _approval()
+    transport = _fake_transport(_complete_routes([1, 1, 2]))
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert result.status == "completed" and result.applied is True
+    assert result.method_used == "action_complete" and result.stage_name == "Completed"
+    assert result.from_stage == [1, "New"] and result.stage_id == [2, "Completed"]
+    assert _calls(transport, "action_complete") == [("fsm.order", "action_complete", [[1]], None)]
+    assert _calls(transport, "write") == []  # never a direct stage write
+
+
+async def test_complete_fso_already_complete_does_not_prompt() -> None:
+    manager = _approval()
+    transport = _fake_transport(_complete_routes([2]))
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied) == ("already_complete", False)
+    manager.request_human_input.assert_not_awaited()
+    assert _calls(transport, "action_complete") == []
+
+
+async def test_complete_fso_cancelled_order_is_not_completed() -> None:
+    manager = _approval()
+    transport = _fake_transport(_complete_routes([3]))
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied) == ("conflict", False)
+    manager.request_human_input.assert_not_awaited()
+    assert _calls(transport, "action_complete") == []
+
+
+async def test_complete_fso_blocked_while_returns_pending() -> None:
+    manager = _approval()
+    transport = _fake_transport(_complete_routes([1], pending=True))
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied) == ("blocked", False)
+    assert result.warnings == ["returns_pending"]
+    manager.request_human_input.assert_not_awaited()
+    assert _calls(transport, "action_complete") == [] and _calls(transport, "write") == []
+    picking_domain = _calls(transport, "search_read", "stock.picking")[0][2][0]
+    assert ("picking_type_code", "=", "incoming") in picking_domain
+    assert ("state", "not in", ["done", "cancel"]) in picking_domain
+
+
+async def test_complete_fso_refuses_without_representative_missing_or_foreign_company() -> None:
+    manager = _approval()
+    for routes, kwargs, expected in (
+        (_complete_routes([1], person=None), {}, ("denied", ["no_representative"])),
+        (_complete_routes([1], company=(6, "Other")), {"company_id": 5}, ("error", ["out_of_company"])),
+        ({("fsm.order", "read"): lambda a, k: []}, {}, ("error", ["not_found"])),
+    ):
+        transport = _fake_transport(routes)
+        toolkit = _make_fieldservice_toolkit(
+            transport=transport, human_manager=manager, approval_targets={7: ["m"]}, **kwargs
+        )
+        result = await toolkit.complete_fso(1)
+        assert (result.status, result.warnings) == expected
+        assert _calls(transport, "action_complete") == []
+    manager.request_human_input.assert_not_awaited()
+
+
+async def test_complete_fso_stage_change_after_approval_is_conflict() -> None:
+    manager = _approval()
+    transport = _fake_transport(_complete_routes([1, 3]))  # first read: New, re-read after approval: Cancelled
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied) == ("conflict", False)
+    manager.request_human_input.assert_awaited_once()
+    assert _calls(transport, "action_complete") == []
+
+
+async def test_complete_fso_unchanged_stage_after_action_is_error_without_replay() -> None:
+    manager = _approval()
+    transport = _fake_transport(_complete_routes([1]))  # the stage never moves
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied) == ("error", False)
+    assert result.warnings == ["no_state_change"]
+    assert len(_calls(transport, "action_complete")) == 1  # called once, never replayed
+    assert _calls(transport, "write") == []
+
+
+async def test_complete_fso_action_failure_is_sanitized_outcome() -> None:
+    routes = _complete_routes([1])
+
+    def boom(args, kwargs):
+        raise OdooError("secret internal detail")
+
+    routes[("fsm.order", "action_complete")] = boom
+    transport = _fake_transport(routes)
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=_approval(), approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert result.status == "error" and result.applied is False
+    assert result.warnings == ["action_failed:OdooError"]
+    assert "secret internal detail" not in result.model_dump_json()
+    assert len(_calls(transport, "action_complete")) == 1
+
+
+def test_json2_call_contracts() -> None:
+    body = Json2Transport._build_body("search_read", [[("person_id", "=", 3)]], {"fields": ["name"], "limit": 200})
+    assert body["domain"] == [("person_id", "=", 3)]
+    assert body["fields"] == ["name"] and body["limit"] == 200
+
+    read = Json2Transport._build_body("read", [[5]], {"fields": ["name", "stage_id"]})
+    assert read == {"fields": ["name", "stage_id"], "ids": [5]}
+
+    action = Json2Transport._build_body("action_complete", [[5]], None)
+    assert action == {"ids": [5]}
+
+    acl = Json2Transport._build_body("check_access_rights", ["read"], {"raise_exception": False})
+    assert acl == {"raise_exception": False, "operation": "read"}
+
+
+async def test_every_emitted_call_maps_through_json2(frozen_now: datetime) -> None:
+    routes = {
+        **_summary_routes([{"product_id": [1, "Cola"], "product_uom": [1, "Unit"], "product_uom_qty": 1}]),
+        **{k: v for k, v in _complete_routes([1, 1, 2]).items() if k[0] != "fsm.order" or k[1] != "search_read"},
+        ("fsm.location", "fields_get"): lambda a, k: _KIOSK_FIELDS,
+        ("fsm.location", "read"): lambda a, k: [{"id": 10, "name": "Alpha Kiosk"}],
+    }
+    transport = _fake_transport(routes)
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=_approval(), approval_targets={7: ["m"]})
+    await toolkit.list_models()
+    await toolkit.get_today_fsos(7)
+    await toolkit.get_loading_summary(7)
+    await toolkit.get_return_summary(7)
+    await toolkit.get_kiosk(10)
+    await toolkit.complete_fso(1)
+
+    emitted = [c.args for c in transport.execute_kw.await_args_list]
+    assert {"check_access_rights", "search_read", "read", "fields_get", "action_complete"} <= {c[1] for c in emitted}
+    for _model, method, args, kwargs in emitted:
+        Json2Transport._build_body(method, args, kwargs)  # raises OdooRPCError on an unmappable tuple
+
+
+def test_default_prefix_collision() -> None:
+    manager = ToolManager()
+    manager.register_toolkit(_make_fieldservice_toolkit())
+    with pytest.raises(ToolNameCollisionError):
+        manager.register_toolkit(OdooToolkit(url="https://odoo.example.com", database="d", transport=_fake_transport()))
