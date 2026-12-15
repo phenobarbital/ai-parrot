@@ -104,9 +104,7 @@ def _last_stderr_line(stderr_tail: bytes) -> str:
 
 def _jsonrpc(request_id: int, method: str, params: Mapping[str, Any]) -> bytes:
     """Encode one JSON-RPC 2.0 request as a single newline-terminated line."""
-    return (json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}) + "\n").encode(
-        "utf-8"
-    )
+    return (json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}) + "\n").encode("utf-8")
 
 
 def _jsonrpc_notification(method: str) -> bytes:
@@ -229,7 +227,9 @@ async def _handshake(process: asyncio.subprocess.Process, stderr_tail: bytearray
         entries = result.get("tools", [])
         if not isinstance(entries, list):
             return PreflightResult(reachable=False, reason="protocol:tools/list tools is not a list")
-        tools.extend(entry["name"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("name"), str))
+        tools.extend(
+            entry["name"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+        )
         next_cursor = result.get("nextCursor")
         if not isinstance(next_cursor, str) or not next_cursor:
             break
@@ -237,9 +237,7 @@ async def _handshake(process: asyncio.subprocess.Process, stderr_tail: bytearray
         request_id += 1
     missing = [name for name in REQUIRED_TOOLS if name not in tools]
     if missing:
-        return PreflightResult(
-            reachable=False, reason=f"missing_tools:{','.join(missing)}", tools=tuple(tools)
-        )
+        return PreflightResult(reachable=False, reason=f"missing_tools:{','.join(missing)}", tools=tuple(tools))
     return PreflightResult(reachable=True, tools=tuple(tools))
 
 
@@ -271,9 +269,7 @@ async def probe_server(
     raw_cwd = server.get("cwd")
     if raw_cwd is not None and not isinstance(raw_cwd, str):
         return PreflightResult(reachable=False, reason="invalid_config:cwd must be a string")
-    working_directory = (
-        Path(native_claude_sandbox._expand_mcp_argument(raw_cwd, environ)) if raw_cwd else Path(cwd)
-    )
+    working_directory = Path(native_claude_sandbox._expand_mcp_argument(raw_cwd, environ)) if raw_cwd else Path(cwd)
     raw_env = server.get("env", {})
     if not isinstance(raw_env, dict) or not all(
         isinstance(key, str) and isinstance(value, str) for key, value in raw_env.items()
@@ -346,7 +342,9 @@ def _resolve_timeout(timeout_s: float | None, environ: Mapping[str, str]) -> flo
         try:
             return float(raw)
         except ValueError:
-            _LOGGER.warning("coder preflight: malformed %s=%r; using default %.0fs", TIMEOUT_ENV, raw, DEFAULT_TIMEOUT_S)
+            _LOGGER.warning(
+                "coder preflight: malformed %s=%r; using default %.0fs", TIMEOUT_ENV, raw, DEFAULT_TIMEOUT_S
+            )
     return DEFAULT_TIMEOUT_S
 
 
@@ -404,8 +402,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(result.model_dump_json())
     else:
         print(
-            f"parrot-sdd-coder preflight: {result.env_value()} "
-            f"({len(result.tools)} tools, {result.elapsed_s:.1f}s)"
+            f"parrot-sdd-coder preflight: {result.env_value()} " f"({len(result.tools)} tools, {result.elapsed_s:.1f}s)"
         )
     return 0 if result.reachable else 3
 

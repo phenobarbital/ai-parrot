@@ -21,8 +21,7 @@ import pytest
 from parrot.sdd.scripts import coder_preflight
 
 #: Fake server answering initialize + tools/list with both required tools.
-SERVER_OK = textwrap.dedent(
-    """
+SERVER_OK = textwrap.dedent("""
     import json
     import sys
 
@@ -47,8 +46,7 @@ SERVER_OK = textwrap.dedent(
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {
                 "tools": [{"name": name} for name in TOOLS],
             }}), flush=True)
-    """
-)
+    """)
 
 #: Fake server printing non-JSON banner lines before the protocol starts.
 SERVER_BANNER = (
@@ -57,8 +55,7 @@ SERVER_BANNER = (
 )
 
 #: Fake server paginating tools/list through nextCursor.
-SERVER_PAGINATED = textwrap.dedent(
-    """
+SERVER_PAGINATED = textwrap.dedent("""
     import json
     import sys
 
@@ -87,8 +84,7 @@ SERVER_PAGINATED = textwrap.dedent(
             if next_cursor is not None:
                 result["nextCursor"] = next_cursor
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
-    """
-)
+    """)
 
 #: Fake server exposing only one of the required tools.
 SERVER_MISSING_TOOL = SERVER_OK.replace(
@@ -100,8 +96,7 @@ SERVER_MISSING_TOOL = SERVER_OK.replace(
 SERVER_EXIT = "import sys\nsys.stderr.write('boom: cannot start\\n')\nsys.stderr.flush()\nsys.exit(3)\n"
 
 #: Fake server that never answers anything.
-SERVER_SILENT = textwrap.dedent(
-    """
+SERVER_SILENT = textwrap.dedent("""
     import sys
     import time
 
@@ -109,12 +104,10 @@ SERVER_SILENT = textwrap.dedent(
     sys.stderr.flush()
     while True:
         time.sleep(60)
-    """
-)
+    """)
 
 #: Fake server answering initialize with a JSON-RPC error.
-SERVER_INIT_ERROR = textwrap.dedent(
-    """
+SERVER_INIT_ERROR = textwrap.dedent("""
     import json
     import sys
 
@@ -130,8 +123,7 @@ SERVER_INIT_ERROR = textwrap.dedent(
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "error": {
                 "code": -32600, "message": "unsupported protocol version",
             }}), flush=True)
-    """
-)
+    """)
 
 
 @dataclass
@@ -152,7 +144,18 @@ def _make_fake_primary(tmp_path: Path, server_script: str, *, mcp_config: dict |
     subprocess.run(["git", "init", "-q"], cwd=primary, check=True, capture_output=True)
     # A worktree can only be added once HEAD resolves: seed one empty commit.
     subprocess.run(
-        ["git", "-c", "user.email=test@example.com", "-c", "user.name=test", "commit", "-q", "--allow-empty", "-m", "seed"],
+        [
+            "git",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "seed",
+        ],
         cwd=primary,
         check=True,
         capture_output=True,
@@ -243,9 +246,7 @@ def test_timeout_kills_server(fake_primary_silent: FakePrimary) -> None:
     assert result.elapsed_s < 30  # shutdown ladder bounded, nowhere near the 60s sleeps of the server
     # No server process survives the probe: the fake server recorded its pid on stderr, and the
     # process group kill must have removed it even after the timeout.
-    probe = subprocess.run(
-        ["pgrep", "-f", "fake_server.py"], capture_output=True, text=True, check=False
-    )
+    probe = subprocess.run(["pgrep", "-f", "fake_server.py"], capture_output=True, text=True, check=False)
     survivors = [pid for pid in probe.stdout.split() if int(pid) != os.getpid()]
     assert survivors == [], f"fake server survived the probe: {survivors}"
 
@@ -304,9 +305,7 @@ def test_cli_json_exit_codes(
     # main() has no environ parameter: the CLI inherits the process environment.
     monkeypatch.setenv("FAKE_PYTHON", fake_primary.env["FAKE_PYTHON"])
     monkeypatch.setenv("FAKE_SERVER", fake_primary.env["FAKE_SERVER"])
-    code = coder_preflight.main(
-        ["--worktree", str(fake_primary.worktree), "--json", "--timeout", "10"]
-    )
+    code = coder_preflight.main(["--worktree", str(fake_primary.worktree), "--json", "--timeout", "10"])
     assert code == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["reachable"] is True
@@ -314,9 +313,7 @@ def test_cli_json_exit_codes(
 
     # A worktree whose primary has no parrot-sdd-coder entry is unreachable: exit 3.
     no_entry = _make_fake_primary(tmp_path_factory.mktemp("no-entry"), SERVER_OK, mcp_config={"mcpServers": {}})
-    code = coder_preflight.main(
-        ["--worktree", str(no_entry.worktree), "--json", "--timeout", "10"]
-    )
+    code = coder_preflight.main(["--worktree", str(no_entry.worktree), "--json", "--timeout", "10"])
     assert code == 3
     payload = json.loads(capsys.readouterr().out)
     assert payload["reachable"] is False
@@ -335,9 +332,7 @@ def test_cli_plain_line(
     assert "tools," in line
 
 
-def test_malformed_timeout_env_falls_back(
-    fake_primary: FakePrimary, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_malformed_timeout_env_falls_back(fake_primary: FakePrimary, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(coder_preflight.TIMEOUT_ENV, "not-a-number")
     assert coder_preflight._resolve_timeout(None, dict(os.environ)) == coder_preflight.DEFAULT_TIMEOUT_S
     assert coder_preflight._resolve_timeout(2.5, dict(os.environ)) == 2.5
