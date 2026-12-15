@@ -24,6 +24,7 @@ from apscheduler.events import (
     EVENT_SCHEDULER_STARTED,
     JobExecutionEvent,
 )
+from apscheduler.executors.asyncio import AsyncIOExecutor
 from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.jobstores.base import JobLookupError
 from apscheduler.jobstores.redis import RedisJobStore
@@ -287,7 +288,10 @@ class SchedulerManager:
         ]
         jobs.register_manager(self)
 
-        executors = {"default": CoordinatedAsyncIOExecutor(on_unavailable=self._on_coordination_unavailable)}
+        executors = {
+            "default": CoordinatedAsyncIOExecutor(on_unavailable=self._on_coordination_unavailable),
+            "local": AsyncIOExecutor(),
+        }
         job_defaults = {"coalesce": True, "max_instances": 2, "misfire_grace_time": 300}
         self.scheduler = AsyncIOScheduler(
             jobstores=self._build_jobstores(use_redis=False),
@@ -803,8 +807,18 @@ class SchedulerManager:
             except Exception as exc:  # noqa: BLE001
                 self.logger.error("Failed to load schedule %s: %s", record.get("schedule_id"), exc)
 
-    def register_object_schedules(self, obj: Any, name: str) -> int:
-        """Register ``@schedule`` methods from an object as in-memory code jobs."""
+    def register_object_schedules(self, obj: Any, name: str, *, coordinated: bool = True) -> int:
+        """Register ``@schedule`` methods from an object as in-memory code jobs.
+
+        Args:
+            obj: The object containing @schedule-decorated methods.
+            name: The target name for the registered jobs.
+            coordinated: If True (default), jobs use the coordinated executor and require claim.
+                        If False, jobs use the local executor and bypass coordination.
+
+        Returns:
+            The number of jobs registered.
+        """
         registered = 0
         for method_name, method in inspect.getmembers(obj, predicate=inspect.ismethod):
             if not hasattr(method, "_schedule_config"):
@@ -835,12 +849,41 @@ class SchedulerManager:
                     name=f"{name}.{configured_name}",
                     kwargs={"manager_name": self.registered_name, "job_id": job_id},
                     jobstore="default",
+                    executor="default" if coordinated else "local",
                     replace_existing=True,
                 )
                 registered += 1
             except Exception as exc:  # noqa: BLE001
                 self.logger.error("Failed to register auto-schedule for %s.%s: %s", name, configured_name, exc)
         return registered
+
+    def unregister_object_schedules(self, name: str) -> int:
+        """Remove this target's code jobs and records, returning the removed count.
+
+        Only jobs and records owned by the given target_name are removed.
+        Missing jobs or a stopped scheduler are tolerated.
+
+        Args:
+            name: The target name whose jobs should be removed.
+
+        Returns:
+            The number of jobs and records removed.
+        """
+        removed = 0
+        # Match by the record's own target_name, never by a name prefix: target
+        # "a" must not remove the jobs of a different target such as "a.b".
+        for job_id, record in list(self._code_jobs.items()):
+            if record.target_name != name:
+                continue
+            del self._code_jobs[job_id]
+            removed += 1
+            try:
+                self.scheduler.remove_job(job_id)
+            except JobLookupError:
+                continue
+            except Exception as exc:  # noqa: BLE001 - e.g. scheduler already shut down
+                self.logger.debug("Could not remove job %s: %s", job_id, exc)
+        return removed
 
     def define_listeners(self) -> None:
         """Register scheduler lifecycle, status, and success listeners."""

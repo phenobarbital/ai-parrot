@@ -52,7 +52,7 @@ MAX_FILE_SIZE = 50 * 1024 * 1024
 
 
 def _clone_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
-    """Copy one agent dataset into a user-owned entry, never sharing its source or frame."""
+    """Clone ordinary rows securely; carry a bound entry's binding without a local frame."""
     cloned_entry = DatasetEntry(
         name=name,
         description=entry.description,
@@ -66,6 +66,10 @@ def _clone_entry(name: str, entry: DatasetEntry) -> DatasetEntry:
         usage_guidance={k: list(v) for k, v in (entry.usage_guidance or {}).items()},
         protected=entry.protected,
     )
+    binding = getattr(entry, "_refresh_binding", None)
+    if binding is not None:
+        cloned_entry._refresh_binding = binding
+        return cloned_entry
     governed = bool(entry.source is not None and getattr(entry.source, "self_governed", False))
     if not governed and entry.loaded and entry.df is not None:
         cloned_entry._df = entry.df.copy(deep=True)

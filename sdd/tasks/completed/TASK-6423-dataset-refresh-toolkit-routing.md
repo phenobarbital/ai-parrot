@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6422
@@ -226,4 +226,15 @@ Test exact supported lazy registrations and two managers sharing one bound entry
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6423
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: e41c323efd770f8e0460084258eac982e70900d1
+- Closed at (UTC): 2026-12-14T22:59:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 65m · Tokens: n/a |
