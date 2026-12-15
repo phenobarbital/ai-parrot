@@ -126,6 +126,9 @@ from .helpdesk_inputs import (
 )
 from .fieldservice_entities import FsmLocation, FsmOrder
 from .fieldservice_envelopes import (
+    FsmMoveLine,
+    FsmOrderDetail,
+    FsmPickingDetail,
     FsmPickingOutcome,
     FsmReturnDraftResult,
     FsmStageResult,
@@ -136,6 +139,7 @@ from .fieldservice_envelopes import (
 from .fieldservice_inputs import (
     CompleteFsoInput,
     CreateReturnDraftInput,
+    GetFsoDetailInput,
     GetKioskInput,
     GetLoadingSummaryInput,
     GetReturnSummaryInput,
@@ -164,6 +168,10 @@ __all__ = [
     "FsmPickingOutcome",
     "FsmValidationResult",
     "FsmStageResult",
+    "GetFsoDetailInput",
+    "FsmMoveLine",
+    "FsmPickingDetail",
+    "FsmOrderDetail",
     # entities
     "Many2one",
     "ResPartner",
