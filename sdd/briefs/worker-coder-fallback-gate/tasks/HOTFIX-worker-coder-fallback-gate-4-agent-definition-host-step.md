@@ -49,6 +49,9 @@ issue:469d5269653a.
 | `packages/ai-parrot/src/parrot/sdd/scripts/native_claude_sandbox.py` | MODIFY | Two new control-file names |
 | `packages/ai-parrot/tests/flows/dev_loop/test_worker_prompt_orchestrator.py` | MODIFY | Prompt pins |
 | `packages/ai-parrot/tests/flows/dev_loop/test_native_claude_sandbox.py` | MODIFY | Gate module in the import-closure test |
+| `packages/ai-parrot/src/parrot/sdd/scripts/coder_preflight.py` | MODIFY | CLI exits 2 outside a linked worktree (found at /sdd-done) |
+| `packages/ai-parrot/tests/sdd/test_coder_preflight.py` | MODIFY | Test for that exit (found at /sdd-done) |
+| `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | C3 scenarios for the two new helpers (found at /sdd-done) |
 
 ## Acceptance Criteria
 
@@ -96,6 +99,18 @@ checkout is not trusted for this check in `-p` mode, so the probe passed the age
 Real launcher-started workers are interactive and do run frontmatter hooks: the FEAT-996 worker transcript shows the
 frontmatter guard succeeding on every Bash call. Hand-started `claude -p --agent sdd-worker` sessions in an untrusted folder
 would get no gate.
+
+
+**Follow-up at /sdd-done (commit 38a15f2b8e).** A wider sweep over every test file that references the changed modules
+(1168 tests) found three failures beyond the declared ones:
+- `test_lint_scope_contract[sdd-worker.md]`: my gate sentence named `parrot sdd lint apply` ahead of the worker's lint
+  section. I reworded it.
+- `test_wheel_only_foreign_repo::test_install_then_every_documented_helper_invocation` (the release `smoke-sdd-foreign`
+  gate, not run by dev CI): `coder_preflight` and `coder_fallback_gate` had no C3 scenario. Adding them exposed a traceback:
+  `parrot sdd coder preflight` outside a linked worktree let `_native_roots`' ValueError escape. The CLI now exits 2 with
+  a message, which the step-0 rule treats as "wait, then STOP", never as a fallback.
+- `test_worker_notification_protocol::test_worker_notification_protocol_order`: also red on dev d36bcd8af4, so it is
+  pre-existing.
 
 Not done here: relaunching FEAT-996 with the new launcher. Its worktree is based on origin/dev and carries the old agent
 definition, so that check only means something after this branch merges.
