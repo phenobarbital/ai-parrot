@@ -520,9 +520,14 @@ class OdooFieldServiceToolkit(OdooToolkit):
         human_manager: HumanInteractionManager | None = None,
         approval_channel: str = "telegram",
         approval_targets: dict[int, list[str]] | None = None,
+        company_id: int | None = None,
         **kwargs: Any,
     ) -> None:
-        """Reuse base connection settings; copy trusted rep-to-recipient routing; perform no I/O."""
+        """Reuse base connection settings; copy trusted rep-to-recipient routing; perform no I/O.
+
+        `company_id` is the target `res.company` id (§8 Q1 tenant scope); when set, every `fsm.order`
+        domain adds `("company_id", "=", company_id)`. It is configuration, never an LLM argument.
+        """
 
     async def list_models(self) -> ModelsResult:
         """List FSM and base models with ACL summaries; preserve base catalog and transport behavior."""
@@ -1201,25 +1206,28 @@ keeps that evidence privately.
   - **Outstanding returns block the representative.** The deployment has an intermediate "pending
     return" stage: the visit is done but product must come back, and **the warehouse manager** completes
     the order after receiving and validating the return. So `complete_fso` reads the order's return
-    pickings first; if any is neither `done` nor `cancel`, it refuses with a typed `returns_pending`
-    outcome and writes nothing. Moving the order to the pending-return stage stays with the deployment's
+    pickings first; if any is neither `done` nor `cancel`, it returns `FsmStageResult(status="blocked",
+    applied=False)` with the warning code `returns_pending` and writes nothing (no new status literal). Moving the order to the pending-return stage stays with the deployment's
     own process, not this toolkit.
   - Completion time is the latest tracked change of `stage_id` to the terminal stage
     (`mail.tracking.value`), not `write_date`.
 - [x] **Q6** — *Resolved 2026-12-15 (Juan2coder).* The approval recipient for `_confirm_rep` is the
-  **representative's manager**. The rep → manager mapping, the delivery channel (the consumer has several,
-  not one messaging platform) and caller-to-route access rules belong to the consumer application, not
-  to Odoo or this toolkit. M3 therefore takes them as constructor-injected dependencies: an async
-  recipient resolver and an access predicate, delivered through the channels the HITL manager is
-  configured with. There is no default mapping inside the toolkit; when either dependency is missing,
-  every write tool fails closed (not approved). Routing fixtures in M5 use fake resolvers.
+  **representative's manager**. The rep → manager mapping and the delivery channel (the consumer has several,
+  not one messaging platform) belong to the consumer application, not to Odoo or this toolkit. The M2
+  skeleton already carries them: the consumer passes `approval_targets` (keyed by `fsm.person.id`, the
+  manager's recipient ids as values) and `approval_channel`. There is no default mapping inside the toolkit;
+  a representative without targets, or no manager/channel, fails closed (not approved). Caller-to-route
+  access stays with the host's configured permission resolver and Odoo record rules (§2 Scope of
+  guarantees); no new parameter. Routing fixtures in M5 use fake managers.
 
 - [x] **Q7 — Delivery order of the tasks.** — *Answered 2026-12-14 (Juan2coder), pending jesuslarag's
   acknowledgement; the eight-operation scope is unchanged.* `/sdd-task` orders the tasks so that the
   read path ships first: M1 types (read side), M2 with `get_today_fsos`, `get_kiosk`,
   `get_loading_summary`, `get_return_summary` and the `list_models()` override, M4 exports, and the M5
-  read tests. Q1 and Q3 no longer block them. M3 (the four writes and both gates) follows when Q2, Q4, Q5
-  and Q6 are answered. Nothing is dropped or deferred out of this feature.
+  read tests. Q1 and Q3 no longer block them. M3 follows: `_confirm_rep` and `complete_fso` now (Q5, Q6
+  answered); `create_return_draft` after the Q2 staging write test; `_verify_manager_pin`,
+  `validate_loading_pick` and `validate_returns` after Q4. `/sdd-task` runs once per batch on the same
+  index, so no task exists for a write whose contract is still open. Nothing is dropped from this feature.
   - *First consumer:* a downstream application that attaches each FSO to a visit record it already holds.
     Its visits are scheduled several days before the FSO appears in Odoo, so it joins on
     (`fsm.location.ref`, the date of `scheduled_date_start`, the `fsm.person` email). It reuses the M1
@@ -1318,3 +1326,4 @@ no historical Helpdesk/base spec rewrite is required for this feature.
 | 0.3 | 2026-12-02 | jesuslarag (via Claude) | Conform to the current template: Governing Decisions/Decisions/Consequences, full M1–M4 Interface Skeletons with `verified:` anchors, ladder evidence inline, 4-column delegation table, §6 split into Verified Imports/Signatures/Integration Points, one-anchor Edit Sites rows, parseable Validation Contract + Test Data/Fixtures, `[ ]` open questions with owners, template §9/§10/Worktree Strategy; renumbered FEAT-216 → FEAT-936 (Q0); status approved with Q1–Q6 as per-task blockers |
 | 0.4 | 2026-12-14 | Juan2coder (via Claude) | Re-verify §6 against `cf9eab6789` (`parrot_tools/odoo` unchanged; `parrot/` anchors renumbered); fail-closed note for the new HITL journal (`HitlAuditUnavailable`); resolve Q1 and Q3 and add partial evidence to Q2/Q4/Q5 from read-only reads of the target deployment (rep = `fsm.person`, date-only `scheduled_date_start`, dayroute 1:1 and no route order, `fsm.location.ref` as the kiosk key, planogram template lines, no coordinates, location tz); add and answer Q7 (read path first, scope unchanged) and Q8 (no outbound webhook, poll by `write_date`) |
 | 0.5 | 2026-12-15 | Juan2coder (via Claude) | Resolve Q5 (`action_complete`; outstanding returns block the representative, the warehouse manager completes) and Q6 (rep's manager approves; resolver and access predicate injected by the consumer, fail closed); add the Q2 call path (`stock.return.picking` → `create_returns`, `button_validate` outcomes), pending one staging write test; record that Q4 needs a server-side PIN method proposed to the deployment's maintainers |
+| 0.5.1 | 2026-12-15 | Juan2coder (via Claude) | Align Q5/Q6 with the existing skeleton (`status="blocked"` + `returns_pending` warning; consumer passes `approval_targets`/`approval_channel`, no resolver); add keyword-only `company_id` to the M2 constructor (Q1 tenant scope); Q7: tasks are generated per batch as contracts close |
