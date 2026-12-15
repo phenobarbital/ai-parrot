@@ -235,10 +235,10 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-15T06:40:13+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-15T06:41:39+00:00",
       "parallel": true,
       "priority": "high",
       "effort": "M",
@@ -247,7 +247,8 @@
         "TASK-6487"
       ],
       "parallelism_notes": "imports ReturnLine from TASK-6481 (models/fieldservice_inputs.py); new file, no shared file with batch 2; validation runs test_fieldservice_toolkit.py created by TASK-6487",
-      "file": "sdd/tasks/active/TASK-6490-return-wizard-helpers.md"
+      "file": "sdd/tasks/completed/TASK-6490-return-wizard-helpers.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6491",
