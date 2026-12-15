@@ -215,7 +215,7 @@
       "feature_id": "FEAT-1027",
       "feature": "datasetmanager-background-refresh",
       "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -225,8 +225,9 @@
       "parallelism_notes": "Consumes private PandasAgent operation bookkeeping from TASK-6425 and serializes data.py plus test_dataset_refresh_snapshots.py edits after it.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:23:25+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6426-dataset-refresh-stream-lifetime.md"
+      "completed_at": "2026-12-15T01:24:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6426-dataset-refresh-stream-lifetime.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6427",

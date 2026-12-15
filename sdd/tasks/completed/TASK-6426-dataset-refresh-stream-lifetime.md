@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6425
@@ -186,4 +186,15 @@ Step inherited mocked streams using multiple tasks and deterministic barriers. A
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6426
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: bce8d2bc9546c41ea8061023c9606109ec2d930b
+- Closed at (UTC): 2026-12-15T01:24:32+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 14m · Tokens: n/a |
