@@ -508,26 +508,30 @@ def _load_scope_guard(cwd: Path) -> Optional[tuple[Any, Path]]:
 
 
 def evaluate_scope(command: str, cwd: Path) -> Optional[GuardDecision]:
-    """Deny an over-broad pytest inside an sdd-coder attempt (FEAT-563).
+    """Deny an over-broad pytest inside an sdd-coder attempt (FEAT-563, FEAT-1030).
 
     Args:
         command: The raw shell command.
         cwd: The host's working directory.
 
     Returns:
-        A denying decision whose reason is the scoped command (rewrite) or
-        the guard message (block); None when the guard is inactive or fails.
+        A denying decision whose reason quotes the command to run instead (``verdict``, or ``rewrite`` from an
+        older kernel) or the guard message (``block``); None when the guard is inactive, allows the command, or fails.
     """
     loaded = _load_scope_guard(cwd)
     if loaded is None:
         return None
     guard_bash, root = loaded
     try:
-        outcome, _rewritten = guard_bash(command, worktree=root)
+        outcome, rewritten = guard_bash(command, worktree=root)
     except Exception:  # noqa: BLE001
         return None
-    if outcome.action == "rewrite":
-        scoped = " && ".join(shlex.join(argv) for argv in outcome.argvs)
+    # The kernel answers `verdict` since FEAT-709; `rewrite` can still come from an older kernel in the attempt worktree.
+    if outcome.action in ("verdict", "rewrite"):
+        if isinstance(rewritten, str) and rewritten:
+            scoped = rewritten
+        else:
+            scoped = " && ".join(shlex.join(argv) for argv in outcome.argvs)
         return GuardDecision(
             deny=True,
             reason=f"{outcome.message} Run the scoped command instead: {scoped}",

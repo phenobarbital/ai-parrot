@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1030 — Codex scope hook denies the guard's verdict action
 **Spec**: `sdd/specs/tool-optimizations-hooks-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6465
@@ -131,3 +131,16 @@ Follow `sdd/templates/task.md` § Agent Instructions.
 
 ## Completion Note
 
+
+
+- Task: TASK-6466
+- Feature: tool-optimizations-hooks-fixes
+- Implementation SHA: 3cd3dce7850457b9da84d0e9b81f983858a7e8e6
+- Closed at (UTC): 2026-12-15T01:06:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 46.1s · Tokens: 240665 in / 1380 out |
