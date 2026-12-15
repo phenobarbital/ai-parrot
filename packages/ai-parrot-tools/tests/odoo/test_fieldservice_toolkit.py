@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime
 from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock
@@ -812,6 +813,7 @@ def _return_routes(
     tracking: str = "none",
     create_raises: bool = False,
     appears_after_failure: bool = False,
+    recovered_moves: list[tuple[int, int, float]] | None = None,
     order_exists: bool = True,
     person: Any = (7, "Rep"),
     company: tuple[int, str] = (9, "Co"),
@@ -832,8 +834,19 @@ def _return_routes(
         if ("picking_type_code", "=", "outgoing") in domain:
             return [{"id": 500 + i} for i in range(deliveries)]
         if state["created"] and appears_after_failure:
-            return [{"id": 778}]
+            return [{"id": pid} for pid in sorted({m[0] for m in moves_after})]
         return []
+
+    # (picking_id, origin_returned_move_id, product_uom_qty) of incoming moves seen after a failure
+    moves_after = recovered_moves if recovered_moves is not None else [(778, 900, 3.0)]
+
+    def moves(args, kwargs):
+        wanted = set(args[0][0][2])
+        return [
+            {"picking_id": [p, "R"], "origin_returned_move_id": [o, "m"], "product_uom_qty": q}
+            for p, o, q in moves_after
+            if p in wanted
+        ]
 
     def create_returns(args, kwargs):
         state["created"] = True
@@ -848,6 +861,7 @@ def _return_routes(
         ("stock.return.picking", "create"): lambda a, k: [55],
         ("stock.return.picking", "create_returns"): create_returns,
         ("stock.move", "read"): lambda a, k: [{"id": 900, "has_tracking": tracking}],
+        ("stock.move", "search_read"): moves,
         ("stock.picking", "read"): lambda a, k: [dict(_READ_BACK)],
         ("stock.picking", "message_post"): lambda a, k: True,
     }
@@ -1146,7 +1160,7 @@ async def test_return_draft_partial_outcomes() -> None:
 
     toolkit, _, _ = _return_toolkit(_return_routes())
     toolkit.attach_document = AsyncMock(side_effect=OdooError("nope"))
-    result = await toolkit.create_return_draft(1, line, "r", photo="https://example.com/p.png")
+    result = await toolkit.create_return_draft(1, line, "r", photo=base64.b64encode(b"jpg").decode())
     assert result.status == "partial" and result.warnings == ["attachment_failed:OdooError"]
     toolkit.attach_document.assert_awaited_once()
 
@@ -1154,7 +1168,7 @@ async def test_return_draft_partial_outcomes() -> None:
     toolkit.attach_document = AsyncMock(
         return_value=BinaryFieldResult(model="stock.picking", record_id=777, field="datas", size_bytes=3)
     )
-    result = await toolkit.create_return_draft(1, line, "r", photo="https://example.com/p.png")
+    result = await toolkit.create_return_draft(1, line, "r", photo=base64.b64encode(b"jpg").decode())
     assert result.status == "created" and result.attachment is not None
 
 
@@ -1168,8 +1182,45 @@ async def test_return_draft_ambiguous_create_returns_is_never_replayed() -> None
 
     toolkit, transport, _ = _return_toolkit(_return_routes(create_raises=True))
     result = await toolkit.create_return_draft(1, line, "r")
-    assert result.status == "error" and result.warnings == ["create_failed:OdooError"]
+    assert result.status == "error" and result.warnings == ["create_failed:OdooError", "return_may_exist"]
     assert "internal detail" not in result.model_dump_json()
+    assert len(_calls(transport, "create_returns")) == 1
+
+
+@pytest.mark.parametrize(
+    ("moves_after", "expected"),
+    [
+        ([(779, 901, 3.0)], None),  # someone else's return of another move
+        ([(779, 900, 1.0)], None),  # same move, other quantity
+        ([(778, 900, 3.0), (779, 901, 1.0)], 778),  # ours plus an unrelated one
+        ([(778, 900, 3.0), (779, 900, 3.0)], None),  # two identical candidates: ownership unknown
+        ([], None),  # nothing visible yet: a timeout may still commit
+    ],
+)
+async def test_return_draft_ambiguous_failure_claims_only_a_matching_return(
+    moves_after: list[tuple[int, int, float]], expected: int | None
+) -> None:
+    routes = _return_routes(create_raises=True, appears_after_failure=True, recovered_moves=moves_after)
+    toolkit, transport, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    if expected is None:
+        assert result.status == "error" and result.picking is None
+        assert result.warnings == ["create_failed:OdooError", "return_may_exist"]
+    else:
+        assert result.status == "partial" and result.picking is not None and result.picking.id == expected
+    assert len(_calls(transport, "create_returns")) == 1 and _calls(transport, "message_post") == []
+
+
+async def test_return_draft_timeout_is_return_may_exist() -> None:
+    routes = _return_routes()
+
+    def timeout(args, kwargs):
+        raise TimeoutError()
+
+    routes[("stock.return.picking", "create_returns")] = timeout
+    toolkit, transport, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("error", ["create_failed:TimeoutError", "return_may_exist"])
     assert len(_calls(transport, "create_returns")) == 1
 
 

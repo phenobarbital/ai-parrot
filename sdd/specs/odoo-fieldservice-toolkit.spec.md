@@ -96,7 +96,7 @@ Softhealer ticket models.
 | One `odoo` prefix has no deployment consequence | Default-prefix Odoo, Helpdesk and FSM toolkits cannot coexist in one ToolManager |
 | Decorators imply enforced permission/confirmation | Permission metadata needs a configured resolver; confirmation metadata alone may run without approval |
 | Successful validation RPC implies success | Read back picking state; return per-picking outcomes and unhandled wizard metadata |
-| `photo` accepts local path/URL/base64 | Domain input accepts strict base64 or HTTP(S) URL; no local-path reader exists |
+| `photo` accepts local path/URL/base64 | `create_return_draft` accepts strict base64 only (no URL: a model-supplied URL would make the server fetch internal hosts); no local-path reader exists |
 | FSM field names / manager RPC can be guessed later | Explicit implementation blockers with required evidence in §8 |
 | Tests belong in core package | New FSM tests belong to `packages/ai-parrot-tools/tests/odoo/`; retain existing core Odoo tests as regressions |
 
@@ -139,7 +139,7 @@ OdooHelpdeskToolkit -> OdooToolkit             sibling precedent; no FSM-to-Help
 | `ModelsResult`, `ModelInfo`, `ModelOperations` | Override `list_models()` with FSM + generic entries, each unique | Catalog ACLs are informational, not record-level authorization |
 | `@tool_schema`, `@requires_permission` | Eight input schemas; `odoo.write` metadata for four mutating methods | Decorators annotate; do not enforce permissions on direct Python calls |
 | `HumanInteractionManager` | Existing APPROVAL request + timeout/cancellation result | Trusted recipients, strict approval, no approval by default |
-| `attach_document` | Attach photo to the newly created return picking | URL/base64 only; partial failure must retain the created picking ID |
+| `attach_document` | Attach photo to the newly created return picking | base64 only from `create_return_draft`; partial failure must retain the created picking ID |
 | JSON-2 / XML-RPC / JSON-RPC | Existing `_execute` call shape | Transport availability does not prove target OCA compatibility |
 
 ### Connection and tool-surface contract
@@ -202,7 +202,7 @@ The original eight names and their argument meanings are retained; v0.6 adds `ge
   products are deferred. Quantities are in the original move's unit of measure.
 - Re-read mutable order/picking state after approval before writes. A stale selection needs a new
   approval or a conflict outcome. Multiple RPCs are not atomic; document remaining concurrency limits.
-- `photo` is strict base64 or an HTTP(S) URL; reject local paths and arbitrary text before calling
+- `photo` is strict base64 only; reject URLs, local paths and arbitrary text before calling
   the permissive inherited binary helper. Attachment policy remains the existing host policy.
 
 ### Authorization, secrets and state transitions
@@ -390,12 +390,12 @@ class GetKioskInput(_OdooBaseInput):
 
 
 class CreateReturnDraftInput(_OdooBaseInput):
-    """Validate order, nonempty lines, nonblank reason and URL/base64 photo before any mutation."""
+    """Validate order, nonempty lines, nonblank reason and base64 photo before any mutation."""
 
     order_id: int = Field(..., ge=1)
     lines: list[ReturnLine] = Field(..., min_length=1)   # duplicates rejected
     reason: str                                          # nonblank after strip
-    photo: str | None = None                             # strict base64 or http(s) URL; local paths rejected
+    photo: str | None = None                             # strict base64 only; URLs and local paths rejected
 
 
 class ValidateLoadingPickInput(_OdooBaseInput):
@@ -632,7 +632,8 @@ async def create_return_draft(
     check every line against its returnable quantity → `_confirm_rep` → re-read the order (stage, rep,
     company) and its done delivery, re-open the wizard and re-check (stale → `conflict`) → create the wizard with the adjusted lines → `create_returns` → post the reason
     on the new picking → optional photo → read back. Retain the picking identity after partial failure;
-    after an ambiguous `create_returns` failure, look for a return created since the start, never replay.
+    after an ambiguous `create_returns` failure, claim a new incoming picking only if its moves return exactly
+    the planned (move, quantity) set; otherwise report `return_may_exist`; never replay.
     """
 
 @requires_permission("odoo.write")
@@ -835,7 +836,7 @@ until those exist, fixtures that would assert a deployment field name stay out o
   the PIN is absent from logs, persisted conversations, returned data and RPC exception text.
 - [ ] **AC10:** Returns go through the Reverse Transfer wizard (onchange, then create, then
   `create_returns`) against one done delivery; quantities never exceed the wizard's returnable quantity;
-  the result is reported as an unvalidated return (`assigned`), never as `draft`; photo accepts URL/base64
+  the result is reported as an unvalidated return (`assigned`), never as `draft`; photo accepts base64
   only; a partial failure after creation reports the created picking ID; nothing is replayed.
 - [ ] **AC11:** Stock validation reports per-picking state, wizards, no-work and partial batches;
   `ok=True` requires observed terminal postconditions for a nonempty selection.
@@ -1447,7 +1448,7 @@ Summary: **7** confirmed · **4** rejected · **0** escalated.
   - `wiki/tools/odoo-fieldservice.md` — create (batch 1), update (batch 2): the nine tools, typed outcomes, generic connection
     settings, trusted rep approval setup, manager-PIN prerequisites, supported deployment evidence,
     units/day selection, draft/validation/completion semantics, wizard/partial-failure recovery and
-    URL/base64 photo examples (fake identifiers and environment-sourced credentials only). It explains
+    base64 photo examples (fake identifiers and environment-sourced credentials only). It explains
     the boundaries between Odoo, Softhealer Helpdesk and OCA Field Service, the expose-all consequence,
     the default-prefix collision, permission-enforcement prerequisites and the direct-call gates.
 - **API modules** (informational — docstring completeness expectation):

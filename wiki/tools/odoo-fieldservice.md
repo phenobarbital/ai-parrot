@@ -61,7 +61,7 @@ configuration in your deployment.
   `not_found`, `out_of_company`, `no_representative`, `no_done_delivery`, `multiple_done_deliveries`,
   `product_not_delivered:<product_id>`, `ambiguous_product:<product_id>`, `exceeds_returnable:<product_id>`,
   `tracked_product_unsupported:<product_id>`, `approval_not_granted`, `stale_after_approval`,
-  `create_returns_unconfirmed`, `create_failed:<ExceptionType>`, `reason_not_recorded`,
+  `create_returns_unconfirmed`, `create_failed:<ExceptionType>`, `return_may_exist`, `reason_not_recorded`,
   `attachment_failed:<ExceptionType>`, `verification_failed`, `unexpected_return_state`. Once the picking exists
   it is always reported in `picking`, whatever else fails.
 - `FsmOrder.rep_id` is `None` for an order that has no representative assigned yet (`get_fso_detail` returns such
@@ -99,7 +99,7 @@ draft = await toolkit.create_return_draft(
     order_id=1,
     lines=[{"product_id": 42, "quantity": 2}],                       # or ReturnLine(...)
     reason="Damaged in transit",
-    photo=None,                                                       # https URL or base64, never a local path
+    photo=None,                                                       # base64 only — never a URL or a local path
 )
 if draft.status == "partial":
     ...  # the return exists (draft.picking.id); check draft.warnings, do not call again
@@ -148,9 +148,11 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **The reason is posted as text.** It is HTML-escaped and wrapped in one paragraph before `message_post`,
   because Odoo 16 reads a string body as HTML (sanitized, not escaped).
 - **Partial outcomes keep the picking and are never replayed.** A failed reason post, photo or read-back leaves
-  the created return in `picking` with a warning (`partial`). If `create_returns` itself fails, the toolkit looks
-  for a return created meanwhile (`create_returns_unconfirmed`, `partial`) and otherwise reports
-  `create_failed:<ExceptionType>`; it never calls the wizard twice.
+  the created return in `picking` with a warning (`partial`). If `create_returns` itself fails (a timeout can
+  still commit), the toolkit claims a new incoming picking only when its moves return exactly the planned moves
+  and quantities (`create_returns_unconfirmed`, `partial`); otherwise it reports `create_failed:<ExceptionType>`
+  with `return_may_exist` — check the order before trying again. It never calls the wizard twice.
+- **Photos are sent as base64.** A URL is refused: the toolkit never fetches what a caller names.
 - **Representative permissions are a deployment prerequisite.** The return path was verified with an
   administrator user only; make sure the connected Odoo user may run the Reverse Transfer wizard and post
   messages on pickings.

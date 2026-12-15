@@ -706,20 +706,48 @@ class OdooFieldServiceToolkit(OdooToolkit):
         try:
             picking_id = await returns.create_return(self._execute, delivery_id, header2, planned2)
         except Exception as exc:  # noqa: BLE001 — ambiguous: detect a created return, never replay
-            self.logger.warning("create_returns failed for order %s: %s", order_id, type(exc).__name__)
-            try:
-                new = await self._incoming_ids(order_id) - existing
-            except Exception as lookup_exc:  # noqa: BLE001 — never let a failed lookup hide a possible return
-                self.logger.warning("return lookup failed for order %s: %s", order_id, type(lookup_exc).__name__)
-                return FsmReturnDraftResult(
-                    status="error", warnings=[f"create_failed:{type(exc).__name__}", "return_may_exist"]
-                )
-            if len(new) == 1:
-                return FsmReturnDraftResult(
-                    status="partial", picking=StockPicking(id=next(iter(new))), warnings=["create_returns_unconfirmed"]
-                )
-            return FsmReturnDraftResult(status="error", warnings=[f"create_failed:{type(exc).__name__}"])
+            return await self._recover_return(order_id, existing, planned2, exc)
         return await self._finish_return(order_id, picking_id, data.reason, data.photo, [])
+
+    async def _recover_return(
+        self, order_id: int, existing: set[int], planned: list[dict[str, Any]], exc: Exception
+    ) -> FsmReturnDraftResult:
+        """Outcome of an ambiguous ``create_returns`` failure: report OUR return if provable, never replay.
+
+        A timeout or dropped connection can still commit server-side, and another user can create a
+        return on the same order meanwhile — so a new incoming picking counts as ours only when its moves
+        return exactly the planned delivery moves and quantities. Anything else is ``return_may_exist``.
+        """
+        self.logger.warning("create_returns failed for order %s: %s", order_id, type(exc).__name__)
+        try:
+            matches = await self._matching_returns(order_id, existing, planned)
+        except Exception as lookup_exc:  # noqa: BLE001 — never let a failed lookup hide a possible return
+            self.logger.warning("return lookup failed for order %s: %s", order_id, type(lookup_exc).__name__)
+            matches = []
+        if len(matches) == 1:
+            return FsmReturnDraftResult(
+                status="partial", picking=StockPicking(id=matches[0]), warnings=["create_returns_unconfirmed"]
+            )
+        return FsmReturnDraftResult(
+            status="error", warnings=[f"create_failed:{type(exc).__name__}", "return_may_exist"]
+        )
+
+    async def _matching_returns(self, order_id: int, existing: set[int], planned: list[dict[str, Any]]) -> list[int]:
+        """New incoming pickings of the order whose moves return exactly the planned ``(move_id, quantity)`` set."""
+        new = sorted(await self._incoming_ids(order_id) - existing)
+        if not new:
+            return []
+        moves = await self._search_all(
+            "stock.move", [("picking_id", "in", new)], ["picking_id", "origin_returned_move_id", "product_uom_qty"]
+        )
+        returned: dict[int, list[tuple[int, float]]] = {}
+        for move in moves:
+            picking = self._m2o_id(move.get("picking_id"))
+            origin = self._m2o_id(move.get("origin_returned_move_id"))
+            if picking is not None:
+                returned.setdefault(picking, []).append((origin or 0, float(move.get("product_uom_qty") or 0)))
+        wanted = self._line_set(planned)
+        return [picking for picking in new if sorted(returned.get(picking, [])) == wanted]
 
     @staticmethod
     def _line_set(lines: list[dict[str, Any]]) -> list[tuple[int, float]]:

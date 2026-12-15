@@ -77,11 +77,17 @@ def test_return_draft_rules() -> None:
         CreateReturnDraftInput(**{**base, "lines": [line, {"product_id": 7, "quantity": 1}]})
     with pytest.raises(ValidationError):
         CreateReturnDraftInput(**{**base, "reason": "  "})
-    for bad_photo in ("/etc/passwd", "hello", "C:\\photo.png", "file:///tmp/x.png"):
+    for bad_photo in (
+        "/etc/passwd",
+        "hello",
+        "C:\\photo.png",
+        "file:///tmp/x.png",
+        "https://example.com/p.png",
+        "http://169.254.169.254/latest/meta-data/",
+    ):
         with pytest.raises(ValidationError):
             CreateReturnDraftInput(**{**base, "photo": bad_photo})
 
-    assert CreateReturnDraftInput(**{**base, "photo": "https://example.com/p.png"}).photo
     assert CreateReturnDraftInput(**{**base, "photo": base64.b64encode(b"x").decode()}).photo
     assert CreateReturnDraftInput(**{**base, "reason": "  padded  "}).reason == "padded"
 

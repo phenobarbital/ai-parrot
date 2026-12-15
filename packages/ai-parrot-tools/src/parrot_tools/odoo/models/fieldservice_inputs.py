@@ -38,18 +38,19 @@ def _check_pin(value: str) -> str:
 
 
 def _check_photo(value: str | None) -> str | None:
-    """Accept an http(s) URL or strict base64; reject local paths and free text."""
+    """Accept strict base64 only; reject URLs, local paths and free text.
+
+    A URL would make the server fetch whatever a caller (possibly a model) names — internal hosts
+    included — so the caller sends the image bytes, base64-encoded.
+    """
     if value is None:
         return None
-    lowered = value.lower()
-    if lowered.startswith(("http://", "https://")):
-        return value
     try:
         decoded = base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise ValueError("photo must be an http(s) URL or a base64 string") from exc
+        raise ValueError("photo must be a base64 string") from exc
     if not decoded:
-        raise ValueError("photo must be an http(s) URL or a base64 string")
+        raise ValueError("photo must be a base64 string")
     return value
 
 
@@ -131,7 +132,7 @@ class GetKioskInput(_OdooBaseInput):
 
 
 class CreateReturnDraftInput(_OdooBaseInput):
-    """Validate order, nonempty lines, nonblank reason and URL/base64 photo before any mutation."""
+    """Validate order, nonempty lines, nonblank reason and base64 photo before any mutation."""
 
     order_id: int = Field(..., ge=1)
     lines: list[ReturnLine] = Field(..., min_length=1)
