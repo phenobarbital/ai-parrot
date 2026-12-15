@@ -96,7 +96,7 @@ Softhealer ticket models.
 | One `odoo` prefix has no deployment consequence | Default-prefix Odoo, Helpdesk and FSM toolkits cannot coexist in one ToolManager |
 | Decorators imply enforced permission/confirmation | Permission metadata needs a configured resolver; confirmation metadata alone may run without approval |
 | Successful validation RPC implies success | Read back picking state; return per-picking outcomes and unhandled wizard metadata |
-| `photo` accepts local path/URL/base64 | `create_return_draft` accepts strict base64 only (no URL: a model-supplied URL would make the server fetch internal hosts); no local-path reader exists |
+| `photo` accepts local path/URL/base64 | `create_return_draft` accepts a base64 image only (bare or `data:image/...;base64,`; no other URL: a model-supplied URL would make the server fetch internal hosts); no local-path reader exists |
 | FSM field names / manager RPC can be guessed later | Explicit implementation blockers with required evidence in §8 |
 | Tests belong in core package | New FSM tests belong to `packages/ai-parrot-tools/tests/odoo/`; retain existing core Odoo tests as regressions |
 
@@ -199,10 +199,13 @@ The original eight names and their argument meanings are retained; v0.6 adds `ge
 - One call returns against **one** done delivery picking. Lines that resolve to several done deliveries
   of the order, a product that appears on more than one move of that picking, or a lot/serial-tracked
   move (`has_tracking != "none"`) end in `status="conflict"` with a warning code and no write; tracked
-  products are deferred. Quantities are in the original move's unit of measure.
+  products are deferred. Quantities are in the original move's unit of measure; a wizard line whose
+  `uom_id` (Odoo 16: the product's base unit) differs from the move's `product_uom` is refused as
+  `uom_mismatch:<product_id>` rather than converted (PR #2401 review, finding 4).
 - Re-read mutable order/picking state after approval before writes. A stale selection needs a new
   approval or a conflict outcome. Multiple RPCs are not atomic; document remaining concurrency limits.
-- `photo` is strict base64 only; reject URLs, local paths and arbitrary text before calling
+- `photo` is a base64 image (bare, or a `data:image/...;base64,` URL, stored bare) whose bytes carry a
+  JPEG/PNG/GIF/WebP/HEIF signature; reject other URLs, local paths and arbitrary text before calling
   the permissive inherited binary helper. Attachment policy remains the existing host policy.
 
 ### Authorization, secrets and state transitions
@@ -395,7 +398,7 @@ class CreateReturnDraftInput(_OdooBaseInput):
     order_id: int = Field(..., ge=1)
     lines: list[ReturnLine] = Field(..., min_length=1)   # duplicates rejected
     reason: str                                          # nonblank after strip
-    photo: str | None = None                             # strict base64 only; URLs and local paths rejected
+    photo: str | None = None                             # base64 image only; other URLs and local paths rejected
 
 
 class ValidateLoadingPickInput(_OdooBaseInput):
@@ -683,7 +686,7 @@ def plan_return_lines(
     """Map each requested product to exactly one wizard line; set its quantity, zero every other line.
 
     Returns the adjusted lines and warning codes (`product_not_delivered`, `ambiguous_product`,
-    `exceeds_returnable`, `tracked_product_unsupported`); any warning means the caller writes nothing.
+    `exceeds_returnable`, `tracked_product_unsupported`, `uom_mismatch`); any warning means the caller writes nothing.
     """
 
 

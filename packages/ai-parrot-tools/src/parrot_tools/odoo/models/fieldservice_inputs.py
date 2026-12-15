@@ -37,21 +37,36 @@ def _check_pin(value: str) -> str:
     return value
 
 
+_DATA_URI = re.compile(r"^data:image/[a-z0-9.+-]+;base64,", re.IGNORECASE)
+_HEIF_BRANDS = (b"heic", b"heix", b"hevc", b"heim", b"heis", b"mif1", b"msf1", b"avif")
+
+
+def _is_image(data: bytes) -> bool:
+    """True when *data* starts with a JPEG, PNG, GIF, WebP or HEIF/AVIF signature."""
+    return (
+        data.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a"))
+        or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+        or (data[4:8] == b"ftyp" and data[8:12] in _HEIF_BRANDS)
+    )
+
+
 def _check_photo(value: str | None) -> str | None:
-    """Accept strict base64 only; reject URLs, local paths and free text.
+    """Accept a base64 image (bare, or a ``data:image/...;base64,`` URL); return the bare base64.
 
     A URL would make the server fetch whatever a caller (possibly a model) names — internal hosts
-    included — so the caller sends the image bytes, base64-encoded.
+    included — so the caller sends the image bytes. Strict base64 alone is not enough: short words
+    such as ``"test"`` decode too, so the bytes must carry an image signature.
     """
     if value is None:
         return None
+    bare = _DATA_URI.sub("", value.strip(), count=1)
     try:
-        decoded = base64.b64decode(value, validate=True)
+        decoded = base64.b64decode(bare, validate=True)
     except (binascii.Error, ValueError) as exc:
-        raise ValueError("photo must be a base64 string") from exc
-    if not decoded:
-        raise ValueError("photo must be a base64 string")
-    return value
+        raise ValueError("photo must be a base64-encoded image") from exc
+    if not _is_image(decoded):
+        raise ValueError("photo must be a base64-encoded JPEG, PNG, GIF, WebP or HEIF image")
+    return bare
 
 
 def _redact_pin_errors(exc: ValidationError) -> ValidationError:
@@ -160,7 +175,7 @@ class CreateReturnDraftInput(_OdooBaseInput):
     @field_validator("photo")
     @classmethod
     def _validate_photo(cls, value: str | None) -> str | None:
-        """Require an http(s) URL or strict base64 payload."""
+        """Require a base64-encoded image (see ``_check_photo``)."""
         return _check_photo(value)
 
 

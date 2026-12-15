@@ -56,11 +56,15 @@ configuration in your deployment.
 - `FsmStageResult.status` is one of `completed`, `already_complete`, `denied`, `conflict`, `blocked`, `error`;
   `applied` is `True` only when this call changed the order. Warning codes: `returns_pending`,
   `no_representative`, `approval_not_granted`, `out_of_company`, `order_closed_not_completed`,
-  `stage_changed_after_approval`, `no_state_change`, `not_found`, `action_failed:<ExceptionType>`.
+  `stage_changed_after_approval`, `no_state_change`, `not_found`, `action_failed:<ExceptionType>`,
+  `action_complete_unconfirmed` (the call raised but the read-back shows the order completed, e.g. a timeout
+  after Odoo committed). When `action_complete` is refused with an Odoo user-facing error (`UserError`,
+  `ValidationError`, `AccessError`, `MissingError`), `FsmStageResult.detail` carries its message on one line,
+  at most 200 characters; tracebacks and server faults are never surfaced.
 - `FsmReturnDraftResult.status` is one of `created`, `denied`, `conflict`, `partial`, `error`. Warning codes:
   `not_found`, `out_of_company`, `no_representative`, `no_done_delivery`, `multiple_done_deliveries`,
   `product_not_delivered:<product_id>`, `ambiguous_product:<product_id>`, `exceeds_returnable:<product_id>`,
-  `tracked_product_unsupported:<product_id>`, `approval_not_granted`, `stale_after_approval`,
+  `tracked_product_unsupported:<product_id>`, `uom_mismatch:<product_id>`, `approval_not_granted`, `stale_after_approval`,
   `create_returns_unconfirmed`, `create_failed:<ExceptionType>`, `return_may_exist`, `reason_not_recorded`,
   `attachment_failed:<ExceptionType>`, `verification_failed`, `unexpected_return_state`. Once the picking exists
   it is always reported in `picking`, whatever else fails.
@@ -111,7 +115,7 @@ Use fake identifiers and take credentials from the environment; never put them i
 ## Gotchas
 
 - **Business day.** "Today" is the order's scheduled date (`scheduled_date_start`) in the **kiosk's**
-  timezone (`fsm.location.tz`, UTC when unset), never the host's local time and never the representative's
+  timezone (`fsm.location.tz`, UTC when unset; archived kiosks are read too), never the host's local time and never the representative's
   timezone. A single search reads a window of two days either side in UTC, then filters by the local date.
 - **No route order.** The deployment stores none, so `get_today_fsos` returns orders sorted by location name,
   then id. That is deterministic, not a driving sequence. `FsmOrder.route_sequence` stays `None`.
@@ -120,7 +124,10 @@ Use fake identifiers and take credentials from the environment; never put them i
   representative. It is **blocked** (`status="blocked"`, warning `returns_pending`) while an incoming picking of
   the order is neither done nor cancelled. Otherwise it asks the approvers, re-reads the order (a changed stage
   is a `conflict`), calls `action_complete` once and reports `completed` only when the order is observed in
-  the closed stage named "Completed". It never writes `stage_id` directly and never replays the action.
+  the closed stage named "Completed" (read untranslated, `lang=en_US`, whatever the integration user's
+  language). If the call raises, the order is read back before reporting. It never writes `stage_id` directly
+  and never replays the action. "Returns" are `fsm.order.picking_return_ids`: the order's pickings whose type
+  code is `incoming`.
 - **Approval fails closed.** Missing targets, no manager or channel, any exception while asking (including a
   journal failure), a rejection, a timeout, a cancellation or anything other than a literal `True` means no
   mutation. A delivery problem usually surfaces as a timeout.
@@ -135,7 +142,9 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **Returns are unvalidated, not draft.** `create_return_draft` keeps its historical name, but Odoo creates the
   return already reserved (`assigned`). `created` means: an incoming picking of the order, not done or cancelled.
 - **One delivery per call.** The order must have exactly one done delivery (`no_done_delivery` /
-  `multiple_done_deliveries` otherwise). Quantities are in the original move's unit and cannot exceed what the
+  `multiple_done_deliveries` otherwise). Quantities are in the original move's unit. In Odoo 16 the wizard line
+  is in the product's base unit, so a delivery move in another unit (a box of 12, say) is refused as
+  `uom_mismatch` instead of mixing units. Quantities cannot exceed what the
   Reverse Transfer wizard reports as returnable (`exceeds_returnable`); a product with no wizard line is
   `product_not_delivered`, one on several moves is `ambiguous_product`. Every refusal happens before anyone is
   asked and writes nothing.
@@ -154,7 +163,8 @@ Use fake identifiers and take credentials from the environment; never put them i
   still commit), the toolkit claims a new incoming picking only when its moves return exactly the planned moves
   and quantities (`create_returns_unconfirmed`, `partial`); otherwise it reports `create_failed:<ExceptionType>`
   with `return_may_exist` — check the order before trying again. It never calls the wizard twice.
-- **Photos are sent as base64.** A URL is refused: the toolkit never fetches what a caller names.
+- **Photos are sent as base64.** A bare base64 string or a `data:image/...;base64,` URL; the bytes must be a JPEG,
+  PNG, GIF, WebP or HEIF/AVIF image. Any other URL is refused: the toolkit never fetches what a caller names.
 - **Read-back.** A new return read back in `draft`, `done` or `cancel` is `unexpected_return_state` (`error`), with
   the picking still reported.
 - **URL sources elsewhere.** The generic `set_binary_field` / `attach_document` tools still accept an `http(s)`

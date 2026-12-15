@@ -70,6 +70,7 @@ class FsmStageResult(BaseModel):
     stage_name: str | None = None
     method_used: str | None = None
     warnings: list[str] = Field(default_factory=list)
+    detail: str | None = None  # Odoo's user-facing message (UserError/ValidationError…), one line, ≤ 200 chars
 
 
 class FsmMoveLine(BaseModel):

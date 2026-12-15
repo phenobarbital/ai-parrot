@@ -68,7 +68,16 @@ _LOCATION_FIELDS = [
     "replenishment_product_template_id",
 ]
 _PAGE = 200
-_CLOSED_PICKING_STATES = ("done", "cancel")  # a return in any other state is pending
+_CLOSED_PICKING_STATES = ("done", "cancel")
+_USER_FACING_ERRORS = frozenset(
+    {
+        "odoo.exceptions.UserError",
+        "odoo.exceptions.ValidationError",
+        "odoo.exceptions.AccessError",
+        "odoo.exceptions.MissingError",
+    }
+)
+_DETAIL_MAX = 200  # a return in any other state is pending
 _REASON_PREVIEW = 300  # characters of the reason shown to the approver
 _PICKING_FIELDS = ["name", "state", "picking_type_code", "location_id", "location_dest_id", "date_done"]
 _MOVE_FIELDS = [
@@ -92,6 +101,21 @@ def _zone(tz_name: str | None) -> ZoneInfo:
     except (ZoneInfoNotFoundError, ValueError):
         _LOG.debug("unknown timezone %r, falling back to UTC", tz_name)
         return ZoneInfo("UTC")
+
+
+def _user_error_message(exc: Exception) -> str | None:
+    """Odoo's message for a user-facing exception (one line, ≤ ``_DETAIL_MAX``); ``None`` for anything else.
+
+    Only JSON-RPC errors carry ``error.data.name``; tracebacks (``data.debug``), transport errors and
+    server faults are never surfaced — the exception class in the warning is all the caller gets.
+    """
+    data = (getattr(exc, "error_data", None) or {}).get("data") or {}
+    if not isinstance(data, dict) or data.get("name") not in _USER_FACING_ERRORS:
+        return None
+    message = " ".join(str(data.get("message") or "").split())
+    if not message:
+        return None
+    return message if len(message) <= _DETAIL_MAX else message[: _DETAIL_MAX - 1] + "…"
 
 
 class OdooFieldServiceToolkit(OdooToolkit):
@@ -175,8 +199,14 @@ class OdooFieldServiceToolkit(OdooToolkit):
         """Return location id → IANA tz name (``"UTC"`` when unset)."""
         if not location_ids:
             return {}
-        rows = await self._search_all("fsm.location", [("id", "in", sorted(set(location_ids)))], ["tz"])
-        return {int(row["id"]): row.get("tz") or "UTC" for row in rows}
+        wanted = sorted(set(location_ids))
+        # archived kiosks still have their timezone: include them instead of silently falling back to UTC
+        rows = await self._search_all("fsm.location", [("id", "in", wanted), ("active", "in", [True, False])], ["tz"])
+        found = {int(row["id"]): row.get("tz") or "UTC" for row in rows}
+        missing = [loc for loc in wanted if loc not in found]
+        if missing:
+            self.logger.warning("fsm.location %s unreadable; their orders use UTC dates", missing)
+        return found
 
     @staticmethod
     def _local_date(value: str | None, tz_name: str) -> date | None:
@@ -481,7 +511,12 @@ class OdooFieldServiceToolkit(OdooToolkit):
         stage_id = self._m2o_id(stage)
         if stage_id is None:
             return None, False
-        row = await self._read_one("fsm.stage", stage_id, ["name", "is_closed"])
+        # The terminal predicate compares the English source name, so read it untranslated whatever the
+        # integration user's language is.
+        rows = await self._execute(
+            "fsm.stage", "read", [[stage_id]], {"fields": ["name", "is_closed"], "context": {"lang": "en_US"}}
+        )
+        row = rows[0] if rows else {}
         return (row.get("name") or None), bool(row.get("is_closed"))
 
     async def _is_completed_stage(self, stage: Any) -> bool:
@@ -490,7 +525,12 @@ class OdooFieldServiceToolkit(OdooToolkit):
         return closed and name == "Completed"
 
     async def _returns_pending(self, order_id: int) -> bool:
-        """True when an incoming picking of the order is neither done nor cancelled."""
+        """True when an incoming picking of the order is neither done nor cancelled.
+
+        ``fsm_order_id`` + ``picking_type_code = incoming`` is, by definition, ``fsm.order.picking_return_ids``
+        (one2many on ``fsm_order_id`` with domain ``picking_type_id.code = incoming``; ``picking_type_code`` is
+        that code). Verified on the deployment: 300 orders, 0 differences.
+        """
         rows = await self._search_all(
             "stock.picking",
             [
@@ -558,12 +598,35 @@ class OdooFieldServiceToolkit(OdooToolkit):
             await self._execute("fsm.order", "action_complete", [[order_id]])
         except Exception as exc:  # noqa: BLE001 — reported as an outcome, never re-raised or replayed
             self.logger.warning("action_complete failed for order %s: %s", order_id, type(exc).__name__)
-            return self._stage_result(order_id, "error", before, warnings=[f"action_failed:{type(exc).__name__}"])
+            return await self._after_failed_complete(order_id, before, exc)
         try:
             return await self._verify_completed(order_id, before)
         except Exception as exc:  # noqa: BLE001 — the action was sent; report "unverified", never raise
             self.logger.warning("read-back failed for order %s: %s", order_id, type(exc).__name__)
             return self._stage_result(order_id, "error", before, warnings=["verification_failed"])
+
+    async def _after_failed_complete(self, order_id: int, before: dict[str, Any], exc: Exception) -> FsmStageResult:
+        """``action_complete`` raised; a timeout can still have committed, so read back before reporting."""
+        failed = f"action_failed:{type(exc).__name__}"
+        detail = _user_error_message(exc)
+        try:
+            result = await self._verify_completed(order_id, before)
+        except Exception as read_exc:  # noqa: BLE001 — unknown outcome: say so, never guess
+            self.logger.warning("read-back failed for order %s: %s", order_id, type(read_exc).__name__)
+            return self._stage_result(
+                order_id, "error", before, warnings=[failed, "verification_failed"], detail=detail
+            )
+        if result.status == "completed":
+            return result.model_copy(update={"warnings": [*result.warnings, "action_complete_unconfirmed"]})
+        return self._stage_result(
+            order_id,
+            "error",
+            before,
+            stage_id=result.stage_id,
+            stage_name=result.stage_name,
+            warnings=[failed],
+            detail=detail,
+        )
 
     async def _verify_completed(self, order_id: int, before: dict[str, Any]) -> FsmStageResult:
         """Read the order back after ``action_complete`` and report only what was observed."""
@@ -615,10 +678,12 @@ class OdooFieldServiceToolkit(OdooToolkit):
         wizard = await returns.open_return_wizard(self._execute, picking_id)
         move_ids = [line["move_id"] for line in wizard["lines"]]
         if move_ids:
-            moves = await self._execute("stock.move", "read", [move_ids], {"fields": ["has_tracking"]})
-            tracking = {int(m["id"]): m.get("has_tracking") or "none" for m in moves or []}
+            moves = await self._execute("stock.move", "read", [move_ids], {"fields": ["has_tracking", "product_uom"]})
+            by_id = {int(m["id"]): m for m in moves or []}
             for line in wizard["lines"]:
-                line["has_tracking"] = tracking.get(int(line["move_id"]), "none")
+                move = by_id.get(int(line["move_id"]), {})
+                line["has_tracking"] = move.get("has_tracking") or "none"
+                line["move_uom_id"] = self._m2o_id(move.get("product_uom"))
         planned, warnings = returns.plan_return_lines(wizard["lines"], lines)
         return wizard["header"], planned, warnings
 

@@ -11,7 +11,7 @@ import pytest
 
 from parrot.human import InteractionStatus, InteractionType, TimeoutAction
 from parrot.human.models import InteractionResult
-from parrot.interfaces.odoointerface import OdooConfig, OdooError
+from parrot.interfaces.odoointerface import OdooConfig, OdooError, OdooRPCError
 from parrot.tools.manager import ToolManager, ToolNameCollisionError
 from parrot_tools.odoo import OdooFieldServiceToolkit, OdooToolkit
 from parrot_tools.odoo import fieldservice_returns as returns
@@ -107,6 +107,8 @@ BATCH1 = {
 BATCH2 = {"odoo_get_fso_detail", "odoo_create_return_draft"}
 DEFERRED = {"odoo_validate_loading_pick", "odoo_validate_returns"}
 _STAGES = {1: ("New", False), 2: ("Completed", True), 3: ("Cancelled", True)}
+# what fsm.stage.name reads as for a Spanish-speaking integration user unless the call pins lang=en_US
+_STAGES_ES = {"New": "Nuevo", "Completed": "Completado", "Cancelled": "Cancelado"}
 
 
 def test_surface_batch1_and_inherited() -> None:
@@ -287,11 +289,10 @@ async def test_today_fsos_local_day_company_and_pages(frozen_now: datetime) -> N
         return rows[kwargs["offset"] : kwargs["offset"] + kwargs["limit"]]
 
     def locations(args, kwargs):
-        return [
-            {"id": 10, "tz": "America/Los_Angeles"},
-            {"id": 20, "tz": "America/Los_Angeles"},
-            {"id": 30, "tz": "America/New_York"},
-        ]
+        rows = [{"id": 10, "tz": "America/Los_Angeles"}, {"id": 20, "tz": "America/Los_Angeles"}]
+        if ("active", "in", [True, False]) in args[0]:
+            rows.append({"id": 30, "tz": "America/New_York"})  # archived kiosk: hidden by the default active filter
+        return rows
 
     transport = _fake_transport(
         {("fsm.order", "search_read"): search_orders, ("fsm.location", "search_read"): locations}
@@ -492,6 +493,8 @@ def _complete_routes(
 
     def read_stage(args, kwargs):
         name, closed = _STAGES[args[0][0]]
+        if ((kwargs or {}).get("context") or {}).get("lang") != "en_US":
+            name = _STAGES_ES[name]  # translated, as Odoo returns it in the user's language
         return [{"id": args[0][0], "name": name, "is_closed": closed}]
 
     return {
@@ -661,6 +664,58 @@ async def test_complete_fso_unchanged_stage_after_action_is_error_without_replay
     assert result.warnings == ["no_state_change"]
     assert len(_calls(transport, "action_complete")) == 1  # called once, never replayed
     assert _calls(transport, "write") == []
+
+
+def _rpc_error(name: str, message: str) -> OdooRPCError:
+    """A JSON-RPC error as OdooInterface raises it (error.data carries the server exception)."""
+    data = {"name": name, "message": message, "debug": "Traceback (most recent call last): secret frames"}
+    return OdooRPCError("Odoo RPC error [200]: Odoo Server Error", error_data={"code": 200, "data": data})
+
+
+async def test_complete_fso_user_error_message_is_surfaced_without_traceback() -> None:
+    routes = _complete_routes([1])
+
+    def refuse(args, kwargs):
+        raise _rpc_error("odoo.exceptions.UserError", "You must validate\nthe delivery first. " + "x" * 300)
+
+    routes[("fsm.order", "action_complete")] = refuse
+    transport = _fake_transport(routes)
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=_approval(), approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied, result.warnings) == ("error", False, ["action_failed:OdooRPCError"])
+    assert result.detail is not None and result.detail.startswith("You must validate the delivery first.")
+    assert len(result.detail) <= 200 and result.detail.endswith("…")
+    assert "Traceback" not in result.model_dump_json() and "secret frames" not in result.model_dump_json()
+
+
+async def test_complete_fso_server_fault_message_is_not_surfaced() -> None:
+    routes = _complete_routes([1])
+
+    def fault(args, kwargs):
+        raise _rpc_error("builtins.KeyError", "'x_internal_field'")
+
+    routes[("fsm.order", "action_complete")] = fault
+    toolkit = _make_fieldservice_toolkit(
+        transport=_fake_transport(routes), human_manager=_approval(), approval_targets={7: ["m"]}
+    )
+    result = await toolkit.complete_fso(1)
+    assert result.status == "error" and result.detail is None
+    assert "x_internal_field" not in result.model_dump_json()
+
+
+async def test_complete_fso_timeout_that_committed_is_reported_completed() -> None:
+    routes = _complete_routes([1, 1, 2])  # before, re-check after approval, read-back: completed
+
+    def timeout(args, kwargs):
+        raise TimeoutError()
+
+    routes[("fsm.order", "action_complete")] = timeout
+    transport = _fake_transport(routes)
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=_approval(), approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied) == ("completed", True)
+    assert result.warnings == ["action_complete_unconfirmed"]
+    assert len(_calls(transport, "action_complete")) == 1  # never replayed
 
 
 async def test_complete_fso_action_failure_is_sanitized_outcome() -> None:
@@ -860,7 +915,7 @@ def _return_routes(
         ("stock.return.picking", "onchange"): lambda a, k: _wizard_value(quantity),
         ("stock.return.picking", "create"): lambda a, k: [55],
         ("stock.return.picking", "create_returns"): create_returns,
-        ("stock.move", "read"): lambda a, k: [{"id": 900, "has_tracking": tracking}],
+        ("stock.move", "read"): lambda a, k: [{"id": 900, "has_tracking": tracking, "product_uom": [1, "Units"]}],
         ("stock.move", "search_read"): moves,
         ("stock.picking", "read"): lambda a, k: [dict(_READ_BACK)],
         ("stock.picking", "message_post"): lambda a, k: True,
@@ -1068,6 +1123,8 @@ async def test_return_draft_success_posts_reason_and_reports_assigned() -> None:
     toolkit.attach_document.assert_not_awaited()
     created = _calls(transport, "create", "stock.return.picking")[0][2][0]
     assert created["picking_id"] == 500 and created["product_return_moves"][0][2]["quantity"] == 3
+    # only real stock.return.picking.line fields reach Odoo: planner annotations would fail its create
+    assert set(created["product_return_moves"][0][2]) == {"product_id", "move_id", "uom_id", "quantity", "to_refund"}
     assert len(_calls(transport, "create_returns")) == 1
     question = manager.request_human_input.await_args.args[0].question
     for needle in ("FO1", "#1", "product 42", "x 3", "broken bottle"):
@@ -1200,6 +1257,8 @@ async def test_return_draft_approval_shows_the_planned_lines_unit() -> None:
         return value
 
     routes[("stock.return.picking", "onchange")] = boxes
+    # the delivery move is in boxes too (a unit differing from the move's is refused: uom_mismatch)
+    routes[("stock.move", "read")] = lambda a, k: [{"id": 900, "has_tracking": "none", "product_uom": [2, "Box of 12"]}]
     toolkit, transport, manager = _return_toolkit(routes)
     toolkit.attach_document = AsyncMock()
     await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
@@ -1207,6 +1266,17 @@ async def test_return_draft_approval_shows_the_planned_lines_unit() -> None:
     assert "Cola Zero (product 42) x 3 Box of 12" in question and "Units" not in question
     created = _calls(transport, "create", "stock.return.picking")[0][2][0]
     assert created["product_return_moves"][0][2]["uom_id"] == 2  # the unit shown is the unit written
+
+
+async def test_return_draft_refuses_when_wizard_unit_differs_from_the_move() -> None:
+    """Odoo 16: the wizard line is in the product's base unit; a delivery in boxes would mix units."""
+    routes = _return_routes()
+    routes[("stock.move", "read")] = lambda a, k: [{"id": 900, "has_tracking": "none", "product_uom": [2, "Box of 12"]}]
+    toolkit, transport, manager = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("conflict", ["uom_mismatch:42"])
+    manager.request_human_input.assert_not_awaited()
+    assert _calls(transport, "create") == [] and _calls(transport, "create_returns") == []
 
 
 async def test_return_draft_unit_change_after_approval_is_stale() -> None:
@@ -1260,7 +1330,7 @@ async def test_return_draft_partial_outcomes() -> None:
 
     toolkit, _, _ = _return_toolkit(_return_routes())
     toolkit.attach_document = AsyncMock(side_effect=OdooError("nope"))
-    result = await toolkit.create_return_draft(1, line, "r", photo=base64.b64encode(b"jpg").decode())
+    result = await toolkit.create_return_draft(1, line, "r", photo=base64.b64encode(b"\xff\xd8\xff\xe0jpeg").decode())
     assert result.status == "partial" and result.warnings == ["attachment_failed:OdooError"]
     toolkit.attach_document.assert_awaited_once()
 
@@ -1268,7 +1338,7 @@ async def test_return_draft_partial_outcomes() -> None:
     toolkit.attach_document = AsyncMock(
         return_value=BinaryFieldResult(model="stock.picking", record_id=777, field="datas", size_bytes=3)
     )
-    result = await toolkit.create_return_draft(1, line, "r", photo=base64.b64encode(b"jpg").decode())
+    result = await toolkit.create_return_draft(1, line, "r", photo=base64.b64encode(b"\xff\xd8\xff\xe0jpeg").decode())
     assert result.status == "created" and result.attachment is not None
 
 

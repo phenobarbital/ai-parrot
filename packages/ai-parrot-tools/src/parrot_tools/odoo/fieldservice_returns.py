@@ -87,6 +87,9 @@ async def open_return_wizard(execute: Execute, picking_id: int) -> dict[str, Any
     return {"header": header, "lines": lines}
 
 
+_ANNOTATIONS = frozenset({"has_tracking", "move_uom_id"})  # read by the planner, never sent to Odoo
+
+
 def plan_return_lines(
     wizard_lines: list[dict[str, Any]],
     requested: list[ReturnLine],
@@ -94,8 +97,10 @@ def plan_return_lines(
     """Map each requested product to exactly one wizard line; set its quantity, zero every other line.
 
     Returns the adjusted lines and warning codes (``product_not_delivered``, ``ambiguous_product``,
-    ``exceeds_returnable``, ``tracked_product_unsupported``, each suffixed ``:<product_id>``); any warning
-    means the caller writes nothing.
+    ``exceeds_returnable``, ``tracked_product_unsupported``, ``uom_mismatch``, each suffixed ``:<product_id>``);
+    any warning means the caller writes nothing. ``uom_mismatch``: in Odoo 16 the wizard line is in the product's
+    base unit while the delivery move may be in another one (e.g. boxes), so the caller's quantity — read in the
+    move's unit — would be compared and written in a different unit; refused rather than converted.
     """
     by_product: dict[int, list[dict[str, Any]]] = {}
     for line in wizard_lines:
@@ -110,12 +115,14 @@ def plan_return_lines(
             warnings.append(f"ambiguous_product:{item.product_id}")
         elif candidates[0].get("has_tracking", "none") != "none":
             warnings.append(f"tracked_product_unsupported:{item.product_id}")
+        elif candidates[0].get("move_uom_id") not in (None, candidates[0].get("uom_id")):
+            warnings.append(f"uom_mismatch:{item.product_id}")
         elif item.quantity > float(candidates[0]["quantity"]) + _TOLERANCE:
             warnings.append(f"exceeds_returnable:{item.product_id}")
         else:
             wanted[int(candidates[0]["move_id"])] = item.quantity
     adjusted = [
-        {key: val for key, val in line.items() if key != "has_tracking"}
+        {key: val for key, val in line.items() if key not in _ANNOTATIONS}
         | {"quantity": wanted.get(int(line["move_id"]), 0.0)}
         for line in wizard_lines
     ]

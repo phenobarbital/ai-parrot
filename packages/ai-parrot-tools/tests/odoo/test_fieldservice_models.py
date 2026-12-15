@@ -88,7 +88,15 @@ def test_return_draft_rules() -> None:
         with pytest.raises(ValidationError):
             CreateReturnDraftInput(**{**base, "photo": bad_photo})
 
-    assert CreateReturnDraftInput(**{**base, "photo": base64.b64encode(b"x").decode()}).photo
+    for not_an_image in ("test", "none", base64.b64encode(b"x").decode(), base64.b64encode(b"hello world").decode()):
+        with pytest.raises(ValidationError):  # strict base64 that is not an image
+            CreateReturnDraftInput(**{**base, "photo": not_an_image})
+    jpeg = base64.b64encode(b"\xff\xd8\xff\xe0\x00\x10JFIF").decode()
+    assert CreateReturnDraftInput(**{**base, "photo": jpeg}).photo == jpeg
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n\x00").decode()
+    assert CreateReturnDraftInput(**{**base, "photo": f"data:image/png;base64,{png}"}).photo == png  # bare base64 kept
+    webp = base64.b64encode(b"RIFF\x00\x00\x00\x00WEBPVP8 ").decode()
+    assert CreateReturnDraftInput(**{**base, "photo": webp}).photo == webp
     assert CreateReturnDraftInput(**{**base, "reason": "  padded  "}).reason == "padded"
 
     mixed = CreateReturnDraftInput(order_id=1, lines=[ReturnLine(product_id=1, quantity=1), line], reason="r")
