@@ -7,6 +7,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+- **Dataset catalog REPL synchronization (target: 3.0.1).** `DatasetManager.replay_datasources()`
+  now notifies change listeners after a batch with successful registrations, including partial
+  successes. Data loaded through `load_catalog()` is available in the PandasAgent REPL by dataset
+  name and alias before the first analysis call, preventing missing-variable `NameError` failures.
+
 ---
 
 ## [3.0.0] — 2026-12-11 — Data Catalog, declarative Ontology Agent, session userdata, HITL card updates
