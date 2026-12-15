@@ -125,7 +125,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -136,8 +136,9 @@
       "parallelism_notes": "imports OdooFieldServiceToolkit from TASK-6482 (fieldservice.py) and the 17 types from TASK-6481 (models/fieldservice_*.py)",
       "assigned_to": null,
       "started_at": "2026-12-15T04:31:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6485-fieldservice-exports.md"
+      "completed_at": "2026-12-15T04:37:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6485-fieldservice-exports.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6486",
