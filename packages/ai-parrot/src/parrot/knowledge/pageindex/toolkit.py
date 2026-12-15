@@ -2584,9 +2584,7 @@ class PageIndexToolkit(AbstractToolkit):
             body = "\n\n".join(f"## {r['title']}\n{r['partial']['rendered_text']}" for r in results)
             if next_cursor is None:
                 return body
-            line = (
-                f"[more evidence available: call retrieve again with the same arguments and cursor={next_cursor}]"
-            )
+            line = f"[more evidence available: call retrieve again with the same arguments and cursor={next_cursor}]"
             text = f"{body}\n\n{line}" if body else line
             if len(text) <= max_chars:
                 return text

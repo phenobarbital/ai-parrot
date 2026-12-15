@@ -20,7 +20,9 @@ from parrot.knowledge.pageindex.segments import segment_pages
 from parrot.knowledge.pageindex.toolkit import PageIndexToolkit, PageIndexWriteDenied
 
 TREE = "t"
-PAGE_1 = "# Overview\n\nThis handbook explains the quarterly planning process.\n\nSecond intro paragraph about budgeting."
+PAGE_1 = (
+    "# Overview\n\nThis handbook explains the quarterly planning process.\n\nSecond intro paragraph about budgeting."
+)
 PAGE_2 = (
     "# Procedures\n\n"
     "- item one\n- item two\n\n"
@@ -124,7 +126,12 @@ async def _import(
 @pytest.fixture
 async def handbook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[PageIndexToolkit, dict[str, Any]]:
     tk = _toolkit(tmp_path)
-    _stub_builder(monkeypatch, HANDBOOK, name="handbook.pdf", extra={1: {"metadata": {"source_url": "https://docs.example.com/handbook.pdf"}}})
+    _stub_builder(
+        monkeypatch,
+        HANDBOOK,
+        name="handbook.pdf",
+        extra={1: {"metadata": {"source_url": "https://docs.example.com/handbook.pdf"}}},
+    )
     await tk.create_tree(TREE)
     return tk, await _import(tk, tmp_path, HANDBOOK, "handbook.pdf")
 
@@ -201,7 +208,10 @@ async def test_multi_document_global_cursor_progresses(tmp_path: Path, monkeypat
     corpora = {}
     for index, name in enumerate(("alpha.pdf", "beta.pdf", "gamma.pdf")):
         pages = [
-            (1, f"# Notes {index}\n\nThe orchid report number {index} lists flowers.\n\nUnrelated {index} filler paragraph."),
+            (
+                1,
+                f"# Notes {index}\n\nThe orchid report number {index} lists flowers.\n\nUnrelated {index} filler paragraph.",
+            ),
         ]
         _stub_builder(monkeypatch, pages, name=name)
         await _import(tk, tmp_path, pages, name)
@@ -247,7 +257,9 @@ async def test_multi_document_global_cursor_progresses(tmp_path: Path, monkeypat
 
     # Concurrent identical requests are independent and agree.
     runs = await asyncio.gather(*[tk.search(TREE, "orchid report", top_k=3, partial=True) for _ in range(4)])
-    assert all([r["partial"]["rendered_text"] for r in run] == [r["partial"]["rendered_text"] for r in runs[0]] for run in runs)
+    assert all(
+        [r["partial"]["rendered_text"] for r in run] == [r["partial"]["rendered_text"] for r in runs[0]] for run in runs
+    )
 
 
 # --------------------------------------------------------------------------------------------- AC-1/AC-3: schemas
@@ -302,9 +314,7 @@ async def test_tool_schema_and_error_fidelity(handbook, tmp_path: Path) -> None:
     reranker = MagicMock()
     reranker.rerank = AsyncMock(side_effect=AssertionError("rerank must not run in partial mode"))
     tk._reranker = reranker
-    found = await tk.search(
-        TREE, "zephyr protocol", use_llm_walk=True, rerank=True, partial=True
-    )
+    found = await tk.search(TREE, "zephyr protocol", use_llm_walk=True, rerank=True, partial=True)
     assert found and "zephyr" in found[0]["partial"]["text"]
     tk._adapter.client.ask.assert_not_called()
     reranker.rerank.assert_not_called()
@@ -317,7 +327,17 @@ async def test_list_documents_and_outline_expose_readiness(handbook) -> None:
     rows = await tk.list_documents(TREE)
     assert len(rows) == 1
     row = rows[0]
-    legacy = {"doc_id", "revision", "name", "pages", "segments", "root_node_id", "scored_by", "structure_source", "available"}
+    legacy = {
+        "doc_id",
+        "revision",
+        "name",
+        "pages",
+        "segments",
+        "root_node_id",
+        "scored_by",
+        "structure_source",
+        "available",
+    }
     assert legacy <= set(row)
     assert row["partial_ready"] is True and row["canonical_version"] == "pageindex-text-v2"
     assert row["unit_ids"] == ["page:1", "page:2", "page:3"]
@@ -327,7 +347,10 @@ async def test_list_documents_and_outline_expose_readiness(handbook) -> None:
     outline = await tk.outline(TREE)
     assert {"tree_name", "generation", "node_id", "entries", "truncated"} <= set(outline)
     assert outline["documents"][0]["doc_id"] == imported["doc_id"]
-    assert outline["documents"][0]["partial_ready"] is True and outline["documents"][0]["manifest_id"] == row["manifest_id"]
+    assert (
+        outline["documents"][0]["partial_ready"] is True
+        and outline["documents"][0]["manifest_id"] == row["manifest_id"]
+    )
 
 
 # --------------------------------------------------------------------------------------------- AC-2: scope
@@ -412,7 +435,9 @@ async def test_reindex_and_manual_edit_visibility(handbook) -> None:
     doc_id = imported["doc_id"]
     before = await tk.extract(TREE, doc_id, page=2, paragraph=1)
     old_rev, old_manifest = before["revision"], before["manifest_id"]
-    pinned = await tk.extract(TREE, doc_id, page=2, paragraph=1, expected_revision=old_rev, expected_manifest=old_manifest)
+    pinned = await tk.extract(
+        TREE, doc_id, page=2, paragraph=1, expected_revision=old_rev, expected_manifest=old_manifest
+    )
     assert pinned["text"] == before["text"]
     with pytest.raises(PartialSearchError) as err:
         await tk.extract(TREE, doc_id, page=2, expected_revision="0" * 16)
@@ -486,10 +511,26 @@ async def test_legacy_default_unchanged(handbook) -> None:
     tk, imported = handbook
     search_params = list(inspect.signature(PageIndexToolkit.search).parameters.values())
     assert [p.name for p in search_params[:9]] == [
-        "self", "tree_name", "query", "top_k", "use_bm25", "use_llm_walk", "rerank", "categories", "metadata_filter"
+        "self",
+        "tree_name",
+        "query",
+        "top_k",
+        "use_bm25",
+        "use_llm_walk",
+        "rerank",
+        "categories",
+        "metadata_filter",
     ]
-    assert [p.name for p in search_params[9:]] == ["partial", "max_chars", "max_passage_chars", "max_fragments", "cursor"]
-    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is not inspect.Parameter.empty for p in search_params[9:])
+    assert [p.name for p in search_params[9:]] == [
+        "partial",
+        "max_chars",
+        "max_passage_chars",
+        "max_fragments",
+        "cursor",
+    ]
+    assert all(
+        p.kind is inspect.Parameter.KEYWORD_ONLY and p.default is not inspect.Parameter.empty for p in search_params[9:]
+    )
     retrieve_params = list(inspect.signature(PageIndexToolkit.retrieve).parameters.values())
     assert [p.name for p in retrieve_params[:4]] == ["self", "tree_name", "query", "top_k"]
     assert retrieve_params[2].default is inspect.Parameter.empty and retrieve_params[3].default == 5
@@ -498,11 +539,15 @@ async def test_legacy_default_unchanged(handbook) -> None:
 
     legacy = await tk.search(TREE, "zephyr", 5, True, False, False)
     default = await tk.search(TREE, "zephyr")
-    assert legacy == default and all(set(r) <= {"node_id", "title", "summary", "score", "source", "key_items"} for r in default)
+    assert legacy == default and all(
+        set(r) <= {"node_id", "title", "summary", "score", "source", "key_items"} for r in default
+    )
     assert default and "partial" not in default[0] and "response_cursor" not in default[0]
 
     golden_engine = tk._search_for(TREE)
-    candidates = await golden_engine.search(query="zephyr", top_k=5, use_bm25=True, use_llm_walk=False, use_vec=False, rerank=False)
+    candidates = await golden_engine.search(
+        query="zephyr", top_k=5, use_bm25=True, use_llm_walk=False, use_vec=False, rerank=False
+    )
     parts = []
     for cand in candidates:
         from parrot.knowledge.pageindex.utils import find_node_by_id
