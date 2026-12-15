@@ -37,7 +37,7 @@
       "feature_id": "BRIEF-worker-coder-fallback-gate",
       "feature": "worker-coder-fallback-gate",
       "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -47,7 +47,7 @@
       "parallelism_notes": "feature_launcher.py + launch tests",
       "assigned_to": null,
       "started_at": "2026-12-15T00:55:55+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-15T01:26:19+00:00",
       "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-2-launcher-preflight.md"
     },
     {
