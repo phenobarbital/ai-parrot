@@ -799,7 +799,7 @@ class TelegramHumanChannel(HumanChannel):
         # ── Skip button for comment prompt (FEAT-996), bound to its prompt by nonce (FEAT-1032) ──
         if data == _COMMENT_SKIP_DATA or data.startswith(_COMMENT_SKIP_DATA + ":"):
             skip_chat = callback_query.message.chat.id
-            nonce = data[len(_COMMENT_SKIP_DATA) + 1:]
+            nonce = data[len(_COMMENT_SKIP_DATA) + 1 :]
             pending = self._live_comment(skip_chat)
             matched = (
                 pending is not None
