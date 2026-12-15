@@ -34,6 +34,8 @@ La estimación es la fila del módulo completo, compartida entre sus tareas; no 
 |---|---|---|
 | `packages/ai-parrot/src/parrot/knowledge/pageindex/toolkit.py` | MODIFY | Lectura directa, modo parcial y schemas |
 | `packages/ai-parrot/tests/knowledge/pageindex/test_partial_integration.py` | CREATE | Pipeline, schemas, filtros, costes y regresión |
+| `packages/ai-parrot/src/parrot/knowledge/bookstore/pageindex.py` | MODIFY | Integración (orquestador): añadir extract a _READ_DELEGATES; TASK-6457 conserva el resto de la fachada |
+| `packages/ai-parrot/src/parrot/knowledge/pageindex/partial.py` | MODIFY | Corrección de revisión: un tema sobredimensionado se reduce a los párrafos de la ventana del hit |
 
 ## Codebase Contract (Anti-Hallucination)
 
