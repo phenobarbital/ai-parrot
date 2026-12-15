@@ -206,4 +206,4 @@ When you pick up this task: verify the anchors, implement only the listed files,
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by native sonnet seat (attempt c6c0fa90..., 1 attempt). The seat could not commit (.git read-only); coder_merge committed. Added coder_fallback_gate.py, hooks coder-gate/coder-mark in cli.py, installer baking, 2 test modules. Merge-tier validation green; only baseline red: test_sdd_cli_mounts_every_helper (codex_review, pre-existing). Seat also reported a pre-existing failure test_installer_dangerous_guard::test_existing_blocker_makes_it_skip_with_note (fails on parent too). Host step (HOTFIX-4: agent definition, asset sync, _control_files, prompt pins) is NOT done.
