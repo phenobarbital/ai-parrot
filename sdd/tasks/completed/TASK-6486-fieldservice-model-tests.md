@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6481
@@ -224,8 +224,17 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-15
+**Notes**: Test file written from the blueprint; `test_return_draft_rules` filled in (empty/duplicate lines, blank
+reason, four rejected photo forms, URL/base64 accepted, dict and ReturnLine lines mixed). 22 tests, ruff clean.
+**Finding (defect in my TASK-6481 delivery, fixed):** the PIN test first failed because Pydantic's
+`hide_input_in_errors` only hides the value in `str(exc)`; `exc.errors()` and `exc.json()` still carried it as
+`input` (AC9). Fixed in `fieldservice_inputs.py` (commit "fix(...) TASK-6481 review fixes"): the two PIN inputs now
+share a private `_PinInput` base whose wrap `model_validator` re-raises a ValidationError with every `pin` masked and
+no chained original exception. This touches a file outside this task's list, deliberately, because it is a correctness
+fix of the owning task's AC9. The test now also asserts the PIN is absent from `errors()`, `json()` and `__context__`.
+Mutation check: making `_check_pin` accept anything turned 5 tests red; restored, 26 passed together with
+test_json2_transport.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none (public class names, fields and the numeric-string PIN rule are unchanged)
