@@ -384,7 +384,7 @@ def run_coder_preflight(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Serve ``parrot sdd coder preflight``: exit 0 when reachable, 3 when unreachable."""
+    """Serve ``parrot sdd coder preflight``: exit 0 when reachable, 3 when unreachable, 2 outside a worker worktree."""
     parser = argparse.ArgumentParser(
         description="Verify parrot-sdd-coder answers an MCP handshake (initialize + tools/list)."
     )
@@ -397,7 +397,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="Print the PreflightResult JSON.")
     parser.add_argument("--timeout", type=float, default=None, metavar="SECONDS", help="Handshake bound.")
     args = parser.parse_args(argv)
-    result = run_coder_preflight(args.worktree, timeout_s=args.timeout)
+    try:
+        result = run_coder_preflight(args.worktree, timeout_s=args.timeout)
+    except ValueError as exc:
+        # Not a linked worker worktree (e.g. the primary checkout): nothing was verified either way, so this is an
+        # error rather than an "unreachable" verdict; the sdd-worker's step-0 rule then waits and STOPs, never falls back.
+        print(f"parrot-sdd-coder preflight: {exc} (run it from inside a linked worker worktree)", file=sys.stderr)
+        return 2
     if args.json:
         print(result.model_dump_json())
     else:

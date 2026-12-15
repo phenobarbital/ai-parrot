@@ -349,8 +349,8 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
 - `reachable` → NEVER run the Fallback loop. If the tools are not in your toolset yet, wait: one Bash call
   `sleep 15`, then check again, at most 8 times (2 minutes). If they still have not arrived, STOP and report
   `parrot-sdd-coder verified reachable at launch, but its tools never reached this session`. The `coder-gate` hook
-  enforces this: until `coder_begin_execution` succeeds it refuses edits outside `sdd/`, `parrot sdd task close`,
-  `close_task.sh` and `parrot sdd lint apply`.
+  enforces this: until `coder_begin_execution` succeeds it refuses edits outside `sdd/` and the fallback-only
+  commands (task close, `close_task.sh`, lint apply).
 - `unreachable:<reason>` → print `⚠️ parrot-sdd-coder unreachable (<reason>, verified at launch) — falling back to the
   sequential loop` and run "## Fallback: Sequential Loop".
 - empty (a session not started by `parrot sdd launch worker`) → run `parrot sdd coder preflight --json` once.

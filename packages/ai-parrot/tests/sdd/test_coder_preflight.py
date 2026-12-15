@@ -320,6 +320,18 @@ def test_cli_json_exit_codes(
     assert payload["reason"] == "not_configured"
 
 
+def test_cli_outside_a_linked_worktree_is_an_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A primary checkout is not a worker worktree: exit 2 with a message, never a traceback or a verdict."""
+    primary = tmp_path / "primary"
+    primary.mkdir()
+    subprocess.run(["git", "init", "-q", str(primary)], check=True, capture_output=True)
+    code = coder_preflight.main(["--worktree", str(primary), "--json", "--timeout", "10"])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "linked worker worktree" in captured.err
+
+
 def test_cli_plain_line(
     fake_primary: FakePrimary, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

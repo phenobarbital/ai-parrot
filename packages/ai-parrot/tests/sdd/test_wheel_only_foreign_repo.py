@@ -421,6 +421,18 @@ def _experience_hook_post(repo: Path) -> str:
     )
 
 
+def _coder_gate_stdin(repo: Path) -> str:
+    """Return a PreToolUse Edit payload; without PARROT_SDD_CODER_PREFLIGHT both gate and mark answer ``{}``."""
+    return json.dumps(
+        {
+            "session_id": "wheel-smoke",
+            "cwd": str(repo),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(repo / "README.md")},
+        }
+    )
+
+
 SCENARIOS: dict[str, Scenario] = {
     "backfill_taxonomy": Scenario(prepare=_seed_feature),
     "brief_meta": Scenario(
@@ -571,6 +583,11 @@ SCENARIOS: dict[str, Scenario] = {
         prose=("record",),
     ),
     "experience_hook": Scenario(prepare=_seed_feature, stdin=_experience_hook_post),
+    # brief worker-coder-fallback-gate: the scenario clone is a primary checkout, not a linked worker worktree, so a
+    # clean refusal (exit 2) is expected; an unreachable verdict (3) is fine too, a traceback never is
+    "coder_preflight": Scenario(prepare=_seed_feature, expect_exit=(0, 2, 3)),
+    # the sdd-worker's coder-gate (PreToolUse) / coder-mark (PostToolUse) hooks; inactive outside a launched worker
+    "coder_fallback_gate": Scenario(prepare=_seed_feature, stdin=_coder_gate_stdin, expect_stdout="{}"),
     # FEAT-891: the procedure graph; `check` may refuse cleanly, a traceback is never accepted.
     "procedure": Scenario(
         prepare=_seed_feature,
