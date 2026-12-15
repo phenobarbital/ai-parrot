@@ -6,14 +6,15 @@ Uses scipy.optimize.brentq for root finding.
 """
 
 import math
-from typing import Dict, List, Literal, Optional, Type
+from typing import Any, Dict, List, Literal, Optional, Type
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 from scipy.optimize import brentq
 
-from .abstract import AbstractTool, ToolResult
+from .abstract import ToolResult
+from ._analysis_data import AnalysisDataTool
 from .whatif import DerivedMetric, MetricsCalculator
 
 
@@ -62,7 +63,7 @@ class BreakEvenInput(BaseModel):
         return self
 
 
-class BreakEvenAnalysisTool(AbstractTool):
+class BreakEvenAnalysisTool(AnalysisDataTool):
     """Find threshold values for target metrics.
 
     Answers 'how many kiosks do we need to cover the cost of 4 new warehouses?'
@@ -71,7 +72,7 @@ class BreakEvenAnalysisTool(AbstractTool):
 
     args_schema: Type[BaseModel] = BreakEvenInput
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         super().__init__(
             name="breakeven",
             description=(
@@ -79,15 +80,6 @@ class BreakEvenAnalysisTool(AbstractTool):
             ),
             **kwargs,
         )
-        self._parent_agent = None
-
-    def _get_dataframe(self, df_name: str) -> pd.DataFrame:
-        """Resolve DataFrame from parent agent."""
-        if self._parent_agent and hasattr(self._parent_agent, "dataframes"):
-            df = self._parent_agent.dataframes.get(df_name)
-            if df is not None:
-                return df
-        raise ValueError(f"Dataset '{df_name}' not found")
 
     def _build_objective(
         self,
@@ -159,21 +151,22 @@ class BreakEvenAnalysisTool(AbstractTool):
             curve.append({"variable_total": float(x_val), "metric_value": float(metric_val)})
         return curve
 
-    async def _execute(self, **kwargs) -> ToolResult:
+    async def _execute(self, **kwargs: Any) -> ToolResult:
         """Execute break-even analysis."""
         try:
             input_data = BreakEvenInput(**kwargs)
         except Exception as e:
-            return ToolResult(success=False, result={}, error=f"Invalid input: {e}")
+            return ToolResult(success=False, status="error", result={}, error=f"Invalid input: {e}")
 
         try:
             df = self._get_dataframe(input_data.df_name)
         except ValueError as e:
-            return ToolResult(success=False, result={}, error=str(e))
+            return ToolResult(success=False, status="error", result={}, error=str(e))
 
         if input_data.variable not in df.columns:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error=f"Variable column '{input_data.variable}' not found",
             )
@@ -189,6 +182,7 @@ class BreakEvenAnalysisTool(AbstractTool):
         except Exception as e:
             return ToolResult(
                 success=False,
+                status="error",
                 result={},
                 error=f"Cannot calculate target metric '{input_data.target_metric}': {e}",
             )
