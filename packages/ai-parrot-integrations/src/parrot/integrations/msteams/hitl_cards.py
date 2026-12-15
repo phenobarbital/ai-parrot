@@ -45,9 +45,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from parrot.human.channels.base import ESCALATE_OPTION_KEY
-from parrot.human.models import ChoiceOption, HumanInteraction, InteractionType, PromptState
+from parrot.human.models import COMMENT_MAX_LENGTH, ChoiceOption, HumanInteraction, InteractionType, PromptState
 from parrot.outputs.cards import (
     DEFAULT_ADAPTIVE_CARD_VERSION,
+    ActionShowCard,
     ActionSubmit,
     CardSpec,
     FormFieldSpec,
@@ -58,6 +59,7 @@ from parrot.outputs.cards import (
     TextBlock,
     render as render_card,
 )
+from parrot.outputs.cards.actions import ACAction
 from parrot.outputs.cards.sections import CardSection
 from parrot.outputs.cards.sections import FormSection as CardFormSection
 
@@ -88,12 +90,25 @@ DEFAULT_TEXTS: Dict[str, str] = {
     "vote": "Vote",
     "escalate": "Escalate",
     "free_text_placeholder": "Enter your response",
+    "comment_label": "Comment",
+    "comment_placeholder": "Add a comment (optional)",
+    "comment_required_label": "Reason (required)",
+    "comment_required_error": "Please write the reason.",
+    "comment_required_for": "Comment (required for: {options})",
+    "confirm_reject": "Confirm reject",
+    "resolved_comment": "Reason: {comment}",
+    "reply_comment_required": "Please write the reason in the card before deciding.",
 }
 """English defaults for resolved states, metadata, replies, and live-card labels.
 
 ``decided_by``, ``decided_at``, and ``disabled`` retain their named format
 placeholders for the renderer to interpolate at the point of use.
+``comment_required_for`` keeps ``{options}`` and ``resolved_comment`` keeps
+``{comment}``; both are interpolated with ``str.replace`` at the point of use.
 """
+
+_RESOLVED_COMMENT_DISPLAY: int = 500
+"""Resolved cards cut the reason for display; the journal keeps up to COMMENT_MAX_LENGTH."""
 
 # Map HITL schema field types to shared-builder field type strings.
 _HITL_TYPE_MAP: Dict[str, str] = {
@@ -208,6 +223,7 @@ class TeamsCardRenderer:
         question: Optional[str] = None,
         respondent: Optional[str] = None,
         decided_at: Optional[datetime] = None,
+        comment: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Render a closed prompt with no available actions.
 
@@ -222,6 +238,7 @@ class TeamsCardRenderer:
             question: Original interaction question, when available.
             respondent: Display name or ID of the person who decided.
             decided_at: Time at which the state was reached.
+            comment: Deciding rationale; shown for decision states, cut at 500 characters.
 
         Returns:
             An Adaptive Card containing the resolution details.
@@ -244,6 +261,18 @@ class TeamsCardRenderer:
                     decided_at = decided_at.replace(tzinfo=timezone.utc)
                 when = decided_at.astimezone(timezone.utc).isoformat()
                 elements.append(TextBlock(text=self.text("decided_at").format(when=when)))
+            if comment:
+                shown = (
+                    comment
+                    if len(comment) <= _RESOLVED_COMMENT_DISPLAY
+                    else comment[:_RESOLVED_COMMENT_DISPLAY] + "…"
+                )
+                elements.append(
+                    TextBlock(
+                        text=self.text("resolved_comment").replace("{comment}", shown),
+                        wrap=True,
+                    )
+                )
         elements.append(
             TextBlock(
                 text=f"ID: {interaction_id}",
@@ -422,7 +451,11 @@ class TeamsCardRenderer:
     def _render_approval(
         self, interaction: HumanInteraction
     ) -> tuple[List[CardSection], List[ActionSubmit]]:
-        """APPROVAL -> two Action.Submit buttons (Approve / Reject).
+        """APPROVAL -> Approve / Reject, plus the comment inputs ``comment_mode`` asks for (FEAT-996).
+
+        none: unchanged. optional / required: ``Input.Text id="comment"`` above the buttons
+        (``isRequired`` only for required). required_on_reject: optional ``comment`` + direct Approve +
+        Reject as ``Action.ShowCard`` holding a required ``reject_comment`` and a "Confirm reject" submit.
 
         Args:
             interaction: The pending interaction.
@@ -430,34 +463,63 @@ class TeamsCardRenderer:
         Returns:
             ``(card_sections, actions)``.
         """
-        sections: List[CardSection] = [
-            RawElementsSection(elements=[
-                self._header_block(interaction.question),
-            ]),
-        ]
-        actions: List[ActionSubmit] = [
-            ActionSubmit(
-                title=self.text("approve"),
-                style="positive",
-                data={
-                    "hitl": True,
-                    "interaction_id": interaction.interaction_id,
-                    "delivery_id": interaction.delivery_id,
-                    "value": "approve",
-                },
+        mode = interaction.comment_mode
+
+        def data(value: str) -> Dict[str, Any]:
+            return {
+                "hitl": True,
+                "interaction_id": interaction.interaction_id,
+                "delivery_id": interaction.delivery_id,
+                "value": value,
+            }
+
+        elements: List[Any] = [self._header_block(interaction.question)]
+        if mode in ("optional", "required", "required_on_reject"):
+            required = mode == "required"
+            elements.append(
+                InputText(
+                    id="comment",
+                    is_multiline=True,
+                    max_length=COMMENT_MAX_LENGTH,
+                    is_required=required,
+                    label=self.text("comment_required_label" if required else "comment_label"),
+                    placeholder=self.text("comment_placeholder"),
+                    error_message=self.text("comment_required_error") if required else None,
+                )
+            )
+        sections: List[CardSection] = [RawElementsSection(elements=elements)]
+        approve = ActionSubmit(title=self.text("approve"), style="positive", data=data("approve"))
+        if mode != "required_on_reject":
+            reject: ACAction = ActionSubmit(title=self.text("reject"), style="destructive", data=data("reject"))
+            return sections, [approve, reject]
+        reject = ActionShowCard(
+            title=self.text("reject"),
+            style="destructive",
+            card=CardSpec(
+                sections=[
+                    RawElementsSection(
+                        elements=[
+                            InputText(
+                                id="reject_comment",
+                                is_multiline=True,
+                                max_length=COMMENT_MAX_LENGTH,
+                                is_required=True,
+                                label=self.text("comment_required_label"),
+                                error_message=self.text("comment_required_error"),
+                            )
+                        ]
+                    )
+                ],
+                actions=[
+                    ActionSubmit(
+                        title=self.text("confirm_reject"),
+                        style="destructive",
+                        data=data("reject"),
+                    )
+                ],
             ),
-            ActionSubmit(
-                title=self.text("reject"),
-                style="destructive",
-                data={
-                    "hitl": True,
-                    "interaction_id": interaction.interaction_id,
-                    "delivery_id": interaction.delivery_id,
-                    "value": "reject",
-                },
-            ),
-        ]
-        return sections, actions
+        )
+        return sections, [approve, reject]
 
     def _render_single_choice(
         self, interaction: HumanInteraction
@@ -470,17 +532,33 @@ class TeamsCardRenderer:
         Returns:
             ``(card_sections, actions)``.
         """
-        sections: List[CardSection] = [
-            RawElementsSection(elements=[
-                self._header_block(interaction.question),
-                InputChoiceSet(
-                    id="selected_option",
-                    style="compact",
-                    is_multi_select=False,
-                    choices=self._choice_entries(interaction.options),
-                ),
-            ]),
+        elements: List[Any] = [
+            self._header_block(interaction.question),
+            InputChoiceSet(
+                id="selected_option",
+                style="compact",
+                is_multi_select=False,
+                choices=self._choice_entries(interaction.options),
+            ),
         ]
+        commented = [o for o in (interaction.options or []) if o.comment != "none"]
+        if commented:
+            required_labels = [o.label for o in commented if o.comment == "required"]
+            label = (
+                self.text("comment_required_for").replace("{options}", ", ".join(required_labels))
+                if required_labels
+                else self.text("comment_label")
+            )
+            elements.append(
+                InputText(
+                    id="comment",
+                    is_multiline=True,
+                    max_length=COMMENT_MAX_LENGTH,
+                    label=label,
+                    placeholder=self.text("comment_placeholder"),
+                )
+            )
+        sections: List[CardSection] = [RawElementsSection(elements=elements)]
         actions = [
             self._submit_action(
                 interaction.interaction_id,
