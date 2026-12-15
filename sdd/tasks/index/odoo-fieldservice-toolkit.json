@@ -168,7 +168,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -179,8 +179,9 @@
       "parallelism_notes": "exercises complete_fso/_confirm_rep from TASK-6484 and imports via the parrot_tools.odoo exports of TASK-6485",
       "assigned_to": null,
       "started_at": "2026-12-15T04:31:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6487-fieldservice-toolkit-tests.md"
+      "completed_at": "2026-12-15T04:42:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6487-fieldservice-toolkit-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6488",

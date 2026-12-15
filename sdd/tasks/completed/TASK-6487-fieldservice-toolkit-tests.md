@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6484, TASK-6485
@@ -329,8 +329,23 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-15
+**Notes**: 42 tests in `test_fieldservice_toolkit.py`; fixtures are local, wire samples are generic (fake names, LA / NY
+zones). Covers surface and exports, inherited confirmation metadata, `odoo.write` metadata on `complete_fso` only,
+lazy construction, generic-config-only (never `ODOO_HELPDESK_*`) plus the inherited empty-database fallback, catalog
+(unique, FSM first, denied model -> all-false, base catalog unchanged), day selection with a frozen clock (201 rows over two
+pages, LA and NY kiosks either side of local midnight, company scope, no company when unset, RPC error is not an empty
+success), summaries (units never summed, product-less moves skipped, outgoing vs incoming-not-done/cancel domains, empty
+day reads no stock, explicit-date window), kiosk (zero coords -> None, address, planogram, unrequested absent field,
+missing raises), approval fail-closed (8 kinds + 5 non-literal-True values), payload binding, channel, and 8 `complete_fso`
+paths, the JSON-2 mapping of the explicit tuples and of EVERY tuple the toolkit emitted, and the default-prefix collision
+(`ToolNameCollisionError`). The three deferred writes are asserted absent from the tool surface; the later batch flips that.
+Mutation checks (each reverted afterwards, `git status` clean): dropping `is True` -> 6 red; dropping `timed_out is False`
+-> initially SURVIVED, so I added the `timed_out_flag` case (COMPLETED + True + timed_out) and it now goes red; disabling
+the returns-pending check -> 1 red; comparing against UTC instead of the local date -> 1 red.
+Validation: all 8 operands of the spec Validation Contract, 190 passed together; ruff clean.
+Not covered here by design: `test_fieldservice_tool_dispatch` (nested-input serialization through a ToolkitTool with a
+configured permission resolver) belongs with the write batch.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
