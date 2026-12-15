@@ -8,7 +8,6 @@ GET would let it read cloud metadata endpoints or internal services and store th
 * names are resolved by ``PublicOnlyResolver`` inside the connector, so the connection uses exactly the
   checked addresses (no DNS-rebinding gap); IP-literal hosts, which aiohttp never resolves, are checked
   before the request;
-* the connected peer address is checked again before the body is read (defence in depth);
 * "public" unwraps IPv4 embedded in IPv6 (mapped, 6to4, NAT64) and refuses site-local, Teredo and the
   6to4 relay range, which ``is_global`` alone lets through;
 * redirects are followed by hand, at most ``MAX_REDIRECTS``, each hop re-checked the same way;
@@ -19,7 +18,6 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from typing import Any
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
@@ -36,6 +34,7 @@ _DENIED = (
     ipaddress.ip_network("fec0::/10"),  # deprecated site-local
     ipaddress.ip_network("192.88.99.0/24"),  # 6to4 relay anycast
     ipaddress.ip_network("2001::/32"),  # Teredo: tunnels to an arbitrary IPv4
+    ipaddress.ip_network("::/96"),  # deprecated IPv4-compatible IPv6
 )
 
 
@@ -110,14 +109,6 @@ def check_url(url: str | URL) -> str:
     return host
 
 
-def _check_peer(resp: aiohttp.ClientResponse) -> None:
-    """Refuse a response whose connected peer is not public (fails closed when the peer is unknown)."""
-    transport: Any = resp.connection.transport if resp.connection is not None else None
-    peer = transport.get_extra_info("peername") if transport is not None else None
-    if not peer or not is_public_address(str(peer[0])):
-        raise UnsafeSourceError("the connected peer is not a public address")
-
-
 async def _read_body(resp: aiohttp.ClientResponse, max_bytes: int) -> bytes:
     """Read the body, refusing anything over *max_bytes* (declared or streamed)."""
     if resp.content_length is not None and resp.content_length > max_bytes:
@@ -130,25 +121,34 @@ async def _read_body(resp: aiohttp.ClientResponse, max_bytes: int) -> bytes:
     return bytes(data)
 
 
+def _next_hop(resp: aiohttp.ClientResponse) -> URL:
+    """The absolute URL a redirect points to; a missing or unparsable ``Location`` is ``UnsafeSourceError``."""
+    location = resp.headers.get("Location")
+    if not location:
+        raise UnsafeSourceError("redirect without a Location header")
+    try:
+        return resp.url.join(URL(location))
+    except (ValueError, TypeError) as exc:
+        raise UnsafeSourceError("redirect with an unparsable Location header") from exc
+
+
 async def read_capped(
     session: aiohttp.ClientSession, url: str, max_bytes: int = MAX_BYTES, *, guard: bool = False
 ) -> bytes:
     """GET *url*, following at most ``MAX_REDIRECTS`` redirects by hand, with a size cap.
 
-    With ``guard`` every hop's URL goes through ``check_url`` and every connected peer must be public.
+    With ``guard`` every hop's URL goes through ``check_url``; together with ``PublicOnlyResolver`` in the
+    session's connector that covers every address a connection can be opened to (IP literals here, names
+    there). The connected peer is deliberately not re-read: aiohttp releases the connection of a response
+    whose body arrived with its headers, so it is not observable reliably.
     """
     current = URL(url)
     for _ in range(MAX_REDIRECTS + 1):
         if guard:
             check_url(current)
         async with session.get(current, allow_redirects=False) as resp:
-            if guard:
-                _check_peer(resp)
             if resp.status in _REDIRECTS:
-                location = resp.headers.get("Location")
-                if not location:
-                    raise UnsafeSourceError("redirect without a Location header")
-                current = resp.url.join(URL(location))
+                current = _next_hop(resp)
                 continue
             resp.raise_for_status()
             return await _read_body(resp, max_bytes)

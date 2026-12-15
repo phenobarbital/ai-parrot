@@ -1209,6 +1209,24 @@ async def test_return_draft_approval_shows_the_planned_lines_unit() -> None:
     assert created["product_return_moves"][0][2]["uom_id"] == 2  # the unit shown is the unit written
 
 
+async def test_return_draft_unit_change_after_approval_is_stale() -> None:
+    routes = _return_routes()
+    seen: list[int] = []
+
+    def unit_moves(args, kwargs):
+        seen.append(1)
+        value = _wizard_value(5.0)
+        if len(seen) > 1:
+            value["value"]["product_return_moves"][0][2]["uom_id"] = [2, "Box of 12"]
+        return value
+
+    routes[("stock.return.picking", "onchange")] = unit_moves
+    toolkit, transport, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("conflict", ["stale_after_approval"])
+    assert _calls(transport, "create_returns") == []
+
+
 @pytest.mark.parametrize("state", ["draft", "done", "cancel"])
 async def test_return_draft_readback_final_or_draft_state_is_unexpected(state: str) -> None:
     routes = _return_routes()

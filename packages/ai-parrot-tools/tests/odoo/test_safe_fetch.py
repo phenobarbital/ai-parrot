@@ -34,6 +34,7 @@ from parrot_tools.odoo.toolkit import OdooToolkit
         "http://[fec0::1]/x",  # site-local
         "http://192.88.99.1/x",  # 6to4 relay
         "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/x",  # Teredo
+        "http://[::127.0.0.1]/x",  # IPv4-compatible IPv6
         "ftp://example.com/x",
         "file:///etc/passwd",
         "https:///nohost",
@@ -115,18 +116,42 @@ async def test_normalized_loopback_literal_never_reaches_a_real_listener() -> No
     assert hits == []
 
 
-async def test_guarded_read_refuses_a_private_peer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Defence in depth: even if a URL slipped past check_url, a private peer is refused before the body."""
-    monkeypatch.setattr(safe_fetch, "check_url", lambda url: "test")
+async def test_guarded_fetch_happy_path_small_body_and_two_hops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unpatched guard path: loopback stands in for a public host; small bodies and redirects must work."""
+    monkeypatch.setattr(safe_fetch, "is_public_address", lambda host: host.split("%")[0] in ("127.0.0.1", "8.8.8.8"))
 
-    async def ok(request: web.Request) -> web.Response:
-        return web.Response(body=b"secret")
+    async def small(request: web.Request) -> web.Response:
+        return web.Response(body=b"img")
 
-    server = await _serve(ok)
+    async def hop1(request: web.Request) -> web.Response:
+        raise web.HTTPFound("/hop2")
+
+    async def hop2(request: web.Request) -> web.Response:
+        raise web.HTTPMovedPermanently("/small")
+
+    async def to_private(request: web.Request) -> web.Response:
+        raise web.HTTPFound("http://10.0.0.1/x")
+
+    app = web.Application()
+    for path, handler in (("/small", small), ("/hop1", hop1), ("/hop2", hop2), ("/private", to_private)):
+        app.router.add_get(path, handler)
+    async with TestServer(app, host="127.0.0.1") as server:
+        base = f"http://127.0.0.1:{server.port}"
+        assert await safe_fetch.fetch_public_url(f"{base}/small") == b"img"
+        assert await safe_fetch.fetch_public_url(f"{base}/hop1") == b"img"
+        with pytest.raises(UnsafeSourceError, match="non-public"):
+            await safe_fetch.fetch_public_url(f"{base}/private")
+
+
+async def test_hostile_location_is_a_clean_refusal() -> None:
+    async def bad(request: web.Request) -> web.Response:
+        return web.Response(status=302, headers={"Location": "http://[::1/x"})
+
+    server = await _serve(bad)
     try:
         async with aiohttp.ClientSession() as session:
-            with pytest.raises(UnsafeSourceError, match="peer"):
-                await read_capped(session, str(server.make_url("/x")), guard=True)
+            with pytest.raises(UnsafeSourceError, match="Location"):
+                await read_capped(session, str(server.make_url("/x")))
     finally:
         await server.close()
 
@@ -163,8 +188,7 @@ async def test_redirects_are_followed_and_rechecked(monkeypatch: pytest.MonkeyPa
                 await read_capped(session, str(server.make_url("/loop")))
             with pytest.raises(UnsafeSourceError, match="Location"):
                 await read_capped(session, str(server.make_url("/bare")))
-            # guarded: the local test peer is allowed so that the HOP check is what refuses
-            monkeypatch.setattr(safe_fetch, "_check_peer", lambda resp: None)
+            # guarded: the local test host is allowed so that the HOP check is what refuses
             monkeypatch.setattr(safe_fetch, "check_url", lambda url: "test" if "127.0.0.1" in str(url) else _real(url))
             with pytest.raises(UnsafeSourceError, match="non-public"):
                 await read_capped(session, str(server.make_url("/meta")), guard=True)

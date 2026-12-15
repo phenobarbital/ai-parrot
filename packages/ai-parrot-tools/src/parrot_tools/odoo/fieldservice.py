@@ -769,7 +769,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
             origin = self._m2o_id(move.get("origin_returned_move_id"))
             if picking is not None:
                 returned.setdefault(picking, []).append((origin or 0, float(move.get("product_uom_qty") or 0)))
-        wanted = self._line_set(planned)
+        wanted = [(move, quantity) for move, quantity, _ in self._line_set(planned)]
         return [picking for picking in new if sorted(returned.get(picking, [])) == wanted]
 
     async def _approval_summary(
@@ -826,9 +826,16 @@ class OdooFieldServiceToolkit(OdooToolkit):
         return f"{prefix}(product {line.product_id}) x {line.quantity:g}{suffix}"
 
     @staticmethod
-    def _line_set(lines: list[dict[str, Any]]) -> list[tuple[int, float]]:
-        """Comparable view of a plan: ``(move_id, quantity)`` of the lines that will be returned."""
-        return sorted((int(line["move_id"]), float(line["quantity"])) for line in lines if line["quantity"] > 0)
+    def _line_set(lines: list[dict[str, Any]]) -> list[tuple[int, float, int]]:
+        """Comparable view of a plan: ``(move_id, quantity, uom_id)`` of the lines that will be returned.
+
+        The unit is part of what the approver saw, so a unit change after approval is stale too.
+        """
+        return sorted(
+            (int(line["move_id"]), float(line["quantity"]), int(line.get("uom_id") or 0))
+            for line in lines
+            if line["quantity"] > 0
+        )
 
     @requires_permission("odoo.write")
     @tool_schema(CreateReturnDraftInput)

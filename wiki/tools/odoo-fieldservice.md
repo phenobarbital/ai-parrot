@@ -158,8 +158,8 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **Read-back.** A new return read back in `draft`, `done` or `cancel` is `unexpected_return_state` (`error`), with
   the picking still reported.
 - **URL sources elsewhere.** The generic `set_binary_field` / `attach_document` tools still accept an `http(s)`
-  URL, but fetch it only from public addresses (the host as aiohttp parses it, every resolved and connected
-  address), following at most 3 redirects with each hop re-checked, ignoring proxy environment variables, with a
+  URL, but fetch it only from public addresses (the host as aiohttp parses it, and every address a name
+  resolves to), following at most 3 redirects with each hop re-checked, ignoring proxy environment variables, with a
   30 s timeout and a 20 MiB cap.
 - **Representative permissions are a deployment prerequisite.** The return path was verified with an
   administrator user only; make sure the connected Odoo user may run the Reverse Transfer wizard and post
