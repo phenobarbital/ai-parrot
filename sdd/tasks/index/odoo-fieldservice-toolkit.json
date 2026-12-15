@@ -257,10 +257,10 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-15T06:40:13+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-15T06:42:14+00:00",
       "parallel": true,
       "priority": "high",
       "effort": "M",
@@ -270,7 +270,8 @@
         "TASK-6487"
       ],
       "parallelism_notes": "needs GetFsoDetailInput/FsmOrderDetail/FsmPickingDetail/FsmMoveLine from TASK-6489; modifies fieldservice.py last edited by TASK-6484; validation runs test_fieldservice_toolkit.py created by TASK-6487",
-      "file": "sdd/tasks/active/TASK-6491-get-fso-detail.md"
+      "file": "sdd/tasks/completed/TASK-6491-get-fso-detail.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6492",
