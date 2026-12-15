@@ -34,6 +34,7 @@ La estimación es la fila del módulo completo, compartida entre sus tareas; no 
 | `packages/ai-parrot/src/parrot/knowledge/bookstore/library.py` | MODIFY | Resolución libro/scope y delegación |
 | `packages/ai-parrot/src/parrot/knowledge/bookstore/toolkit.py` | MODIFY | Herramientas bookstore_extract/search_book |
 | `packages/ai-parrot/tests/knowledge/bookstore/test_partial_search.py` | CREATE | Paridad y aislamiento de Bookstore |
+| `packages/ai-parrot/tests/knowledge/bookstore/test_toolkit.py` | MODIFY | Integración (orquestador): la superficie de lectura exacta incluye bookstore_extract (16 herramientas) |
 
 ## Codebase Contract (Anti-Hallucination)
 
