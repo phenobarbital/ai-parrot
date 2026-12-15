@@ -676,7 +676,13 @@ class OdooFieldServiceToolkit(OdooToolkit):
             picking_id = await returns.create_return(self._execute, delivery_id, header2, planned2)
         except Exception as exc:  # noqa: BLE001 — ambiguous: detect a created return, never replay
             self.logger.warning("create_returns failed for order %s: %s", order_id, type(exc).__name__)
-            new = await self._incoming_ids(order_id) - existing
+            try:
+                new = await self._incoming_ids(order_id) - existing
+            except Exception as lookup_exc:  # noqa: BLE001 — never let a failed lookup hide a possible return
+                self.logger.warning("return lookup failed for order %s: %s", order_id, type(lookup_exc).__name__)
+                return FsmReturnDraftResult(
+                    status="error", warnings=[f"create_failed:{type(exc).__name__}", "return_may_exist"]
+                )
             if len(new) == 1:
                 return FsmReturnDraftResult(
                     status="partial", picking=StockPicking(id=next(iter(new))), warnings=["create_returns_unconfirmed"]

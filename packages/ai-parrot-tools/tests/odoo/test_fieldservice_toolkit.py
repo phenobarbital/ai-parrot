@@ -1127,3 +1127,22 @@ async def test_new_batch2_calls_map_through_json2() -> None:
     assert {"onchange", "create", "create_returns", "message_post", "search_read"} <= {c[1] for c in emitted}
     for _model, method, args, kwargs in emitted:
         Json2Transport._build_body(method, args, kwargs)  # raises OdooRPCError on an unmappable tuple
+
+
+async def test_return_draft_failed_lookup_after_ambiguous_failure_is_an_outcome() -> None:
+    routes = _return_routes(create_raises=True)
+    base = routes[("stock.picking", "search_read")]
+    state = {"after": False}
+
+    def search(args, kwargs):
+        if ("picking_type_code", "=", "incoming") in args[0]:
+            if state["after"]:
+                raise OdooError("lookup down")
+            state["after"] = True
+        return base(args, kwargs)
+
+    routes[("stock.picking", "search_read")] = search
+    toolkit, transport, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert result.status == "error" and "return_may_exist" in result.warnings
+    assert len(_calls(transport, "create_returns")) == 1
