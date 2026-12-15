@@ -688,6 +688,58 @@ async def test_complete_fso_user_error_message_is_surfaced_without_traceback() -
     assert "Traceback" not in result.model_dump_json() and "secret frames" not in result.model_dump_json()
 
 
+@pytest.mark.parametrize(
+    ("error", "detail"),
+    [
+        # XML-RPC (the default transport): faultCode 2 is Odoo's UserError, faultString the bare message
+        (
+            OdooRPCError("x", error_data={"faultCode": 2, "faultString": "Validate the delivery first."}),
+            "Validate the delivery first.",
+        ),
+        # faultCode 1 is a server fault whose faultString is a traceback
+        (OdooRPCError("x", error_data={"faultCode": 1, "faultString": "Traceback (most recent call last)"}), None),
+        # MissingError / AccessError messages embed record and user ids: never surfaced
+        (
+            _rpc_error("odoo.exceptions.MissingError", "Record does not exist. (Records: fsm.order(1,), User: 161)"),
+            None,
+        ),
+        (_rpc_error("odoo.exceptions.AccessError", "Not allowed. Operation: write, User: 161"), None),
+        # a user error with a technical tail keeps only the sentence
+        (_rpc_error("odoo.exceptions.UserError", "Stage locked. (Records: fsm.order(1,), User: 161)"), "Stage locked."),
+        # JSON-2 records no error data
+        (OdooRPCError("Odoo JSON-2 error [422] calling fsm.order.action_complete: Validate first"), None),
+    ],
+)
+async def test_complete_fso_detail_by_transport_shape(error: Exception, detail: str | None) -> None:
+    routes = _complete_routes([1])
+
+    def refuse(args, kwargs):
+        raise error
+
+    routes[("fsm.order", "action_complete")] = refuse
+    toolkit = _make_fieldservice_toolkit(
+        transport=_fake_transport(routes), human_manager=_approval(), approval_targets={7: ["m"]}
+    )
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.warnings, result.detail) == ("error", ["action_failed:OdooRPCError"], detail)
+    assert "161" not in result.model_dump_json() and "Traceback" not in result.model_dump_json()
+
+
+async def test_complete_fso_timeout_not_yet_committed_is_outcome_unknown() -> None:
+    routes = _complete_routes([1])  # the read-back still shows the old stage
+
+    def timeout(args, kwargs):
+        raise TimeoutError()
+
+    routes[("fsm.order", "action_complete")] = timeout
+    transport = _fake_transport(routes)
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=_approval(), approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied) == ("error", False)
+    assert result.warnings == ["action_failed:TimeoutError", "outcome_unknown"] and result.detail is None
+    assert len(_calls(transport, "action_complete")) == 1  # never replayed
+
+
 async def test_complete_fso_server_fault_message_is_not_surfaced() -> None:
     routes = _complete_routes([1])
 
@@ -729,7 +781,7 @@ async def test_complete_fso_action_failure_is_sanitized_outcome() -> None:
     toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=_approval(), approval_targets={7: ["m"]})
     result = await toolkit.complete_fso(1)
     assert result.status == "error" and result.applied is False
-    assert result.warnings == ["action_failed:OdooError"]
+    assert result.warnings == ["action_failed:OdooError", "outcome_unknown"]  # not a server answer
     assert "secret internal detail" not in result.model_dump_json()
     assert len(_calls(transport, "action_complete")) == 1
 
@@ -1066,16 +1118,26 @@ async def test_return_wizard_helpers() -> None:
     assert wizard["header"]["location_id"] == 8 and wizard["lines"][0]["product_id"] == 42
     assert wizard["lines"][0]["uom_id"] == 1 and wizard["lines"][0]["quantity"] == 5.0
 
-    base = {"product_id": 42, "move_id": 900, "uom_id": 1, "quantity": 5.0, "to_refund": False, "has_tracking": "none"}
+    base = {
+        "product_id": 42,
+        "move_id": 900,
+        "uom_id": 1,
+        "quantity": 5.0,
+        "to_refund": False,
+        "has_tracking": "none",
+        "move_uom_id": 1,
+    }
     other = {**base, "product_id": 43, "move_id": 901}
     adjusted, warnings = returns.plan_return_lines([base, other], [ReturnLine(product_id=42, quantity=2)])
     assert warnings == [] and [ln["quantity"] for ln in adjusted] == [2, 0.0]
-    assert all("has_tracking" not in ln for ln in adjusted)
+    assert all("has_tracking" not in ln and "move_uom_id" not in ln for ln in adjusted)
     cases = {
         "product_not_delivered:99": ([base], ReturnLine(product_id=99, quantity=1)),
         "ambiguous_product:42": ([base, {**base, "move_id": 902}], ReturnLine(product_id=42, quantity=1)),
         "tracked_product_unsupported:42": ([{**base, "has_tracking": "lot"}], ReturnLine(product_id=42, quantity=1)),
         "exceeds_returnable:42": ([base], ReturnLine(product_id=42, quantity=5.5)),
+        "unit_unverified:42": ([{**base, "move_uom_id": None}], ReturnLine(product_id=42, quantity=1)),
+        "uom_mismatch:42": ([{**base, "move_uom_id": 2}], ReturnLine(product_id=42, quantity=1)),
     }
     for code, (wizard_lines, item) in cases.items():
         assert returns.plan_return_lines(wizard_lines, [item])[1] == [code]
@@ -1275,6 +1337,16 @@ async def test_return_draft_refuses_when_wizard_unit_differs_from_the_move() -> 
     toolkit, transport, manager = _return_toolkit(routes)
     result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
     assert (result.status, result.warnings) == ("conflict", ["uom_mismatch:42"])
+    manager.request_human_input.assert_not_awaited()
+    assert _calls(transport, "create") == [] and _calls(transport, "create_returns") == []
+
+
+async def test_return_draft_refuses_when_the_move_unit_cannot_be_read() -> None:
+    routes = _return_routes()
+    routes[("stock.move", "read")] = lambda a, k: []  # the move did not read back: its unit is unknown
+    toolkit, transport, manager = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("conflict", ["unit_unverified:42"])
     manager.request_human_input.assert_not_awaited()
     assert _calls(transport, "create") == [] and _calls(transport, "create_returns") == []
 

@@ -97,7 +97,7 @@ def plan_return_lines(
     """Map each requested product to exactly one wizard line; set its quantity, zero every other line.
 
     Returns the adjusted lines and warning codes (``product_not_delivered``, ``ambiguous_product``,
-    ``exceeds_returnable``, ``tracked_product_unsupported``, ``uom_mismatch``, each suffixed ``:<product_id>``);
+    ``exceeds_returnable``, ``tracked_product_unsupported``, ``unit_unverified``, ``uom_mismatch``, each suffixed ``:<product_id>``);
     any warning means the caller writes nothing. ``uom_mismatch``: in Odoo 16 the wizard line is in the product's
     base unit while the delivery move may be in another one (e.g. boxes), so the caller's quantity — read in the
     move's unit — would be compared and written in a different unit; refused rather than converted.
@@ -115,7 +115,9 @@ def plan_return_lines(
             warnings.append(f"ambiguous_product:{item.product_id}")
         elif candidates[0].get("has_tracking", "none") != "none":
             warnings.append(f"tracked_product_unsupported:{item.product_id}")
-        elif candidates[0].get("move_uom_id") not in (None, candidates[0].get("uom_id")):
+        elif candidates[0].get("move_uom_id") is None:
+            warnings.append(f"unit_unverified:{item.product_id}")  # the move's unit could not be read
+        elif candidates[0]["move_uom_id"] != candidates[0].get("uom_id"):
             warnings.append(f"uom_mismatch:{item.product_id}")
         elif item.quantity > float(candidates[0]["quantity"]) + _TOLERANCE:
             warnings.append(f"exceeds_returnable:{item.product_id}")

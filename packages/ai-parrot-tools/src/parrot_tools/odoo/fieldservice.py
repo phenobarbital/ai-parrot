@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,7 +17,7 @@ from parrot.human import (
     TimeoutAction,
     get_default_human_manager,
 )
-from parrot.interfaces.odoointerface import OdooError
+from parrot.interfaces.odoointerface import OdooError, OdooRPCError
 from parrot.tools.decorators import requires_permission, tool_schema
 from parrot_tools.odoo.models.entities import StockPicking
 from parrot_tools.odoo.models.envelopes import ModelInfo, ModelOperations, ModelsResult
@@ -68,16 +69,13 @@ _LOCATION_FIELDS = [
     "replenishment_product_template_id",
 ]
 _PAGE = 200
-_CLOSED_PICKING_STATES = ("done", "cancel")
-_USER_FACING_ERRORS = frozenset(
-    {
-        "odoo.exceptions.UserError",
-        "odoo.exceptions.ValidationError",
-        "odoo.exceptions.AccessError",
-        "odoo.exceptions.MissingError",
-    }
-)
-_DETAIL_MAX = 200  # a return in any other state is pending
+_CLOSED_PICKING_STATES = ("done", "cancel")  # a return in any other state is pending
+# Odoo refusals whose message is written for the user. AccessError/MissingError are left out on purpose: their
+# messages embed record ids and the user id.
+_USER_FACING_ERRORS = frozenset({"odoo.exceptions.UserError", "odoo.exceptions.ValidationError"})
+_XMLRPC_WARNING_FAULT = 2  # Odoo's xmlrpc/2 faultCode for UserError (and its subclasses); 1 carries a traceback
+_TECHNICAL_TAIL = re.compile(r"\s*\(?\b(?:Records?|Document model|Operation|User):.*$", re.IGNORECASE)
+_DETAIL_MAX = 200
 _REASON_PREVIEW = 300  # characters of the reason shown to the approver
 _PICKING_FIELDS = ["name", "state", "picking_type_code", "location_id", "location_dest_id", "date_done"]
 _MOVE_FIELDS = [
@@ -103,16 +101,32 @@ def _zone(tz_name: str | None) -> ZoneInfo:
         return ZoneInfo("UTC")
 
 
-def _user_error_message(exc: Exception) -> str | None:
-    """Odoo's message for a user-facing exception (one line, ≤ ``_DETAIL_MAX``); ``None`` for anything else.
+def _raw_user_message(exc: Exception) -> str | None:
+    """The server's message when *exc* is an Odoo user-facing refusal, as the transport recorded it.
 
-    Only JSON-RPC errors carry ``error.data.name``; tracebacks (``data.debug``), transport errors and
-    server faults are never surfaced — the exception class in the warning is all the caller gets.
+    JSON-RPC: ``error.data`` names the exception class. XML-RPC: faultCode 2 is a ``UserError``, and its
+    faultString is the bare message (faultCode 1 is a server traceback). JSON-2 records no error data, so it
+    yields ``None``.
     """
-    data = (getattr(exc, "error_data", None) or {}).get("data") or {}
-    if not isinstance(data, dict) or data.get("name") not in _USER_FACING_ERRORS:
+    data = getattr(exc, "error_data", None)
+    if not isinstance(exc, OdooRPCError) or not isinstance(data, dict):
         return None
-    message = " ".join(str(data.get("message") or "").split())
+    if "faultCode" in data:
+        return str(data.get("faultString") or "") if data.get("faultCode") == _XMLRPC_WARNING_FAULT else None
+    inner = data.get("data")
+    if isinstance(inner, dict) and inner.get("name") in _USER_FACING_ERRORS:
+        return str(inner.get("message") or "")
+    return None
+
+
+def _user_error_message(exc: Exception) -> str | None:
+    """Odoo's message for a user-facing refusal (one line, ≤ ``_DETAIL_MAX``); ``None`` for anything else.
+
+    Tracebacks, transport errors and server faults are never surfaced, and a technical tail
+    ("Records: …, User: …") is cut off.
+    """
+    message = " ".join((_raw_user_message(exc) or "").split())
+    message = _TECHNICAL_TAIL.sub("", message).strip()
     if not message:
         return None
     return message if len(message) <= _DETAIL_MAX else message[: _DETAIL_MAX - 1] + "…"
@@ -618,13 +632,16 @@ class OdooFieldServiceToolkit(OdooToolkit):
             )
         if result.status == "completed":
             return result.model_copy(update={"warnings": [*result.warnings, "action_complete_unconfirmed"]})
+        # A server answer (OdooRPCError) means Odoo rolled the call back; anything else (timeout, connection)
+        # may still commit after this read-back.
+        unknown = [] if isinstance(exc, OdooRPCError) else ["outcome_unknown"]
         return self._stage_result(
             order_id,
             "error",
             before,
             stage_id=result.stage_id,
             stage_name=result.stage_name,
-            warnings=[failed],
+            warnings=[failed, *unknown],
             detail=detail,
         )
 

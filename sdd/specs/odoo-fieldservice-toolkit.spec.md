@@ -201,7 +201,8 @@ The original eight names and their argument meanings are retained; v0.6 adds `ge
   move (`has_tracking != "none"`) end in `status="conflict"` with a warning code and no write; tracked
   products are deferred. Quantities are in the original move's unit of measure; a wizard line whose
   `uom_id` (Odoo 16: the product's base unit) differs from the move's `product_uom` is refused as
-  `uom_mismatch:<product_id>` rather than converted (PR #2401 review, finding 4).
+  `uom_mismatch:<product_id>` rather than converted, and an unreadable move unit as
+  `unit_unverified:<product_id>` (PR #2401 review, finding 4).
 - Re-read mutable order/picking state after approval before writes. A stale selection needs a new
   approval or a conflict outcome. Multiple RPCs are not atomic; document remaining concurrency limits.
 - `photo` is a base64 image (bare, or a `data:image/...;base64,` URL, stored bare) whose bytes carry a
@@ -686,7 +687,8 @@ def plan_return_lines(
     """Map each requested product to exactly one wizard line; set its quantity, zero every other line.
 
     Returns the adjusted lines and warning codes (`product_not_delivered`, `ambiguous_product`,
-    `exceeds_returnable`, `tracked_product_unsupported`, `uom_mismatch`); any warning means the caller writes nothing.
+    `exceeds_returnable`, `tracked_product_unsupported`, `unit_unverified`, `uom_mismatch`); any warning means the
+    caller writes nothing.
     """
 
 

@@ -58,13 +58,18 @@ configuration in your deployment.
   `no_representative`, `approval_not_granted`, `out_of_company`, `order_closed_not_completed`,
   `stage_changed_after_approval`, `no_state_change`, `not_found`, `action_failed:<ExceptionType>`,
   `action_complete_unconfirmed` (the call raised but the read-back shows the order completed, e.g. a timeout
-  after Odoo committed). When `action_complete` is refused with an Odoo user-facing error (`UserError`,
-  `ValidationError`, `AccessError`, `MissingError`), `FsmStageResult.detail` carries its message on one line,
-  at most 200 characters; tracebacks and server faults are never surfaced.
+  after Odoo committed), `outcome_unknown` (the call failed without a server answer — a timeout or a lost
+  connection — and the order still reads as before: Odoo may yet commit, so re-read the order instead of
+  retrying). When `action_complete` is refused with an Odoo `UserError` or `ValidationError`,
+  `FsmStageResult.detail` carries its message on one line, at most 200 characters, with any
+  "Records: … User: …" tail cut off. Read from the XML-RPC (faultCode 2) and JSON-RPC transports; JSON-2
+  records no error data, so `detail` stays empty there. Tracebacks, server faults and `AccessError` /
+  `MissingError` messages (they embed record and user ids) are never surfaced.
 - `FsmReturnDraftResult.status` is one of `created`, `denied`, `conflict`, `partial`, `error`. Warning codes:
   `not_found`, `out_of_company`, `no_representative`, `no_done_delivery`, `multiple_done_deliveries`,
   `product_not_delivered:<product_id>`, `ambiguous_product:<product_id>`, `exceeds_returnable:<product_id>`,
-  `tracked_product_unsupported:<product_id>`, `uom_mismatch:<product_id>`, `approval_not_granted`, `stale_after_approval`,
+  `tracked_product_unsupported:<product_id>`, `unit_unverified:<product_id>`, `uom_mismatch:<product_id>`,
+  `approval_not_granted`, `stale_after_approval`,
   `create_returns_unconfirmed`, `create_failed:<ExceptionType>`, `return_may_exist`, `reason_not_recorded`,
   `attachment_failed:<ExceptionType>`, `verification_failed`, `unexpected_return_state`. Once the picking exists
   it is always reported in `picking`, whatever else fails.
@@ -144,7 +149,7 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **One delivery per call.** The order must have exactly one done delivery (`no_done_delivery` /
   `multiple_done_deliveries` otherwise). Quantities are in the original move's unit. In Odoo 16 the wizard line
   is in the product's base unit, so a delivery move in another unit (a box of 12, say) is refused as
-  `uom_mismatch` instead of mixing units. Quantities cannot exceed what the
+  `uom_mismatch` instead of mixing units, and a move whose unit cannot be read is `unit_unverified`. Quantities cannot exceed what the
   Reverse Transfer wizard reports as returnable (`exceeds_returnable`); a product with no wizard line is
   `product_not_delivered`, one on several moves is `ambiguous_product`. Every refusal happens before anyone is
   asked and writes nothing.
