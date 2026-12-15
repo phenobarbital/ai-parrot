@@ -919,9 +919,7 @@ class TestPendingCommentRelease:
         )
         channel._awaiting_comment[12345] = pending
 
-        result = await channel.update_interaction(
-            "i1", "12345", delivery_id=None, state=PromptState.CANCELLED
-        )
+        result = await channel.update_interaction("i1", "12345", delivery_id=None, state=PromptState.CANCELLED)
 
         assert result is False
         assert 12345 not in channel._awaiting_comment
@@ -940,9 +938,7 @@ class TestPendingCommentRelease:
         )
         channel._awaiting_comment[12345] = pending
 
-        result = await channel.update_interaction(
-            "i1", "12345", delivery_id=None, state=PromptState.APPROVED
-        )
+        result = await channel.update_interaction("i1", "12345", delivery_id=None, state=PromptState.APPROVED)
 
         assert result is False
         assert channel._awaiting_comment.get(12345) is pending
@@ -968,9 +964,7 @@ class TestPendingCommentRelease:
         )
         channel._awaiting_comment[12345] = pending
 
-        result = await channel.update_interaction(
-            "i1", "12345", delivery_id=None, state=PromptState.RECORDED
-        )
+        result = await channel.update_interaction("i1", "12345", delivery_id=None, state=PromptState.RECORDED)
 
         assert result is False
         assert channel._awaiting_comment.get(12345) is pending
