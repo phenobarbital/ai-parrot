@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import asyncpg
 import pytest
 
-from parrot.conf import default_dsn
+from parrot.conf import GRAPHINDEX_PG_DSN, default_dsn
 from parrot.knowledge.graphindex import pg_schema
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN") or default_dsn
+PG_DSN = GRAPHINDEX_PG_DSN
 pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
 
 
@@ -160,7 +159,7 @@ def test_tenant_schema_name():
             pg_schema.tenant_schema_name(bad)
 
 
-_NEW_PG = os.environ.get("GRAPHINDEX_PG_DSN")
+_NEW_PG = GRAPHINDEX_PG_DSN
 _needs_env_dsn = pytest.mark.skipif(not _NEW_PG, reason="needs GRAPHINDEX_PG_DSN pointing at a disposable pgvector db")
 
 

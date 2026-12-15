@@ -6,7 +6,6 @@ Ports the behavioral scenarios of test_persist_commit_protocol.py against
 
 from __future__ import annotations
 
-import os
 import random
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -15,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.pg_schema import resolve_pg_settings
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 from parrot.knowledge.graphindex.publish import GraphPublisher
@@ -26,7 +26,7 @@ from parrot.knowledge.graphindex.schema import (
     UniversalNode,
 )
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN")
+PG_DSN = GRAPHINDEX_PG_DSN
 pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
 
 

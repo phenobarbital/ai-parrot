@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -10,11 +9,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from parrot.conf import default_dsn
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN") or default_dsn
+PG_DSN = GRAPHINDEX_PG_DSN
 pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 import uuid
 from typing import Any, Optional
 from unittest.mock import MagicMock
@@ -12,6 +11,7 @@ import asyncpg
 import numpy as np
 import pytest
 
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex import pg_schema
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
@@ -19,7 +19,7 @@ from parrot.models.stores import SearchResult
 from parrot.rerankers.abstract import AbstractReranker
 from parrot.rerankers.models import RerankedDocument
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN")
+PG_DSN = GRAPHINDEX_PG_DSN
 pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs a disposable pgvector database in GRAPHINDEX_PG_DSN")
 
 DIM = pg_schema.GRAPHINDEX_EMBEDDING_DIM

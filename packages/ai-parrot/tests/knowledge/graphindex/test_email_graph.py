@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from email.message import EmailMessage
@@ -10,13 +9,14 @@ from typing import Any
 
 import pytest
 
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.crossing import EntityCondition, EntityQuery
 from parrot.knowledge.graphindex.extractors.email_message import EmailExtractor
 from parrot.knowledge.graphindex.factory import make_stub_tenant_context
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 from parrot.knowledge.graphindex.persist_sqlite import SQLitePersistence
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN")
+PG_DSN = GRAPHINDEX_PG_DSN
 GUIDE = b"guide of returns"
 STEVEN = {f"email:p{i}@x" for i in range(5)} | {"email:june@x"}
 

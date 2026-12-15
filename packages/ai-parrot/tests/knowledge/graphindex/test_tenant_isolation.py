@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -12,6 +11,7 @@ from typing import Any
 import asyncpg
 import pytest
 
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.backends import create_graph_persistence
 from parrot.knowledge.graphindex.crossing import EntityCondition, EntityQuery
 from parrot.knowledge.graphindex.factory import build_graph_memory_toolkit, make_stub_tenant_context
@@ -19,7 +19,7 @@ from parrot.knowledge.graphindex.pg_schema import create_pg_pool, resolve_pg_set
 from parrot.knowledge.graphindex.protocols import EntityCrossingPersistence
 from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
 
-DSN = os.environ.get("GRAPHINDEX_PG_DSN")
+DSN = GRAPHINDEX_PG_DSN
 
 
 def _tenant_id(label: str) -> str:
