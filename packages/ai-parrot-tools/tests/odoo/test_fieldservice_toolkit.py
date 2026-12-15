@@ -696,3 +696,55 @@ def test_default_prefix_collision() -> None:
     manager.register_toolkit(_make_fieldservice_toolkit())
     with pytest.raises(ToolNameCollisionError):
         manager.register_toolkit(OdooToolkit(url="https://odoo.example.com", database="d", transport=_fake_transport()))
+
+
+async def test_complete_fso_rep_or_returns_change_after_approval_is_conflict() -> None:
+    """Stale-state guard covers more than the stage: a reassigned rep or a new pending return blocks the action."""
+    for mutate in ("person", "returns"):
+        routes = _complete_routes([1])
+        if mutate == "person":
+            base = routes[("fsm.order", "read")]
+            seen: list[int] = []
+
+            def read_order(args, kwargs, base=base, seen=seen):
+                row = base(args, kwargs)
+                seen.append(1)
+                if len(seen) > 1:
+                    row[0]["person_id"] = [8, "Other Rep"]
+                return row
+
+            routes[("fsm.order", "read")] = read_order
+        else:
+            calls: list[int] = []
+
+            def pickings(args, kwargs, calls=calls):
+                calls.append(1)
+                return [{"id": 9}] if len(calls) > 1 else []
+
+            routes[("stock.picking", "search_read")] = pickings
+        transport = _fake_transport(routes)
+        toolkit = _make_fieldservice_toolkit(
+            transport=transport, human_manager=_approval(), approval_targets={7: ["m"]}
+        )
+        result = await toolkit.complete_fso(1)
+        assert (result.status, result.warnings) == ("conflict", ["stage_changed_after_approval"]), mutate
+        assert _calls(transport, "action_complete") == []
+
+
+async def test_complete_fso_readback_failure_is_reported_not_raised() -> None:
+    routes = _complete_routes([1])
+    state = {"after_action": False}
+    base = routes[("fsm.order", "read")]
+    routes[("fsm.order", "action_complete")] = lambda a, k: state.update(after_action=True) or True
+
+    def read_order(args, kwargs):
+        if state["after_action"]:
+            raise OdooError("timeout")
+        return base(args, kwargs)
+
+    routes[("fsm.order", "read")] = read_order
+    transport = _fake_transport(routes)
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=_approval(), approval_targets={7: ["m"]})
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.applied, result.warnings) == ("error", False, ["verification_failed"])
+    assert len(_calls(transport, "action_complete")) == 1

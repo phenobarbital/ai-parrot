@@ -16,7 +16,7 @@ from parrot.human import (
     get_default_human_manager,
 )
 from parrot.interfaces.odoointerface import OdooError
-from parrot.tools.decorators import requires_permission, tool_schema  # noqa: F401, E501  (used by TASK-6484)
+from parrot.tools.decorators import requires_permission, tool_schema
 from parrot_tools.odoo.models.envelopes import ModelInfo, ModelOperations, ModelsResult
 from parrot_tools.odoo.toolkit import OdooToolkit, _DEFAULT_KNOWN_MODELS
 
@@ -222,7 +222,12 @@ class OdooFieldServiceToolkit(OdooToolkit):
     async def get_kiosk(self, location_id: int) -> FsmLocation:
         """Read one kiosk (``fsm.location``); raise when it is missing or inaccessible."""
         meta = await self._get_fields_metadata("fsm.location")
+        if not meta:
+            raise OdooError("fsm.location metadata is empty or inaccessible")
         fields = [f for f in _LOCATION_FIELDS if f in meta]
+        dropped = [f for f in _LOCATION_FIELDS if f not in meta]
+        if dropped:
+            self.logger.warning("fsm.location lacks fields %s on this deployment; not requested", dropped)
         row = await self._read_one("fsm.location", location_id, fields)
         if not row:
             raise OdooError(f"fsm.location {location_id} not found")
@@ -400,6 +405,14 @@ class OdooFieldServiceToolkit(OdooToolkit):
             return self._stage_result(order_id, "denied", before, warnings=["no_representative"])
         return None
 
+    async def _state_changed_since(self, order_id: int, before: dict[str, Any]) -> bool:
+        """True when stage, representative or company moved, or a return became pending, since *before*."""
+        current = await self._read_order_stage(order_id)
+        for key in ("stage_id", "person_id", "company_id"):
+            if self._m2o_id(current.get(key)) != self._m2o_id(before.get(key)):
+                return True
+        return await self._returns_pending(order_id)
+
     @requires_permission("odoo.write")
     @tool_schema(CompleteFsoInput)
     async def complete_fso(self, order_id: int) -> FsmStageResult:
@@ -416,18 +429,22 @@ class OdooFieldServiceToolkit(OdooToolkit):
         if refusal is not None:
             return refusal
         rep_id = self._m2o_id(before.get("person_id")) or 0
-        summary = f"Complete field service order {before.get('name') or ''} (#{order_id})?".replace("  ", " ")
+        label = f"{before['name']} " if before.get("name") else ""
+        summary = f"Complete field service order {label}(#{order_id})?"
         if not await self._confirm_rep(rep_id, "complete_fso", summary):
             return self._stage_result(order_id, "denied", before, warnings=["approval_not_granted"])
-        current = await self._read_order_stage(order_id)
-        if self._m2o_id(current.get("stage_id")) != self._m2o_id(before.get("stage_id")):
+        if await self._state_changed_since(order_id, before):
             return self._stage_result(order_id, "conflict", before, warnings=["stage_changed_after_approval"])
         try:
             await self._execute("fsm.order", "action_complete", [[order_id]])
         except Exception as exc:  # noqa: BLE001 — reported as an outcome, never re-raised or replayed
             self.logger.warning("action_complete failed for order %s: %s", order_id, type(exc).__name__)
             return self._stage_result(order_id, "error", before, warnings=[f"action_failed:{type(exc).__name__}"])
-        return await self._verify_completed(order_id, before)
+        try:
+            return await self._verify_completed(order_id, before)
+        except Exception as exc:  # noqa: BLE001 — the action was sent; report "unverified", never raise
+            self.logger.warning("read-back failed for order %s: %s", order_id, type(exc).__name__)
+            return self._stage_result(order_id, "error", before, warnings=["verification_failed"])
 
     async def _verify_completed(self, order_id: int, before: dict[str, Any]) -> FsmStageResult:
         """Read the order back after ``action_complete`` and report only what was observed."""
