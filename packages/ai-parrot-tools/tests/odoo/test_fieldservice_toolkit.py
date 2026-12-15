@@ -13,7 +13,9 @@ from parrot.human.models import InteractionResult
 from parrot.interfaces.odoointerface import OdooConfig, OdooError
 from parrot.tools.manager import ToolManager, ToolNameCollisionError
 from parrot_tools.odoo import OdooFieldServiceToolkit, OdooToolkit
-from parrot_tools.odoo.models import FsmLocation, FsmOrder, FsmStageResult
+from parrot_tools.odoo import fieldservice_returns as returns
+from parrot_tools.odoo.models import FsmLocation, FsmOrder, FsmStageResult, ReturnLine
+from parrot_tools.odoo.models.envelopes import BinaryFieldResult
 from parrot_tools.odoo.transport.json2 import Json2Transport
 
 Handler = Callable[[list[Any] | None, dict[str, Any] | None], Any]
@@ -101,16 +103,28 @@ BATCH1 = {
     "odoo_get_return_summary",
     "odoo_complete_fso",
 }
-DEFERRED = {"odoo_create_return_draft", "odoo_validate_loading_pick", "odoo_validate_returns"}
+BATCH2 = {"odoo_get_fso_detail", "odoo_create_return_draft"}
+DEFERRED = {"odoo_validate_loading_pick", "odoo_validate_returns"}
 _STAGES = {1: ("New", False), 2: ("Completed", True), 3: ("Cancelled", True)}
 
 
 def test_surface_batch1_and_inherited() -> None:
     names = {t.name for t in _make_fieldservice_toolkit().get_tools()}
-    assert BATCH1 <= names and not (DEFERRED & names)
+    assert (BATCH1 | BATCH2) <= names and not (DEFERRED & names)
     assert {"odoo_search_records", "odoo_list_models"} <= names
     assert not any(n.startswith("odoo__") for n in names)  # private helpers never exposed
-    private = {"_confirm_rep", "_search_all", "_day_rows", "_sum_moves", "_refuse_complete", "_stage_flags"}
+    private = {
+        "_confirm_rep",
+        "_search_all",
+        "_day_rows",
+        "_sum_moves",
+        "_refuse_complete",
+        "_stage_flags",
+        "_plan_return",
+        "_done_delivery",
+        "_order_pickings",
+        "_finish_return",
+    }
     assert not any(n.removeprefix("odoo_") in private for n in names)
 
 
@@ -119,15 +133,18 @@ def test_exports_are_importable() -> None:
     from parrot_tools.odoo.models import (
         CompleteFsoInput,
         CreateReturnDraftInput,
+        FsmMoveLine,
+        FsmOrderDetail,
+        FsmPickingDetail,
         FsmPickingOutcome,
         FsmReturnDraftResult,
         FsmValidationResult,
+        GetFsoDetailInput,
         GetKioskInput,
         GetLoadingSummaryInput,
         GetReturnSummaryInput,
         GetTodayFsosInput,
         LoadingSummaryLine,
-        ReturnLine,
         ReturnSummaryLine,
         ValidateLoadingPickInput,
         ValidateReturnsInput,
@@ -138,9 +155,13 @@ def test_exports_are_importable() -> None:
         [
             CompleteFsoInput,
             CreateReturnDraftInput,
+            FsmMoveLine,
+            FsmOrderDetail,
+            FsmPickingDetail,
             FsmPickingOutcome,
             FsmReturnDraftResult,
             FsmValidationResult,
+            GetFsoDetailInput,
             GetKioskInput,
             GetLoadingSummaryInput,
             GetReturnSummaryInput,
@@ -152,6 +173,9 @@ def test_exports_are_importable() -> None:
             ValidateReturnsInput,
         ]
     )
+    import parrot_tools.odoo.models as models_pkg
+
+    assert "fieldservice_returns" not in models_pkg.__all__
 
 
 def test_inherited_confirmation_metadata() -> None:
@@ -748,3 +772,358 @@ async def test_complete_fso_readback_failure_is_reported_not_raised() -> None:
     result = await toolkit.complete_fso(1)
     assert (result.status, result.applied, result.warnings) == ("error", False, ["verification_failed"])
     assert len(_calls(transport, "action_complete")) == 1
+
+
+# --------------------------------------------------------------------------- batch 2 (spec v0.6)
+
+_ONCHANGE_VALUE = {
+    "location_id": [8, "WH/Stock"],
+    "original_location_id": [8, "WH/Stock"],
+    "parent_location_id": [7, "WH"],
+    "company_id": [1, "Co"],
+}
+_READ_BACK = {
+    "id": 777,
+    "name": "WH/RET/1",
+    "state": "assigned",
+    "picking_type_code": "incoming",
+    "fsm_order_id": [1, "FO1"],
+    "location_id": [9, "Customers"],
+    "location_dest_id": [8, "WH/Stock"],
+    "origin": "Return of WH/OUT/1",
+    "move_ids": [901],
+}
+
+
+def _wizard_value(quantity: float = 5.0) -> dict[str, Any]:
+    line = {
+        "product_id": [42, "Cola"],
+        "quantity": quantity,
+        "move_id": [900, "m"],
+        "uom_id": [1, "Units"],
+        "to_refund": False,
+    }
+    return {"value": {**_ONCHANGE_VALUE, "product_return_moves": [[0, 0, line]]}}
+
+
+def _return_routes(
+    *,
+    deliveries: int = 1,
+    tracking: str = "none",
+    create_raises: bool = False,
+    appears_after_failure: bool = False,
+    order_exists: bool = True,
+    person: Any = (7, "Rep"),
+    company: tuple[int, str] = (9, "Co"),
+    quantity: float = 5.0,
+) -> dict[tuple[str, str], Handler]:
+    """Routes for one order (#1, rep 7, company 9) with ``deliveries`` done delivery pickings."""
+    state = {"created": False}
+    order = {
+        "id": 1,
+        "name": "FO1",
+        "stage_id": [1, "New"],
+        "person_id": list(person) if person else False,
+        "company_id": list(company),
+    }
+
+    def pickings(args, kwargs):
+        domain = args[0]
+        if ("picking_type_code", "=", "outgoing") in domain:
+            return [{"id": 500 + i} for i in range(deliveries)]
+        if state["created"] and appears_after_failure:
+            return [{"id": 778}]
+        return []
+
+    def create_returns(args, kwargs):
+        state["created"] = True
+        if create_raises:
+            raise OdooError("boom internal detail")
+        return {"type": "ir.actions.act_window", "res_model": "stock.picking", "res_id": 777}
+
+    return {
+        ("fsm.order", "read"): lambda a, k: [order] if order_exists else [],
+        ("stock.picking", "search_read"): pickings,
+        ("stock.return.picking", "onchange"): lambda a, k: _wizard_value(quantity),
+        ("stock.return.picking", "create"): lambda a, k: [55],
+        ("stock.return.picking", "create_returns"): create_returns,
+        ("stock.move", "read"): lambda a, k: [{"id": 900, "has_tracking": tracking}],
+        ("stock.picking", "read"): lambda a, k: [dict(_READ_BACK)],
+        ("stock.picking", "message_post"): lambda a, k: True,
+    }
+
+
+def _return_toolkit(routes: dict[tuple[str, str], Handler], manager: MagicMock | None = None):
+    transport = _fake_transport(routes)
+    manager = manager or _approval()
+    toolkit = _make_fieldservice_toolkit(
+        transport=transport, human_manager=manager, approval_targets={7: ["m"]}, company_id=9
+    )
+    return toolkit, transport, manager
+
+
+def _detail_routes(*, person: Any = (7, "Rep"), location: Any = (10, "Alpha Kiosk"), pending: bool = True):
+    order = {
+        "id": 1,
+        "name": "FO1",
+        "stage_id": [1, "New"],
+        "person_id": list(person) if person else False,
+        "location_id": list(location) if location else False,
+        "company_id": [9, "Co"],
+    }
+
+    def pickings(args, kwargs):
+        domain = args[0]
+        if ("state", "!=", "cancel") in domain:
+            return [
+                {
+                    "id": 2,
+                    "name": "RET/1",
+                    "state": "assigned",
+                    "picking_type_code": "incoming",
+                    "location_id": [9, "Customers"],
+                    "location_dest_id": False,
+                    "date_done": False,
+                },
+                {
+                    "id": 1,
+                    "name": "OUT/1",
+                    "state": "done",
+                    "picking_type_code": "outgoing",
+                    "location_id": False,
+                    "location_dest_id": [9, "Customers"],
+                    "date_done": "2026-12-14 10:00:00",
+                },
+                {"id": 3, "name": "INT/1", "state": "done", "picking_type_code": "internal"},
+            ]
+        return [{"id": 2}] if pending else []
+
+    def moves(args, kwargs):
+        return [
+            {
+                "id": 11,
+                "picking_id": [2, "RET/1"],
+                "product_id": [42, "Cola"],
+                "product_uom": [1, "Units"],
+                "product_uom_qty": 1.0,
+                "quantity_done": 0.0,
+                "state": "assigned",
+                "origin_returned_move_id": [10, "m"],
+            },
+            {
+                "id": 10,
+                "picking_id": [1, "OUT/1"],
+                "product_id": [42, "Cola"],
+                "product_uom": [1, "Units"],
+                "product_uom_qty": 4.0,
+                "quantity_done": 4.0,
+                "state": "done",
+                "origin_returned_move_id": False,
+            },
+        ]
+
+    return {
+        ("fsm.order", "search_read"): lambda a, k: [order] if ("id", "=", 1) in a[0] else [],
+        ("stock.picking", "search_read"): pickings,
+        ("stock.move", "search_read"): moves,
+        ("fsm.location", "fields_get"): lambda a, k: _KIOSK_FIELDS,
+        ("fsm.location", "read"): lambda a, k: [{"id": 10, "name": "Alpha Kiosk"}],
+    }
+
+
+async def test_fso_detail_company_scope_and_missing() -> None:
+    transport = _fake_transport(_detail_routes())
+    toolkit = _make_fieldservice_toolkit(transport=transport, company_id=9)
+    detail = await toolkit.get_fso_detail(1)
+    assert detail.order.id == 1
+    domain = _calls(transport, "search_read", "fsm.order")[0][2][0]
+    assert ("company_id", "=", 9) in domain and ("id", "=", 1) in domain
+    with pytest.raises(OdooError):
+        await toolkit.get_fso_detail(2)
+
+
+async def test_fso_detail_pickings_and_moves() -> None:
+    transport = _fake_transport(_detail_routes())
+    toolkit = _make_fieldservice_toolkit(transport=transport, company_id=9)
+    detail = await toolkit.get_fso_detail(1)
+    assert [p.picking_id for p in detail.deliveries] == [1]
+    assert [p.picking_id for p in detail.returns] == [2]  # the internal picking is ignored
+    delivery, ret = detail.deliveries[0], detail.returns[0]
+    assert delivery.date_done == "2026-12-14 10:00:00" and delivery.location_id is None
+    assert ret.date_done is None and ret.location_dest_id is None
+    line = ret.lines[0]
+    assert (line.move_id, line.uom_id, line.demand_qty, line.done_qty, line.returned_move_id) == (11, 1, 1.0, 0.0, 10)
+    assert delivery.lines[0].done_qty == 4.0 and delivery.lines[0].returned_move_id is None
+    assert detail.returns_pending is True
+    picking_domains = [c[2][0] for c in _calls(transport, "search_read", "stock.picking")]
+    assert any(("state", "!=", "cancel") in d for d in picking_domains)  # cancelled excluded by the domain
+    assert detail.location is not None and detail.location.name == "Alpha Kiosk"
+
+
+async def test_fso_detail_unassigned_without_location_and_no_pending() -> None:
+    toolkit = _make_fieldservice_toolkit(
+        transport=_fake_transport(_detail_routes(person=None, location=None, pending=False)), company_id=9
+    )
+    detail = await toolkit.get_fso_detail(1)
+    assert detail.order.rep_id is None
+    assert detail.location is None
+    assert detail.returns_pending is False
+
+
+async def test_return_wizard_helpers() -> None:
+    execute = AsyncMock(return_value=_wizard_value())
+    wizard = await returns.open_return_wizard(execute, 500)
+    model, method, args, kwargs = (*execute.await_args.args[:3], execute.await_args.args[3])
+    assert (model, method, args) == ("stock.return.picking", "onchange", [[]])
+    assert set(kwargs) == {"values", "field_name", "field_onchange", "context"}
+    assert kwargs["context"] == {"active_model": "stock.picking", "active_id": 500, "active_ids": [500]}
+    assert wizard["header"]["location_id"] == 8 and wizard["lines"][0]["product_id"] == 42
+    assert wizard["lines"][0]["uom_id"] == 1 and wizard["lines"][0]["quantity"] == 5.0
+
+    base = {"product_id": 42, "move_id": 900, "uom_id": 1, "quantity": 5.0, "to_refund": False, "has_tracking": "none"}
+    other = {**base, "product_id": 43, "move_id": 901}
+    adjusted, warnings = returns.plan_return_lines([base, other], [ReturnLine(product_id=42, quantity=2)])
+    assert warnings == [] and [ln["quantity"] for ln in adjusted] == [2, 0.0]
+    assert all("has_tracking" not in ln for ln in adjusted)
+    cases = {
+        "product_not_delivered:99": ([base], ReturnLine(product_id=99, quantity=1)),
+        "ambiguous_product:42": ([base, {**base, "move_id": 902}], ReturnLine(product_id=42, quantity=1)),
+        "tracked_product_unsupported:42": ([{**base, "has_tracking": "lot"}], ReturnLine(product_id=42, quantity=1)),
+        "exceeds_returnable:42": ([base], ReturnLine(product_id=42, quantity=5.5)),
+    }
+    for code, (wizard_lines, item) in cases.items():
+        assert returns.plan_return_lines(wizard_lines, [item])[1] == [code]
+
+    action = AsyncMock(side_effect=[[55], {"res_model": "stock.picking", "res_id": 777}])
+    assert await returns.create_return(action, 500, {"location_id": 8}, [base]) == 777
+    assert [c.args[1] for c in action.await_args_list] == ["create", "create_returns"]
+    bad = AsyncMock(side_effect=[55, {"res_model": "sale.order", "res_id": 1}])
+    with pytest.raises(OdooError):
+        await returns.create_return(bad, 500, {}, [base])
+    assert [c.args[1] for c in bad.await_args_list].count("create_returns") == 1
+
+
+_REFUSALS = {
+    "not_found": ({"order_exists": False}, 42, 1, "error"),
+    "out_of_company": ({"company": (3, "Other")}, 42, 1, "error"),
+    "no_representative": ({"person": None}, 42, 1, "denied"),
+    "no_done_delivery": ({"deliveries": 0}, 42, 1, "conflict"),
+    "multiple_done_deliveries": ({"deliveries": 2}, 42, 1, "conflict"),
+    "product_not_delivered": ({}, 99, 1, "conflict"),
+    "exceeds_returnable": ({}, 42, 6, "conflict"),
+    "tracked_product_unsupported": ({"tracking": "lot"}, 42, 1, "conflict"),
+}
+
+
+@pytest.mark.parametrize("case", list(_REFUSALS))
+async def test_return_draft_refusals_never_write(case: str) -> None:
+    options, product, quantity, status = _REFUSALS[case]
+    toolkit, transport, manager = _return_toolkit(_return_routes(**options))
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=product, quantity=quantity)], "broken")
+    assert result.status == status and result.warnings[0].startswith(case)
+    assert result.picking is None
+    for method in ("create", "create_returns", "message_post"):
+        assert _calls(transport, method) == []
+    manager.request_human_input.assert_not_awaited()
+
+
+async def test_return_draft_success_posts_reason_and_reports_assigned() -> None:
+    toolkit, transport, manager = _return_toolkit(_return_routes())
+    toolkit.attach_document = AsyncMock()
+    result = await toolkit.create_return_draft(1, [{"product_id": 42, "quantity": 3}], "broken bottle")
+    assert result.status == "created" and result.warnings == []
+    assert result.picking is not None and result.picking.id == 777 and result.picking.state == "assigned"
+    assert _calls(transport, "message_post")[0][2:] == ([[777]], {"body": "broken bottle"})
+    toolkit.attach_document.assert_not_awaited()
+    created = _calls(transport, "create", "stock.return.picking")[0][2][0]
+    assert created["picking_id"] == 500 and created["product_return_moves"][0][2]["quantity"] == 3
+    assert len(_calls(transport, "create_returns")) == 1
+    question = manager.request_human_input.await_args.args[0].question
+    for needle in ("FO1", "#1", "product 42", "x 3", "broken bottle"):
+        assert needle in question
+    assert len(_calls(transport, "onchange")) == 2  # opened before approval and re-opened after it
+
+
+async def test_return_draft_denied_and_stale_never_write() -> None:
+    toolkit, transport, _ = _return_toolkit(_return_routes(), _approval(value=False))
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("denied", ["approval_not_granted"])
+    assert _calls(transport, "create") == [] and _calls(transport, "create_returns") == []
+
+    routes = _return_routes()
+    seen: list[int] = []
+
+    def drifting(args, kwargs):
+        seen.append(1)
+        return _wizard_value(5.0 if len(seen) == 1 else 2.0)
+
+    routes[("stock.return.picking", "onchange")] = drifting
+    toolkit, transport, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("conflict", ["stale_after_approval"])
+    assert _calls(transport, "create") == [] and _calls(transport, "create_returns") == []
+
+
+async def test_return_draft_partial_outcomes() -> None:
+    line = [ReturnLine(product_id=42, quantity=3)]
+    routes = _return_routes()
+
+    def fail(args, kwargs):
+        raise OdooError("secret")
+
+    routes[("stock.picking", "message_post")] = fail
+    toolkit, _, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, line, "r")
+    assert result.status == "partial" and result.warnings == ["reason_not_recorded"] and result.picking.id == 777
+
+    toolkit, _, _ = _return_toolkit(_return_routes())
+    toolkit.attach_document = AsyncMock(side_effect=OdooError("nope"))
+    result = await toolkit.create_return_draft(1, line, "r", photo="https://example.com/p.png")
+    assert result.status == "partial" and result.warnings == ["attachment_failed:OdooError"]
+    toolkit.attach_document.assert_awaited_once()
+
+    toolkit, _, _ = _return_toolkit(_return_routes())
+    toolkit.attach_document = AsyncMock(
+        return_value=BinaryFieldResult(model="stock.picking", record_id=777, field="datas", size_bytes=3)
+    )
+    result = await toolkit.create_return_draft(1, line, "r", photo="https://example.com/p.png")
+    assert result.status == "created" and result.attachment is not None
+
+
+async def test_return_draft_ambiguous_create_returns_is_never_replayed() -> None:
+    line = [ReturnLine(product_id=42, quantity=3)]
+    toolkit, transport, _ = _return_toolkit(_return_routes(create_raises=True, appears_after_failure=True))
+    result = await toolkit.create_return_draft(1, line, "r")
+    assert result.status == "partial" and result.warnings == ["create_returns_unconfirmed"]
+    assert result.picking is not None and result.picking.id == 778
+    assert len(_calls(transport, "create_returns")) == 1 and _calls(transport, "message_post") == []
+
+    toolkit, transport, _ = _return_toolkit(_return_routes(create_raises=True))
+    result = await toolkit.create_return_draft(1, line, "r")
+    assert result.status == "error" and result.warnings == ["create_failed:OdooError"]
+    assert "internal detail" not in result.model_dump_json()
+    assert len(_calls(transport, "create_returns")) == 1
+
+
+async def test_return_draft_readback_and_input_validation() -> None:
+    routes = _return_routes()
+    routes[("stock.picking", "read")] = lambda a, k: [{**_READ_BACK, "state": "done"}]
+    toolkit, _, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert result.status == "error" and "unexpected_return_state" in result.warnings and result.picking.id == 777
+
+    toolkit, transport, _ = _return_toolkit(_return_routes())
+    with pytest.raises(ValueError):
+        await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "   ")
+    assert transport.execute_kw.await_count == 0
+
+
+async def test_new_batch2_calls_map_through_json2() -> None:
+    toolkit, transport, _ = _return_toolkit(_return_routes())
+    await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    detail_transport = _fake_transport(_detail_routes())
+    await _make_fieldservice_toolkit(transport=detail_transport, company_id=9).get_fso_detail(1)
+    emitted = [c.args for t in (transport, detail_transport) for c in t.execute_kw.await_args_list]
+    assert {"onchange", "create", "create_returns", "message_post", "search_read"} <= {c[1] for c in emitted}
+    for _model, method, args, kwargs in emitted:
+        Json2Transport._build_body(method, args, kwargs)  # raises OdooRPCError on an unmappable tuple
