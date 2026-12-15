@@ -15,18 +15,18 @@
     {
       "id": "HOTFIX-worker-coder-fallback-gate-1",
       "slug": "coder-preflight",
-      "title": "coder_preflight \u2014 host-side MCP handshake with parrot-sdd-coder",
+      "title": "coder_preflight — host-side MCP handshake with parrot-sdd-coder",
       "feature_id": "BRIEF-worker-coder-fallback-gate",
       "feature": "worker-coder-fallback-gate",
       "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "creates coder_preflight.py and the coder noun in cli.py; tasks 2 and 3 import it",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T00:55:55+00:00",
       "completed_at": null,
       "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-1-coder-preflight.md"
     },
@@ -37,7 +37,7 @@
       "feature_id": "BRIEF-worker-coder-fallback-gate",
       "feature": "worker-coder-fallback-gate",
       "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -46,7 +46,7 @@
       "parallel": false,
       "parallelism_notes": "feature_launcher.py + launch tests",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T00:55:55+00:00",
       "completed_at": null,
       "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-2-launcher-preflight.md"
     },
@@ -57,7 +57,7 @@
       "feature_id": "BRIEF-worker-coder-fallback-gate",
       "feature": "worker-coder-fallback-gate",
       "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -66,7 +66,7 @@
       "parallel": false,
       "parallelism_notes": "cli.py also edited by task 1 (VERBS); installer.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T00:55:55+00:00",
       "completed_at": null,
       "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-3-fallback-gate-hooks.md"
     }
