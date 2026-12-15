@@ -1,0 +1,96 @@
+{
+  "feature": "worker-coder-fallback-gate",
+  "feature_id": "BRIEF-worker-coder-fallback-gate",
+  "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-15",
+  "completed_at": "2026-12-15T01:57:14+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-worker-coder-fallback-gate-1",
+      "slug": "coder-preflight",
+      "title": "coder_preflight — host-side MCP handshake with parrot-sdd-coder",
+      "feature_id": "BRIEF-worker-coder-fallback-gate",
+      "feature": "worker-coder-fallback-gate",
+      "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "creates coder_preflight.py and the coder noun in cli.py; tasks 2 and 3 import it",
+      "assigned_to": null,
+      "started_at": "2026-12-15T00:55:55+00:00",
+      "completed_at": "2026-12-15T01:08:48+00:00",
+      "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-1-coder-preflight.md"
+    },
+    {
+      "id": "HOTFIX-worker-coder-fallback-gate-2",
+      "slug": "launcher-preflight",
+      "title": "Launcher runs the coder preflight and exports its verdict to the worker",
+      "feature_id": "BRIEF-worker-coder-fallback-gate",
+      "feature": "worker-coder-fallback-gate",
+      "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-worker-coder-fallback-gate-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "feature_launcher.py + launch tests",
+      "assigned_to": null,
+      "started_at": "2026-12-15T00:55:55+00:00",
+      "completed_at": "2026-12-15T01:26:19+00:00",
+      "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-2-launcher-preflight.md"
+    },
+    {
+      "id": "HOTFIX-worker-coder-fallback-gate-3",
+      "slug": "fallback-gate-hooks",
+      "title": "coder fallback gate and engine mark hooks + installer baking",
+      "feature_id": "BRIEF-worker-coder-fallback-gate",
+      "feature": "worker-coder-fallback-gate",
+      "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "HOTFIX-worker-coder-fallback-gate-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "cli.py also edited by task 1 (VERBS); installer.py",
+      "assigned_to": null,
+      "started_at": "2026-12-15T00:55:55+00:00",
+      "completed_at": "2026-12-15T01:35:31+00:00",
+      "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-3-fallback-gate-hooks.md"
+    },
+    {
+      "id": "HOTFIX-worker-coder-fallback-gate-4",
+      "slug": "agent-definition-host-step",
+      "title": "Host step — wire the gate into the sdd-worker definition",
+      "feature_id": "BRIEF-worker-coder-fallback-gate",
+      "feature": "worker-coder-fallback-gate",
+      "spec": "sdd/briefs/worker-coder-fallback-gate.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "HOTFIX-worker-coder-fallback-gate-1",
+        "HOTFIX-worker-coder-fallback-gate-2",
+        "HOTFIX-worker-coder-fallback-gate-3"
+      ],
+      "parallel": false,
+      "parallelism_notes": "host-only: .claude/agents/ and native_claude_sandbox.py are write-protected from workers",
+      "assigned_to": "host",
+      "started_at": "2026-12-15T01:48:00+00:00",
+      "completed_at": "2026-12-15T01:57:14+00:00",
+      "file": "sdd/briefs/worker-coder-fallback-gate/tasks/HOTFIX-worker-coder-fallback-gate-4-agent-definition-host-step.md"
+    }
+  ]
+}

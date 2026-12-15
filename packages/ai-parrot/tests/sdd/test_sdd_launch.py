@@ -606,6 +606,16 @@ def _no_real_sandbox_probe(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_coder_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The coder preflight has dedicated tests; elsewhere it must not spawn an MCP server."""
+
+    def stub(worktree: Path, env: dict[str, str]) -> str:
+        return "launch-worker: parrot-sdd-coder preflight: reachable (stubbed)"
+
+    monkeypatch.setattr(launcher, "_coder_preflight", stub)
+
+
+@pytest.fixture(autouse=True)
 def _no_grace_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     """The detach start poll sleeps in real time; tests never wait for it."""
     monkeypatch.setattr(launcher.time, "sleep", lambda seconds: None)

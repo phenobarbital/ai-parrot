@@ -1204,7 +1204,11 @@ def test_hook_import_closure_matches_the_hook_source() -> None:
 
 @pytest.mark.parametrize(
     "module",
-    ["parrot.sdd.scripts.experience_hook", "parrot.sdd.scripts.worktree_environment"],
+    [
+        "parrot.sdd.scripts.experience_hook",
+        "parrot.sdd.scripts.worktree_environment",
+        "parrot.sdd.scripts.coder_fallback_gate",
+    ],
 )
 def test_hook_runtime_import_closure_is_protected(module: str, tmp_path: Path) -> None:
     """Every ``parrot`` file a host-side hook loads at import time is a control file (issue:57c0839196d4).
