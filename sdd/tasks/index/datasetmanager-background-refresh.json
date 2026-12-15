@@ -194,7 +194,7 @@
       "feature_id": "FEAT-1027",
       "feature": "datasetmanager-background-refresh",
       "spec": "sdd/specs/datasetmanager-background-refresh.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -204,8 +204,9 @@
       "parallelism_notes": "Consumes DatasetManager.refresh_snapshot_scope from TASK-6424 and extends its test_dataset_refresh_snapshots.py; first writer to bots/data.py.",
       "assigned_to": null,
       "started_at": "2026-12-14T18:23:25+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6425-dataset-refresh-agent-adoption.md"
+      "completed_at": "2026-12-15T01:01:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6425-dataset-refresh-agent-adoption.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6426",

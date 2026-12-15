@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6424
@@ -197,4 +197,15 @@ Use mock LLM/tool-loop boundaries, no live provider calls. Cover forced refresh 
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6425
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: 2206caa935782071e2908efb42db3ca53b3983f6
+- Closed at (UTC): 2026-12-15T01:01:00+00:00
+- Fix commits: 2206caa935782071e2908efb42db3ca53b3983f6
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (1st blocked by sandbox hook, no delivery) · Duration: 18m · Tokens: n/a |
