@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1032",
       "feature": "fixgroup-a0c627655385",
       "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -47,8 +47,9 @@
       "parallelism_notes": "no incoming edge: first Module 1 task; creates _live_comment / _send_comment_prompt / comment_reply_ttl in telegram.py that TASK-6478 and TASK-6480 build on",
       "assigned_to": null,
       "started_at": "2026-12-15T02:03:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6477-pending-reason-entry-lifecycle.md"
+      "completed_at": "2026-12-15T02:11:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6477-pending-reason-entry-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6478",
@@ -77,7 +78,7 @@
       "feature_id": "FEAT-1032",
       "feature": "fixgroup-a0c627655385",
       "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -85,8 +86,9 @@
       "parallelism_notes": "independent: only packages/ai-parrot/tests/human/test_hitl_audit_channels.py, uses no symbol another task creates",
       "assigned_to": null,
       "started_at": "2026-12-15T02:03:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6479-provenance-test-helper-comment-attrs.md"
+      "completed_at": "2026-12-15T02:11:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6479-provenance-test-helper-comment-attrs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6480",
