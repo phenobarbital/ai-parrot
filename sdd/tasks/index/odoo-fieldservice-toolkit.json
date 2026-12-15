@@ -43,7 +43,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -51,8 +51,9 @@
       "parallelism_notes": "no dependency: creates the three fieldservice_* model modules",
       "assigned_to": null,
       "started_at": "2026-12-15T04:31:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6481-fsm-pydantic-models.md"
+      "completed_at": "2026-12-15T04:33:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6481-fsm-pydantic-models.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6482",
@@ -200,4 +201,3 @@
     }
   ]
 }
-
