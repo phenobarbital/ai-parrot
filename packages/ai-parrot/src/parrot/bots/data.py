@@ -891,7 +891,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             return None
         return operation
 
-    def _plan_refresh_frames(self, operation: _AgentRefreshOperation) -> Optional[Tuple[Dict[str, pd.DataFrame], List[str]]]:
+    def _plan_refresh_frames(
+        self, operation: _AgentRefreshOperation
+    ) -> Optional[Tuple[Dict[str, pd.DataFrame], List[str]]]:
         """Decide which frames the REPL and mirror receive for the operation's pinned versions.
 
         Standalone overlapping operations share one REPL, so while another operation holds rows only a
