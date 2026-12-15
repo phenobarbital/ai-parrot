@@ -381,6 +381,21 @@ def dangerous_hook_command(*, portable: bool | None) -> tuple[str, Literal["bare
     return guard.removesuffix(_GUARD_HOOK_SUFFIX) + _DANGEROUS_SUFFIX, "baked"
 
 
+#: HOTFIX-worker-coder-fallback-gate-3 — the coder fallback gate (PreToolUse) and engine mark (PostToolUse) lines.
+CODER_GATE_HOOK_LINE = "parrot sdd hooks coder-gate --hook || true"
+_CODER_GATE_SUFFIX = " sdd hooks coder-gate --hook || true"
+CODER_MARK_HOOK_LINE = "parrot sdd hooks coder-mark --hook || true"
+_CODER_MARK_SUFFIX = " sdd hooks coder-mark --hook || true"
+
+
+def coder_gate_hook_commands(guard: str) -> tuple[str, str]:
+    """Return the (gate, mark) hook commands for ``guard``: bare lines, or the baked guard's executable plus suffix."""
+    if guard == GUARD_HOOK_LINE or not guard.endswith(_GUARD_HOOK_SUFFIX):
+        return CODER_GATE_HOOK_LINE, CODER_MARK_HOOK_LINE
+    base = guard.removesuffix(_GUARD_HOOK_SUFFIX)
+    return base + _CODER_GATE_SUFFIX, base + _CODER_MARK_SUFFIX
+
+
 def _is_dangerous_command(command: object) -> bool:
     return isinstance(command, str) and command.rstrip().endswith(_DANGEROUS_SUFFIX.strip())
 
@@ -1084,7 +1099,11 @@ def _rendered_payload(entry: dict[str, Any], hook: str) -> bytes:
     marker = GUARD_HOOK_LINE.encode("utf-8")
     if marker not in payload or hook == GUARD_HOOK_LINE:
         return payload
-    return payload.replace(marker, hook.replace("'", "''").encode("utf-8"))
+    rendered = payload.replace(marker, hook.replace("'", "''").encode("utf-8"))
+    gate, mark = coder_gate_hook_commands(hook)
+    for bare, baked in ((CODER_GATE_HOOK_LINE, gate), (CODER_MARK_HOOK_LINE, mark)):
+        rendered = rendered.replace(bare.encode("utf-8"), baked.replace("'", "''").encode("utf-8"))
+    return rendered
 
 
 def classify_entry(
