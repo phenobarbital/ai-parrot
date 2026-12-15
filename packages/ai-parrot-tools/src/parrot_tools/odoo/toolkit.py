@@ -320,8 +320,8 @@ class OdooToolkit(AbstractToolkit):
         """Resolve a SetBinary/AttachDocument ``source`` to raw bytes.
 
         Accepts:
-          * ``http(s)://...`` — fetched from public addresses only, no redirects, with a
-            timeout and a size cap (``safe_fetch``): a model may choose this URL, so it must
+          * ``http(s)://...`` — fetched from public addresses only, at most 3 re-checked
+            redirects, one 30 s deadline and a size cap (``safe_fetch``): a model may choose this URL, so it must
             never reach cloud metadata or internal services.
           * Otherwise — assumed base64 (whitespace stripped); on decode failure
             the raw UTF-8 bytes are returned (lets callers pass plain text).

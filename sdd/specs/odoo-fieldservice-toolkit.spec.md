@@ -908,7 +908,7 @@ class OdooToolkit(AbstractToolkit):  # line 167
     async def _read_one(self, model: str, record_id: int, fields: list[str] | None = None) -> dict[str, Any]:  # line 294
     async def _get_fields_metadata(self, model: str) -> dict[str, Any]:  # line 307
     @staticmethod
-    async def _resolve_binary_source(source: str) -> bytes:  # line 319 — not a local-file reader; URLs via odoo/safe_fetch.py (yarl-parsed host, public literal/resolved addresses only, ≤3 re-checked redirects, timeout, 20 MiB cap — FEAT-936 review)
+    async def _resolve_binary_source(source: str) -> bytes:  # line 319 — not a local-file reader; URLs via odoo/safe_fetch.py (yarl-parsed host, public literal/resolved addresses only, ≤3 re-checked redirects, one 30 s deadline for the whole chain, 20 MiB cap — FEAT-936 review)
     async def list_models(self) -> ModelsResult:  # line 368
     async def attach_document(self, res_model: str, res_id: int, name: str, source: str,
                               mimetype: Optional[str] = None,
@@ -1028,7 +1028,7 @@ Odoo's (only returnable moves get a line); a requested product without a line is
 - No polymorphic base `known_models` hook: assigning a subclass `_DEFAULT_KNOWN_MODELS` would not
   affect the base loop. Use an override, as the implemented Helpdesk does.
 - `_resolve_binary_source` is not a local-file reader, and since the FEAT-936 review it fetches URLs only through
-  `odoo/safe_fetch.py` (host judged as yarl parses it; public addresses checked in the connector's resolver; at most 3 redirects, each re-checked; no env proxies; timeout, size cap). `get_tools_filtered` is a permission-context
+  `odoo/safe_fetch.py` (host judged as yarl parses it; public addresses checked in the connector's resolver; at most 3 redirects, each re-checked; no env proxies; one deadline for the whole chain; size cap). `get_tools_filtered` is a permission-context
   API, not an `exclude=` convenience wrapper. `requires_permission` is metadata, not direct-call enforcement.
 - Do not use legacy root `parrot/` filesystem paths or import concrete tools from `parrot.tools.odoo`.
 

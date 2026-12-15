@@ -160,7 +160,7 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **URL sources elsewhere.** The generic `set_binary_field` / `attach_document` tools still accept an `http(s)`
   URL, but fetch it only from public addresses (the host as aiohttp parses it, and every address a name
   resolves to), following at most 3 redirects with each hop re-checked, ignoring proxy environment variables, with a
-  30 s timeout and a 20 MiB cap.
+  single 30 s deadline for the whole redirect chain and a 20 MiB cap.
 - **Representative permissions are a deployment prerequisite.** The return path was verified with an
   administrator user only; make sure the connected Odoo user may run the Reverse Transfer wizard and post
   messages on pickings.

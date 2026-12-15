@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
 from typing import Any
 
@@ -35,6 +36,8 @@ from parrot_tools.odoo.toolkit import OdooToolkit
         "http://192.88.99.1/x",  # 6to4 relay
         "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/x",  # Teredo
         "http://[::127.0.0.1]/x",  # IPv4-compatible IPv6
+        "http://[64:ff9b:1:7f00:0:108:808:808]/x",  # local-use NAT64 /48 carrying 127.0.0.1 (not the low 32 bits)
+        "http://[::ffff:0:7f00:1]/x",  # IPv4-translated (SIIT)
         "ftp://example.com/x",
         "file:///etc/passwd",
         "https:///nohost",
@@ -141,6 +144,25 @@ async def test_guarded_fetch_happy_path_small_body_and_two_hops(monkeypatch: pyt
         assert await safe_fetch.fetch_public_url(f"{base}/hop1") == b"img"
         with pytest.raises(UnsafeSourceError, match="non-public"):
             await safe_fetch.fetch_public_url(f"{base}/private")
+
+
+async def test_one_deadline_covers_the_whole_redirect_chain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three slow hops each under the deadline must still hit it together."""
+    monkeypatch.setattr(safe_fetch, "is_public_address", lambda host: host.split("%")[0] == "127.0.0.1")
+    monkeypatch.setattr(safe_fetch, "DEADLINE_S", 0.6)
+
+    async def slow_hop(request: web.Request) -> web.Response:
+        await asyncio.sleep(0.25)
+        step = int(request.match_info["n"])
+        if step < 3:
+            raise web.HTTPFound(f"/hop/{step + 1}")
+        return web.Response(body=b"img")
+
+    app = web.Application()
+    app.router.add_get("/hop/{n}", slow_hop)
+    async with TestServer(app, host="127.0.0.1") as server:
+        with pytest.raises(TimeoutError):
+            await safe_fetch.fetch_public_url(f"http://127.0.0.1:{server.port}/hop/0")
 
 
 async def test_hostile_location_is_a_clean_refusal() -> None:

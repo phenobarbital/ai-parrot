@@ -11,11 +11,13 @@ GET would let it read cloud metadata endpoints or internal services and store th
 * "public" unwraps IPv4 embedded in IPv6 (mapped, 6to4, NAT64) and refuses site-local, Teredo and the
   6to4 relay range, which ``is_global`` alone lets through;
 * redirects are followed by hand, at most ``MAX_REDIRECTS``, each hop re-checked the same way;
-* environment proxies are never used; the download has a timeout and a size cap.
+* environment proxies are never used; the whole chain has ONE deadline (``DEADLINE_S``), not one per hop,
+  and the body a size cap.
 """
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 
@@ -26,11 +28,14 @@ from yarl import URL
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 3
-TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
+DEADLINE_S = 30.0  # the whole redirect chain plus the body
+TIMEOUT = aiohttp.ClientTimeout(total=DEADLINE_S, connect=10)
 _CHUNK = 64 * 1024
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
-_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")  # IPv4 in the last 32 bits (RFC 6052)
 _DENIED = (
+    ipaddress.ip_network("64:ff9b:1::/48"),  # local-use NAT64: the IPv4 position depends on the prefix length
+    ipaddress.ip_network("::ffff:0:0:0/96"),  # IPv4-translated (SIIT)
     ipaddress.ip_network("fec0::/10"),  # deprecated site-local
     ipaddress.ip_network("192.88.99.0/24"),  # 6to4 relay anycast
     ipaddress.ip_network("2001::/32"),  # Teredo: tunnels to an arbitrary IPv4
@@ -48,7 +53,7 @@ def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | No
         return address.ipv4_mapped
     if address.sixtofour is not None:
         return address.sixtofour
-    if any(address in net for net in _NAT64):
+    if address in _NAT64_WELL_KNOWN:
         return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
     return None
 
@@ -162,4 +167,5 @@ async def fetch_public_url(url: str, max_bytes: int = MAX_BYTES) -> bytes:
     # A name resolving only to private addresses fails inside the connector (OSError from
     # PublicOnlyResolver, surfaced by aiohttp as a connection error): nothing is ever sent to it.
     async with aiohttp.ClientSession(connector=connector, timeout=TIMEOUT, trust_env=False) as session:
-        return await read_capped(session, url, max_bytes, guard=True)
+        async with asyncio.timeout(DEADLINE_S):  # one deadline for every hop and the body
+            return await read_capped(session, url, max_bytes, guard=True)
