@@ -43,25 +43,25 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: creates the three fieldservice_* model modules",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6481-fsm-pydantic-models.md"
     },
     {
       "id": "TASK-6482",
       "slug": "fieldservice-toolkit-core-reads",
-      "title": "OdooFieldServiceToolkit \u2014 constructor, catalog, get_today_fsos, get_kiosk",
+      "title": "OdooFieldServiceToolkit — constructor, catalog, get_today_fsos, get_kiosk",
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -70,18 +70,18 @@
       "parallel": true,
       "parallelism_notes": "imports FsmOrder/FsmLocation and GetTodayFsosInput/GetKioskInput from TASK-6481 (models/fieldservice_*.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6482-fieldservice-toolkit-core-reads.md"
     },
     {
       "id": "TASK-6483",
       "slug": "fieldservice-summaries",
-      "title": "OdooFieldServiceToolkit \u2014 get_loading_summary and get_return_summary",
+      "title": "OdooFieldServiceToolkit — get_loading_summary and get_return_summary",
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -90,7 +90,7 @@
       "parallel": true,
       "parallelism_notes": "modifies fieldservice.py created by TASK-6482 and calls its _search_all/_location_tz/_local_date helpers",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6483-fieldservice-summaries.md"
     },
@@ -101,7 +101,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -110,7 +110,7 @@
       "parallel": true,
       "parallelism_notes": "modifies fieldservice.py after TASK-6483 (same file, serialized) and uses its _search_all helper",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6484-rep-approval-and-complete-fso.md"
     },
@@ -121,7 +121,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -131,7 +131,7 @@
       "parallel": true,
       "parallelism_notes": "imports OdooFieldServiceToolkit from TASK-6482 (fieldservice.py) and the 17 types from TASK-6481 (models/fieldservice_*.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6485-fieldservice-exports.md"
     },
@@ -142,7 +142,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -151,18 +151,18 @@
       "parallel": true,
       "parallelism_notes": "tests the validators of TASK-6481 (models/fieldservice_inputs.py) imported from the model modules directly",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6486-fieldservice-model-tests.md"
     },
     {
       "id": "TASK-6487",
       "slug": "fieldservice-toolkit-tests",
-      "title": "Toolkit tests \u2014 read path, catalog, rep approval, complete_fso",
+      "title": "Toolkit tests — read path, catalog, rep approval, complete_fso",
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -172,18 +172,18 @@
       "parallel": true,
       "parallelism_notes": "exercises complete_fso/_confirm_rep from TASK-6484 and imports via the parrot_tools.odoo exports of TASK-6485",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6487-fieldservice-toolkit-tests.md"
     },
     {
       "id": "TASK-6488",
       "slug": "fieldservice-docs-page",
-      "title": "Documentation \u2014 wiki/tools/odoo-fieldservice.md",
+      "title": "Documentation — wiki/tools/odoo-fieldservice.md",
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -194,9 +194,10 @@
       "parallel": true,
       "parallelism_notes": "documents complete_fso from TASK-6484 and the import path exported by TASK-6485; depends on TASK-6487 so the page describes the tested surface (docs policy: last in the graph)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T04:31:33+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6488-fieldservice-docs-page.md"
     }
   ]
 }
+
