@@ -21,9 +21,17 @@ from parrot_tools.odoo.models.envelopes import ModelInfo, ModelOperations, Model
 from parrot_tools.odoo.toolkit import OdooToolkit, _DEFAULT_KNOWN_MODELS
 
 from .models.fieldservice_entities import FsmLocation, FsmOrder
-from .models.fieldservice_envelopes import FsmStageResult, LoadingSummaryLine, ReturnSummaryLine
+from .models.fieldservice_envelopes import (
+    FsmMoveLine,
+    FsmOrderDetail,
+    FsmPickingDetail,
+    FsmStageResult,
+    LoadingSummaryLine,
+    ReturnSummaryLine,
+)
 from .models.fieldservice_inputs import (
     CompleteFsoInput,
+    GetFsoDetailInput,
     GetKioskInput,
     GetLoadingSummaryInput,
     GetReturnSummaryInput,
@@ -54,6 +62,16 @@ _LOCATION_FIELDS = [
     "replenishment_product_template_id",
 ]
 _PAGE = 200
+_PICKING_FIELDS = ["name", "state", "picking_type_code", "location_id", "location_dest_id", "date_done"]
+_MOVE_FIELDS = [
+    "picking_id",
+    "product_id",
+    "product_uom",
+    "product_uom_qty",
+    "quantity_done",
+    "state",
+    "origin_returned_move_id",
+]
 _ODOO_DT_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -232,6 +250,88 @@ class OdooFieldServiceToolkit(OdooToolkit):
         if not row:
             raise OdooError(f"fsm.location {location_id} not found")
         return self._to_location(row)
+
+    @tool_schema(GetFsoDetailInput)
+    async def get_fso_detail(self, order_id: int) -> FsmOrderDetail:
+        """Read one order within the company scope, its kiosk and its non-cancelled pickings with move lines.
+
+        Raises ``OdooError`` when the order is missing or outside the configured company. ``returns_pending``
+        uses the same predicate as ``complete_fso``. Read-only, no approval gate.
+        """
+        rows = await self._search_all("fsm.order", self._order_domain(("id", "=", order_id)), _ORDER_FIELDS)
+        if not rows:
+            raise OdooError(f"fsm.order {order_id} not found")
+        order = self._to_order(rows[0])
+        location_id = self._m2o_id(rows[0].get("location_id"))
+        location = await self.get_kiosk(location_id) if location_id else None
+        deliveries, returns = await self._order_pickings(order_id)
+        return FsmOrderDetail(
+            order=order,
+            location=location,
+            deliveries=deliveries,
+            returns=returns,
+            returns_pending=await self._returns_pending(order_id),
+        )
+
+    async def _order_pickings(self, order_id: int) -> tuple[list[FsmPickingDetail], list[FsmPickingDetail]]:
+        """All non-cancelled pickings of the order with their moves, split into (deliveries, returns)."""
+        pickings = await self._search_all(
+            "stock.picking", [("fsm_order_id", "=", order_id), ("state", "!=", "cancel")], _PICKING_FIELDS
+        )
+        if not pickings:
+            return [], []
+        moves = await self._search_all(
+            "stock.move",
+            [("picking_id", "in", [p["id"] for p in pickings]), ("state", "!=", "cancel")],
+            _MOVE_FIELDS,
+        )
+        by_picking: dict[int, list[dict[str, Any]]] = {}
+        for move in moves:
+            picking_id = self._m2o_id(move.get("picking_id"))
+            if picking_id is not None:
+                by_picking.setdefault(picking_id, []).append(move)
+        deliveries: list[FsmPickingDetail] = []
+        returns: list[FsmPickingDetail] = []
+        for row in sorted(pickings, key=lambda r: r["id"]):
+            code = row.get("picking_type_code")
+            if code not in ("outgoing", "incoming"):
+                continue
+            detail = self._to_picking(row, by_picking.get(row["id"], []))
+            (deliveries if code == "outgoing" else returns).append(detail)
+        return deliveries, returns
+
+    @classmethod
+    def _to_picking(cls, row: dict[str, Any], moves: list[dict[str, Any]]) -> FsmPickingDetail:
+        """Normalize one picking row and its move rows (False → None, [id, name] → id)."""
+        lines: list[FsmMoveLine] = []
+        for move in sorted(moves, key=lambda m: m["id"]):
+            product_id = cls._m2o_id(move.get("product_id"))
+            uom_id = cls._m2o_id(move.get("product_uom"))
+            if product_id is None or uom_id is None:
+                _LOG.debug("skipping move %s without product or uom", move.get("id"))
+                continue
+            lines.append(
+                FsmMoveLine(
+                    move_id=move["id"],
+                    product_id=product_id,
+                    product_name=cls._m2o_name(move.get("product_id")) or "",
+                    uom_id=uom_id,
+                    demand_qty=float(move.get("product_uom_qty") or 0),
+                    done_qty=float(move.get("quantity_done") or 0),
+                    state=move.get("state") or "",
+                    returned_move_id=cls._m2o_id(move.get("origin_returned_move_id")),
+                )
+            )
+        return FsmPickingDetail(
+            picking_id=row["id"],
+            name=row.get("name") or None,
+            state=row.get("state") or "",
+            picking_type_code=row["picking_type_code"],
+            location_id=row.get("location_id") or None,
+            location_dest_id=row.get("location_dest_id") or None,
+            date_done=row.get("date_done") or None,
+            lines=lines,
+        )
 
     # ------------------------------------------------------------------ summaries
 
