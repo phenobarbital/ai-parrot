@@ -259,7 +259,7 @@
       "feature_id": "FEAT-1028",
       "feature": "pageindex-partial-search",
       "spec": "sdd/specs/pageindex-partial-search.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -269,8 +269,9 @@
       "parallelism_notes": "Consumes PageIndexToolkit.extract/search and their strict public contract from TASK-6455; owns Bookstore library/toolkit files.",
       "assigned_to": null,
       "started_at": "2026-12-14T20:52:28+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6456-bookstore-partial-api.md"
+      "completed_at": "2026-12-15T00:57:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6456-bookstore-partial-api.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6457",
