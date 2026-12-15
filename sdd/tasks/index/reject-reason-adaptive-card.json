@@ -161,7 +161,7 @@
       "feature_id": "FEAT-996",
       "feature": "reject-reason-adaptive-card",
       "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -169,8 +169,9 @@
       "parallelism_notes": "Phase-2 root: needs only phase-1 symbols already in dev (TASK-6266 comment_requirement/HitlCommentRequired/ResponseComment, TASK-6267 update_interaction(comment=)/register_comment_handler). Owns manager.py and test_decision_comments.py exclusively.",
       "assigned_to": null,
       "started_at": "2026-12-15T00:10:05+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6459-hitl-manager-comment-flow.md"
+      "completed_at": "2026-12-15T00:34:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6459-hitl-manager-comment-flow.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6460",
