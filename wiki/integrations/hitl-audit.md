@@ -424,16 +424,6 @@ requires `interaction_id`. The "model requires" column is what validation enforc
 | `hitl.response.escalated` | Escalate sentinel or detected escalation intent | `value` |
 | `hitl.response.commented` | a comment attached to an already-recorded decision (FEAT-996 amendment); `details.comment`, `causation_id` = the decision receipt | |
 | `hitl.tier.advanced` | committed cursor change; `details.skipped` marks a skipped tier | `from_level`, `to_level`, `cause` |
-
-### Detail keys for comments
-
-The following detail keys are available on response events:
-
-- `details.comment`: the comment text (when present).
-- `details.comment_missing`: `true` when a required comment was not provided.
-- `details.comment_truncated`: `true` when the comment was truncated to 1000 characters.
-
-The `reason` key keeps its meaning for machine causes on `hitl.interaction.*` terminal events.
 | `hitl.tier.timed_out` | timer fired on a policy tier | `tier_level`, `tier_name` |
 | `hitl.tier.action_before` | committed before a NOTIFY/TICKET action; `details.action_kind`, `details.recipients` | `tier_level`, `tier_name` |
 | `hitl.tier.action_executed` | action succeeded; only `details.action_kind` | `tier_level`, `tier_name` |
@@ -447,6 +437,17 @@ The `reason` key keeps its meaning for machine causes on `hitl.interaction.*` te
 | `hitl.notification.before` | committed before a requester notice | `recipient` |
 | `hitl.notification.sent` | the notice call neither raised nor returned `False` | `recipient` |
 | `hitl.notification.failed` | the notice call raised or was refused; `details.error` | `recipient` |
+
+### Detail keys for comments
+
+The following detail keys are available on response events:
+
+- `details.comment`: the comment text (when present).
+- `details.comment_missing`: `true` when a required comment was not provided.
+- `details.comment_truncated`: `true` when the comment was truncated to 1000 characters.
+
+The `reason` key keeps its meaning for machine causes on `hitl.interaction.*` terminal events.
+
 
 ### Individual answers versus consensus
 
