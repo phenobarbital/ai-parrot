@@ -7,11 +7,37 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+---
+
+## [3.0.1] — 2026-12-15 — Odoo field-service toolkit, prompt caching, dataset REPL sync
+
+### Added
+- **Odoo field-service toolkit** (FEAT-936): `OdooFieldServiceToolkit` with kiosk and today's-orders
+  reads, loading and return summaries, a rep-approval gate, `complete_fso`, `get_fso_detail` and
+  `create_return_draft`. It is registered in `TOOL_REGISTRY`. Binary-source URLs are fetched from
+  public hosts only (SSRF guard).
+- `prompt_caching` is on by default, and Bedrock Converse prompt caching now works (including Haiku 5.5
+  and strict `to_json` schemas).
+- `gemini-flash-latest` now points to 3.6-flash, with a bounded thinking policy.
+- Ontology Agent layers the company example over shared and tenant graph planes (FEAT-1008).
+- Engine-committed coder deliverables and a `coder_preflight` handshake probe for the SDD worker
+  (worker-coder-fallback-gate); tool source documents from `VectorStoreSearchTool`.
+
 ### Fixed
-- **Dataset catalog REPL synchronization (target: 3.0.1).** `DatasetManager.replay_datasources()`
-  now notifies change listeners after a batch with successful registrations, including partial
-  successes. Data loaded through `load_catalog()` is available in the PandasAgent REPL by dataset
-  name and alias before the first analysis call, preventing missing-variable `NameError` failures.
+- **Dataset catalog REPL synchronization:** `DatasetManager.replay_datasources()` notifies change
+  listeners after a batch with successful registrations, so catalog datasets are in the PandasAgent
+  REPL before the first analysis call.
+- Analytics binds session datasets and validates statistical inference. What-if scenarios honor scale
+  factors and derived-metric aggregations (FEAT-1021).
+- GraphIndex `ensure_schema` takes a session advisory lock. PageIndex partial search uses canonical
+  units and thematic separators take no paragraph ordinal.
+- Bedrock omits `temperature` for Kimi K3. Retired OpenAI and Anthropic models are removed.
+  `GoogleEmbeddingModel` is usable again. Hooba sales-invoice drafts send the required fields.
+- GitHub reviewer persists `gh` authentication during configuration. The multirepo git toolkit agent
+  reuses wiki stores and releases webhook claims on shutdown.
+- Governed peer consultation replays declarations when the evaluator attaches.
+- SDD tooling: lint diff-scope hook timeouts, native sandbox shell-prefix and RTK handling, and the
+  coder views paging markers.
 
 ---
 
