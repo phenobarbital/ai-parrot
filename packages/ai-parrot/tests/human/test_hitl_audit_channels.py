@@ -310,6 +310,8 @@ def _telegram_channel(redis: _TelegramRedis) -> TelegramHumanChannel:
     channel._awaiting_delivery = {}
     channel._delivery_ids = {}
     channel._pending_by_chat = {}
+    channel._awaiting_comment = {}
+    channel._comment_callback = None
     return channel
 
 
