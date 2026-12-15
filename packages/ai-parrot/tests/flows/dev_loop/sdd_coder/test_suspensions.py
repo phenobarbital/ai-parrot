@@ -59,6 +59,15 @@ def store(tmp_path: Path) -> CoderSuspensionStore:
     return CoderSuspensionStore(LedgerLog(str(tmp_path / "events.jsonl")))
 
 
+def test_brief_task_id_is_accepted_and_garbage_is_not() -> None:
+    """A brief task (``HOTFIX-<key>-<n>``) can be suspended like a ``TASK-<n>`` one; other ids still fail."""
+    record = suspension(task_id="HOTFIX-tool-source-documents-3")
+    assert record.task_id == "HOTFIX-tool-source-documents-3"
+    for bad in ("HOTFIX-3", "hotfix-x-3", "TASK-x", "FEAT-559", ""):
+        with pytest.raises(ValidationError):
+            suspension(task_id=bad)
+
+
 async def test_duplicate_incident_preserves_expiry(store: CoderSuspensionStore) -> None:
     """Repeated record/replay of the same incident is one occurrence; expiry never refreshes."""
     first = suspension()

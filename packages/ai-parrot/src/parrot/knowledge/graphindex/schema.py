@@ -12,7 +12,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 
 class Provenance(str, Enum):
@@ -166,6 +166,10 @@ class UniversalNode(BaseModel):
         assertion: Attribution metadata when the node was authored by an
             agent or human (``Provenance.ASSERTED``). ``None`` for
             pipeline-extracted nodes.
+        body: Full text stored inline. Use ``content_ref`` when the text
+            lives elsewhere.
+        source_date: Date of the source. Decides which version is current;
+            ``None`` means ingestion time.
     """
 
     node_id: str
@@ -179,6 +183,8 @@ class UniversalNode(BaseModel):
     parent_id: Optional[str] = None
     provenance: Provenance = Provenance.EXTRACTED
     assertion: Optional[AssertionMeta] = None
+    body: Optional[str] = None
+    source_date: Optional[AwareDatetime] = None
 
 
 class UniversalEdge(BaseModel):
@@ -203,6 +209,8 @@ class UniversalEdge(BaseModel):
             (e.g. ``{"embed": true}`` for Obsidian transclusion edges —
             FEAT-392 expresses domain semantics on existing edge kinds
             through tags instead of new enum members).
+        source_date: Date from which the relation holds; ``None`` means
+            ingestion time.
     """
 
     source_id: str
@@ -212,6 +220,7 @@ class UniversalEdge(BaseModel):
     confidence: Optional[float] = None
     assertion: Optional[AssertionMeta] = None
     domain_tags: dict = Field(default_factory=dict)
+    source_date: Optional[AwareDatetime] = None
 
     @model_validator(mode="after")
     def _validate_confidence_with_provenance(self) -> "UniversalEdge":

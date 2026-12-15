@@ -1,0 +1,73 @@
+{
+  "feature": "tool-optimizations-hooks-fixes",
+  "feature_id": "FEAT-1030",
+  "spec": "sdd/specs/tool-optimizations-hooks-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-15T01:01:07+00:00",
+  "completed_at": "2026-12-15T01:06:57+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-tools/tests/tool_optimizations/test_hooks.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:451b8b6b3f46ecfb3a55a8fa76efd356465b0e4068a8f558a0125d49a549bb48"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6465",
+      "slug": "codex-scope-hook-verdict",
+      "title": "Codex scope hook denies the kernel's verdict action",
+      "feature_id": "FEAT-1030",
+      "feature": "tool-optimizations-hooks-fixes",
+      "spec": "sdd/specs/tool-optimizations-hooks-fixes.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: hooks.py and test_hooks.py are touched by this task only.",
+      "assigned_to": null,
+      "started_at": "2026-12-15T01:02:07+00:00",
+      "completed_at": "2026-12-15T01:05:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6465-codex-scope-hook-verdict.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6466",
+      "slug": "codex-verdict-guard-docs",
+      "title": "Documentation — sdd-coder-orchestrator guard section (codex verdict)",
+      "feature_id": "FEAT-1030",
+      "feature": "tool-optimizations-hooks-fixes",
+      "spec": "sdd/specs/tool-optimizations-hooks-fixes.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6465"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the evaluate_scope verdict denial created by TASK-6465 (tool_optimizations/hooks.py).",
+      "assigned_to": null,
+      "started_at": "2026-12-15T01:02:07+00:00",
+      "completed_at": "2026-12-15T01:06:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6466-codex-verdict-guard-docs.md",
+      "verification": "verified"
+    }
+  ]
+}

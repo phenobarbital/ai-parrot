@@ -834,6 +834,25 @@ def _load_shell_prefix() -> Any:
     return shell_prefix
 
 
+def _environment_assignments(env: dict[str, str], root: Path) -> list[str]:
+    """Render ``env`` as shell words for an ``env`` command line.
+
+    ``PYTHONPATH`` is computed by the shell from ``root`` (see :func:`derived_pythonpath_assignment`): as a literal it
+    runs to ~10 KB for a sub-worktree, and after an auto-mode refusal the agent has to resend it verbatim.
+
+    Args:
+        env: The variables to assign.
+        root: The checkout root whose ``packages/*/src`` directories form ``PYTHONPATH``.
+
+    Returns:
+        One shell word per variable, in the order of ``env``.
+    """
+    return [
+        derived_pythonpath_assignment(root) if key == "PYTHONPATH" else shlex.quote(f"{key}={value}")
+        for key, value in env.items()
+    ]
+
+
 def _shell_prefix_policy() -> Any | None:
     """Return the validated, token-authenticated shell-prefix policy, or ``None`` without proof.
 
@@ -886,9 +905,11 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
     if action in ("rewrite", "verdict") and value:
         command = value
     # After the guard, which must see the raw runner (`pytest`, not `rtk pytest`).
-    # A token-authenticated RTK prefix already handles the exact command payload.
+    # A token-authenticated RTK prefix already handles the exact command payload. It cannot see into the wrapper that
+    # an explicit bound needs, so a native session, which rewrites that call anyway, applies RTK here.
     prefix_policy = _shell_prefix_policy()
-    if not (prefix_policy and prefix_policy.rtk):
+    explicit = bool(tool_input.get("timeout") or tool_input.get("run_in_background"))
+    if not (prefix_policy and prefix_policy.rtk) or (explicit and prefix_policy.mode == "native"):
         if optimized := rtk_rewrite(command):
             command = optimized
     degraded = bool(native) and os.environ.get(native.DEGRADED_ENV) == "1"
@@ -901,11 +922,13 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
         # A plain command with nothing to change is returned as is: no rewrite, no auto-mode refusal.
         env = native.native_command_environment(task_cwd)
         diff = {key: value for key, value in env.items() if os.environ.get(key) != value}
-        explicit = bool(tool_input.get("timeout") or tool_input.get("run_in_background"))
-        if not diff and not explicit:
+        # A native shell prefix sets the task worktree's environment itself, below auto-mode review.
+        prefixed = prefix_policy is not None and prefix_policy.mode == "native" and not degraded
+        if not explicit and (not diff or prefixed):
             return command
         shell = bounded_shell_argv(command, tool_input) if explicit else ["/bin/bash", "-c", command]
-        return shlex.join(["env", *(f"{key}={value}" for key, value in diff.items()), *shell])
+        assignments = _environment_assignments(diff, native._native_roots(task_cwd)[0])
+        return " ".join(["env", *assignments, shlex.join(shell)])
     if backend == "bubblewrap" and prefix_policy and prefix_policy.mode == "legacy":
         if tool_input.get("timeout") or tool_input.get("run_in_background"):
             return shlex.join(bounded_shell_argv(command, tool_input))
@@ -913,12 +936,7 @@ def _wrap_bash(command: str, cwd: Path, tool_input: dict[str, Any], native: Any,
     shell = bounded_shell_argv(command, tool_input)
     if native:  # auto: the launcher did not run, so the full environment is needed in the native branch
         env = native.native_command_environment(task_cwd)
-        assignments = []
-        for key, value in env.items():
-            if key == "PYTHONPATH":
-                assignments.append(derived_pythonpath_assignment(native._native_roots(task_cwd)[0]))
-            else:
-                assignments.append(shlex.quote(f"{key}={value}"))
+        assignments = _environment_assignments(env, native._native_roots(task_cwd)[0])
         wrapped = f"env {' '.join(assignments)} {shlex.join(shell)}"
         # Guard, RTK and the bounded shell ran once above; only the sandbox wrapper differs per branch.
         root = repository_paths(cwd)[0]
@@ -1202,9 +1220,10 @@ def hook_response(payload: dict[str, Any], *, backend: str = "bubblewrap") -> di
       legacy shell prefix is active, in which case the prefix already applies Bubblewrap and a plain command
       is left unchanged.
     * ``claude-native`` (launcher): never nest ``bwrap``. The launcher's backend variable is trusted (the
-      hook cannot see the sandbox), so there is no runtime check; the command is rewritten only when its
-      environment differs from the inherited one, the guard/RTK changed it, or it carries an explicit
-      ``timeout``/``run_in_background``. A hand-written ``bwrap`` command is denied.
+      hook cannot see the sandbox), so there is no runtime check; the command is rewritten only when the
+      guard changed it or it carries an explicit ``timeout``/``run_in_background`` and, without a
+      token-authenticated native shell prefix, also when its environment differs from the inherited one or RTK
+      changed it. A hand-written ``bwrap`` command is denied.
     * ``auto`` (what ``main()`` selects when the backend is unset): one wrapper that runs natively
       inside the native sandbox and through ``bwrap`` outside it.
 

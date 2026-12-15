@@ -20,6 +20,8 @@ BLOCK_MESSAGE: str = (
 )
 VERDICT_ARGV: tuple[str, ...] = ("python", "scripts/sdd/select_tests.py", "--tier", "task", "--run", "--verdict")
 _ALLOW_SEPARATORS: frozenset[str] = frozenset({"&&", "||", ";", "|"})
+_ACTIVATE_COMMANDS: frozenset[str] = frozenset({"source", "."})
+_OUTPUT_FILTERS: frozenset[str] = frozenset({"tail", "head"})
 
 
 @dataclass(frozen=True)
@@ -88,8 +90,62 @@ def guard_argv(argv: Sequence[str], *, worktree: Path) -> GuardOutcome:
         return GuardOutcome(action="allow")
 
 
+def _drop_stderr_merge(tokens: Sequence[str]) -> list[str]:
+    """Remove each ``2>&1`` that ends the command or precedes a pipe; leave any other redirection in place."""
+    kept: list[str] = []
+    index = 0
+    while index < len(tokens):
+        following = tokens[index + 3 : index + 4]
+        if list(tokens[index : index + 3]) == ["2", ">&", "1"] and (not following or following[0] == "|"):
+            index += 3
+            continue
+        kept.append(tokens[index])
+        index += 1
+    return kept
+
+
+def _lone_runner_argv(
+    segments: Sequence[Sequence[str]], separators: Sequence[str], *, worktree: Path
+) -> tuple[list[str], str] | None:
+    """Peel the wrappers a native coder puts around one command.
+
+    Accepts, in this order and each at most once: ``cd <worktree root> &&``, ``source <…>/bin/activate &&`` and a
+    final ``| tail`` or ``| head``. A ``cd`` elsewhere would change what the operands mean, so it is not peeled.
+
+    Args:
+        segments: The command split at its separators.
+        separators: The separators between the segments.
+        worktree: The attempt's worktree root.
+
+    Returns:
+        The remaining argv and the activation prefix to keep in a rewrite (empty, or ``source <path> && ``),
+        or None when the command is a real compound.
+    """
+    rest = [list(segment) for segment in segments]
+    joints = list(separators)
+    activation = ""
+    if joints and joints[0] == "&&" and len(rest[0]) == 2 and rest[0][0] == "cd":
+        target = Path(rest[0][1])
+        if not target.is_absolute() or target.resolve() != worktree.resolve():
+            return None
+        rest.pop(0)
+        joints.pop(0)
+    if joints and joints[0] == "&&" and len(rest[0]) == 2 and rest[0][0] in _ACTIVATE_COMMANDS:
+        script = rest[0][1]
+        # A path the shell would expand (`~`, `$VAR`) cannot be re-quoted without changing it.
+        if not script.endswith("bin/activate") or shlex.quote(script) != script:
+            return None
+        activation = f"{shlex.join(rest[0])} && "
+        rest.pop(0)
+        joints.pop(0)
+    if joints == ["|"] and rest[1] and rest[1][0] in _OUTPUT_FILTERS:
+        rest.pop()
+        joints.pop()
+    return None if joints else (rest[0], activation)
+
+
 def guard_bash(command: str, *, worktree: Path) -> tuple[GuardOutcome, str | None]:
-    """Return a verdict command for one broad runner command; compounds remain allowed."""
+    """Return a verdict command for one broad runner command, bare or wrapped; real compounds remain allowed."""
     try:
         if "$(" in command or "`" in command or "<<" in command:
             return GuardOutcome(action="allow", message="compound command outside the supported subset"), None
@@ -97,7 +153,7 @@ def guard_bash(command: str, *, worktree: Path) -> tuple[GuardOutcome, str | Non
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
         try:
-            tokens = list(lexer)
+            tokens = _drop_stderr_merge(list(lexer))
         except ValueError:
             return GuardOutcome(action="allow", message="could not parse the command"), None
 
@@ -115,9 +171,10 @@ def guard_bash(command: str, *, worktree: Path) -> tuple[GuardOutcome, str | Non
             else:
                 segments[-1].append(token)
 
-        if separators or len(segments) != 1:
+        lone = _lone_runner_argv(segments, separators, worktree=worktree)
+        if lone is None:
             return GuardOutcome(action="allow"), None
-        argv = segments[0]
+        argv, activation = lone
         runner = _runner_for(argv, worktree=worktree)
         if runner is None or not runner.is_broad(argv, worktree=worktree):
             return GuardOutcome(action="allow"), None
@@ -129,7 +186,8 @@ def guard_bash(command: str, *, worktree: Path) -> tuple[GuardOutcome, str | Non
             return GuardOutcome(action="block", message=BLOCK_MESSAGE), None
 
         verdict_argv = (*VERDICT_ARGV, "--worktree", str(worktree))
-        rewritten = f"cd {shlex.quote(str(worktree))} && {shlex.join(verdict_argv)}"
+        # `select_tests.py` imports parrot, so the interpreter the coder activated must stay active.
+        rewritten = f"cd {shlex.quote(str(worktree))} && {activation}{shlex.join(verdict_argv)}"
         return (
             GuardOutcome(
                 action="verdict", argvs=(verdict_argv,), message="runner command uses validation verdict (tier=task)"

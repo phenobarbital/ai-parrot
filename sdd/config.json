@@ -7,6 +7,7 @@
   "jira": {"project": "NAV"},
   "reviewer": "codex",
   "test_command": null,
+  "fix_max_workers": 5,
   "techwiki": {
     "source_dir": "wiki",
     "index_file": "wiki/_index.yaml",

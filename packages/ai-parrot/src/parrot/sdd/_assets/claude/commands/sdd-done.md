@@ -171,43 +171,26 @@ test -f <worktree-path>/<filepath>
 
 ### 4.5. Full Lint Pass (once per feature)
 
-Per-task lint is engine-owned and only auto-fixes (`sdd-coder` engine, merge
-boundary). This step is the ONE place the repo's full ruff rule set is enforced
-for the feature — never per task. With `--dry-run`, run only the final
-`ruff check` and report; do not fix or commit. It runs only in a repository that
-configures ruff (`ruff.toml`, `.ruff.toml` or `[tool.ruff]` in `pyproject.toml`);
-anywhere else it is skipped and the report says "lint: ruff not configured".
+Per-task lint is engine-owned. This step is the ONE place the feature's lint is applied,
+through the shared diff-scoped command; it never runs `ruff --fix`/`black` directly and
+never stages or commits formatter output itself. Use the feature index's own `base_branch`:
 
 ```bash
 WT="<worktree-path>"
-git -C "$WT" fetch origin <base_branch>
-mapfile -t PY < <(git -C "$WT" diff --name-only --diff-filter=ACMR "origin/<base_branch>...HEAD" -- '*.py')
-RUFF_CONFIGURED=0
-{ [ -f "$WT/ruff.toml" ] || [ -f "$WT/.ruff.toml" ] || grep -q '^\[tool\.ruff' "$WT/pyproject.toml" 2>/dev/null; } && RUFF_CONFIGURED=1
-if [ "$RUFF_CONFIGURED" -eq 1 ] && ! command -v ruff >/dev/null 2>&1; then
-  echo "lint: the repository configures ruff but ruff is not installed — skipped (report it under Lint residual)"
-  RUFF_CONFIGURED=0
-fi
-if [ "$RUFF_CONFIGURED" -eq 1 ] && [ ${#PY[@]} -gt 0 ]; then
-  (cd "$WT" && ruff check --fix --exit-zero --quiet "${PY[@]}")
-  if grep -q '^\[tool\.black\]' "$WT/pyproject.toml" 2>/dev/null && command -v black >/dev/null 2>&1; then (cd "$WT" && black -q "${PY[@]}"); fi
-  git -C "$WT" add -- "${PY[@]}"
-  git -C "$WT" diff --cached --quiet || git -C "$WT" commit -m "style(<slug>): FEAT-<ID> — full lint pass"
-  (cd "$WT" && ruff check --output-format concise "${PY[@]}")
-fi
+# Normal run: apply only verified edits to lines this feature changed, committed by the command.
+parrot sdd lint apply --worktree "$WT" --base "origin/<base_branch>"
+# --dry-run: report only; check never writes source, index or commits.
+parrot sdd lint check --worktree "$WT" --base "origin/<base_branch>"
 ```
 
-Then fix what `ruff check` still reports, in those files only (pre-existing
-violations in a touched file included — that is deliberate code improvement):
-- Keep each fix behavior-neutral; when one is not (e.g. narrowing a blind
-  `except Exception`), run `TASK_FILES=$(jq -r '.tasks[].file' "sdd/tasks/index/<feature-slug>.json");
-  parrot sdd tests select --tier feature --base origin/<base_branch> --worktree "$WT" \
-  --index "sdd/tasks/index/<feature-slug>.json"
-  $(printf -- '--task-file %s ' $TASK_FILES) --run` before committing (when `test_command` is set, run it from the repo root instead — see Step 4.7).
-- Commit as `style(<slug>): FEAT-<ID> — lint fixes`.
-- A finding you cannot fix safely goes under **Lint residual** in the report.
-  Residual syntax errors / undefined names (`E9`, `F63`, `F7`, `F82`) are merge
-  blockers: they turn Step 6 into the "issues" branch. Other residue does not.
+Read the JSON report on EVERY exit, including exit 1: `skipped`, `errors`, `residual` and
+`tool_error`. Exit 2, or a failure-class skip (`scope_unavailable`, `invalid_config`,
+`dirty_worktree`, `stale_snapshot`, `tool_unavailable`, `tool_failed`, `interrupted_pass`,
+`deadline_exceeded`) even with exit 1, is NOT a performed lint pass: report it under Lint residual
+and do not claim success. Findings on lines this feature did not change are residual debt, never
+something to clean up deliberately. Correctness errors (`E9`, `F63`, `F7`, `F82`) are merge blockers:
+they turn Step 6 into the "issues" branch. Refresh checkpoint/review evidence after any commit the
+command made, and keep the tool-failure handling that already exists.
 
 #### Hook-context helper (FEAT-764)
 

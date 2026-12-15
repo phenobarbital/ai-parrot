@@ -7,6 +7,7 @@ Import paths are recalculated for the new package depth
 (``flows/agents/`` is two levels deep under ``bots/``).
 All class signatures are preserved; no API changes.
 """
+
 import asyncio
 from typing import Dict, List, Any, Optional, Tuple, Union, Callable
 
@@ -16,6 +17,7 @@ from ....tools.agent import AgentContext, AgentTool
 from ....registry import agent_registry
 from ....models.responses import AIMessage
 from ....models.basic import CompletionUsage
+from ....tools.sources import merge_source_documents
 from ....models.conference import PeerVote, ConferenceRound, ConferenceResult
 from ..core.result import NodeResult
 
@@ -32,7 +34,7 @@ class OrchestratorAgent(BasicAgent):
         name: str = "OrchestratorAgent",
         orchestration_prompt: str = None,
         agent_names: Optional[List[str]] = None,
-        **kwargs
+        **kwargs,
     ):
         super().__init__(name=name, **kwargs)
 
@@ -123,7 +125,6 @@ After gathering responses from one or more agents:
         This method should be overridden by subclasses to create and add
         specialist agents to the orchestrator.
         """
-        pass
 
     def add_agent(
         self,
@@ -131,7 +132,7 @@ After gathering responses from one or more agents:
         tool_name: str = None,
         description: str = None,
         use_conversation_method: bool = True,
-        context_filter: Optional[Callable[[AgentContext], AgentContext]] = None
+        context_filter: Optional[Callable[[AgentContext], AgentContext]] = None,
     ) -> None:
         """Add a specialized agent to this orchestrator.
 
@@ -149,7 +150,7 @@ After gathering responses from one or more agents:
             tool_name=tool_name,
             tool_description=description,
             use_conversation_method=use_conversation_method,
-            context_filter=context_filter
+            context_filter=context_filter,
         )
 
         # Store references
@@ -170,11 +171,7 @@ After gathering responses from one or more agents:
         )
 
     async def add_agent_by_name(
-        self,
-        agent_name: str,
-        tool_name: str = None,
-        description: str = None,
-        **kwargs
+        self, agent_name: str, tool_name: str = None, description: str = None, **kwargs
     ) -> None:
         """Resolve an agent by name from AgentRegistry and add it as a specialist.
 
@@ -189,28 +186,22 @@ After gathering responses from one or more agents:
         """
         agent = await agent_registry.get_instance(agent_name)
         if agent is None:
-            raise ValueError(
-                f"Agent '{agent_name}' not found in registry"
-            )
-        if not getattr(agent, 'is_configured', False):
-            await agent.configure(app=getattr(self, 'app', None))
-        self.add_agent(
-            agent=agent,
-            tool_name=tool_name,
-            description=description,
-            **kwargs
-        )
+            raise ValueError(f"Agent '{agent_name}' not found in registry")
+        if not getattr(agent, "is_configured", False):
+            await agent.configure(app=getattr(self, "app", None))
+        self.add_agent(agent=agent, tool_name=tool_name, description=description, **kwargs)
 
     def _init_execution_memory(self, question: str):
         """Create fresh execution memory and wire it to all AgentTools."""
         from ..core.storage.memory import ExecutionMemory
+
         self._execution_memory = ExecutionMemory(original_query=question)
         for agent_tool in self.agent_tools.values():
             agent_tool.execution_memory = self._execution_memory
 
     def _collect_agent_results(self) -> Dict[str, NodeResult]:
         """Get all agent results from the current execution."""
-        memory = getattr(self, '_execution_memory', None)
+        memory = getattr(self, "_execution_memory", None)
         if memory is None:
             return {}
         return dict(memory.results)
@@ -223,17 +214,10 @@ After gathering responses from one or more agents:
         if agent_result.ai_message is None:
             return False
         specialist = agent_result.ai_message
-        return bool(
-            specialist.data is not None
-            or specialist.artifacts
-            or specialist.images
-            or specialist.code
-        )
+        return bool(specialist.data is not None or specialist.artifacts or specialist.images or specialist.code)
 
     def _build_passthrough_response(
-        self,
-        orchestrator_response: AIMessage,
-        agent_results: Dict[str, NodeResult]
+        self, orchestrator_response: AIMessage, agent_results: Dict[str, NodeResult]
     ) -> AIMessage:
         """Return the specialist's AIMessage with orchestrator session metadata."""
         agent_result = next(iter(agent_results.values()))
@@ -250,9 +234,7 @@ After gathering responses from one or more agents:
         return specialist_msg
 
     def _build_synthesis_response(
-        self,
-        orchestrator_response: AIMessage,
-        agent_results: Dict[str, NodeResult]
+        self, orchestrator_response: AIMessage, agent_results: Dict[str, NodeResult]
     ) -> AIMessage:
         """Merge data from multiple agents into the orchestrator's response."""
         merged_data = {}
@@ -265,11 +247,13 @@ After gathering responses from one or more agents:
             msg = agent_result.ai_message
             if msg.data is not None:
                 merged_data[agent_name] = msg.data
-            for artifact in (msg.artifacts or []):
-                merged_artifacts.append({
-                    **artifact,
-                    "source_agent": agent_name,
-                })
+            for artifact in msg.artifacts or []:
+                merged_artifacts.append(
+                    {
+                        **artifact,
+                        "source_agent": agent_name,
+                    }
+                )
             merged_sources.extend(msg.source_documents or [])
 
         if merged_data:
@@ -277,7 +261,12 @@ After gathering responses from one or more agents:
         if merged_artifacts:
             orchestrator_response.artifacts = merged_artifacts
         if merged_sources:
-            orchestrator_response.source_documents = merged_sources
+            # Merge with the orchestrator's own sources (vector store / its own
+            # tools) instead of replacing them; the orchestrator's come first.
+            orchestrator_response.source_documents = merge_source_documents(
+                list(orchestrator_response.source_documents or []),
+                merged_sources,
+            )
 
         orchestrator_response.metadata = {
             **orchestrator_response.metadata,
@@ -305,24 +294,16 @@ After gathering responses from one or more agents:
         """Remove a specialized agent from this orchestrator."""
         # Find and remove the agent tool
         if tool_to_remove := next(
-            (
-                tool_name
-                for tool_name, agent_tool in self.agent_tools.items()
-                if agent_tool.agent.name == agent_name
-            ),
+            (tool_name for tool_name, agent_tool in self.agent_tools.items() if agent_tool.agent.name == agent_name),
             None,
         ):
             del self.agent_tools[tool_to_remove]
             self.tool_manager.remove_tool(tool_to_remove)
-            self.logger.info(
-                f"Removed agent tool: {tool_to_remove}"
-            )
+            self.logger.info(f"Removed agent tool: {tool_to_remove}")
 
         if agent_name in self.specialist_agents:
             del self.specialist_agents[agent_name]
-            self.logger.info(
-                f"Removed specialist agent: {agent_name}"
-            )
+            self.logger.info(f"Removed specialist agent: {agent_name}")
 
         # Sync tools to LLM
         if self._llm:
@@ -334,13 +315,10 @@ After gathering responses from one or more agents:
 
     def get_orchestration_stats(self) -> Dict[str, Any]:
         """Get statistics about agent usage in orchestration."""
-        stats = {
-            'total_specialists': len(self.specialist_agents),
-            'agent_tools': {}
-        }
+        stats = {"total_specialists": len(self.specialist_agents), "agent_tools": {}}
 
         for tool_name, agent_tool in self.agent_tools.items():
-            stats['agent_tools'][tool_name] = agent_tool.get_usage_stats()
+            stats["agent_tools"][tool_name] = agent_tool.get_usage_stats()
 
         return stats
 
@@ -369,8 +347,7 @@ After gathering responses from one or more agents:
         unknown = [name for name in agents if name not in self.specialist_agents]
         if unknown:
             raise ValueError(
-                f"Unknown specialist agent(s): {unknown}. "
-                f"Available: {list(self.specialist_agents.keys())}"
+                f"Unknown specialist agent(s): {unknown}. " f"Available: {list(self.specialist_agents.keys())}"
             )
         return list(agents)
 
@@ -404,17 +381,10 @@ After gathering responses from one or more agents:
             return await agent.ask(question=question, **kwargs)
         kwargs.pop("structured_output", None)
         if hasattr(agent, "conversation"):
-            return await agent.conversation(
-                question=question, use_conversation_history=False, **kwargs
-            )
+            return await agent.conversation(question=question, use_conversation_history=False, **kwargs)
         if hasattr(agent, "invoke"):
-            return await agent.invoke(
-                question=question, use_conversation_history=False, **kwargs
-            )
-        raise AttributeError(
-            f"Agent {getattr(agent, 'name', '?')} supports no "
-            "ask/conversation/invoke method"
-        )
+            return await agent.invoke(question=question, use_conversation_history=False, **kwargs)
+        raise AttributeError(f"Agent {getattr(agent, 'name', '?')} supports no " "ask/conversation/invoke method")
 
     async def _broadcast_round(
         self,
@@ -438,19 +408,19 @@ After gathering responses from one or more agents:
         names = self._resolve_agents(agents)
         self.logger.info(
             "Conference broadcast (round-0) to %d specialist(s): %s",
-            len(names), names,
+            len(names),
+            names,
         )
 
         async def _one(name: str) -> Optional[Tuple[str, str]]:
             agent = self.specialist_agents[name]
             try:
-                response = await self._invoke_specialist(
-                    agent, question, use_conversation_history=False
-                )
+                response = await self._invoke_specialist(agent, question, use_conversation_history=False)
             except Exception as exc:  # noqa: BLE001 - degrade gracefully
                 self.logger.warning(
                     "Specialist %s failed during broadcast; skipping: %s",
-                    name, exc,
+                    name,
+                    exc,
                 )
                 return None
             return name, self._extract_answer_text(response)
@@ -481,7 +451,7 @@ After gathering responses from one or more agents:
         labels = [chr(ord("A") + i) for i in range(len(answers))]
         label_to_agent: Dict[str, str] = {}
         lines = ["## Peer answers (anonymous)\n"]
-        for label, (agent_name, text) in zip(labels, answers.items()):
+        for label, (agent_name, text) in zip(labels, answers.items(), strict=False):
             label_to_agent[label] = agent_name
             if len(text) > max_result_length:
                 text = text[:max_result_length] + "\n... [truncated]"
@@ -543,14 +513,16 @@ After gathering responses from one or more agents:
             agent = self.specialist_agents[name]
             try:
                 response = await self._invoke_specialist(
-                    agent, prompt,
+                    agent,
+                    prompt,
                     structured_output=PeerVote,
                     use_conversation_history=False,
                 )
             except Exception as exc:  # noqa: BLE001 - degrade gracefully
                 self.logger.warning(
                     "Specialist %s failed to vote (%s); using fallback.",
-                    name, exc,
+                    name,
+                    exc,
                 )
                 return name, self._fallback_vote(name, "", agent_to_label)
 
@@ -562,16 +534,15 @@ After gathering responses from one or more agents:
                 # round (LLM hallucination) -> normalize to its own answer.
                 self.logger.warning(
                     "Specialist %s voted for unknown label '%s'; using fallback.",
-                    name, vote.chosen_label,
+                    name,
+                    vote.chosen_label,
                 )
-                return name, self._fallback_vote(
-                    name, vote.revised_answer, agent_to_label
-                )
+                return name, self._fallback_vote(name, vote.revised_answer, agent_to_label)
 
             content = self._extract_answer_text(response)
             self.logger.warning(
-                "Specialist %s returned no structured vote; "
-                "normalizing from text.", name,
+                "Specialist %s returned no structured vote; " "normalizing from text.",
+                name,
             )
             return name, self._fallback_vote(name, content, agent_to_label)
 
@@ -600,13 +571,9 @@ After gathering responses from one or more agents:
         """
         scores: Dict[str, float] = {}
         for vote in votes.values():
-            scores[vote.chosen_label] = (
-                scores.get(vote.chosen_label, 0.0) + vote.confidence
-            )
+            scores[vote.chosen_label] = scores.get(vote.chosen_label, 0.0) + vote.confidence
         if not scores:
-            raise ValueError(
-                "No votes to tally: every specialist failed to produce a vote."
-            )
+            raise ValueError("No votes to tally: every specialist failed to produce a vote.")
         # Highest score wins; tie-break -> lowest label (ascending).
         winner_label = min(scores, key=lambda lbl: (-scores[lbl], lbl))
         return winner_label, scores
@@ -680,17 +647,13 @@ After gathering responses from one or more agents:
 
         for k in range(1, max_rounds + 1):
             block, label_to_agent = self._build_anonymous_peer_block(answers)
-            votes = await self._collect_votes(
-                question, block, label_to_agent, agents
-            )
+            votes = await self._collect_votes(question, block, label_to_agent, agents)
             winner_label, breakdown = self._tally_weighted_votes(votes)
             winner_agent = label_to_agent[winner_label]
 
             rnd = ConferenceRound(
                 round_index=k,
-                answers={
-                    lbl: answers[label_to_agent[lbl]] for lbl in label_to_agent
-                },
+                answers={lbl: answers[label_to_agent[lbl]] for lbl in label_to_agent},
                 label_to_agent=label_to_agent,
                 votes=votes,
             )
@@ -707,7 +670,10 @@ After gathering responses from one or more agents:
             )
             self.logger.info(
                 "Conference round %d: winner=%s (label=%s, score=%.1f)",
-                k, winner_agent, winner_label, breakdown.get(winner_label, 0.0),
+                k,
+                winner_agent,
+                winner_label,
+                breakdown.get(winner_label, 0.0),
             )
 
             # Next candidates = each agent's revised answer.
@@ -719,9 +685,7 @@ After gathering responses from one or more agents:
             prev_winner = winner_agent
 
         final_answer = answers.get(winner_agent, "")
-        result = self._build_conference_result(
-            winner_agent, winner_label, final_answer, breakdown, rounds, converged
-        )
+        result = self._build_conference_result(winner_agent, winner_label, final_answer, breakdown, rounds, converged)
         # ``content`` is a read-only alias of ``output`` on AIMessage, so the
         # final answer is placed in ``output``; the required provider/model/usage
         # fields are filled with orchestrator-level defaults.

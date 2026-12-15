@@ -638,7 +638,9 @@ class HoobaToolkit(AbstractToolkit):
         if kind == "invoice":
             return {
                 "type": "product",
-                "name": line.name,
+                # With a catalogue product Hooba takes the name from it and rejects a non-null name (HTTP 422).
+                "name": None if line.product_id is not None else line.name,
+                "productId": line.product_id,
                 "price": float(line.price),
                 "quantity": float(line.quantity),
                 "discount": float(line.discount),
@@ -693,6 +695,7 @@ class HoobaToolkit(AbstractToolkit):
             self._line_signature(item.get("name"), item.get("price", 0)) for item in existing
         )
         line_ids = [item["id"] for item in existing if item.get("id") is not None]
+        unit_of_measure_id: Optional[int] = None
 
         for line in lines:
             signature = self._line_signature(line.name, line.price)
@@ -702,9 +705,10 @@ class HoobaToolkit(AbstractToolkit):
             tax_id = await self._resolve_tax(line.tax_code, operation_type)
             income_tax_id = await self._resolve_income_tax(line.income_tax_code)
             body = self._line_body(kind, line, tax_id, income_tax_id)
-            if kind == "purchase_invoice":
-                # Purchase-invoice lines reject a null unit of measure (HTTP 422).
-                body["unitOfMeasureId"] = await self._resolve_unit_of_measure()
+            # Both sales and purchase-invoice lines reject a null unit of measure (HTTP 422).
+            if unit_of_measure_id is None:
+                unit_of_measure_id = await self._resolve_unit_of_measure()
+            body["unitOfMeasureId"] = unit_of_measure_id
             created = await self._call("POST", self._lines_path(kind, entity_id), data=body)
             created_entity = self._unwrap(created, wrapper_key)
             if created_entity.get("id") is not None:
@@ -736,14 +740,27 @@ class HoobaToolkit(AbstractToolkit):
 
         contact_id = await self._resolve_contact(draft.contact_id, draft.contact_query)
         serie_id = await self._resolve_serie(draft.invoice_serie_code, draft.simplified)
-        header_body = {
+        header_body: Dict[str, Any] = {
             "invoiceSerieId": serie_id,
             "simplified": draft.simplified,
             "contactId": contact_id,
+            # Hooba rejects a sales-invoice header without currency or language (HTTP 422).
+            "currencyId": draft.currency_id,
+            "languageId": draft.language_id or self.settings.language,
             "operationDate": draft.operation_date.isoformat() if draft.operation_date else None,
             "reference": draft.reference,
             "notes": f"{(draft.notes or '').strip()} [parrot:{key}]".strip(),
         }
+        if draft.date is not None:
+            header_body["date"] = draft.date.isoformat()
+        if draft.period_start is not None and draft.period_end is not None:
+            # Hooba's PDF prints `periodEnd - 1 day`: store the day after the inclusive end.
+            header_body["periodStart"] = draft.period_start.isoformat()
+            header_body["periodEnd"] = (draft.period_end + dt.timedelta(days=1)).isoformat()
+        if draft.payment_method_id is not None:
+            header_body["paymentMethodId"] = draft.payment_method_id
+        if draft.payment_term_id is not None:
+            header_body["paymentTermId"] = draft.payment_term_id
         header = self._unwrap(
             await self._call("POST", "/accounts/{accountId}/invoices", data=header_body), _ENTITY_WRAPPER["invoice"]
         )
@@ -753,7 +770,10 @@ class HoobaToolkit(AbstractToolkit):
         """Create a sales invoice in DRAFT state (never issued).
 
         Args:
-            draft: Contact, serie, lines (name, price, quantity, tax code). Exactly one of contact_id / contact_query.
+            draft: Contact, serie, lines (name, price, quantity, tax code, optional product_id). Exactly one of
+                contact_id / contact_query. Optional invoice ``date``, service period ``period_start`` /
+                ``period_end`` (both inclusive), ``currency_id`` (default EUR), ``language_id`` (default: the
+                toolkit language) and payment method / term ids.
 
         Returns:
             ToolResult dict whose result is a DraftReceipt (``reused`` True when a partial draft was completed).

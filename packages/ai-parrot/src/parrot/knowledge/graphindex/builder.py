@@ -171,7 +171,7 @@ class GraphIndexBuilder:
         # failure, which is how a missing optional parser produced an empty
         # graph with no obvious cause.
         outcomes = await asyncio.gather(
-            self._extract_code(sources),
+            self._extract_code(sources, ctx),
             self._extract_loaders(sources),
             self._extract_skills(sources),
             return_exceptions=True,
@@ -247,12 +247,7 @@ class GraphIndexBuilder:
             errors.append(f"Persistence failed: {exc}")
             persist_result = {"nodes_persisted": 0, "edges_persisted": 0}
 
-        if isinstance(self.persistence, EmbeddingPersistence) and hasattr(self.embedder, "vectors"):
-            try:
-                await self.persistence.upsert_embeddings(ctx, self.embedder.vectors())
-            except Exception as exc:
-                logger.error("Embedding persistence failed: %s", exc)
-                errors.append(f"Embedding persistence failed: {exc}")
+        await self._persist_vectors(ctx, all_nodes, errors)
 
         # Stage 6: Analytics + Report
         report_path: Path | None = None
@@ -394,12 +389,7 @@ class GraphIndexBuilder:
             errors.append(f"Replace failed: {exc}")
             replace_result = {"nodes_replaced": 0, "edges_replaced": 0}
 
-        if isinstance(self.persistence, EmbeddingPersistence) and hasattr(self.embedder, "vectors"):
-            try:
-                await self.persistence.upsert_embeddings(ctx, self.embedder.vectors())
-            except Exception as exc:
-                logger.error("Embedding persistence failed for document %s: %s", uri, exc)
-                errors.append(f"Embedding persistence failed: {exc}")
+        await self._persist_vectors(ctx, nodes, errors)
 
         return IngestResult(
             tenant_id=ctx.tenant_id,
@@ -408,6 +398,35 @@ class GraphIndexBuilder:
             edges_replaced=replace_result.get("edges_replaced", 0),
             errors=errors,
         )
+
+    async def _persist_vectors(self, ctx: TenantContext, nodes: list[UniversalNode], errors: list[str]) -> None:
+        """Hand the vectors of ``nodes`` to a backend that stores them.
+
+        Sends only the nodes embedded in this run, with the model name, so the backend can refuse a vector whose text is
+        not the current one.
+
+        Args:
+            ctx: Tenant context.
+            nodes: Nodes of this run, after the embedding stage.
+            errors: A failure is appended here; it never stops the run.
+        """
+        if not (isinstance(self.persistence, EmbeddingPersistence) and hasattr(self.embedder, "vectors")):
+            return
+        try:
+            known = self.embedder.vectors()
+            embedded = [node for node in nodes if node.embedding_ref and node.node_id in known]
+            if not embedded:
+                return
+            stored = await self.persistence.upsert_embeddings(
+                ctx,
+                {node.node_id: known[node.node_id] for node in embedded},
+                model=getattr(self.embedder, "model_key", ""),
+                nodes=embedded,
+            )
+            logger.info("Stored %s vectors for %d embedded nodes", stored, len(embedded))
+        except Exception as exc:
+            logger.error("Embedding persistence failed: %s", exc)
+            errors.append(f"Embedding persistence failed: {exc}")
 
     async def regenerate_report(self, ctx: TenantContext) -> Path:
         """On-demand report refresh from current graph state.
@@ -474,11 +493,14 @@ class GraphIndexBuilder:
             return False
         return self._ignore_spec.match_file(path)
 
-    async def _extract_code(self, sources: SourceConfig) -> tuple[list[UniversalNode], list[UniversalEdge]]:
+    async def _extract_code(
+        self, sources: SourceConfig, ctx: TenantContext | None = None
+    ) -> tuple[list[UniversalNode], list[UniversalEdge]]:
         """Extract nodes and edges from all configured code paths.
 
         Args:
             sources: Source configuration.
+            ctx: Tenant context handed to the incremental ``is_stale`` check.
 
         Returns:
             Tuple of (nodes, edges).
@@ -506,7 +528,7 @@ class GraphIndexBuilder:
                         if isinstance(self.persistence, IncrementalPersistence):
                             sha1 = hashlib.sha1(source.encode("utf-8", errors="replace")).hexdigest()
                             if not await self.persistence.is_stale(
-                                sources.ctx if hasattr(sources, "ctx") else None,
+                                ctx,
                                 str(f),
                                 mtime,
                                 sha1,

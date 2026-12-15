@@ -4,9 +4,11 @@ A specialized agent for data analysis using pandas DataFrames.
 """
 
 from __future__ import annotations
-from typing import Any, ClassVar, Iterator, List, Dict, Sequence, Tuple, Union, Optional
+from typing import Any, AsyncIterator, ClassVar, Iterator, List, Dict, Sequence, Tuple, Union, Optional
 import ast
 import asyncio
+import copy
+import functools
 import inspect
 import json
 import re
@@ -16,6 +18,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from string import Template
 from contextvars import ContextVar
+from dataclasses import dataclass
 from enum import Enum
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 import pandas as pd
@@ -24,7 +27,9 @@ from datamodel.parsers.json import json_decoder  # pylint: disable=E0611 # noqa
 from navconfig.logging import logging
 from ..tools import AbstractTool
 from ..tools.dataset_manager import DatasetManager
+from ..tools.dataset_manager.tool import _RefreshSnapshotHolder, _refresh_snapshot_holder
 from ..tools.pythonpandas import PythonPandasTool
+from ..tools.pythonrepl import resolve_execution_mode
 from ..tools.json_tool import ToJsonTool
 from ..human.ingress import current_hitl_message, hitl_message_scope
 from .agent import BasicAgent
@@ -93,6 +98,29 @@ def _get_infographic_result_class() -> Optional[type]:
 from ..models.tables import PandasTable, Scalar  # noqa: F401, E402
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _AgentRefreshOperation:
+    """Private bookkeeping of one PandasAgent ask that consumes refresh snapshots (FEAT-1027).
+
+    The object is shared by reference with child tasks through :data:`_agent_refresh_operation`, so a refresh
+    triggered in a child task reaches the owning operation.
+    """
+
+    agent: Any
+    standalone: bool
+    adopting: bool = True
+    closed: bool = False
+    dirty: bool = False
+    staged: Optional[Dict[str, pd.DataFrame]] = None
+    last_synced: Optional[Dict[str, pd.DataFrame]] = None
+
+
+# One ContextVar value per ask; the owner resets it with its token in a ``finally`` block.
+_agent_refresh_operation: ContextVar[Optional[_AgentRefreshOperation]] = ContextVar(
+    "pandas_agent_refresh_operation", default=None
+)
 
 
 class DatasetResult(BaseModel):
@@ -796,7 +824,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         if not self._dataset_manager:
             return
 
-        active_dfs = self._dataset_manager.get_active_dataframes()
+        refresh_op = self._current_refresh_operation()
+        if refresh_op is not None and refresh_op.staged is None:
+            # FEAT-1027: inside a refresh operation the change callback is routed through the operation policy.
+            self._on_refresh_change(refresh_op)
+            return
+        active_dfs = refresh_op.staged if refresh_op is not None else self._dataset_manager.get_active_dataframes()
 
         # Diagnostic: surface exactly what is being synced into the REPL so an
         # empty/wrong-grain loaded frame (e.g. df10 with 0 rows) is visible in
@@ -846,6 +879,173 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         # Regenerate system prompt with updated DataFrame info
         self._define_prompt()
+
+    # ── FEAT-1027: refresh-snapshot adoption for non-streaming ask ─────────
+
+    def _refresh_active_count(self) -> int:
+        """Return how many standalone (no session manager) refresh operations are active on this agent."""
+        return int(self.__dict__.get("_refresh_active_ops", 0))
+
+    def _current_refresh_operation(self) -> Optional[_AgentRefreshOperation]:
+        """Return this agent's live refresh operation in the current context, or None."""
+        operation = _agent_refresh_operation.get()
+        if operation is None or operation.agent is not self or operation.closed:
+            return None
+        return operation
+
+    def _plan_refresh_frames(
+        self, operation: _AgentRefreshOperation
+    ) -> Optional[Tuple[Dict[str, pd.DataFrame], List[str]]]:
+        """Decide which frames the REPL and mirror receive for the operation's pinned versions.
+
+        Standalone overlapping operations share one REPL, so while another operation holds rows only a
+        first version (or a changed set of names) is published; existing datasets keep the version the
+        REPL already serves until the agent is idle again.
+
+        Args:
+            operation: The operation whose pinned frames are read.
+
+        Returns:
+            ``(frames, names_to_copy)``, or None when synchronization is deferred (the pending flag is set).
+        """
+        manager = self._dataset_manager
+        live = manager.get_active_dataframes()
+        bound = {name for name, _entry, _binding in manager._bound_entries()}
+        if not (operation.standalone and self._refresh_active_count() > 1):
+            return dict(live), [name for name in live if name in bound]
+        mirror = self.__dict__.get("_agent_dataframes") or {}
+        fresh = [name for name in live if name not in mirror]
+        removed = [name for name in mirror if name not in live]
+        if not fresh and not removed:
+            self.__dict__["_refresh_sync_pending"] = True
+            return None
+        frames = {name: (mirror[name] if name in mirror else live[name]) for name in live}
+        return frames, [name for name in fresh if name in bound]
+
+    def _copy_frames(self, frames: Dict[str, pd.DataFrame], names: Sequence[str]) -> Dict[str, pd.DataFrame]:
+        """Return ``frames`` with ``names`` deep-copied when the REPL shares this process.
+
+        Worker mode already receives an Arrow copy, so nothing is copied for it. The shared service frame is
+        never mutated by REPL code because the in-process REPL only ever sees the copy.
+        """
+        staged = dict(frames)
+        if names and resolve_execution_mode(self._python_repl_execution_mode) == "inprocess":
+            for name in names:
+                staged[name] = copy.deepcopy(frames[name])
+        return staged
+
+    def _register_refresh_frames(self, operation: _AgentRefreshOperation, staged: Dict[str, pd.DataFrame]) -> None:
+        """Run one synchronization that consumes ``staged`` instead of the live frames."""
+        operation.staged = staged
+        try:
+            self._sync_dataframes_from_dm()
+        finally:
+            operation.staged = None
+        operation.last_synced = dict(self._dataset_manager.get_active_dataframes())
+        if operation.standalone:
+            # Rows held by another operation keep the REPL behind the newest version until idle.
+            self.__dict__["_refresh_sync_pending"] = self._refresh_active_count() > 1
+
+    def _on_refresh_change(self, operation: _AgentRefreshOperation) -> None:
+        """Handle the DatasetManager change callback inside a refresh operation.
+
+        During adoption only a flag is recorded: the deep copy runs asynchronously once the scope is entered
+        (:meth:`_adopt_refresh_into_repl`). An explicit refresh in the running operation performs one
+        synchronization right away; its copy is made inline because the callback is synchronous.
+        """
+        if not operation.adopting:
+            live = self._dataset_manager.get_active_dataframes()
+            last = operation.last_synced
+            if last is not None and last.keys() == live.keys() and all(last[name] is live[name] for name in live):
+                return  # the same pinned frames were already synchronized: one refresh, one sync
+        if operation.standalone:
+            self.__dict__["_refresh_sync_pending"] = True
+        if operation.adopting:
+            operation.dirty = True
+            return
+        plan = self._plan_refresh_frames(operation)
+        if plan is None:
+            return
+        frames, names = plan
+        self._register_refresh_frames(operation, self._copy_frames(frames, names))
+
+    async def _adopt_refresh_into_repl(self, operation: _AgentRefreshOperation) -> None:
+        """Synchronize the consumer after the operation pinned its snapshots.
+
+        The first idle operation adopts (it finds the pending flag or its own adoption flag set); overlapping
+        operations reuse what the REPL already serves and never wait. A failure leaves the pending flag set so
+        the next operation retries, and propagates to the caller.
+        """
+        operation.adopting = False
+        pending = operation.standalone and bool(self.__dict__.get("_refresh_sync_pending", False))
+        if not (operation.dirty or pending):
+            return
+        plan = self._plan_refresh_frames(operation)
+        if plan is None:
+            return
+        frames, names = plan
+        copies = await asyncio.to_thread(self._copy_frames, frames, names) if names else dict(frames)
+        # Other operations may have started during the copy: plan again against the current state.
+        replanned = self._plan_refresh_frames(operation)
+        if replanned is None:
+            return
+        frames2, names2 = replanned
+        reusable = [name for name in names2 if name in names and frames.get(name) is frames2[name]]
+        staged = dict(frames2)
+        for name in reusable:
+            staged[name] = copies[name]
+        redo = [name for name in names2 if name not in reusable]
+        if redo:
+            staged.update(self._copy_frames({name: frames2[name] for name in redo}, redo))
+        self._register_refresh_frames(operation, staged)
+        operation.dirty = False
+
+    def _start_refresh_operation(self) -> Optional[_AgentRefreshOperation]:
+        """Create and count a new refresh operation, or return None when none is needed.
+
+        None means a live operation of this agent already covers the current context (nested ask) or the
+        DatasetManager has no managed datasets. Standalone operations (no session manager bound) are counted
+        privately on the agent; :meth:`_finish_refresh_operation` always releases the count.
+        """
+        manager = self._dataset_manager
+        if (
+            self._current_refresh_operation() is not None
+            or not isinstance(manager, DatasetManager)
+            or not manager._bound_entries()
+        ):
+            return None
+        operation = _AgentRefreshOperation(agent=self, standalone=self._bound_session_dataset_manager() is None)
+        if operation.standalone:
+            self.__dict__["_refresh_active_ops"] = self._refresh_active_count() + 1
+        return operation
+
+    def _finish_refresh_operation(self, operation: _AgentRefreshOperation) -> None:
+        """Close ``operation`` and release its standalone count (idempotent)."""
+        if operation.closed:
+            return
+        operation.closed = True
+        if operation.standalone:
+            self.__dict__["_refresh_active_ops"] = max(0, self._refresh_active_count() - 1)
+
+    @contextlib.asynccontextmanager
+    async def _refresh_operation(self) -> AsyncIterator[None]:
+        """Cover one ask with a refresh-snapshot operation when its DatasetManager has managed datasets.
+
+        Nested asks of the same agent (for example the HITL recursion) reuse the outer operation. The count and
+        the ContextVar are always released, whatever way the block exits.
+        """
+        operation = self._start_refresh_operation()
+        if operation is None:
+            yield
+            return
+        token = _agent_refresh_operation.set(operation)
+        try:
+            async with self._dataset_manager.refresh_snapshot_scope():
+                await self._adopt_refresh_into_repl(operation)
+                yield
+        finally:
+            self._finish_refresh_operation(operation)
+            _agent_refresh_operation.reset(token)
 
     def _get_default_tools(self, tools: list = None, use_tools: bool = True) -> List[AbstractTool]:
         """Return Agent-specific tools."""
@@ -1704,6 +1904,13 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         ctx: Optional[Any] = None,
     ) -> RequestToolPreparation:
         """Apply the dataset router to an inherited ``ask_stream()`` call (same rules as ``ask()``)."""
+        # FEAT-1027: the stream wrapper bound this stream's operation; adopt it after the inherited permission and
+        # session binding and before routing or prompt construction, so both read the pinned frames.
+        operation = self._current_refresh_operation()
+        manager = self._dataset_manager
+        if operation is not None and operation.adopting and isinstance(manager, DatasetManager):
+            async with manager.refresh_snapshot_scope():
+                await self._adopt_refresh_into_repl(operation)
         return await self._prepare_routed_request(
             question,
             client=llm,
@@ -1712,6 +1919,50 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             use_tools=use_tools,
             structured_output=structured_output,
         )
+
+    @functools.wraps(BasicAgent.ask_stream)
+    async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        """Forward inherited events within a step-scoped refresh operation lifetime.
+
+        The refresh operation and its snapshot pin are bound to the ContextVars only while one step of the
+        inherited stream runs, never across a ``yield``: the consumer keeps its own context, and each token
+        is reset in the task that set it, so the stream can be resumed or closed from another task.
+        """
+        stream = super().ask_stream(*args, **kwargs)
+        operation = self._start_refresh_operation()
+        if operation is None:
+            try:
+                async for item in stream:
+                    yield item
+            finally:
+                await stream.aclose()
+            return
+        holder = _refresh_snapshot_holder.get() or _RefreshSnapshotHolder(snapshots={}, managers=set())
+        try:
+            while True:
+                operation_token = _agent_refresh_operation.set(operation)
+                holder_token = _refresh_snapshot_holder.set(holder)
+                try:
+                    item = await stream.__anext__()
+                except StopAsyncIteration:
+                    return
+                finally:
+                    holder = _refresh_snapshot_holder.get() or holder
+                    operation = _agent_refresh_operation.get() or operation
+                    _refresh_snapshot_holder.reset(holder_token)
+                    _agent_refresh_operation.reset(operation_token)
+                yield item
+        finally:
+            try:
+                operation_token = _agent_refresh_operation.set(operation)
+                holder_token = _refresh_snapshot_holder.set(holder)
+                try:
+                    await stream.aclose()
+                finally:
+                    _refresh_snapshot_holder.reset(holder_token)
+                    _agent_refresh_operation.reset(operation_token)
+            finally:
+                self._finish_refresh_operation(operation)
 
     async def _route_data_tools(
         self,
@@ -2119,6 +2370,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         _memory_context_exposure_token = None
         _tenant_token = None
         _skill_scope = enter_active_skill_scope()
+        _refresh_stack = contextlib.AsyncExitStack()  # FEAT-1027: closed by ``finally`` on every exit path
 
         # Use default temperature of 0 if not specified
         if "temperature" not in kwargs:
@@ -2130,6 +2382,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             _enter = getattr(self, "_enter_skill_tenant", None)
             if _enter is not None:
                 _tenant_token = _enter(kwargs.get("tenant"), ctx)
+            # FEAT-1027: after identity/session binding and before routing or prompt construction, cover the
+            # whole ask with one refresh operation (adoption + release on every return, error and cancel).
+            await _refresh_stack.enter_async_context(self._refresh_operation())
             a2ui_component = kwargs.pop("a2ui_component", None)
 
             # Get conversation history (no vector search for PandasAgent)
@@ -3038,24 +3293,28 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # Return error response
             raise
         finally:
-            _exit = getattr(self, "_exit_skill_tenant", None)
-            if _exit is not None and _tenant_token is not None:
-                _exit(_tenant_token)
-            exit_active_skill_scope(_skill_scope)
-            if _memory_context_exposure_token is not None:
-                # PandasAgent never binds a tool-event capture, so nothing else would release the exposure committed
-                # by _prepare_agent_memory; discard it so the manager registry does not grow per invocation.
-                _exposure_manager = getattr(self, "_memory_manager", None)
-                _discard_exposure = getattr(_exposure_manager, "discard_memory_exposure", None)
-                _exposure_id = current_memory_exposure()
-                if _exposure_id is not None and callable(_discard_exposure):
-                    _discard_exposure(_exposure_id)
-                reset_memory_exposure(_memory_context_exposure_token)
-            reset_memory_exposure(_memory_exposure_token)
-            reset_memory_scope(_memory_scope_token)
-            current_memory_key_id.reset(_memkey_token)
-            current_session_id.reset(_session_token)
-            current_user_id.reset(_user_token)
+            try:
+                await _refresh_stack.aclose()
+            finally:
+                _exit = getattr(self, "_exit_skill_tenant", None)
+                if _exit is not None and _tenant_token is not None:
+                    _exit(_tenant_token)
+                exit_active_skill_scope(_skill_scope)
+                if _memory_context_exposure_token is not None:
+                    # PandasAgent never binds a tool-event capture, so nothing else would release the exposure
+                    # committed by _prepare_agent_memory; discard it so the manager registry does not grow per
+                    # invocation.
+                    _exposure_manager = getattr(self, "_memory_manager", None)
+                    _discard_exposure = getattr(_exposure_manager, "discard_memory_exposure", None)
+                    _exposure_id = current_memory_exposure()
+                    if _exposure_id is not None and callable(_discard_exposure):
+                        _discard_exposure(_exposure_id)
+                    reset_memory_exposure(_memory_context_exposure_token)
+                reset_memory_exposure(_memory_exposure_token)
+                reset_memory_scope(_memory_scope_token)
+                current_memory_key_id.reset(_memkey_token)
+                current_session_id.reset(_session_token)
+                current_user_id.reset(_user_token)
 
     def add_dataframe(
         self, name: str, df: pd.DataFrame, metadata: Optional[Dict[str, Any]] = None, regenerate_guide: bool = True

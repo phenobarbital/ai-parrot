@@ -47,6 +47,7 @@ up any other task.
   read-only. Never retry without protection, request an unsandboxed command to work around
   a denial, or disable the guard. If isolation is unavailable, stop and report the blocker.
 - Under the supported launchers the Claude native sandbox enforces the filesystem/network boundary and the hook keeps the test-scope guard, RTK rewrite and file-tool checks; nested bwrap is not used; never request dangerouslyDisableSandbox. In a native session, start every Bash command with `cd <your sub-worktree> && …` — `cd` does not persist between calls and the hook uses that prefix to pick your worktree's imports.
+- When auto mode refuses a Bash call because a hook changed its input, the refusal quotes the hook's input. Issue the Bash call once more with exactly that input (`command`, `timeout` and every other field) and nothing else in that message. Never resend your original command, and never hand-write or abbreviate the `env …` wrapper. If the resend is refused too, do not retry it: report it in your final message. Pass `timeout` or `run_in_background` only when a command needs it, because those calls are always rewritten.
 
 ## ⛔ CARDINAL RULES — NEVER VIOLATE THESE
 
@@ -175,9 +176,10 @@ VERIFICATION CHECKLIST for TASK-<NNN>:
 If ANY check fails, fix it or STOP and report.
 
 ### e) Validate
-- Do NOT run `ruff`/`black` or spend turns on style: the engine runs `ruff check --fix` plus the
-  repo formatter on your committed files at merge time and commits the result itself. Style debt
-  that remains is fixed once, feature-wide, by `/sdd-done`.
+- Do NOT run `ruff`/`black` or spend turns on style: the engine owns lint writes. At merge time it runs a
+  diff-scoped pass over the lines you changed and commits the result itself. Its report (`skipped`, `errors`,
+  `residual`, `tool_error`) goes to the orchestrator; if one comes back to you, fix only correctness errors
+  inside your task's scope. Findings on code you did not change are not yours to clean up.
 - Validate with the `run_validation` tool when you have it (MCP seats). On a native seat, run your task's
   `## Validation Commands` with Bash: inside an attempt the harness turns a test command into a JSON
   **verdict** (counts, failing node ids, ≤30-line excerpts) — you never see raw test output, and a command

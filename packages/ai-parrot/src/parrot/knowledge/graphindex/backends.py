@@ -201,24 +201,34 @@ async def _create_postgres(
     dsn: str | None = None,
     schema: str | None = None,
     pool: Any = None,
+    tenant_id: str | None = None,
     **_: Any,
 ) -> GraphPersistence:
-    """Build a ``PostgresPersistence``; ``dsn``/``schema`` fall back to ``GRAPHINDEX_PG_*`` settings.
+    """Build a ``PostgresPersistence`` for a shared or tenant-specific schema.
 
     The DSN comes from the ``dsn`` option, else the ``GRAPHINDEX_PG_DSN`` setting
     (environment variable or navconfig). The graph tree is framework-free and no
     longer falls back to the ``parrot.conf`` database default, so deployments that
-    relied on that default must set ``GRAPHINDEX_PG_DSN`` explicitly.
+    relied on that default must set ``GRAPHINDEX_PG_DSN`` explicitly. ``tenant_id``
+    selects and binds an isolated schema and is mutually exclusive with ``schema``.
+    A caller-provided pool must have the pgvector codec registered; ``create_pg_pool``
+    returns a correctly configured pool.
 
     Raises:
-        ValueError: When no DSN (and no ``pool``) is available.
+        ValueError: When no DSN (and no ``pool``) is available, or both
+            ``schema`` and ``tenant_id`` are given.
     """
     from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
-    from parrot.knowledge.graphindex.pg_schema import resolve_pg_settings
+    from parrot.knowledge.graphindex.pg_schema import resolve_pg_settings, tenant_schema_name
+
+    if tenant_id is not None:
+        if schema is not None:
+            raise ValueError("graph backend 'postgres': pass schema or tenant_id, not both")
+        schema = tenant_schema_name(tenant_id)
 
     if pool is not None:
         settings = resolve_pg_settings(schema=schema)
-        return PostgresPersistence(pool=pool, schema=settings.schema_name)
+        return PostgresPersistence(pool=pool, schema=settings.schema_name, tenant_id=tenant_id)
     settings = resolve_pg_settings(dsn=dsn, schema=schema)
     if not settings.dsn:
         raise ValueError(
@@ -226,7 +236,7 @@ async def _create_postgres(
             "environment variable / navconfig setting or pass dsn=...; the parrot.conf database default is no "
             "longer used by the framework-free graph tree."
         )
-    return PostgresPersistence(settings.dsn, schema=settings.schema_name)
+    return PostgresPersistence(settings.dsn, schema=settings.schema_name, tenant_id=tenant_id)
 
 
 _BASE = "parrot.knowledge.graphindex"

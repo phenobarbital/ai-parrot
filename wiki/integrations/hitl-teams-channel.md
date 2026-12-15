@@ -358,6 +358,39 @@ Fields support `label`, `placeholder`, and `required` keys.
 
 ---
 
+## Decision comments
+
+The Teams channel supports decision comments (FEAT-996) through the following inputs and behaviors:
+
+- `optional` / `required`: `Input.Text id="comment"` above the buttons (`isRequired` only for required).
+- `required_on_reject`: Approve stays a direct submit and may carry an optional `comment`; Reject becomes an `Action.ShowCard` whose sub-card holds `Input.Text id="reject_comment"` (`isRequired`) and a "Confirm reject" submit.
+- SINGLE_CHOICE with any commented option: `Input.Text id="comment"` whose label names the options that require it.
+
+The comment is read with precedence `reject_comment` → `comment`.
+
+### Text overrides
+
+The following keys are available in `TeamsHitlConfig.texts` for customization:
+
+| Key | English default |
+|---|---|
+| `comment_label` | `Comment` |
+| `comment_placeholder` | `Add a comment (optional)` |
+| `comment_required_label` | `Reason (required)` |
+| `comment_required_error` | `Please write the reason.` |
+| `comment_required_for` | `Comment (required for: {options})` |
+| `confirm_reject` | `Confirm reject` |
+| `resolved_comment` | `Reason: {comment}` |
+| `reply_comment_required` | `Please write the reason in the card before deciding.` |
+
+### Strict refusal
+
+When `comment_enforcement="strict"` and a required comment is missing, Teams replies with the configured `reply_comment_required` text and leaves the card live.
+
+### Resolved cards
+
+Resolved cards show the deciding comment as `Reason: {comment}` when `notify_comment` is set.
+
 ## Cancel / Update
 
 The manager calls the optional `HumanChannel.update_interaction(...)` hook for
@@ -532,6 +565,7 @@ the stale card unchanged and sends the configured `reply_not_recorded` text
 - [FEAT-993 specification](https://github.com/phenobarbital/ai-parrot/blob/51c3e18bf3c3212492f01bf1a9d6a7de64191a53/sdd/specs/hitl-update-adaptive-cards.spec.md) — resolved-card lifecycle and text contracts.
 - [HITL audit](hitl-audit.md) — lifecycle event topics and ordering.
 - [HITL tier callbacks](hitl-tier-callbacks.md) — policy-tier event callbacks.
+- [HITL decision comments](hitl-decision-comments.md) — comment modes, enforcement, and migration.
 - [Telegram channel reference](https://github.com/phenobarbital/ai-parrot/blob/f5118410ed55ed6bb6bca2f91068cdf76c60b802/packages/ai-parrot-integrations/src/parrot/human/channels/telegram.py) — another channel implementation.
 - [Teams channel tests](https://github.com/phenobarbital/ai-parrot/blob/f5118410ed55ed6bb6bca2f91068cdf76c60b802/packages/ai-parrot-integrations/tests/test_teams_channel.py) — in-turn replacement coverage.
 - [Teams HITL integration tests](https://github.com/phenobarbital/ai-parrot/blob/f5118410ed55ed6bb6bca2f91068cdf76c60b802/packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py) — manager-to-channel verdict coverage.

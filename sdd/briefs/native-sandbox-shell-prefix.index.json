@@ -1,0 +1,77 @@
+{
+  "feature": "native-sandbox-shell-prefix",
+  "feature_id": "BRIEF-native-sandbox-shell-prefix",
+  "spec": "sdd/briefs/native-sandbox-shell-prefix.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-14",
+  "completed_at": "2026-12-14T22:03:45+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-native-sandbox-shell-prefix-1",
+      "slug": "short-pythonpath",
+      "title": "short PYTHONPATH in the claude-native rewrite",
+      "feature_id": "BRIEF-native-sandbox-shell-prefix",
+      "feature": "native-sandbox-shell-prefix",
+      "spec": "sdd/briefs/native-sandbox-shell-prefix.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "edits _wrap_bash, which task 2 edits again",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-14T21:53:29+00:00",
+      "file": "sdd/briefs/native-sandbox-shell-prefix/tasks/HOTFIX-native-sandbox-shell-prefix-1-short-pythonpath.md",
+      "verification": "verified"
+    },
+    {
+      "id": "HOTFIX-native-sandbox-shell-prefix-2",
+      "slug": "native-prefix",
+      "title": "apply the task environment and RTK through the prefix in native mode",
+      "feature_id": "BRIEF-native-sandbox-shell-prefix",
+      "feature": "native-sandbox-shell-prefix",
+      "spec": "sdd/briefs/native-sandbox-shell-prefix.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-native-sandbox-shell-prefix-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "edits _wrap_bash after task 1",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-14T21:57:05+00:00",
+      "file": "sdd/briefs/native-sandbox-shell-prefix/tasks/HOTFIX-native-sandbox-shell-prefix-2-native-prefix.md",
+      "verification": "verified"
+    },
+    {
+      "id": "HOTFIX-native-sandbox-shell-prefix-3",
+      "slug": "qualify-and-document",
+      "title": "live interactive qualification, coder guidance, wiki",
+      "feature_id": "BRIEF-native-sandbox-shell-prefix",
+      "feature": "native-sandbox-shell-prefix",
+      "spec": "sdd/briefs/native-sandbox-shell-prefix.brief.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-native-sandbox-shell-prefix-2"
+      ],
+      "parallel": false,
+      "parallelism_notes": "needs the finished prefix",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-14T22:03:45+00:00",
+      "file": "sdd/briefs/native-sandbox-shell-prefix/tasks/HOTFIX-native-sandbox-shell-prefix-3-qualify-and-document.md",
+      "verification": "verified"
+    }
+  ]
+}

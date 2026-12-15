@@ -1,0 +1,242 @@
+# TASK-6471: Integration proof and crash-resumable closure coordination
+
+**Feature**: FEAT-1031 — Reliable Ledger Issue Closure and Claim Recovery
+**Spec**: `sdd/specs/ledger-issue-closure-reliability.spec.md`
+**Status**: pending
+**Priority**: high
+**Estimated effort**: M (2–4h)
+**Depends-on**: TASK-6468, TASK-6469, TASK-6470
+**Assigned-to**: unassigned
+
+## Context
+
+Implement the bounded deliverable for spec §2–§4, modules M4. The incident involved claims remaining assigned after work completed; correctness requires explicit evidence, integration proof and safe ownership transitions.
+
+## Scope
+
+**Ladder**: R7 · reuses Existing CLI at `packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:349`; Git/gh pattern at `packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:422`; no closure merge-proof/retry coordinator (N4) · serves G2–G3, G6, AC12–AC17 · est. 260 LOC for M4 (shared across its subtasks).
+
+- Implement the three declared coordinator functions with host-only mutation and one shared-root store.
+- Freeze base/head/evidence/expectations at prepare; pin and persist before reporting prepared.
+- Confirm intended remote integration through ancestry or bounded merged-PR identity plus exact blob/mode checks.
+- Keep excluded candidates visible without scheduling them; distinguish local closure, receipt, outbox delivery and advisory Jira outcomes.
+- Retry once over a bounded stable snapshot without changing expectations, reopening issues or requiring the original worktree.
+
+**NOT in scope**: any file outside the table, undeclared public APIs, dependencies, scheduler/TTL services, automatic source merges, or live ledger reconciliation.
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py` | CREATE | Declared implementation/test starting point |
+| `packages/ai-parrot/tests/sdd/test_issue_closure.py` | CREATE | Declared implementation/test starting point |
+
+## Codebase Contract (Anti-Hallucination)
+
+Verified at `63075efdea7500ce75d87479afccf47b423aad55`. Base-file anchors were re-read and counted with exact full-line matches. Dependency-created files are explicitly marked below: verify their produced interfaces/anchors after dependencies land; they are not claimed to exist at the base.
+
+### Verified Imports
+
+```python
+from pathlib import Path
+from parrot.knowledge.wiki.ledger.resolution_models import ClosureValidation, ClosureReceipt
+from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
+from parrot.knowledge.wiki.ledger.service import LedgerService
+from parrot.knowledge.wiki.ledger.outbox import LedgerOutbox
+from parrot.knowledge.wiki.ledger.integration import LedgerIntegrator
+from parrot.knowledge.wiki.project import find_shared_root, load_effective_config
+import pytest
+from parrot.sdd.scripts.close_resolved_issues import collect_resolution_plan, validate_closure_evidence, _reconcile_jira
+
+# Additional blueprint/test imports (new modules come from this task or its named dependencies):
+from parrot.sdd.scripts.issue_closure import prepare_closure, confirm_closure, retry_closures
+```
+
+Imports from modules this task creates are test imports and become available during this task. Dependency module imports are supplied by the named dependencies; all other referenced project symbols below were read from current source. Standard library, pytest and Pydantic are already available; no dependency addition is permitted.
+
+### Existing Signatures to Use
+
+```python
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py:183
+    def from_root(cls, root: Path | None = None) -> "LedgerService":
+
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py:210
+class LedgerOutbox:
+
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py:282
+    async def prepare(
+        self, *, repo_root: Path, source_ref: str, source_head: str, known_ids: set[str] | None = None
+    ) -> LedgerBatch | None:
+
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:258
+class LedgerIntegrator:
+
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:276
+    async def remote_event_ids(self) -> set[str]:
+
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py:307
+    async def integrate(self, batch: LedgerBatch, *, max_attempts: int = 3) -> LedgerDeliveryReport:
+
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/project.py:1602
+def find_shared_root(start: Path | None = None) -> Path | None:
+
+# verified: packages/ai-parrot/src/parrot/knowledge/wiki/project.py:1294
+def load_effective_config(root: Path, env: str | None = None) -> WikiEffectiveConfig:
+
+# verified: packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py:185
+def _reconcile_jira(worktree: Path, closed: list[str], actor: str, ledger: LedgerRunner) -> tuple[dict | None, str]:
+
+# verified: packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py:422
+def _gh(wt: Path, endpoint: str, *, patch: bool = False) -> str:
+```
+
+### Does NOT Exist
+
+- N4: no confirm_closure/retry_closures coordinator exists; HookContext.merge_sha is not a post-merge dispatcher.
+- No generic GitHub client or new scheduler is declared. Use bounded argument-array Git/gh commands.
+- LedgerService.from_root creates storage; do not use it to implement read-only planning/status.
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "path": "packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py",
+      "action": "CREATE"
+    },
+    {
+      "path": "packages/ai-parrot/tests/sdd/test_issue_closure.py",
+      "action": "CREATE"
+    }
+  ],
+  "contract_symbols": [
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py#LedgerService.from_root",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py#LedgerOutbox",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/outbox.py#LedgerOutbox.prepare",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py#LedgerIntegrator",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py#LedgerIntegrator.remote_event_ids",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/integration.py#LedgerIntegrator.integrate",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/project.py#find_shared_root",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/project.py#load_effective_config",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py#_reconcile_jira",
+    "sym:packages/ai-parrot/src/parrot/sdd/scripts/worktree_sync.py#_gh"
+  ]
+}
+```
+
+## Implementation Notes
+
+Consumes collect_resolution_plan/validate_closure_evidence from TASK-6468 (packages/ai-parrot/src/parrot/sdd/scripts/close_resolved_issues.py), ClosureStore from TASK-6469 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/closure_store.py), and guarded LedgerService methods from TASK-6470 (packages/ai-parrot/src/parrot/knowledge/wiki/ledger/service.py).
+
+Use lazy CLI imports in the later dispatcher task: the coordinator may import M1 planning from close_resolved_issues, but that module must not eagerly import the coordinator. Keep merge-proof helpers private. Existing LedgerIntegrator may retry delivery internally; retry_closures itself is one bounded pass.
+
+Use the shared activated environment and `PYTHONPATH=packages/ai-parrot/src` in the feature worktree. Do not run uv sync there. Async I/O must remain nonblocking; preserve project logging, Pydantic and formatting conventions. Use only temporary repositories/ledgers in tests; store validation logs under `artifacts/logs/FEAT-1031/`. Runtime edits must contain no blueprint placeholders.
+
+## Implementation Blueprint
+
+### Steps (in order)
+
+1. Prepare from immutable inputs and reviewed evidence — a later moving-base diff loses already-merged changes.
+2. Implement private proof helpers using pinned objects and fresh intended base — squash/rebase require exact PR and file proof.
+3. Apply guarded transitions and persist separate delivery results — crash recovery must recognize a durable close before its receipt.
+4. Reuse existing event publication and close-only Jira sync — advisory Jira failure must not undo a valid closure.
+5. Test bare local remotes and fake bounded gh replies — no production mutation or live network is allowed in the suite.
+
+### `packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py` (CREATE)
+
+```python
+"""Host coordination for prepared ledger closures and bounded retries."""
+from pathlib import Path
+from parrot.knowledge.wiki.ledger.resolution_models import ClosureValidation, ClosureReceipt
+from parrot.knowledge.wiki.ledger.closure_store import ClosureStore
+from parrot.knowledge.wiki.ledger.service import LedgerService
+from parrot.knowledge.wiki.ledger.outbox import LedgerOutbox
+from parrot.knowledge.wiki.ledger.integration import LedgerIntegrator
+from parrot.knowledge.wiki.project import find_shared_root, load_effective_config
+
+async def prepare_closure(*, worktree: Path, index_path: Path, base: str, validation: ClosureValidation) -> ClosureReceipt:
+    """Freeze checked inputs and ownership; acknowledge only durable evidence and Git pins."""
+    # FILL IN: call M1 planner/validation, capture exact expectations, persist before returning; AC5–AC7, AC12.
+    raise NotImplementedError
+
+async def confirm_closure(*, repo_root: Path, operation_id: str, pr_number: int | None = None) -> ClosureReceipt:
+    """Prove intended integration before guarded writes; retain independent downstream outcomes."""
+    # FILL IN: ancestry OR exact merged PR identity/blob proof, never patch-id alone; AC12–AC16.
+    # FILL IN: one guarded transition, durable receipt, existing outbox delivery, advisory Jira; AC16, AC23.
+    raise NotImplementedError
+
+async def retry_closures(*, repo_root: Path, operation_id: str | None = None) -> list[ClosureReceipt]:
+    """Run one bounded pass over stable pending IDs using their original evidence and expectations."""
+    # FILL IN: resume after crash/delivery failure; never retarget an expectation; AC15–AC16.
+    raise NotImplementedError
+```
+
+**Why**: Preparation and confirmation must be distinct; completed tasks or an open PR do not prove integration.
+
+### `packages/ai-parrot/tests/sdd/test_issue_closure.py` (CREATE)
+
+```python
+"""FEAT-1031 regression coverage using temporary state only."""
+from pathlib import Path
+import pytest
+from parrot.sdd.scripts.issue_closure import prepare_closure, confirm_closure, retry_closures
+
+class TestClosureCoordinator:
+    """Exercise the acceptance boundaries owned by this task."""
+    @pytest.mark.asyncio
+    async def test_integration_proofs(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """ancestry and merge/squash/rebase require exact repository, base, head, blobs and modes"""
+        # FILL IN: construct controlled inputs and assert ancestry and merge/squash/rebase require exact repository, base, head, blobs and modes
+        raise NotImplementedError
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_or_unavailable_proof(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """changed head, merge edits, missing objects and network failures never close an issue"""
+        # FILL IN: construct controlled inputs and assert changed head, merge edits, missing objects and network failures never close an issue
+        raise NotImplementedError
+
+    @pytest.mark.asyncio
+    async def test_deleted_worktree_and_crashes(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """prepared closure survives worktree cleanup and resumes receipt or delivery failures without duplicate close"""
+        # FILL IN: construct controlled inputs and assert prepared closure survives worktree cleanup and resumes receipt or delivery failures without duplicate close
+        raise NotImplementedError
+```
+
+**Why**: Test both the successful path and rejected transitions; use synthetic IDs and temporary repositories so no live claim is touched.
+
+### FILL IN checklist
+
+- [ ] `packages/ai-parrot/src/parrot/sdd/scripts/issue_closure.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
+- [ ] `packages/ai-parrot/tests/sdd/test_issue_closure.py` — complete only its declared blueprint, bounded by the criteria below; verify fresh anchors before editing.
+
+## Acceptance Criteria
+
+- [ ] AC12–AC15: preparation never closes; only proven intended integration can call the guarded mutation API.
+- [ ] Exact prepared head and changed source/test blobs/modes are checked for squash/rebase; ambiguity blocks.
+- [ ] AC16: crashes after local close or receipt/publication failure recover without duplicate events or rewritten expectations.
+- [ ] AC23: Jira remains advisory; event delivery remains required and observable; excluded rows cannot become false completion.
+- [ ] Pending scans are bounded and stable; cleanup/GC do not require reconstructing a diff from a deleted worktree.
+- [ ] Targeted validation passes; modified Python meets black/ruff project gates and no out-of-scope change remains.
+
+## Validation Commands
+
+- `PYTHONPATH=packages/ai-parrot/src pytest packages/ai-parrot/tests/sdd/test_issue_closure.py -q`
+
+## Test Specification
+
+Use the test scaffolds in the per-file blueprint. Complete the assertions and fixtures; test rejection and crash/race cases alongside success. The feature contract is cached once in the per-spec index; do not substitute the entire feature suite for this task's targeted commands. No production issue, active process or real provider request may be used as a fixture.
+
+## Agent Instructions
+
+1. Provision/reuse the feature worktree with `parrot sdd worktree ensure --slug ledger-issue-closure-reliability --feature-id FEAT-1031`; implement there.
+2. Read the spec and verify dependencies are done in `sdd/tasks/index/ledger-issue-closure-reliability.json`.
+3. Recheck the contract and attachment anchors before edits; stop on drift rather than inventing an API.
+4. Implement only declared files, complete the bounded blueprint gaps, and run the Validation Commands.
+5. Commit scoped implementation and finalize with `parrot sdd task finalize`, real TaskCompletionEvidence and the exact implementation HEAD. The finalizer owns the Completion Note and active-to-completed move; never manually stamp done or move this file.
+6. Report pending host actions; no worker-side ledger publication or merge confirmation.
+
+## Completion Note
+
+Pending implementation; populated by the deterministic finalizer after evidence validation.

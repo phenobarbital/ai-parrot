@@ -22,6 +22,7 @@ BM25, optional vector signals, and an explicitly enabled bounded LLM walk. A vec
 - [Building Trees from Markdown](#building-trees-from-markdown)
 - [Tree Search Retriever](#tree-search-retriever)
   - [Bounded LLM walk](#bounded-llm-walk)
+- [Source Documents from PageIndex Tools](#source-documents-from-pageindex-tools)
 - [Integration with Agents](#integration-with-agents)
 - [Configuration Options](#configuration-options)
 - [Generation Publication](pageindex-generation-publication.md)
@@ -458,6 +459,26 @@ When extracting text from matched nodes, the retriever follows this priority:
 3. **Node summary** — Falls back to the `summary` or `prefix_summary` field
 
 ---
+
+## Source Documents from PageIndex Tools
+
+When an agent's model calls a PageIndex tool, the answer's `AIMessage.source_documents` lists what the model **read**
+(not what it cited), so a UI can show the file, page and section behind it. `PageIndexToolkit._post_execute` attaches
+them to `ToolResult.metadata["source_documents"]` as `SourceDocument.to_dict()` dicts
+(`source_type == "pageindex"`); the result the model sees is unchanged. The contract and the per-turn collector are in
+`parrot/tools/sources.py`; the builders are in `parrot/knowledge/pageindex/source_documents.py`.
+
+| Tool | Sources |
+|---|---|
+| `read_pages`, `read_segments` | One per document and page, or per document and section when the document has no pages. `metadata` has `label` (e.g. `p. 12 ¶3`), `section`, `segments`, `revision`, `tree_name`. |
+| `agentic_retrieve` | Same granularity, built from what the loop **read** (its read ledger), never from its candidates. |
+| `retrieve` | One per node whose text fit in the returned answer; a section dropped by the result bound gives none. |
+| `search`, `search_documents_scoped`, `outline`, `list_documents`, `get_tree` | None: they return titles or summaries, not document text. |
+
+`filename` and `file_path` come from the revision's `SourceInfo`; for a tree built before the segment store (no
+`doc_id` / `revision` on its nodes) the title or `doc_id` stands in and there is no path. Calling the same methods as a
+library (as the bookstore does) returns the plain result with no sources. Failures never break a read: an error while
+building sources logs a warning and returns the plain result.
 
 ## Integration with Agents
 
