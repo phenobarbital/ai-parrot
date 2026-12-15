@@ -7,15 +7,23 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from parrot.human import HumanInteractionManager
+from parrot.human import (
+    HumanInteraction,
+    HumanInteractionManager,
+    InteractionStatus,
+    InteractionType,
+    TimeoutAction,
+    get_default_human_manager,
+)
 from parrot.interfaces.odoointerface import OdooError
 from parrot.tools.decorators import requires_permission, tool_schema  # noqa: F401, E501  (used by TASK-6484)
 from parrot_tools.odoo.models.envelopes import ModelInfo, ModelOperations, ModelsResult
 from parrot_tools.odoo.toolkit import OdooToolkit, _DEFAULT_KNOWN_MODELS
 
 from .models.fieldservice_entities import FsmLocation, FsmOrder
-from .models.fieldservice_envelopes import LoadingSummaryLine, ReturnSummaryLine
+from .models.fieldservice_envelopes import FsmStageResult, LoadingSummaryLine, ReturnSummaryLine
 from .models.fieldservice_inputs import (
+    CompleteFsoInput,
     GetKioskInput,
     GetLoadingSummaryInput,
     GetReturnSummaryInput,
@@ -313,3 +321,128 @@ class OdooFieldServiceToolkit(OdooToolkit):
     def _parse_day(value: str | None) -> date | None:
         """Parse an already-validated ISO date string (the input model checked the format)."""
         return date.fromisoformat(value) if value else None
+
+    # ------------------------------------------------------------------ approval gate and completion
+
+    async def _confirm_rep(self, rep_id: int, operation: str, summary: str) -> bool:
+        """Ask the representative's trusted approvers; anything but an explicit, timely True is False."""
+        targets = self._approval_targets.get(rep_id)
+        manager = self._human_manager or get_default_human_manager()
+        if not targets or manager is None:
+            self.logger.warning("approval unavailable for %s (rep=%s): no targets or manager", operation, rep_id)
+            return False
+        interaction = HumanInteraction(
+            question=summary,
+            interaction_type=InteractionType.APPROVAL,
+            target_humans=list(targets),
+            timeout_action=TimeoutAction.CANCEL,
+        )
+        try:
+            result = await manager.request_human_input(interaction, channel=self._approval_channel)
+        except Exception as exc:  # noqa: BLE001 — every failure means "not approved" (spec §2)
+            self.logger.warning("approval failed for %s (rep=%s): %s", operation, rep_id, type(exc).__name__)
+            return False
+        return (
+            result.status == InteractionStatus.COMPLETED
+            and result.consolidated_value is True
+            and result.timed_out is False
+        )
+
+    async def _read_order_stage(self, order_id: int) -> dict[str, Any]:
+        """Read the order's stage, rep, name and company ({} when missing)."""
+        return await self._read_one("fsm.order", order_id, ["name", "stage_id", "person_id", "company_id"])
+
+    async def _stage_flags(self, stage: Any) -> tuple[str | None, bool]:
+        """Return ``(name, is_closed)`` of an ``fsm.stage`` many2one value (``(None, False)`` when unset)."""
+        stage_id = self._m2o_id(stage)
+        if stage_id is None:
+            return None, False
+        row = await self._read_one("fsm.stage", stage_id, ["name", "is_closed"])
+        return (row.get("name") or None), bool(row.get("is_closed"))
+
+    async def _is_completed_stage(self, stage: Any) -> bool:
+        """True when the stage is closed and named "Completed" (§8 Q5 terminal predicate)."""
+        name, closed = await self._stage_flags(stage)
+        return closed and name == "Completed"
+
+    async def _returns_pending(self, order_id: int) -> bool:
+        """True when an incoming picking of the order is neither done nor cancelled."""
+        rows = await self._search_all(
+            "stock.picking",
+            [
+                ("fsm_order_id", "=", order_id),
+                ("picking_type_code", "=", "incoming"),
+                ("state", "not in", ["done", "cancel"]),
+            ],
+            ["id"],
+        )
+        return bool(rows)
+
+    @staticmethod
+    def _stage_result(order_id: int, status: str, before: dict[str, Any], **extra: Any) -> FsmStageResult:
+        """Build an FsmStageResult that always carries the pre-call stage as ``from_stage``."""
+        extra.setdefault("applied", False)
+        return FsmStageResult(order_id=order_id, status=status, from_stage=before.get("stage_id"), **extra)
+
+    async def _refuse_complete(self, order_id: int, before: dict[str, Any]) -> FsmStageResult | None:
+        """Read-only refusals evaluated before anyone is asked to approve; None means "may proceed"."""
+        company = self._m2o_id(before.get("company_id"))
+        if self._company_id is not None and company != self._company_id:
+            return self._stage_result(order_id, "error", before, warnings=["out_of_company"])
+        name, closed = await self._stage_flags(before.get("stage_id"))
+        if closed and name == "Completed":
+            return self._stage_result(order_id, "already_complete", before, stage_id=before.get("stage_id"))
+        if closed:
+            return self._stage_result(order_id, "conflict", before, warnings=["order_closed_not_completed"])
+        if await self._returns_pending(order_id):
+            return self._stage_result(order_id, "blocked", before, warnings=["returns_pending"])
+        if self._m2o_id(before.get("person_id")) is None:
+            return self._stage_result(order_id, "denied", before, warnings=["no_representative"])
+        return None
+
+    @requires_permission("odoo.write")
+    @tool_schema(CompleteFsoInput)
+    async def complete_fso(self, order_id: int) -> FsmStageResult:
+        """Complete a field service order after the representative's approval.
+
+        Blocked while returns are pending (the warehouse manager closes those orders). Calls
+        ``action_complete`` and verifies the order reached the "Completed" stage; never writes
+        ``stage_id`` directly.
+        """
+        before = await self._read_order_stage(order_id)
+        if not before:
+            return FsmStageResult(order_id=order_id, status="error", applied=False, warnings=["not_found"])
+        refusal = await self._refuse_complete(order_id, before)
+        if refusal is not None:
+            return refusal
+        rep_id = self._m2o_id(before.get("person_id")) or 0
+        summary = f"Complete field service order {before.get('name') or ''} (#{order_id})?".replace("  ", " ")
+        if not await self._confirm_rep(rep_id, "complete_fso", summary):
+            return self._stage_result(order_id, "denied", before, warnings=["approval_not_granted"])
+        current = await self._read_order_stage(order_id)
+        if self._m2o_id(current.get("stage_id")) != self._m2o_id(before.get("stage_id")):
+            return self._stage_result(order_id, "conflict", before, warnings=["stage_changed_after_approval"])
+        try:
+            await self._execute("fsm.order", "action_complete", [[order_id]])
+        except Exception as exc:  # noqa: BLE001 — reported as an outcome, never re-raised or replayed
+            self.logger.warning("action_complete failed for order %s: %s", order_id, type(exc).__name__)
+            return self._stage_result(order_id, "error", before, warnings=[f"action_failed:{type(exc).__name__}"])
+        return await self._verify_completed(order_id, before)
+
+    async def _verify_completed(self, order_id: int, before: dict[str, Any]) -> FsmStageResult:
+        """Read the order back after ``action_complete`` and report only what was observed."""
+        after = await self._read_order_stage(order_id)
+        name, closed = await self._stage_flags(after.get("stage_id"))
+        if closed and name == "Completed":
+            return self._stage_result(
+                order_id,
+                "completed",
+                before,
+                applied=True,
+                stage_id=after.get("stage_id"),
+                stage_name=name,
+                method_used="action_complete",
+            )
+        return self._stage_result(
+            order_id, "error", before, stage_id=after.get("stage_id"), stage_name=name, warnings=["no_state_change"]
+        )
