@@ -629,12 +629,13 @@ engine's `_run_attempt` write an `AttemptContext` (tier, task id/file, base ref)
 presence is what activates `guard_argv`/`guard_bash` (`test_scope/guard.py`) for that attempt;
 outside an attempt (no context file) every guard call is a no-op. When the attempt issues a
 pytest invocation broader than its task plan (no path, `tests/`, `packages/<dist>/tests`, or
-similar), the guard either **rewrites** it to the task-tier plan (MCP seats via
-`dispatchers/llm.py`'s `_run_guarded_invocations`, and the native Claude hook in
-`worktree_environment.py`) or, when the plan is empty, **blocks** it outright. A codex seat
-cannot have its argv rewritten transparently, so `parrot_tools.tool_optimizations.hooks.py`
-(wired through `.codex/hooks.json` + `scripts/sdd/codex_hook.sh`) **denies** the call instead,
-returning the scoped command the seat should run in its place.
+similar), the guard replaces it with the task-tier **verdict** command (action `verdict`:
+`python scripts/sdd/select_tests.py --tier task --run --verdict --worktree <worktree>`), which the MCP seats
+(`dispatchers/llm.py`'s `_tool_run_command`) and the native Claude hook in `worktree_environment.py` run in its
+place; when the plan is empty it **blocks** the command outright (action `block`). A codex seat cannot have its
+command rewritten transparently, so `parrot_tools.tool_optimizations.hooks.py` (wired through `.codex/hooks.json` +
+`scripts/sdd/codex_hook.sh`) **denies** both: a `verdict` denial quotes the verdict command the seat should run
+instead, a `block` denial carries the block message (FEAT-1030).
 
 `guard_bash` decides on one runner command, bare or wrapped the way native coders write it. It peels, in this order:
 
