@@ -1,0 +1,165 @@
+"""Inputs of the eight FEAT-936 field-service tools."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import re
+from datetime import date as _date
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .inputs import _OdooBaseInput
+
+_PIN_RE = re.compile(r"[0-9]+")
+_ISO_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _check_iso_date(value: str | None) -> str | None:
+    """Return *value* when it is a strict ``YYYY-MM-DD`` date (or None)."""
+    if value is None:
+        return None
+    if not _ISO_DATE_RE.fullmatch(value):
+        raise ValueError("date must be an ISO date in YYYY-MM-DD format")
+    try:
+        _date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("date must be a valid calendar date in YYYY-MM-DD format") from exc
+    return value
+
+
+def _check_pin(value: str) -> str:
+    """Return the PIN unchanged when it is a non-empty digit string; never echo it on failure."""
+    if not isinstance(value, str) or _PIN_RE.fullmatch(value) is None:
+        raise ValueError("pin must be a non-empty numeric string")
+    return value
+
+
+def _check_photo(value: str | None) -> str | None:
+    """Accept an http(s) URL or strict base64; reject local paths and free text."""
+    if value is None:
+        return None
+    lowered = value.lower()
+    if lowered.startswith(("http://", "https://")):
+        return value
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("photo must be an http(s) URL or a base64 string") from exc
+    if not decoded:
+        raise ValueError("photo must be an http(s) URL or a base64 string")
+    return value
+
+
+class ReturnLine(BaseModel):
+    """Positive finite return quantity for a product with unambiguous original-move provenance."""
+
+    product_id: int = Field(..., ge=1)
+    quantity: float = Field(..., gt=0, allow_inf_nan=False)
+
+
+class GetTodayFsosInput(_OdooBaseInput):
+    """Input for get_today_fsos: the representative (``fsm.person`` id) whose business-day route is listed."""
+
+    rep_id: int = Field(..., ge=1)
+
+
+class GetLoadingSummaryInput(_OdooBaseInput):
+    """Input for get_loading_summary; ``date`` is strict ISO YYYY-MM-DD, default today in the location timezone."""
+
+    rep_id: int = Field(..., ge=1)
+    date: str | None = None
+
+    @field_validator("date")
+    @classmethod
+    def _validate_date(cls, value: str | None) -> str | None:
+        """Require a strict ISO date or None."""
+        return _check_iso_date(value)
+
+
+class GetKioskInput(_OdooBaseInput):
+    """Input for get_kiosk."""
+
+    location_id: int = Field(..., ge=1)
+
+
+class CreateReturnDraftInput(_OdooBaseInput):
+    """Validate order, nonempty lines, nonblank reason and URL/base64 photo before any mutation."""
+
+    order_id: int = Field(..., ge=1)
+    lines: list[ReturnLine] = Field(..., min_length=1)
+    reason: str
+    photo: str | None = None
+
+    @field_validator("lines")
+    @classmethod
+    def _unique_products(cls, value: list[ReturnLine]) -> list[ReturnLine]:
+        """Reject duplicate product lines (ambiguous provenance, spec §2)."""
+        ids = [line.product_id for line in value]
+        if len(ids) != len(set(ids)):
+            raise ValueError("lines must not repeat a product_id")
+        return value
+
+    @field_validator("reason")
+    @classmethod
+    def _non_blank(cls, value: str) -> str:
+        """Reject a blank reason."""
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("reason must not be blank")
+        return stripped
+
+    @field_validator("photo")
+    @classmethod
+    def _validate_photo(cls, value: str | None) -> str | None:
+        """Require an http(s) URL or strict base64 payload."""
+        return _check_photo(value)
+
+
+class ValidateLoadingPickInput(_OdooBaseInput):
+    """Input for validate_loading_pick; ``pin`` is a numeric string (leading zeroes kept), never echoed."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)  # AC9: validation errors must not echo the PIN
+
+    rep_id: int = Field(..., ge=1)
+    pin: str
+
+    @field_validator("pin")
+    @classmethod
+    def _validate_pin(cls, value: str) -> str:
+        """Require a numeric PIN string without echoing it."""
+        return _check_pin(value)
+
+
+class ValidateReturnsInput(_OdooBaseInput):
+    """Input for validate_returns; same PIN rules as ValidateLoadingPickInput."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)  # AC9: validation errors must not echo the PIN
+
+    rep_id: int = Field(..., ge=1)
+    pin: str
+
+    @field_validator("pin")
+    @classmethod
+    def _validate_pin(cls, value: str) -> str:
+        """Require a numeric PIN string without echoing it."""
+        return _check_pin(value)
+
+
+class GetReturnSummaryInput(_OdooBaseInput):
+    """Input for get_return_summary; same date rules as GetLoadingSummaryInput."""
+
+    rep_id: int = Field(..., ge=1)
+    date: str | None = None
+
+    @field_validator("date")
+    @classmethod
+    def _validate_date(cls, value: str | None) -> str | None:
+        """Require a strict ISO date or None."""
+        return _check_iso_date(value)
+
+
+class CompleteFsoInput(_OdooBaseInput):
+    """Input for complete_fso."""
+
+    order_id: int = Field(..., ge=1)
