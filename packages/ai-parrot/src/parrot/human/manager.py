@@ -24,6 +24,7 @@ from .events import (
     HitlTierAdvancedEvent,
     HitlTierEnteredEvent,
     HitlTierEvent,
+    ResponseComment,
     TierCallback,
 )
 from .ingress import current_hitl_message
@@ -40,6 +41,9 @@ from .models import (
     PromptState,
     Severity,
     TimeoutAction,
+    COMMENT_MAX_LENGTH,
+    HitlCommentRequired,
+    comment_requirement,
 )
 
 # Maximum allowed TTL for multi-tier chains (24h in seconds)
@@ -435,17 +439,20 @@ class HumanInteractionManager:
         state = self._prompt_state_for(interaction, result)
         respondent: Optional[str] = None
         decided_at: Optional[datetime] = None
+        comment: Optional[str] = None
         if state in (PromptState.APPROVED, PromptState.REJECTED, PromptState.COMPLETED):
             if interaction.consensus_mode == ConsensusMode.FIRST_RESPONSE and result.responses:
                 accepted = result.responses[0]
                 respondent = accepted.metadata.get("respondent_name") or accepted.respondent
                 decided_at = accepted.timestamp
+                comment = accepted.comment
             else:
                 decided_at = events[-1].occurred_at if events else None
         prompt_context: Dict[str, Any] = {
             "state": state.value,
             "respondent": respondent,
             "decided_at": decided_at.isoformat() if decided_at is not None else None,
+            "comment": comment,
         }
         result.action_metadata = {**result.action_metadata, "_prompt": prompt_context}
         journal = await self.get_event_journal()
@@ -457,6 +464,7 @@ class HumanInteractionManager:
                     state,
                     respondent=respondent,
                     decided_at=decided_at,
+                    comment=comment,
                 )
             )
         return won
@@ -487,6 +495,7 @@ class HumanInteractionManager:
         tier_level: Optional[int] = None,
         respondent: Optional[str] = None,
         decided_at: Optional[datetime] = None,
+        comment: Optional[str] = None,
     ) -> None:
         """Update journaled deliveries best-effort, optionally limited to one tier.
 
@@ -531,6 +540,7 @@ class HumanInteractionManager:
                         channel_name,
                     )
                     continue
+                extra: Dict[str, Any] = {"comment": comment} if comment is not None else {}
                 try:
                     await channel.update_interaction(
                         interaction_id,
@@ -539,6 +549,7 @@ class HumanInteractionManager:
                         state=state,
                         respondent=respondent,
                         decided_at=decided_at,
+                        **extra,
                     )
                 except Exception:
                     self.logger.exception(
@@ -546,6 +557,34 @@ class HumanInteractionManager:
                         interaction_id,
                         channel_name,
                     )
+
+    @staticmethod
+    def _normalize_comment(raw: Any) -> tuple[Optional[str], bool]:
+        """Return ``(comment, truncated)`` for a raw channel comment (FEAT-996).
+
+        Non-str, empty or whitespace-only input gives ``(None, False)``; otherwise the stripped text,
+        cut to ``COMMENT_MAX_LENGTH`` with ``truncated=True`` when cut.
+        """
+        if not isinstance(raw, str):
+            return None, False
+        text = raw.strip()
+        if not text:
+            return None, False
+        if len(text) > COMMENT_MAX_LENGTH:
+            return text[:COMMENT_MAX_LENGTH], True
+        return text, False
+
+    @staticmethod
+    def _comment_details(interaction: HumanInteraction, response: HumanResponse, truncated: bool) -> Dict[str, Any]:
+        """Detail fragment for response evidence (keys allowlisted in events._ALLOWED_DETAIL_KEYS)."""
+        details: Dict[str, Any] = {}
+        if response.comment is not None:
+            details["comment"] = response.comment
+        elif comment_requirement(interaction, response.value) == "required":
+            details["comment_missing"] = True
+        if truncated:
+            details["comment_truncated"] = True
+        return details
 
     @staticmethod
     def _response_event_id(response: HumanResponse, event_name: str) -> str:
@@ -570,6 +609,7 @@ class HumanInteractionManager:
             "hitl.response.approved",
             "hitl.response.rejected",
             "hitl.response.escalated",
+            "hitl.response.commented",
         ],
         tier_level: int,
         channel: str | None,
@@ -577,6 +617,7 @@ class HumanInteractionManager:
         causation_id: str | None = None,
         cause: str | None = None,
         attribution: str | None = None,
+        comment_truncated: bool = False,
     ) -> HitlLifecycleEvent:
         """Build immutable response evidence from trusted server context."""
         response_time = response.timestamp
@@ -611,6 +652,7 @@ class HumanInteractionManager:
             details={
                 "response_type": response.response_type.value,
                 **({"delivery_attribution": attribution} if attribution is not None else {}),
+                **self._comment_details(interaction, response, comment_truncated),
             },
         )
 
@@ -782,6 +824,7 @@ class HumanInteractionManager:
             causation_id=receipt.event_id,
             cause=reason,
             attribution=receipt.details.get("delivery_attribution"),
+            comment_truncated=bool(receipt.details.get("comment_truncated")),
         )
         journal = await self.get_event_journal()
         if await journal.get(ignored.event_id) is None:
@@ -1218,6 +1261,7 @@ class HumanInteractionManager:
         for name, channel in self.channels.items():
             await channel.register_response_handler(self.receive_response)
             await channel.register_cancel_handler(self.cancel_pending)
+            await channel.register_comment_handler(self.attach_comment)
             self.logger.info("Registered response + cancel handlers for channel: %s", name)
 
     async def _commit_requested(self, interaction: HumanInteraction) -> None:
@@ -1831,6 +1875,24 @@ class HumanInteractionManager:
             )
             return
 
+        comment, comment_truncated = self._normalize_comment(response.comment)
+        requirement = comment_requirement(interaction, response.value)
+        if requirement == "none":
+            comment, comment_truncated = None, False
+        response.comment = comment
+        if (
+            interaction.comment_enforcement == "strict"
+            and requirement == "required"
+            and comment is None
+            and await self.get_result(interaction.interaction_id) is None
+        ):
+            self.logger.info(
+                "HITL %s: decision %r refused, a comment is required (strict)",
+                interaction.interaction_id,
+                response.value,
+            )
+            raise HitlCommentRequired(interaction.interaction_id, response.value)
+
         if response.response_id is None:
             response.response_id = str(uuid4())
         journal = await self.get_event_journal()
@@ -1852,6 +1914,7 @@ class HumanInteractionManager:
             channel=channel,
             recipient=recipient,
             attribution=attribution,
+            comment_truncated=comment_truncated,
         )
         if prior is not None and self._same_submission(prior, receipt):
             # A transport redelivery rebuilds its timestamp: keep the recorded
@@ -2012,6 +2075,7 @@ class HumanInteractionManager:
                     recipient=recipient,
                     causation_id=receipt.event_id,
                     attribution=receipt.details.get("delivery_attribution"),
+                    comment_truncated=comment_truncated,
                 )
 
             if not reached:
@@ -2100,14 +2164,123 @@ class HumanInteractionManager:
                         tier_name=self._tier_name(interaction, interaction.current_tier_level),
                         respondent=response.respondent,
                         value=approved,
+                        comment=response.comment,
+                        comment_missing=self._comment_details(interaction, response, False).get(
+                            "comment_missing", False
+                        ),
+                        comments=[
+                            ResponseComment(
+                                respondent=r.respondent,
+                                value=r.value,
+                                comment=r.comment,
+                                comment_missing=comment_requirement(interaction, r.value) == "required"
+                                and r.comment is None,
+                            )
+                            for r in result.responses
+                        ],
                         originator=interaction.originator,
                         source_agent=interaction.source_agent,
                         question=interaction.question,
                     ),
                     interaction=interaction,
                 )
-            self._spawn(self._notify_originator(interaction, self._build_user_decision_message(interaction, approved)))
+            self._spawn(
+                self._notify_originator(
+                    interaction,
+                    self._build_user_decision_message(interaction, approved, comment=response.comment),
+                )
+            )
         return self._prompt_state_for(interaction, result)
+
+    async def attach_comment(self, interaction_id: str, respondent: str, response_id: str, comment: str) -> bool:
+        """Attach a late comment to ``respondent``'s recorded decision (FEAT-996 G7).
+
+        Evidence-only: never changes the decision, the persisted result or consensus.
+        Returns False and writes nothing when the interaction or the decision receipt is missing,
+        the normalized comment is empty, or the decision already carries a comment (in the receipt
+        or a prior amendment).
+        """
+        interaction = await self._load_interaction(interaction_id)
+        if interaction is None:
+            return False
+        text, truncated = self._normalize_comment(comment)
+        if text is None:
+            return False
+        journal = await self.get_event_journal()
+        receipt_id = str(
+            uuid5(NAMESPACE_URL, f"parrot:hitl:{interaction_id}:{respondent}:{response_id}:hitl.response.received")
+        )
+        receipt = await journal.get(receipt_id)
+        if receipt is None or receipt.details.get("comment"):
+            return False
+        commented_id = str(
+            uuid5(NAMESPACE_URL, f"parrot:hitl:{interaction_id}:{respondent}:{response_id}:hitl.response.commented")
+        )
+        if await journal.get(commented_id) is not None:
+            return False
+        try:
+            response_type = InteractionType(receipt.details.get("response_type", "free_text"))
+        except ValueError:
+            response_type = InteractionType.FREE_TEXT
+        amended = HumanResponse(
+            interaction_id=interaction_id,
+            respondent=respondent,
+            response_id=response_id,
+            delivery_id=receipt.delivery_id,
+            response_type=response_type,
+            value=receipt.value,
+            comment=text,
+        )
+        event = self._response_event(
+            interaction=interaction,
+            response=amended,
+            event_name="hitl.response.commented",
+            tier_level=receipt.tier_level or 0,
+            channel=receipt.channel,
+            recipient=receipt.recipient,
+            causation_id=receipt.event_id,
+            comment_truncated=truncated,
+        )
+        await journal.append(event)
+        await self._emit(
+            "hitl.tier.commented",
+            HitlTierEvent(
+                kind="commented",
+                interaction_id=interaction_id,
+                policy_id=interaction.policy_id,
+                tier_level=receipt.tier_level or 0,
+                tier_name=self._tier_name(interaction, receipt.tier_level or 0),
+                respondent=respondent,
+                value=receipt.value,
+                comment=text,
+                comments=[ResponseComment(respondent=respondent, value=receipt.value, comment=text)],
+                originator=interaction.originator,
+                source_agent=interaction.source_agent,
+                question=interaction.question,
+            ),
+            interaction=interaction,
+        )
+        result = await self.get_result(interaction_id)
+        if result is not None:
+            snapshot = (result.action_metadata or {}).get("_prompt") or {}
+            if snapshot.get("respondent") == respondent:
+                decided_raw = snapshot.get("decided_at")
+                try:
+                    decided_at = datetime.fromisoformat(decided_raw) if decided_raw else None
+                except (TypeError, ValueError):
+                    decided_at = None
+                self._spawn(
+                    self._update_prompts(
+                        interaction_id,
+                        self._prompt_state_for(interaction, result),
+                        respondent=snapshot.get("respondent"),
+                        decided_at=decided_at,
+                        comment=text,
+                    )
+                )
+            if interaction.notify_comment:
+                self._spawn(self._notify_originator(interaction, f"Motivo: {text}"))
+        return True
 
     # ------------------------------------------------------------------
     # User-initiated cancellation
@@ -2909,12 +3082,16 @@ class HumanInteractionManager:
             "pendiente de revisión y te avisaremos cuando se resuelva."
         )
 
-    def _build_user_decision_message(self, interaction: HumanInteraction, approved: Optional[bool]) -> str:
+    def _build_user_decision_message(
+        self, interaction: HumanInteraction, approved: Optional[bool], comment: Optional[str] = None
+    ) -> str:
         """Build the final requester notice for an approval decision.
 
         The deciding tier may override the default text through its
         ``action_metadata`` using ``approved_message``, ``rejected_message``,
-        or ``conflict_message``.
+        or ``conflict_message``. A tier override containing ``{comment}`` gets it substituted
+        (``str.replace``, never ``str.format``); otherwise `` Motivo: <comment>`` is appended when
+        ``interaction.notify_comment`` is set and a comment exists (FEAT-996).
         """
         key, default = {
             True: ("approved_message", "Tu solicitud fue aprobada."),
@@ -2928,7 +3105,12 @@ class HumanInteractionManager:
             else None
         )
         override = (tier.action_metadata or {}).get(key) if tier is not None else None
-        return str(override) if override else default
+        if override and "{comment}" in str(override):
+            return str(override).replace("{comment}", comment or "")
+        message = str(override) if override else default
+        if interaction.notify_comment and comment:
+            message = f"{message} Motivo: {comment}"
+        return message
 
     async def _notify_originator(self, interaction: HumanInteraction, message: str) -> None:
         """Best-effort status notification to the requesting end-user.
