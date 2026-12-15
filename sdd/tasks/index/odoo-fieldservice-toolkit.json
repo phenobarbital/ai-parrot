@@ -326,10 +326,10 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-15T06:40:13+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-15T06:44:04+00:00",
       "parallel": true,
       "priority": "medium",
       "effort": "S",
@@ -338,7 +338,8 @@
         "TASK-6486"
       ],
       "parallelism_notes": "tests the types and optional FsmOrder.rep_id from TASK-6489; modifies test_fieldservice_models.py created by TASK-6486",
-      "file": "sdd/tasks/active/TASK-6494-batch2-model-tests.md"
+      "file": "sdd/tasks/completed/TASK-6494-batch2-model-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6495",
