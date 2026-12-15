@@ -217,9 +217,7 @@ def test_attach_to_existing_session_runs_no_preflight(tmp_path: Path, monkeypatc
     assert execs == [["tmux", "attach-session", "-t", "sdd-feat-768-sandbox"]]
 
 
-def test_tmux_new_session_forwards_the_verdict_and_mcp_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_tmux_new_session_forwards_the_verdict_and_mcp_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The tmux ``-e`` pairs carry ``PARROT_SDD_CODER_PREFLIGHT`` (prefix rule) and ``MCP_TIMEOUT``."""
     _launch_host(tmp_path, monkeypatch)
     _stub_result(monkeypatch, coder_preflight.PreflightResult(reachable=True, tools=("coder_plan",)))
