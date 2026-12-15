@@ -36,14 +36,14 @@
       "feature_id": "FEAT-1030",
       "feature": "tool-optimizations-hooks-fixes",
       "spec": "sdd/specs/tool-optimizations-hooks-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: hooks.py and test_hooks.py are touched by this task only.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T01:02:07+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6465-codex-scope-hook-verdict.md"
     },
@@ -54,7 +54,7 @@
       "feature_id": "FEAT-1030",
       "feature": "tool-optimizations-hooks-fixes",
       "spec": "sdd/specs/tool-optimizations-hooks-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -63,7 +63,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the evaluate_scope verdict denial created by TASK-6465 (tool_optimizations/hooks.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-15T01:02:07+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6466-codex-verdict-guard-docs.md"
     }
