@@ -24,7 +24,6 @@ import re
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-import aiohttp
 from pydantic import BaseModel
 
 from parrot.conf import (
@@ -130,6 +129,7 @@ from .shell import (
     validate_subcommand,
     validate_token,
 )
+from .safe_fetch import fetch_public_url
 from .smart_fields import select_smart_fields
 from .transport import (
     AbstractOdooTransport,
@@ -320,15 +320,14 @@ class OdooToolkit(AbstractToolkit):
         """Resolve a SetBinary/AttachDocument ``source`` to raw bytes.
 
         Accepts:
-          * ``http(s)://...`` — fetched via aiohttp.
+          * ``http(s)://...`` — fetched from public addresses only, no redirects, with a
+            timeout and a size cap (``safe_fetch``): a model may choose this URL, so it must
+            never reach cloud metadata or internal services.
           * Otherwise — assumed base64 (whitespace stripped); on decode failure
             the raw UTF-8 bytes are returned (lets callers pass plain text).
         """
         if source.startswith(("http://", "https://")):
-            async with aiohttp.ClientSession() as session:
-                async with session.get(source) as resp:
-                    resp.raise_for_status()
-                    return await resp.read()
+            return await fetch_public_url(source)
         try:
             return base64.b64decode(source, validate=True)
         except (binascii.Error, ValueError):
