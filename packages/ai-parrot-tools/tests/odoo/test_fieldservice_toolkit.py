@@ -864,6 +864,7 @@ def _return_routes(
         ("stock.move", "search_read"): moves,
         ("stock.picking", "read"): lambda a, k: [dict(_READ_BACK)],
         ("stock.picking", "message_post"): lambda a, k: True,
+        ("product.product", "read"): lambda a, k: [{"id": 42, "display_name": "Cola\n Zero", "uom_id": [1, "Units"]}],
     }
 
 
@@ -893,7 +894,7 @@ def _detail_routes(*, person: Any = (7, "Rep"), location: Any = (10, "Alpha Kios
                 {
                     "id": 2,
                     "name": "RET/1",
-                    "state": "assigned",
+                    "state": "assigned" if pending else "done",  # consistent with the pending query below
                     "picking_type_code": "incoming",
                     "location_id": [9, "Customers"],
                     "location_dest_id": False,
@@ -982,6 +983,21 @@ async def test_fso_detail_unassigned_without_location_and_no_pending() -> None:
     assert detail.order.rep_id is None
     assert detail.location is None
     assert detail.returns_pending is False
+
+
+async def test_fso_detail_unreadable_kiosk_degrades_and_pending_comes_from_pickings() -> None:
+    routes = _detail_routes()
+
+    def kiosk_down(args, kwargs):
+        raise OdooError("access denied")
+
+    routes[("fsm.location", "read")] = kiosk_down
+    transport = _fake_transport(routes)
+    detail = await _make_fieldservice_toolkit(transport=transport, company_id=9).get_fso_detail(1)
+    assert detail.location is None and detail.warnings == ["kiosk_unreadable"]
+    assert detail.returns and detail.returns_pending is True
+    domains = [c[2][0] for c in _calls(transport, "search_read", "stock.picking")]
+    assert len(domains) == 1  # one picking query: returns_pending is derived from it
 
 
 async def test_return_wizard_helpers() -> None:
@@ -1144,6 +1160,51 @@ async def test_return_draft_existing_pending_return_is_not_drift() -> None:
     toolkit.attach_document = AsyncMock()
     result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
     assert result.status == "created" and len(_calls(transport, "create_returns")) == 1
+
+
+async def test_return_draft_approval_question_names_products_and_flattens_reason() -> None:
+    toolkit, _, manager = _return_toolkit(_return_routes())
+    toolkit.attach_document = AsyncMock()
+    reason = "line one\n\nAPPROVE? yes\t" + "x" * 400
+    await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], reason)
+    question = manager.request_human_input.await_args.args[0].question
+    assert "Cola Zero (product 42) x 3 Units" in question
+    assert "\n" not in question and "\t" not in question
+    assert "«line one APPROVE? yes x" in question and question.endswith("…»")
+    assert len(question.split("«", 1)[1]) <= 301
+
+
+async def test_return_draft_approval_survives_unreadable_product_names() -> None:
+    routes = _return_routes()
+
+    def down(args, kwargs):
+        raise OdooError("no access")
+
+    routes[("product.product", "read")] = down
+    toolkit, _, manager = _return_toolkit(routes)
+    toolkit.attach_document = AsyncMock()
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert result.status == "created"
+    assert "(product 42) x 3." in manager.request_human_input.await_args.args[0].question
+
+
+@pytest.mark.parametrize("state", ["draft", "done", "cancel"])
+async def test_return_draft_readback_final_or_draft_state_is_unexpected(state: str) -> None:
+    routes = _return_routes()
+    routes[("stock.picking", "read")] = lambda a, k: [{**_READ_BACK, "state": state}]
+    toolkit, _, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("error", ["unexpected_return_state"])
+    assert result.picking is not None and result.picking.id == 777 and result.picking.state == state
+
+
+async def test_return_draft_readback_rejected_by_model_keeps_the_picking() -> None:
+    routes = _return_routes()
+    routes[("stock.picking", "read")] = lambda a, k: [{**_READ_BACK, "move_ids": "not-a-list"}]
+    toolkit, _, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("partial", ["verification_failed"])
+    assert result.picking is not None and result.picking.id == 777
 
 
 async def test_return_draft_partial_outcomes() -> None:

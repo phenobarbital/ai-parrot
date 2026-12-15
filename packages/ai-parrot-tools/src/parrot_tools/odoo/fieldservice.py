@@ -68,6 +68,8 @@ _LOCATION_FIELDS = [
     "replenishment_product_template_id",
 ]
 _PAGE = 200
+_CLOSED_PICKING_STATES = ("done", "cancel")  # a return in any other state is pending
+_REASON_PREVIEW = 300  # characters of the reason shown to the approver
 _PICKING_FIELDS = ["name", "state", "picking_type_code", "location_id", "location_dest_id", "date_done"]
 _MOVE_FIELDS = [
     "picking_id",
@@ -268,16 +270,27 @@ class OdooFieldServiceToolkit(OdooToolkit):
         if not rows:
             raise OdooError(f"fsm.order {order_id} not found")
         order = self._to_order(rows[0])
-        location_id = self._m2o_id(rows[0].get("location_id"))
-        location = await self.get_kiosk(location_id) if location_id else None
+        location, warnings = await self._detail_kiosk(self._m2o_id(rows[0].get("location_id")))
         deliveries, returns = await self._order_pickings(order_id)
         return FsmOrderDetail(
             order=order,
             location=location,
             deliveries=deliveries,
             returns=returns,
-            returns_pending=await self._returns_pending(order_id),
+            # same predicate as _returns_pending, over the pickings already read (cancelled ones excluded)
+            returns_pending=any(p.state not in _CLOSED_PICKING_STATES for p in returns),
+            warnings=warnings,
         )
+
+    async def _detail_kiosk(self, location_id: int | None) -> tuple[FsmLocation | None, list[str]]:
+        """The order's kiosk for ``get_fso_detail``; an unreadable kiosk degrades to ``None`` + a warning."""
+        if location_id is None:
+            return None, []
+        try:
+            return await self.get_kiosk(location_id), []
+        except Exception as exc:  # noqa: BLE001 — the order and its pickings are still worth returning
+            self.logger.warning("kiosk %s unreadable for detail: %s", location_id, type(exc).__name__)
+            return None, ["kiosk_unreadable"]
 
     async def _order_pickings(self, order_id: int) -> tuple[list[FsmPickingDetail], list[FsmPickingDetail]]:
         """All non-cancelled pickings of the order with their moves, split into (deliveries, returns)."""
@@ -483,7 +496,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
             [
                 ("fsm_order_id", "=", order_id),
                 ("picking_type_code", "=", "incoming"),
-                ("state", "not in", ["done", "cancel"]),
+                ("state", "not in", list(_CLOSED_PICKING_STATES)),
             ],
             ["id"],
         )
@@ -620,20 +633,42 @@ class OdooFieldServiceToolkit(OdooToolkit):
         self, order_id: int, picking_id: int, reason: str, photo: str | None, warnings: list[str]
     ) -> FsmReturnDraftResult:
         """Post the reason, attach the photo, read back; the picking is reported whatever fails."""
-        attachment = None
+        await self._post_reason(picking_id, reason, warnings)
+        attachment = await self._attach_photo(picking_id, photo, warnings) if photo else None
+        try:
+            picking, ok = await self._read_back_return(order_id, picking_id)
+        except Exception as exc:  # noqa: BLE001 — includes a row the model rejects: never hide the picking
+            self.logger.warning("return read-back failed for picking %s: %s", picking_id, type(exc).__name__)
+            warnings.append("verification_failed")
+            return FsmReturnDraftResult(
+                status="partial", picking=StockPicking(id=picking_id), attachment=attachment, warnings=warnings
+            )
+        if not ok:
+            warnings.append("unexpected_return_state")
+            return FsmReturnDraftResult(status="error", picking=picking, attachment=attachment, warnings=warnings)
+        return FsmReturnDraftResult(
+            status="partial" if warnings else "created", picking=picking, attachment=attachment, warnings=warnings
+        )
+
+    async def _post_reason(self, picking_id: int, reason: str, warnings: list[str]) -> None:
+        """Post the escaped reason on the return; a failure is a warning, never an undo."""
         try:
             await self._execute("stock.picking", "message_post", [[picking_id]], {"body": self._reason_html(reason)})
         except Exception as exc:  # noqa: BLE001 — the return exists; report, never undo
             self.logger.warning("reason post failed for picking %s: %s", picking_id, type(exc).__name__)
             warnings.append("reason_not_recorded")
-        if photo:
-            try:
-                attachment = await self.attach_document(
-                    "stock.picking", picking_id, f"return-{picking_id}-photo", photo
-                )
-            except Exception as exc:  # noqa: BLE001
-                self.logger.warning("photo attach failed for picking %s: %s", picking_id, type(exc).__name__)
-                warnings.append(f"attachment_failed:{type(exc).__name__}")
+
+    async def _attach_photo(self, picking_id: int, photo: str, warnings: list[str]) -> Any:
+        """Attach the photo to the return; ``None`` plus a warning when it fails."""
+        try:
+            return await self.attach_document("stock.picking", picking_id, f"return-{picking_id}-photo", photo)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("photo attach failed for picking %s: %s", picking_id, type(exc).__name__)
+            warnings.append(f"attachment_failed:{type(exc).__name__}")
+            return None
+
+    async def _read_back_return(self, order_id: int, picking_id: int) -> tuple[StockPicking, bool]:
+        """Read the new return: ``(picking, ok)``; ok = incoming, linked to the order, not draft/done/cancel."""
         fields = [
             "name",
             "state",
@@ -644,26 +679,14 @@ class OdooFieldServiceToolkit(OdooToolkit):
             "origin",
             "move_ids",
         ]
-        try:
-            row = await self._read_one("stock.picking", picking_id, fields)
-        except Exception as exc:  # noqa: BLE001
-            self.logger.warning("return read-back failed for picking %s: %s", picking_id, type(exc).__name__)
-            warnings.append("verification_failed")
-            return FsmReturnDraftResult(
-                status="partial", picking=StockPicking(id=picking_id), attachment=attachment, warnings=warnings
-            )
+        row = await self._read_one("stock.picking", picking_id, fields)
         ok = (
             row.get("picking_type_code") == "incoming"
             and self._m2o_id(row.get("fsm_order_id")) == order_id
-            and row.get("state") not in ("done", "cancel")
+            and row.get("state") not in ("draft", *_CLOSED_PICKING_STATES)  # spec: never report a draft
         )
         picking = StockPicking(id=picking_id, **{k: (None if v is False else v) for k, v in row.items() if k != "id"})
-        if not ok:
-            warnings.append("unexpected_return_state")
-            return FsmReturnDraftResult(status="error", picking=picking, attachment=attachment, warnings=warnings)
-        return FsmReturnDraftResult(
-            status="partial" if warnings else "created", picking=picking, attachment=attachment, warnings=warnings
-        )
+        return picking, ok
 
     @staticmethod
     def _reason_html(reason: str) -> str:
@@ -749,6 +772,44 @@ class OdooFieldServiceToolkit(OdooToolkit):
         wanted = self._line_set(planned)
         return [picking for picking in new if sorted(returned.get(picking, [])) == wanted]
 
+    async def _approval_summary(
+        self, order_id: int, before: dict[str, Any], delivery_id: int, data: CreateReturnDraftInput
+    ) -> str:
+        """The approver's question: order, delivery, each product by name and unit, and a one-line reason."""
+        label = f"{before['name']} " if before.get("name") else ""
+        names = await self._product_labels([line.product_id for line in data.lines])
+        items = "; ".join(self._item_label(line, names.get(line.product_id)) for line in data.lines)
+        reason = " ".join(data.reason.split())
+        if len(reason) > _REASON_PREVIEW:
+            reason = reason[: _REASON_PREVIEW - 1] + "…"
+        return (
+            f"Create an unvalidated return for field service order {label}(#{order_id}) "
+            f"against delivery #{delivery_id}: {items}. Reason: «{reason}»"
+        )
+
+    async def _product_labels(self, product_ids: list[int]) -> dict[int, tuple[str | None, str | None]]:
+        """``product_id -> (name, unit)`` for the approval question; empty when the read fails (cosmetic)."""
+        try:
+            rows = await self._execute("product.product", "read", [product_ids], {"fields": ["display_name", "uom_id"]})
+        except Exception as exc:  # noqa: BLE001 — names are cosmetic; never block the approval on them
+            self.logger.warning("product names unavailable for approval: %s", type(exc).__name__)
+            return {}
+        return {
+            int(row["id"]): (
+                " ".join(str(row.get("display_name") or "").split()) or None,
+                self._m2o_name(row.get("uom_id")),
+            )
+            for row in rows or []
+        }
+
+    @staticmethod
+    def _item_label(line: ReturnLine, label: tuple[str | None, str | None] | None) -> str:
+        """``Cola (product 42) x 3 Units`` — the id always present, name and unit when known."""
+        name, unit = label or (None, None)
+        prefix = f"{name} " if name else ""
+        suffix = f" {unit}" if unit else ""
+        return f"{prefix}(product {line.product_id}) x {line.quantity:g}{suffix}"
+
     @staticmethod
     def _line_set(lines: list[dict[str, Any]]) -> list[tuple[int, float]]:
         """Comparable view of a plan: ``(move_id, quantity)`` of the lines that will be returned."""
@@ -779,12 +840,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
         header, planned, warnings = await self._plan_return(delivery_id, data.lines)
         if warnings:
             return FsmReturnDraftResult(status="conflict", warnings=warnings)
-        label = f"{before['name']} " if before.get("name") else ""
-        items = "; ".join(f"product {line.product_id} x {line.quantity:g}" for line in data.lines)
-        summary = (
-            f"Create an unvalidated return for field service order {label}(#{order_id}) "
-            f"against delivery #{delivery_id}: {items}. Reason: {data.reason}"
-        )
+        summary = await self._approval_summary(order_id, before, delivery_id, data)
         rep_id = self._m2o_id(before.get("person_id")) or 0
         if not await self._confirm_rep(rep_id, "create_return_draft", summary):
             return FsmReturnDraftResult(status="denied", warnings=["approval_not_granted"])

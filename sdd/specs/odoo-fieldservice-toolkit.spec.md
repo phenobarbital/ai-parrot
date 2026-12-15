@@ -174,7 +174,7 @@ The original eight names and their argument meanings are retained; v0.6 adds `ge
 | `validate_returns(rep_id, pin)` | Resolve today's eligible draft returns with verified route/provenance, excluding unrelated transfers | PIN; `FsmValidationResult` |
 | `get_return_summary(rep_id, date=None)` | Consolidate remaining draft-return quantities by product and UoM | Read; `list[ReturnSummaryLine]` |
 | `complete_fso(order_id)` | Resolve representative, obtain approval, invoke the verified completion action and verify the terminal postcondition | Rep approval; `FsmStageResult` |
-| `get_fso_detail(order_id)` | One order (company-scoped) with its kiosk, its delivery and return pickings and their move lines (demand, done, state, returned-move link) and the `returns_pending` flag | Read; `FsmOrderDetail`; missing or out-of-scope order is an error |
+| `get_fso_detail(order_id)` | One order (company-scoped) with its kiosk, its delivery and return pickings and their move lines (demand, done, state, returned-move link) and the `returns_pending` flag | Read; `FsmOrderDetail`; missing or out-of-scope order is an error; an unreadable kiosk degrades to `location=None` + warning `kiosk_unreadable`; `returns_pending` is derived from the pickings already read |
 
 - `rep_id` is an Odoo identifier in the deployment's representative model; it is **not** assumed to be
   `res.users.id`, `hr.employee.id` or `fsm.person.id`. §8 Q1 must fix that meaning consistently.
@@ -534,6 +534,7 @@ class FsmOrderDetail(BaseModel):
     deliveries: list[FsmPickingDetail] = Field(default_factory=list)
     returns: list[FsmPickingDetail] = Field(default_factory=list)
     returns_pending: bool = False          # same predicate complete_fso uses to block
+    warnings: list[str] = Field(default_factory=list)  # `kiosk_unreadable`: kiosk read failed, location None
 ```
 
 ### Module 2: Toolkit, read tools and model catalog
@@ -836,7 +837,8 @@ until those exist, fixtures that would assert a deployment field name stay out o
   the PIN is absent from logs, persisted conversations, returned data and RPC exception text.
 - [ ] **AC10:** Returns go through the Reverse Transfer wizard (onchange, then create, then
   `create_returns`) against one done delivery; quantities never exceed the wizard's returnable quantity;
-  the result is reported as an unvalidated return (`assigned`), never as `draft`; photo accepts base64
+  the result is reported as an unvalidated return (`assigned`), never as `draft` (a read-back in `draft`, `done` or
+  `cancel` is `unexpected_return_state`); photo accepts base64
   only; a partial failure after creation reports the created picking ID; nothing is replayed.
 - [ ] **AC11:** Stock validation reports per-picking state, wizards, no-work and partial batches;
   `ok=True` requires observed terminal postconditions for a nonempty selection.
@@ -906,7 +908,7 @@ class OdooToolkit(AbstractToolkit):  # line 167
     async def _read_one(self, model: str, record_id: int, fields: list[str] | None = None) -> dict[str, Any]:  # line 294
     async def _get_fields_metadata(self, model: str) -> dict[str, Any]:  # line 307
     @staticmethod
-    async def _resolve_binary_source(source: str) -> bytes:  # line 319 — permissive; not a local-file reader
+    async def _resolve_binary_source(source: str) -> bytes:  # line 319 — not a local-file reader; URLs via odoo/safe_fetch.py (public hosts only, no redirects, timeout, 20 MiB cap — FEAT-936 review)
     async def list_models(self) -> ModelsResult:  # line 368
     async def attach_document(self, res_model: str, res_id: int, name: str, source: str,
                               mimetype: Optional[str] = None,
@@ -1025,7 +1027,8 @@ Odoo's (only returnable moves get a line); a requested product without a line is
 - `ODOO_FIELDSERVICE_*` constants are absent; no such import is authorized by this spec.
 - No polymorphic base `known_models` hook: assigning a subclass `_DEFAULT_KNOWN_MODELS` would not
   affect the base loop. Use an override, as the implemented Helpdesk does.
-- `_resolve_binary_source` is not a local-file reader. `get_tools_filtered` is a permission-context
+- `_resolve_binary_source` is not a local-file reader, and since the FEAT-936 review it fetches URLs only through
+  `odoo/safe_fetch.py` (public addresses checked in the connector's resolver, no redirects, timeout, size cap). `get_tools_filtered` is a permission-context
   API, not an `exclude=` convenience wrapper. `requires_permission` is metadata, not direct-call enforcement.
 - Do not use legacy root `parrot/` filesystem paths or import concrete tools from `parrot.tools.odoo`.
 

@@ -106,3 +106,4 @@ class FsmOrderDetail(BaseModel):
     deliveries: list[FsmPickingDetail] = Field(default_factory=list)
     returns: list[FsmPickingDetail] = Field(default_factory=list)
     returns_pending: bool = False
+    warnings: list[str] = Field(default_factory=list)  # e.g. ``kiosk_unreadable`` (location left None)

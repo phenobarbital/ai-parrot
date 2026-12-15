@@ -67,8 +67,9 @@ configuration in your deployment.
 - `FsmOrder.rep_id` is `None` for an order that has no representative assigned yet (`get_fso_detail` returns such
   orders); it is never filled with a made-up id. `get_today_fsos` always sets it.
 - `FsmOrderDetail` holds `order`, `location`, `deliveries`, `returns` (each `FsmPickingDetail` with `FsmMoveLine`
-  lines: `demand_qty`, `done_qty`, `uom_id`, `returned_move_id`) and `returns_pending`, the same predicate
-  `complete_fso` uses to block.
+  lines: `demand_qty`, `done_qty`, `uom_id`, `returned_move_id`), `returns_pending` (the same predicate
+  `complete_fso` uses to block) and `warnings`. If the kiosk cannot be read, `location` is `None` and `warnings`
+  holds `kiosk_unreadable`; the order and its pickings are still returned.
 - Summary lines carry `product_id`, `product_name`, `uom_id` and a quantity. One line per product **and** unit
   of measure: different units are never added together.
 
@@ -140,8 +141,8 @@ Use fake identifiers and take credentials from the environment; never put them i
   asked and writes nothing.
 - **Tracked products are refused.** A lot- or serial-tracked move ends in `conflict`
   (`tracked_product_unsupported`); they are deferred.
-- **Approval and stale re-check.** The representative's approvers see the order, delivery, each product and
-  quantity, and the reason. After approval the order is read again (stage, representative, company) and its
+- **Approval and stale re-check.** The representative's approvers see the order, delivery, each product (name,
+  id, quantity and unit) and the reason on one line, cut at 300 characters. After approval the order is read again (stage, representative, company) and its
   single done delivery resolved again, then the wizard is opened again and the planned lines compared; any
   difference is `conflict` (`stale_after_approval`) with no write. An older return still pending on the order
   is not a difference.
@@ -153,6 +154,10 @@ Use fake identifiers and take credentials from the environment; never put them i
   and quantities (`create_returns_unconfirmed`, `partial`); otherwise it reports `create_failed:<ExceptionType>`
   with `return_may_exist` — check the order before trying again. It never calls the wizard twice.
 - **Photos are sent as base64.** A URL is refused: the toolkit never fetches what a caller names.
+- **Read-back.** A new return read back in `draft`, `done` or `cancel` is `unexpected_return_state` (`error`), with
+  the picking still reported.
+- **URL sources elsewhere.** The generic `set_binary_field` / `attach_document` tools still accept an `http(s)`
+  URL, but fetch it only from public addresses, without following redirects, with a 30 s timeout and a 20 MiB cap.
 - **Representative permissions are a deployment prerequisite.** The return path was verified with an
   administrator user only; make sure the connected Odoo user may run the Reverse Transfer wizard and post
   messages on pickings.
