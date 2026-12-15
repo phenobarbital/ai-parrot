@@ -14,7 +14,13 @@ from parrot_tools.odoo.models.envelopes import ModelInfo, ModelOperations, Model
 from parrot_tools.odoo.toolkit import OdooToolkit, _DEFAULT_KNOWN_MODELS
 
 from .models.fieldservice_entities import FsmLocation, FsmOrder
-from .models.fieldservice_inputs import GetKioskInput, GetTodayFsosInput
+from .models.fieldservice_envelopes import LoadingSummaryLine, ReturnSummaryLine
+from .models.fieldservice_inputs import (
+    GetKioskInput,
+    GetLoadingSummaryInput,
+    GetReturnSummaryInput,
+    GetTodayFsosInput,
+)
 from .transport import AbstractOdooTransport, Protocol
 
 _LOG = logging.getLogger(__name__)
@@ -202,21 +208,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
         orders come back by location name then id — this is not a driving sequence.
         """
         self.logger.debug("get_today_fsos rep=%s", rep_id)
-        now = datetime.now(UTC)
-        lo = (now - timedelta(days=2)).strftime(_ODOO_DT_FORMAT)
-        hi = (now + timedelta(days=2)).strftime(_ODOO_DT_FORMAT)
-        domain = self._order_domain(
-            ("person_id", "=", rep_id), ("scheduled_date_start", ">=", lo), ("scheduled_date_start", "<", hi)
-        )
-        rows = await self._search_all("fsm.order", domain, _ORDER_FIELDS)
-        tz_map = await self._location_tz([i for i in (self._m2o_id(r.get("location_id")) for r in rows) if i])
-        selected: list[dict[str, Any]] = []
-        for row in rows:
-            tz_name = tz_map.get(self._m2o_id(row.get("location_id")) or 0, "UTC")
-            if self._local_date(row.get("scheduled_date_start"), tz_name) == now.astimezone(_zone(tz_name)).date():
-                selected.append(row)
-        selected.sort(key=lambda r: (self._m2o_name(r.get("location_id")) or "", int(r["id"])))
-        return [self._to_order(r) for r in selected]
+        return [self._to_order(r) for r in await self._day_rows(rep_id, None)]
 
     @tool_schema(GetKioskInput)
     async def get_kiosk(self, location_id: int) -> FsmLocation:
@@ -227,3 +219,97 @@ class OdooFieldServiceToolkit(OdooToolkit):
         if not row:
             raise OdooError(f"fsm.location {location_id} not found")
         return self._to_location(row)
+
+    # ------------------------------------------------------------------ summaries
+
+    async def _day_rows(self, rep_id: int, day: date | None) -> list[dict[str, Any]]:
+        """Return the rep's fsm.order rows whose scheduled date, in the kiosk's tz, equals *day* (today if None).
+
+        Rows are ordered by location name then id; Odoo stores no route order (§8 Q1).
+        """
+        now = datetime.now(UTC)
+        if day is None:
+            lo, hi = now - timedelta(days=2), now + timedelta(days=2)
+        else:
+            midnight = datetime(day.year, day.month, day.day, tzinfo=UTC)
+            lo, hi = midnight - timedelta(days=1), midnight + timedelta(days=2)
+        domain = self._order_domain(
+            ("person_id", "=", rep_id),
+            ("scheduled_date_start", ">=", lo.strftime(_ODOO_DT_FORMAT)),
+            ("scheduled_date_start", "<", hi.strftime(_ODOO_DT_FORMAT)),
+        )
+        rows = await self._search_all("fsm.order", domain, _ORDER_FIELDS)
+        tz_map = await self._location_tz([i for i in (self._m2o_id(r.get("location_id")) for r in rows) if i])
+        selected: list[dict[str, Any]] = []
+        for row in rows:
+            tz_name = tz_map.get(self._m2o_id(row.get("location_id")) or 0, "UTC")
+            target = day or now.astimezone(_zone(tz_name)).date()
+            if self._local_date(row.get("scheduled_date_start"), tz_name) == target:
+                selected.append(row)
+        selected.sort(key=lambda r: (self._m2o_name(r.get("location_id")) or "", int(r["id"])))
+        return selected
+
+    async def _sum_moves(self, picking_domain: list[Any]) -> dict[tuple[int, int], dict[str, Any]]:
+        """Aggregate non-cancelled moves of the matching pickings per (product_id, uom_id)."""
+        pickings = await self._search_all("stock.picking", picking_domain, ["id"])
+        if not pickings:
+            return {}
+        moves = await self._search_all(
+            "stock.move",
+            [("picking_id", "in", [p["id"] for p in pickings]), ("state", "!=", "cancel")],
+            ["product_id", "product_uom", "product_uom_qty"],
+        )
+        totals: dict[tuple[int, int], dict[str, Any]] = {}
+        for move in moves:
+            product_id = self._m2o_id(move.get("product_id"))
+            uom_id = self._m2o_id(move.get("product_uom"))
+            if product_id is None or uom_id is None:
+                continue
+            entry = totals.setdefault(
+                (product_id, uom_id), {"name": self._m2o_name(move.get("product_id")) or "", "qty": 0.0}
+            )
+            entry["qty"] += float(move.get("product_uom_qty") or 0.0)
+        return totals
+
+    @staticmethod
+    def _sorted_totals(totals: dict[tuple[int, int], dict[str, Any]]) -> list[tuple[int, int, str, float]]:
+        """Flatten aggregated totals into ``(product_id, uom_id, name, qty)`` in deterministic order."""
+        flat = [(pid, uid, entry["name"], entry["qty"]) for (pid, uid), entry in totals.items()]
+        return sorted(flat, key=lambda item: (item[2], item[0], item[1]))
+
+    @tool_schema(GetLoadingSummaryInput)
+    async def get_loading_summary(self, rep_id: int, date: str | None = None) -> list[LoadingSummaryLine]:
+        """Consolidate the day's outbound (delivery) moves by product and unit of measure."""
+        order_ids = [r["id"] for r in await self._day_rows(rep_id, self._parse_day(date))]
+        if not order_ids:
+            return []
+        totals = await self._sum_moves(
+            [("fsm_order_id", "in", order_ids), ("picking_type_code", "=", "outgoing"), ("state", "!=", "cancel")]
+        )
+        return [
+            LoadingSummaryLine(product_id=pid, product_name=name, uom_id=uid, total_qty=qty)
+            for pid, uid, name, qty in self._sorted_totals(totals)
+        ]
+
+    @tool_schema(GetReturnSummaryInput)
+    async def get_return_summary(self, rep_id: int, date: str | None = None) -> list[ReturnSummaryLine]:
+        """Summarize the day's pending return moves (incoming pickings not done/cancelled) by product and UoM."""
+        order_ids = [r["id"] for r in await self._day_rows(rep_id, self._parse_day(date))]
+        if not order_ids:
+            return []
+        totals = await self._sum_moves(
+            [
+                ("fsm_order_id", "in", order_ids),
+                ("picking_type_code", "=", "incoming"),
+                ("state", "not in", ["done", "cancel"]),
+            ]
+        )
+        return [
+            ReturnSummaryLine(product_id=pid, product_name=name, uom_id=uid, qty_to_return=qty)
+            for pid, uid, name, qty in self._sorted_totals(totals)
+        ]
+
+    @staticmethod
+    def _parse_day(value: str | None) -> date | None:
+        """Parse an already-validated ISO date string (the input model checked the format)."""
+        return date.fromisoformat(value) if value else None
