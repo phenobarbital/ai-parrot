@@ -166,6 +166,12 @@ class IdentityMixin:
         against the new clone — reusing the framework's own full context
         assembly (identity + security + tools + pre_instructions + dynamic
         values, abstract.py:1179-1240) instead of duplicating it.
+
+        Layers added after construction (including ``available_skills``)
+        are carried over from the current builder after configuration, so
+        this hook can run before or after skill registry configuration.
+        They stay out of the pristine snapshot: hot reload must retain their
+        current versions and must not resurrect removed layers.
         """
         if not self.enable_identity:
             return
@@ -173,9 +179,7 @@ class IdentityMixin:
         source = getattr(self, "_identity_init_snapshot", None)
         if source is None:
             if self._prompt_builder is None:
-                self.logger.debug(
-                    "IdentityMixin: no prompt builder to configure identity on"
-                )
+                self.logger.debug("IdentityMixin: no prompt builder to configure identity on")
                 return
             source = self._prompt_builder.clone()
 
@@ -185,8 +189,18 @@ class IdentityMixin:
         # source cloned again on every future hot reload.
         self._identity_pristine = working.clone()
 
+        old_builder = self._prompt_builder
         self._prompt_builder = working
         await self._configure_prompt_builder()
+
+        # Match hot reload's carry-over semantics. Keep the pristine identity
+        # templates authoritative, without re-rendering other mixins' layers.
+        if old_builder is not None:
+            for name in old_builder.layer_names:
+                if working.get(name) is None:
+                    layer = old_builder.get(name)
+                    if layer is not None:
+                        working.add(layer)
 
         # Cache dynamic values (abstract.py:1185-1192) for reuse by the sync
         # hot-reload path (_identity_hot_reload_context), which cannot await.
