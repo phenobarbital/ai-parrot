@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1028 — PageIndex Partial Search
 **Spec**: `sdd/specs/pageindex-partial-search.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6455
@@ -34,6 +34,7 @@ La estimación es la fila del módulo completo, compartida entre sus tareas; no 
 | `packages/ai-parrot/src/parrot/knowledge/bookstore/library.py` | MODIFY | Resolución libro/scope y delegación |
 | `packages/ai-parrot/src/parrot/knowledge/bookstore/toolkit.py` | MODIFY | Herramientas bookstore_extract/search_book |
 | `packages/ai-parrot/tests/knowledge/bookstore/test_partial_search.py` | CREATE | Paridad y aislamiento de Bookstore |
+| `packages/ai-parrot/tests/knowledge/bookstore/test_toolkit.py` | MODIFY | Integración (orquestador): la superficie de lectura exacta incluye bookstore_extract (16 herramientas) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -294,4 +295,15 @@ Activar `.venv` compartida y ejecutar con `PYTHONPATH=packages/ai-parrot/src` en
 
 ## Completion Note
 
-Pending. The normal finalizer fills this section from verified completion evidence.
+
+- Task: TASK-6456
+- Feature: pageindex-partial-search
+- Implementation SHA: 70978583dd8128e0b69dda1c7b705544fbd01b47
+- Closed at (UTC): 2026-12-15T00:57:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a · Residual red: bookstore test_facade_serves_same_names_as_pageindex_toolkit owned by TASK-6457 |

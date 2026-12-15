@@ -31,6 +31,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Literal, Optional
 
+from pydantic import StrictInt
+
 from parrot.knowledge.pageindex.content_store import NodeContentStore
 from parrot.knowledge.pageindex.layout import PDFStructureError
 from parrot.knowledge.pageindex.locks import TreeLockTimeout, tree_lock
@@ -774,12 +776,37 @@ class Bookstore:
             ],
         }
 
-    async def search_book(self, book_id: str, query: str, top_k: int = 8) -> list[dict[str, Any]]:
-        """Hybrid search inside one book's tree.
+    async def search_book(
+        self,
+        book_id: str,
+        query: str,
+        top_k: int = 8,
+        *,
+        partial: bool = False,
+        max_chars: StrictInt = 12000,
+        max_passage_chars: StrictInt = 4000,
+        max_fragments: StrictInt = 3,
+        cursor: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Hybrid search inside one book's tree, optionally returning bounded verbatim excerpts.
 
         The LLM tree walk runs only when explicitly enabled on this store and
         a real adapter is configured; otherwise this is BM25-only (requires
-        the optional ``bm25s``).
+        the optional ``bm25s``). With ``partial=True`` the PageIndex partial mode is used; its
+        ``PartialSearchError`` (stable ``code``/``details``) propagates unchanged.
+
+        Args:
+            book_id: The book to search.
+            query: Natural-language question or keywords.
+            top_k: Maximum results.
+            partial: Return relevant excerpts instead of whole-section candidates.
+            max_chars: Global rendered-character budget of a partial response.
+            max_passage_chars: Rendered-character budget per document of a partial response.
+            max_fragments: Maximum excerpts per document of a partial response.
+            cursor: Continuation from a previous partial response.
+
+        Raises:
+            PartialSearchError: Invalid partial options, cursor or budget.
         """
         card, loc = self.resolve_book(book_id)
         toolkit = await self._ready_toolkit(loc.scope)
@@ -789,7 +816,61 @@ class Bookstore:
             top_k=top_k,
             use_bm25=True,
             use_llm_walk=None,
+            partial=partial,
+            max_chars=max_chars,
+            max_passage_chars=max_passage_chars,
+            max_fragments=max_fragments,
+            cursor=cursor,
         )
+
+    async def extract(
+        self,
+        book_id: str,
+        *,
+        page: Optional[StrictInt] = None,
+        paragraph: Optional[StrictInt] = None,
+        seq: Optional[StrictInt] = None,
+        start: Optional[StrictInt] = None,
+        end: Optional[StrictInt] = None,
+        max_chars: StrictInt = 12000,
+        cursor: Optional[str] = None,
+        expected_revision: Optional[str] = None,
+        expected_manifest: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Resolve one book/scope and delegate strict extraction, decorated with book identity.
+
+        Args:
+            book_id: The book to extract from.
+            page: Physical page, from 1.
+            paragraph: Prose paragraph of ``page``, from 1.
+            seq: Segment position (alternative to ``page``).
+            start: First code point of the slice (with ``end``).
+            end: Exclusive last code point of the slice (with ``start``).
+            max_chars: Character budget of this call.
+            cursor: ``next_cursor`` of a previous call.
+            expected_revision: Revision the document must still have.
+            expected_manifest: Manifest the document must still have.
+
+        Raises:
+            PartialSearchError: With a stable ``code`` and ``details``; never wrapped.
+        """
+        card, loc = self.resolve_book(book_id)
+        toolkit = await self._ready_toolkit(loc.scope)
+        doc = await self._document_of(card, toolkit)
+        result = await toolkit.extract(
+            card.tree_name,
+            doc["doc_id"],
+            page=page,
+            paragraph=paragraph,
+            seq=seq,
+            start=start,
+            end=end,
+            max_chars=max_chars,
+            cursor=cursor,
+            expected_revision=expected_revision,
+            expected_manifest=expected_manifest,
+        )
+        return self._book_result(card, result)
 
     def read_section(self, book_id: str, node_id: str) -> dict[str, Any]:
         """Load one section's markdown body (plus title/pages context).

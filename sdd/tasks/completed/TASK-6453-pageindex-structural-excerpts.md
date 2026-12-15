@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1028 — PageIndex Partial Search
 **Spec**: `sdd/specs/pageindex-partial-search.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6452
@@ -241,4 +241,15 @@ Activar `.venv` compartida y ejecutar con `PYTHONPATH=packages/ai-parrot/src` en
 
 ## Completion Note
 
-Pending. The normal finalizer fills this section from verified completion evidence.
+
+- Task: TASK-6453
+- Feature: pageindex-partial-search
+- Implementation SHA: 859bb8c6f5d20b89cd5271112b5554ee327e5ce8
+- Closed at (UTC): 2026-12-14T21:48:51+00:00
+- Fix commits: 859bb8c6f5d20b89cd5271112b5554ee327e5ce8
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol (attempt 1, empty: sub-worktree removed by orchestrator cleanup) then kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 667s · Tokens: 5018968/27606 · salvaged, completed by worker (attempt 3) · feedback coder-feedback:7521047c82c56fa23f968789 (dead-helper-and-silent-skip-no-progress, fixed 859bb8c6) |

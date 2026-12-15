@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1028 — PageIndex Partial Search
 **Spec**: `sdd/specs/pageindex-partial-search.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6449
@@ -266,4 +266,15 @@ Activar `.venv` compartida y ejecutar con `PYTHONPATH=packages/ai-parrot/src` en
 
 ## Completion Note
 
-Pending. The normal finalizer fills this section from verified completion evidence.
+
+- Task: TASK-6450
+- Feature: pageindex-partial-search
+- Implementation SHA: 519b3b91569433049909d9732a1dfbf24644a84a
+- Closed at (UTC): 2026-12-14T21:53:28+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 2 (attempt 1 empty: Bash hook rewrite blocked the sub-agent) · Duration: ~750s · Tokens: n/a |

@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1028 — PageIndex Partial Search
 **Spec**: `sdd/specs/pageindex-partial-search.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6446, TASK-6447, TASK-6448, TASK-6449, TASK-6450, TASK-6451, TASK-6452, TASK-6453, TASK-6454, TASK-6455, TASK-6456, TASK-6457
@@ -180,4 +180,15 @@ Activar `.venv` compartida y ejecutar con `PYTHONPATH=packages/ai-parrot/src` en
 
 ## Completion Note
 
-Pending. The normal finalizer fills this section from verified completion evidence.
+
+- Task: TASK-6458
+- Feature: pageindex-partial-search
+- Implementation SHA: af522a6504c02f4d9e879e3112e2d7daee531557
+- Closed at (UTC): 2026-12-15T01:32:48+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |

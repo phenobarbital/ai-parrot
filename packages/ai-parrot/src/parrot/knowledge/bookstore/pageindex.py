@@ -27,6 +27,9 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from pydantic import StrictInt
+
+from parrot.knowledge.pageindex.partial import PartialSearchError
 from parrot.knowledge.pageindex.store import JSONTreeStore
 from parrot.knowledge.pageindex.toolkit import PageIndexToolkit, PageIndexWriteDenied
 from parrot.tools.toolkit import AbstractToolkit
@@ -48,6 +51,7 @@ _READ_DELEGATES: tuple[str, ...] = (
     "read_pages",
     "read_segments",
     "agentic_retrieve",
+    "extract",
 )
 #: Single-tree PageIndex tools that write; ``_authorize(tree_name, op)`` runs before delegating.
 _WRITE_DELEGATES: tuple[str, ...] = (
@@ -55,6 +59,7 @@ _WRITE_DELEGATES: tuple[str, ...] = (
     "vacuum_tree",
     "optimize",
     "index_segments",
+    "index_partial",
     "insert_markdown",
     "insert_ebook",
     "insert_content",
@@ -350,11 +355,21 @@ class LibraryPageIndexToolkit(AbstractToolkit):
         rerank: bool = False,
         categories: Optional[list[str]] = None,
         metadata_filter: Optional[dict[str, Any]] = None,
+        *,
+        partial: bool = False,
+        max_chars: StrictInt = 12000,
+        max_passage_chars: StrictInt = 4000,
+        max_fragments: StrictInt = 3,
+        cursor: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """Hybrid search over a tree.
 
         Returns ordered candidates, each ``{node_id, title, summary, score, source}``.
         ``source`` is one of ``"bm25"``, ``"llm"``, ``"fused"``, ``"reranked"``.
+
+        With ``partial=True`` it returns localized verbatim excerpts (one result per document,
+        ``source="partial"``) with exact citations, delegated unchanged to the scope's PageIndex toolkit.
+        Partial mode never calls an LLM and needs no LLM configuration.
 
         Args:
             use_llm_walk: Per-call walk override. ``None`` inherits the
@@ -365,10 +380,37 @@ class LibraryPageIndexToolkit(AbstractToolkit):
             metadata_filter: When set, candidates whose node metadata
                 does not have ``metadata[k] == v`` for every ``(k, v)``
                 in the dict are filtered out (equality-only).
+            partial: Opt in to scope-safe partial evidence (documents re-imported with a coordinate map).
+            max_chars: Global rendered-character budget of a partial response (server ceiling applies).
+            max_passage_chars: Rendered-character budget per document of a partial response.
+            max_fragments: Maximum excerpts per document of a partial response.
+            cursor: ``ps1:`` continuation of a previous partial response; rejected unless ``partial=True``.
+
+        Raises:
+            PartialSearchError: For invalid partial options, cursors, missing coordinate maps or budgets.
         """
-        toolkit = await self._toolkit_for(tree_name)
+        if partial:
+            toolkit = await self._toolkit_for(tree_name)
+            return await toolkit.search(
+                tree_name,
+                query,
+                top_k=top_k,
+                use_bm25=use_bm25,
+                use_llm_walk=use_llm_walk,
+                rerank=rerank,
+                categories=categories,
+                metadata_filter=metadata_filter,
+                partial=True,
+                max_chars=max_chars,
+                max_passage_chars=max_passage_chars,
+                max_fragments=max_fragments,
+                cursor=cursor,
+            )
+        if cursor is not None:
+            raise PartialSearchError("cursor_mismatch", {"reason": "partial_cursor_requires_partial_mode"})
         if use_llm_walk is True and top_k > 0 and not self._store.has_llm:
             raise RuntimeError("No LLM configured for the bookstore")
+        toolkit = await self._toolkit_for(tree_name)
         return await toolkit.search(
             tree_name,
             query,
@@ -385,13 +427,40 @@ class LibraryPageIndexToolkit(AbstractToolkit):
         tree_name: str,
         query: str,
         top_k: int = 5,
+        *,
+        partial: bool = False,
+        max_chars: StrictInt = 12000,
+        max_passage_chars: StrictInt = 4000,
+        max_fragments: StrictInt = 3,
+        cursor: Optional[str] = None,
     ) -> str:
         """Hybrid search + per-node markdown aggregation.
 
         Loads each result's markdown from :class:`NodeContentStore`. Falls
         back to summary text only when the content sidecar is missing
         (e.g. a tree imported before this feature).
+
+        With ``partial=True`` it returns the localized verbatim excerpts with their citations, delegated
+        unchanged to the scope's PageIndex toolkit: no node body is loaded or aggregated here and nothing is
+        truncated afterwards. No LLM is used.
+
+        Raises:
+            PartialSearchError: For invalid partial options, cursors, missing coordinate maps or budgets.
         """
+        if partial:
+            toolkit = await self._toolkit_for(tree_name)
+            return await toolkit.retrieve(
+                tree_name,
+                query,
+                top_k,
+                partial=True,
+                max_chars=max_chars,
+                max_passage_chars=max_passage_chars,
+                max_fragments=max_fragments,
+                cursor=cursor,
+            )
+        if cursor is not None:
+            raise PartialSearchError("cursor_mismatch", {"reason": "partial_cursor_requires_partial_mode"})
         scope, _, _ = await self._aclassify(tree_name)
         toolkit = await self._store._ready_toolkit(scope)
         # ``None`` inherits the Bookstore's opt-in setting, which is already

@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1028 — PageIndex Partial Search
 **Spec**: `sdd/specs/pageindex-partial-search.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6451, TASK-6453, TASK-6454
@@ -34,6 +34,8 @@ La estimación es la fila del módulo completo, compartida entre sus tareas; no 
 |---|---|---|
 | `packages/ai-parrot/src/parrot/knowledge/pageindex/toolkit.py` | MODIFY | Lectura directa, modo parcial y schemas |
 | `packages/ai-parrot/tests/knowledge/pageindex/test_partial_integration.py` | CREATE | Pipeline, schemas, filtros, costes y regresión |
+| `packages/ai-parrot/src/parrot/knowledge/bookstore/pageindex.py` | MODIFY | Integración (orquestador): añadir extract a _READ_DELEGATES; TASK-6457 conserva el resto de la fachada |
+| `packages/ai-parrot/src/parrot/knowledge/pageindex/partial.py` | MODIFY | Corrección de revisión: un tema sobredimensionado se reduce a los párrafos de la ventana del hit |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -273,4 +275,15 @@ Activar `.venv` compartida y ejecutar con `PYTHONPATH=packages/ai-parrot/src` en
 
 ## Completion Note
 
-Pending. The normal finalizer fills this section from verified completion evidence.
+
+- Task: TASK-6455
+- Feature: pageindex-partial-search
+- Implementation SHA: 286a8ce550c797981c1efe0456769027ac7ded29
+- Closed at (UTC): 2026-12-15T00:26:21+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a · Residual red: bookstore test_facade_serves_same_names_as_pageindex_toolkit (retrieve/search partial params) is owned by TASK-6457 |
