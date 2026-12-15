@@ -1,0 +1,113 @@
+{
+  "feature": "fixgroup-a0c627655385",
+  "feature_id": "FEAT-1032",
+  "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-15T02:03:00+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-integrations/tests/test_telegram_hitl_comments.py",
+          "packages/ai-parrot-integrations/tests/test_hitl_telegram_voice.py",
+          "packages/ai-parrot/tests/human/test_hitl_audit_channels.py",
+          "packages/ai-parrot/tests/human/channels/test_telegram_reject_button.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:05d93710dbb4224ddbc5741c40b316794a96923e1200930300261a5cb5b7653e"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6477",
+      "slug": "pending-reason-entry-lifecycle",
+      "title": "Pending reason entry — expiry, bound prompt, remove-after-success, reply routing",
+      "feature_id": "FEAT-1032",
+      "feature": "fixgroup-a0c627655385",
+      "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no incoming edge: first Module 1 task; creates _live_comment / _send_comment_prompt / comment_reply_ttl in telegram.py that TASK-6478 and TASK-6480 build on",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6477-pending-reason-entry-lifecycle.md"
+    },
+    {
+      "id": "TASK-6478",
+      "slug": "release-pending-reason-entry",
+      "title": "Release the pending reason entry on /cancel, cancellation and terminal resolution",
+      "feature_id": "FEAT-1032",
+      "feature": "fixgroup-a0c627655385",
+      "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6477"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs _live_comment from TASK-6477 (telegram.py) and modifies the same files (telegram.py, test_telegram_hitl_comments.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6478-release-pending-reason-entry.md"
+    },
+    {
+      "id": "TASK-6479",
+      "slug": "provenance-test-helper-comment-attrs",
+      "title": "Provenance test helper builds a channel with the FEAT-996 attributes",
+      "feature_id": "FEAT-1032",
+      "feature": "fixgroup-a0c627655385",
+      "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "independent: only packages/ai-parrot/tests/human/test_hitl_audit_channels.py, uses no symbol another task creates",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6479-provenance-test-helper-comment-attrs.md"
+    },
+    {
+      "id": "TASK-6480",
+      "slug": "telegram-reason-flow-docs",
+      "title": "Documentation — Telegram reason flow in hitl-decision-comments",
+      "feature_id": "FEAT-1032",
+      "feature": "fixgroup-a0c627655385",
+      "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6477",
+        "TASK-6478"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents comment_reply_ttl from TASK-6477 and the /cancel + resolution release from TASK-6478 (telegram.py) in wiki/integrations/hitl-decision-comments.md",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6480-telegram-reason-flow-docs.md"
+    }
+  ]
+}
