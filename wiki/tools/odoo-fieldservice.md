@@ -58,11 +58,11 @@ configuration in your deployment.
   `no_representative`, `approval_not_granted`, `out_of_company`, `order_closed_not_completed`,
   `stage_changed_after_approval`, `no_state_change`, `not_found`, `action_failed:<ExceptionType>`,
   `action_complete_unconfirmed` (the call raised but the read-back shows the order completed, e.g. a timeout
-  after Odoo committed), `outcome_unknown` (the call failed without a server answer — a timeout or a lost
-  connection — and the order still reads as before: Odoo may yet commit, so re-read the order instead of
+  after Odoo committed), `outcome_unknown` (the call failed without an answer from Odoo — a timeout, a lost
+  connection, a proxy's 502/504 — and the order still reads as before: Odoo may yet commit, so re-read the order instead of
   retrying). When `action_complete` is refused with an Odoo `UserError` or `ValidationError`,
   `FsmStageResult.detail` carries its message on one line, at most 200 characters, with any
-  "Records: … User: …" tail cut off. Read from the XML-RPC (faultCode 2) and JSON-RPC transports; JSON-2
+  "(Records: … User: …)" tail cut off; best effort, since what each transport records differs. Read from the XML-RPC (faultCode 2) and JSON-RPC transports; JSON-2
   records no error data, so `detail` stays empty there. Tracebacks, server faults and `AccessError` /
   `MissingError` messages (they embed record and user ids) are never surfaced.
 - `FsmReturnDraftResult.status` is one of `created`, `denied`, `conflict`, `partial`, `error`. Warning codes:

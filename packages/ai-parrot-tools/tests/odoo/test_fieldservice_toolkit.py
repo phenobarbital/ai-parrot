@@ -706,6 +706,11 @@ async def test_complete_fso_user_error_message_is_surfaced_without_traceback() -
         (_rpc_error("odoo.exceptions.AccessError", "Not allowed. Operation: write, User: 161"), None),
         # a user error with a technical tail keeps only the sentence
         (_rpc_error("odoo.exceptions.UserError", "Stage locked. (Records: fsm.order(1,), User: 161)"), "Stage locked."),
+        # "User:" / "Operation:" in ordinary prose are kept
+        (
+            _rpc_error("odoo.exceptions.UserError", "Please set the User: field. Operation: not allowed yet."),
+            "Please set the User: field. Operation: not allowed yet.",
+        ),
         # JSON-2 records no error data
         (OdooRPCError("Odoo JSON-2 error [422] calling fsm.order.action_complete: Validate first"), None),
     ],
@@ -721,8 +726,59 @@ async def test_complete_fso_detail_by_transport_shape(error: Exception, detail: 
         transport=_fake_transport(routes), human_manager=_approval(), approval_targets={7: ["m"]}
     )
     result = await toolkit.complete_fso(1)
-    assert (result.status, result.warnings, result.detail) == ("error", ["action_failed:OdooRPCError"], detail)
+    unknown = [] if getattr(error, "error_data", None) else ["outcome_unknown"]  # JSON-2: no answer recorded
+    assert (result.status, result.warnings, result.detail) == (
+        "error",
+        ["action_failed:OdooRPCError", *unknown],
+        detail,
+    )
     assert "161" not in result.model_dump_json() and "Traceback" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # XML-RPC: a proxy's 504 is wrapped as OdooRPCError but is not an answer from Odoo
+        OdooRPCError("Odoo protocol error [504]: Gateway Time-out", error_data={"url": "u", "headers": {}}),
+        # JSON-2: any HTTP status >= 400 carries no error data
+        OdooRPCError("Odoo JSON-2 error [502] calling fsm.order.action_complete: HTTP 502"),
+    ],
+)
+async def test_complete_fso_gateway_error_is_outcome_unknown(error: Exception) -> None:
+    routes = _complete_routes([1])
+
+    def gateway(args, kwargs):
+        raise error
+
+    routes[("fsm.order", "action_complete")] = gateway
+    toolkit = _make_fieldservice_toolkit(
+        transport=_fake_transport(routes), human_manager=_approval(), approval_targets={7: ["m"]}
+    )
+    result = await toolkit.complete_fso(1)
+    assert result.warnings == ["action_failed:OdooRPCError", "outcome_unknown"] and result.detail is None
+
+
+async def test_complete_fso_unknown_outcome_and_failed_readback_says_both() -> None:
+    routes = _complete_routes([1])
+    reads = {"n": 0}
+    base_read = routes[("fsm.order", "read")]
+
+    def read_order(args, kwargs):
+        reads["n"] += 1
+        if reads["n"] > 2:  # before + re-check after approval succeed; the read-back fails
+            raise OdooError("read down")
+        return base_read(args, kwargs)
+
+    def timeout(args, kwargs):
+        raise TimeoutError()
+
+    routes[("fsm.order", "read")] = read_order
+    routes[("fsm.order", "action_complete")] = timeout
+    toolkit = _make_fieldservice_toolkit(
+        transport=_fake_transport(routes), human_manager=_approval(), approval_targets={7: ["m"]}
+    )
+    result = await toolkit.complete_fso(1)
+    assert result.warnings == ["action_failed:TimeoutError", "outcome_unknown", "verification_failed"]
 
 
 async def test_complete_fso_timeout_not_yet_committed_is_outcome_unknown() -> None:

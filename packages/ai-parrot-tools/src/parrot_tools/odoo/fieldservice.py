@@ -74,7 +74,9 @@ _CLOSED_PICKING_STATES = ("done", "cancel")  # a return in any other state is pe
 # messages embed record ids and the user id.
 _USER_FACING_ERRORS = frozenset({"odoo.exceptions.UserError", "odoo.exceptions.ValidationError"})
 _XMLRPC_WARNING_FAULT = 2  # Odoo's xmlrpc/2 faultCode for UserError (and its subclasses); 1 carries a traceback
-_TECHNICAL_TAIL = re.compile(r"\s*\(?\b(?:Records?|Document model|Operation|User):.*$", re.IGNORECASE)
+# Odoo appends "(Records: fsm.order(1,), User: 161)" / "(Document model: …)" to some messages; cut only that
+# parenthesised tail, never a "User:" or "Operation:" written in ordinary prose.
+_TECHNICAL_TAIL = re.compile(r"\s*\((?:Records?|Document model):.*$")
 _DETAIL_MAX = 200
 _REASON_PREVIEW = 300  # characters of the reason shown to the approver
 _PICKING_FIELDS = ["name", "state", "picking_type_code", "location_id", "location_dest_id", "date_done"]
@@ -99,6 +101,19 @@ def _zone(tz_name: str | None) -> ZoneInfo:
     except (ZoneInfoNotFoundError, ValueError):
         _LOG.debug("unknown timezone %r, falling back to UTC", tz_name)
         return ZoneInfo("UTC")
+
+
+def _server_answered(exc: Exception) -> bool:
+    """True when Odoo itself answered with an error (its transaction rolled back).
+
+    Only an XML-RPC fault (``faultCode``) or a JSON-RPC ``error.data`` is such an answer. An HTTP protocol error
+    (a 502/504 from a proxy), a JSON-2 HTTP error, a timeout or a lost connection is not: Odoo may still be
+    running the call.
+    """
+    data = getattr(exc, "error_data", None)
+    if not isinstance(exc, OdooRPCError) or not isinstance(data, dict):
+        return False
+    return "faultCode" in data or isinstance(data.get("data"), dict)
 
 
 def _raw_user_message(exc: Exception) -> str | None:
@@ -623,18 +638,17 @@ class OdooFieldServiceToolkit(OdooToolkit):
         """``action_complete`` raised; a timeout can still have committed, so read back before reporting."""
         failed = f"action_failed:{type(exc).__name__}"
         detail = _user_error_message(exc)
+        # Without an answer from Odoo the call may still commit after this read-back.
+        unknown = [] if _server_answered(exc) else ["outcome_unknown"]
         try:
             result = await self._verify_completed(order_id, before)
         except Exception as read_exc:  # noqa: BLE001 — unknown outcome: say so, never guess
             self.logger.warning("read-back failed for order %s: %s", order_id, type(read_exc).__name__)
             return self._stage_result(
-                order_id, "error", before, warnings=[failed, "verification_failed"], detail=detail
+                order_id, "error", before, warnings=[failed, *unknown, "verification_failed"], detail=detail
             )
         if result.status == "completed":
             return result.model_copy(update={"warnings": [*result.warnings, "action_complete_unconfirmed"]})
-        # A server answer (OdooRPCError) means Odoo rolled the call back; anything else (timeout, connection)
-        # may still commit after this read-back.
-        unknown = [] if isinstance(exc, OdooRPCError) else ["outcome_unknown"]
         return self._stage_result(
             order_id,
             "error",
