@@ -7,7 +7,9 @@ import binascii
 import re
 from datetime import date as _date
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .inputs import _OdooBaseInput
 
@@ -49,6 +51,51 @@ def _check_photo(value: str | None) -> str | None:
     if not decoded:
         raise ValueError("photo must be an http(s) URL or a base64 string")
     return value
+
+
+def _redact_pin_errors(exc: ValidationError) -> ValidationError:
+    """Rebuild *exc* with every ``pin`` value masked in its ``input`` payloads (AC9).
+
+    ``hide_input_in_errors`` only affects ``str(exc)``; ``errors()`` and ``json()`` would still carry the PIN.
+    """
+    details: list[Any] = []
+    for err in exc.errors():
+        raw = err.get("input")
+        if isinstance(raw, dict):
+            raw = {key: ("<redacted>" if key == "pin" else value) for key, value in raw.items()}
+        elif "pin" in err["loc"]:
+            raw = "<redacted>"
+        item: dict[str, Any] = {"type": err["type"], "loc": err["loc"], "input": raw}
+        if "ctx" in err:
+            item["ctx"] = err["ctx"]
+        details.append(item)
+    return ValidationError.from_exception_data(exc.title, details)
+
+
+class _PinInput(_OdooBaseInput):
+    """Shared base of the two PIN-bearing inputs: numeric ``pin`` that never leaves through an error."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)  # AC9: validation errors must not echo the PIN
+
+    rep_id: int = Field(..., ge=1)
+    pin: str
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _redact_errors(cls, data: Any, handler: Any) -> Any:
+        """Re-raise validation failures with the PIN masked and no chained original exception."""
+        sanitized: ValidationError | None = None
+        try:
+            return handler(data)
+        except ValidationError as exc:
+            sanitized = _redact_pin_errors(exc)
+        raise sanitized
+
+    @field_validator("pin")
+    @classmethod
+    def _validate_pin(cls, value: str) -> str:
+        """Require a numeric PIN string without echoing it."""
+        return _check_pin(value)
 
 
 class ReturnLine(BaseModel):
@@ -116,34 +163,12 @@ class CreateReturnDraftInput(_OdooBaseInput):
         return _check_photo(value)
 
 
-class ValidateLoadingPickInput(_OdooBaseInput):
+class ValidateLoadingPickInput(_PinInput):
     """Input for validate_loading_pick; ``pin`` is a numeric string (leading zeroes kept), never echoed."""
 
-    model_config = ConfigDict(hide_input_in_errors=True)  # AC9: validation errors must not echo the PIN
 
-    rep_id: int = Field(..., ge=1)
-    pin: str
-
-    @field_validator("pin")
-    @classmethod
-    def _validate_pin(cls, value: str) -> str:
-        """Require a numeric PIN string without echoing it."""
-        return _check_pin(value)
-
-
-class ValidateReturnsInput(_OdooBaseInput):
+class ValidateReturnsInput(_PinInput):
     """Input for validate_returns; same PIN rules as ValidateLoadingPickInput."""
-
-    model_config = ConfigDict(hide_input_in_errors=True)  # AC9: validation errors must not echo the PIN
-
-    rep_id: int = Field(..., ge=1)
-    pin: str
-
-    @field_validator("pin")
-    @classmethod
-    def _validate_pin(cls, value: str) -> str:
-        """Require a numeric PIN string without echoing it."""
-        return _check_pin(value)
 
 
 class GetReturnSummaryInput(_OdooBaseInput):
