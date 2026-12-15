@@ -201,7 +201,7 @@
       "feature_id": "FEAT-996",
       "feature": "reject-reason-adaptive-card",
       "spec": "sdd/specs/reject-reason-adaptive-card.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -211,8 +211,9 @@
       "parallelism_notes": "Depends on TASK-6459: its soft path calls HumanInteractionManager.attach_comment (manager.py) through the CommentCallback that TASK-6459's startup() registers; end-to-end amendment test needs it. Owns telegram.py and test_telegram_hitl_comments.py; runs in parallel with TASK-6460 (disjoint files).",
       "assigned_to": null,
       "started_at": "2026-12-15T00:10:05+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6461-hitl-telegram-reason-flow.md"
+      "completed_at": "2026-12-15T00:46:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6461-hitl-telegram-reason-flow.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6462",
