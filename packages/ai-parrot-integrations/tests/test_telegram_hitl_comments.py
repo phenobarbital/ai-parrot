@@ -762,3 +762,209 @@ class TestPendingCommentLifecycle:
             text=channel.comment_skip_label,
             callback_data=f"{_COMMENT_SKIP_DATA}:{pending.skip_nonce}",
         )
+
+
+# ── Tests: FEAT-1032 pending-comment release points ───────────────────────────
+
+
+class TestPendingCommentRelease:
+    """FEAT-1032 — /cancel, cancellation and resolution release the pending reason entry."""
+
+    @pytest.mark.asyncio
+    async def test_cancel_dismisses_soft_comment(self, channel, mock_message):
+        """AC6: soft entry, nothing tracked → _has_pending_filter True; _handle_cancel_command removes it and replies _COMMENT_DISMISSED_TEXT."""
+        from parrot.human.channels.telegram import _COMMENT_DISMISSED_TEXT
+
+        # Setup: soft entry for 12345, no _pending_by_chat entry
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=None,  # soft mode
+        )
+        channel._awaiting_comment[12345] = pending
+        # Ensure no tracked interaction
+        assert 12345 not in channel._pending_by_chat
+
+        # Verify filter passes
+        assert channel._has_pending_filter(mock_message) is True
+
+        # Execute cancel command
+        await channel._handle_cancel_command(mock_message)
+
+        # Entry should be gone
+        assert 12345 not in channel._awaiting_comment
+        # Reply should be the dismissed text
+        mock_message.reply.assert_called_once_with(_COMMENT_DISMISSED_TEXT)
+
+    @pytest.mark.asyncio
+    async def test_cancel_command_clears_strict_hold(self, channel, mock_message):
+        """AC7: tracked interaction + strict hold, cancel callback returns True → entry removed."""
+        channel._cancel_callback = AsyncMock(return_value=True)
+        channel.redis.get = AsyncMock(return_value=None)
+
+        # Setup: track pending interaction
+        channel._track_pending(12345, "i1")
+
+        # Setup: strict hold for i1
+        held_response = HumanResponse(
+            interaction_id="i1",
+            response_id="r1",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="i1",
+            respondent="12345",
+            response_id="r1",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        await channel._handle_cancel_command(mock_message)
+
+        # Entry should be removed
+        assert 12345 not in channel._awaiting_comment
+        mock_message.reply.assert_called_once_with("🛑 Cancelled 1 pending interaction(s).")
+
+    @pytest.mark.asyncio
+    async def test_cancel_audit_failure_keeps_hold(self, channel, mock_message):
+        """AC7: cancel callback raises HitlAuditUnavailable → propagates; entry kept."""
+        channel._cancel_callback = AsyncMock(side_effect=HitlAuditUnavailable("journal down"))
+        channel.redis.get = AsyncMock(return_value=None)
+
+        # Setup: track pending interaction
+        channel._track_pending(12345, "i1")
+
+        # Setup: strict hold for i1
+        held_response = HumanResponse(
+            interaction_id="i1",
+            response_id="r1",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="i1",
+            respondent="12345",
+            response_id="r1",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        with pytest.raises(HitlAuditUnavailable):
+            await channel._handle_cancel_command(mock_message)
+
+        # Entry should still be there (retryable)
+        assert channel._awaiting_comment.get(12345) is pending
+
+    @pytest.mark.asyncio
+    async def test_cancel_interaction_drops_only_matching_comment(self, channel):
+        """AC8: entry for i1; cancel_interaction("i2", ...) → kept; cancel_interaction("i1", ...) → removed."""
+        channel.redis.get = AsyncMock(return_value=None)
+
+        # Setup: entry for i1
+        pending = _PendingComment(
+            interaction_id="i1",
+            respondent="12345",
+            response_id="r1",
+        )
+        channel._awaiting_comment[12345] = pending
+
+        # Cancel i2 (non-matching)
+        await channel.cancel_interaction("i2", "12345")
+        assert channel._awaiting_comment.get(12345) is pending
+
+        # Cancel i1 (matching)
+        await channel.cancel_interaction("i1", "12345")
+        assert 12345 not in channel._awaiting_comment
+
+    @pytest.mark.asyncio
+    async def test_callback_cancel_drops_comment(self, channel, mock_callback_query):
+        """AC8: _cancel_by_interaction for the entry's interaction → removed."""
+        channel.redis.get = AsyncMock(return_value=None)
+        channel._cancel_callback = AsyncMock(return_value=True)
+
+        # Setup: entry for i1
+        pending = _PendingComment(
+            interaction_id="i1",
+            respondent="12345",
+            response_id="r1",
+        )
+        channel._awaiting_comment[12345] = pending
+
+        await channel._cancel_by_interaction(mock_callback_query, "i1")
+
+        assert 12345 not in channel._awaiting_comment
+
+    @pytest.mark.asyncio
+    async def test_terminal_update_drops_strict_hold(self, channel):
+        """AC9: update_interaction(state=PromptState.CANCELLED) → strict hold removed; returns False."""
+        from parrot.human.models import PromptState
+
+        # Setup: strict hold for i1
+        held_response = HumanResponse(
+            interaction_id="i1",
+            response_id="r1",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="i1",
+            respondent="12345",
+            response_id="r1",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        result = await channel.update_interaction("i1", "12345", delivery_id=None, state=PromptState.CANCELLED)
+
+        assert result is False
+        assert 12345 not in channel._awaiting_comment
+
+    @pytest.mark.asyncio
+    async def test_terminal_update_keeps_soft_comment(self, channel):
+        """AC9: update_interaction(state=PromptState.APPROVED) → soft entry kept."""
+        from parrot.human.models import PromptState
+
+        # Setup: soft entry for i1
+        pending = _PendingComment(
+            interaction_id="i1",
+            respondent="12345",
+            response_id="r1",
+            held=None,  # soft mode
+        )
+        channel._awaiting_comment[12345] = pending
+
+        result = await channel.update_interaction("i1", "12345", delivery_id=None, state=PromptState.APPROVED)
+
+        assert result is False
+        assert channel._awaiting_comment.get(12345) is pending
+
+    @pytest.mark.asyncio
+    async def test_nonterminal_update_keeps_hold(self, channel):
+        """AC9: update_interaction(state=PromptState.RECORDED) → strict hold kept."""
+        from parrot.human.models import PromptState
+
+        # Setup: strict hold for i1
+        held_response = HumanResponse(
+            interaction_id="i1",
+            response_id="r1",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="i1",
+            respondent="12345",
+            response_id="r1",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        result = await channel.update_interaction("i1", "12345", delivery_id=None, state=PromptState.RECORDED)
+
+        assert result is False
+        assert channel._awaiting_comment.get(12345) is pending
