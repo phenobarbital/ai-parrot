@@ -1,4 +1,4 @@
-"""Inputs of the eight FEAT-936 field-service tools."""
+"""Inputs of the nine FEAT-936 field-service tools."""
 
 from __future__ import annotations
 
@@ -186,5 +186,11 @@ class GetReturnSummaryInput(_OdooBaseInput):
 
 class CompleteFsoInput(_OdooBaseInput):
     """Input for complete_fso."""
+
+    order_id: int = Field(..., ge=1)
+
+
+class GetFsoDetailInput(_OdooBaseInput):
+    """Input for get_fso_detail (v0.6)."""
 
     order_id: int = Field(..., ge=1)

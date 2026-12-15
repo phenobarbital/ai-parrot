@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from .entities import Many2one, StockPicking
 from .envelopes import BinaryFieldResult
+from .fieldservice_entities import FsmLocation, FsmOrder
 
 
 class LoadingSummaryLine(BaseModel):
@@ -69,3 +70,39 @@ class FsmStageResult(BaseModel):
     stage_name: str | None = None
     method_used: str | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+class FsmMoveLine(BaseModel):
+    """One stock move of an order's picking (v0.6); quantities are in the move's own unit of measure."""
+
+    move_id: int
+    product_id: int
+    product_name: str
+    uom_id: int
+    demand_qty: float
+    done_qty: float
+    state: str
+    returned_move_id: int | None = None
+
+
+class FsmPickingDetail(BaseModel):
+    """One non-cancelled delivery or return picking of the order with its move lines (v0.6)."""
+
+    picking_id: int
+    name: str | None = None
+    state: str
+    picking_type_code: Literal["outgoing", "incoming"]
+    location_id: Many2one = None
+    location_dest_id: Many2one = None
+    date_done: str | None = None
+    lines: list[FsmMoveLine] = Field(default_factory=list)
+
+
+class FsmOrderDetail(BaseModel):
+    """Read-only view of one order (v0.6): order, kiosk, deliveries, returns and the returns_pending flag."""
+
+    order: FsmOrder
+    location: FsmLocation | None = None
+    deliveries: list[FsmPickingDetail] = Field(default_factory=list)
+    returns: list[FsmPickingDetail] = Field(default_factory=list)
+    returns_pending: bool = False

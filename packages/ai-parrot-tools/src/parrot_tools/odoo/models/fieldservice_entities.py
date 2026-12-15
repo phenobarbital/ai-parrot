@@ -14,7 +14,7 @@ class FsmOrder(_OdooEntity):
 
     name: str | None = None
     stage_id: Many2one = None
-    rep_id: int  # normalized: fsm.order.person_id[0] (spec §8 Q1)
+    rep_id: int | None = None  # normalized: fsm.order.person_id[0]; None = unassigned (spec v0.6 §2)
     location_id: Many2one = None
     scheduled_start: str | None = None  # normalized: scheduled_date_start
     route_sequence: int | None = None  # no route order exists in the target deployment (§8 Q1)
