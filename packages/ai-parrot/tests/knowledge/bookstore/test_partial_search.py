@@ -21,7 +21,10 @@ from parrot.knowledge.pageindex.segments import segment_pages
 
 TREE = "handbook"
 PROJECT_PAGES = [
-    (1, "# Overview\n\nThis handbook explains the quarterly planning process.\n\nSecond intro paragraph about budgeting."),
+    (
+        1,
+        "# Overview\n\nThis handbook explains the quarterly planning process.\n\nSecond intro paragraph about budgeting.",
+    ),
     (
         2,
         "# Procedures\n\n- item one\n- item two\n\n"
@@ -162,7 +165,9 @@ async def test_bookstore_partial_parity(library: tuple[Bookstore, dict[str, str]
     expected = await direct.extract(TREE, doc_id, page=2, paragraph=3)
     via_library = await store.extract("alpha", page=2, paragraph=3)
     via_tool = await toolkit.extract("alpha", page=2, paragraph=3)
-    assert via_library["text"] == via_tool["text"] == expected["text"] == "The fourth paragraph mentions quasar logging."
+    assert (
+        via_library["text"] == via_tool["text"] == expected["text"] == "The fourth paragraph mentions quasar logging."
+    )
     assert via_library["book_id"] == "alpha" and via_library["book_title"] == "The Handbook"
     assert _strip(via_library) == _strip(via_tool) == expected
 
@@ -221,7 +226,9 @@ async def test_bookstore_partial_parity(library: tuple[Bookstore, dict[str, str]
     with pytest.raises(PartialSearchError) as err:
         await toolkit.search_book("alpha", "zephyr protocol outages", partial=True, max_chars=10)
     assert err.value.code == "budget_too_small" and err.value.details["required_chars"] > 10
-    retry = await toolkit.search_book("alpha", "zephyr protocol outages", partial=True, max_chars=found[0]["partial"]["rendered_chars"] + 50)
+    retry = await toolkit.search_book(
+        "alpha", "zephyr protocol outages", partial=True, max_chars=found[0]["partial"]["rendered_chars"] + 50
+    )
     assert retry and retry[0]["source"] == "partial"
     with pytest.raises(PartialSearchError) as err:
         await toolkit.search_book("alpha", "zephyr protocol outages", cursor="ps1:bogus")
