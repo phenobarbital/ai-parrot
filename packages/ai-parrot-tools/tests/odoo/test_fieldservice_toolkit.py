@@ -864,7 +864,8 @@ def _return_routes(
         ("stock.move", "search_read"): moves,
         ("stock.picking", "read"): lambda a, k: [dict(_READ_BACK)],
         ("stock.picking", "message_post"): lambda a, k: True,
-        ("product.product", "read"): lambda a, k: [{"id": 42, "display_name": "Cola\n Zero", "uom_id": [1, "Units"]}],
+        ("product.product", "read"): lambda a, k: [{"id": 42, "display_name": "Cola\n Zero"}],
+        ("uom.uom", "read"): lambda a, k: [{"id": u, "name": {1: "Units", 2: "Box of 12"}[u]} for u in a[0]],
     }
 
 
@@ -1185,7 +1186,27 @@ async def test_return_draft_approval_survives_unreadable_product_names() -> None
     toolkit.attach_document = AsyncMock()
     result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
     assert result.status == "created"
-    assert "(product 42) x 3." in manager.request_human_input.await_args.args[0].question
+    assert "Reason" in (question := manager.request_human_input.await_args.args[0].question)
+    assert ": (product 42) x 3 Units." in question  # no name, unit still from the planned line
+
+
+async def test_return_draft_approval_shows_the_planned_lines_unit() -> None:
+    """The wizard line is in boxes: the approver must see boxes, whatever the product's default unit is."""
+    routes = _return_routes()
+
+    def boxes(args, kwargs):
+        value = _wizard_value(5.0)
+        value["value"]["product_return_moves"][0][2]["uom_id"] = [2, "Box of 12"]
+        return value
+
+    routes[("stock.return.picking", "onchange")] = boxes
+    toolkit, transport, manager = _return_toolkit(routes)
+    toolkit.attach_document = AsyncMock()
+    await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    question = manager.request_human_input.await_args.args[0].question
+    assert "Cola Zero (product 42) x 3 Box of 12" in question and "Units" not in question
+    created = _calls(transport, "create", "stock.return.picking")[0][2][0]
+    assert created["product_return_moves"][0][2]["uom_id"] == 2  # the unit shown is the unit written
 
 
 @pytest.mark.parametrize("state", ["draft", "done", "cancel"])

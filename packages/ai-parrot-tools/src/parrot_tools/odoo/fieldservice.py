@@ -773,11 +773,16 @@ class OdooFieldServiceToolkit(OdooToolkit):
         return [picking for picking in new if sorted(returned.get(picking, [])) == wanted]
 
     async def _approval_summary(
-        self, order_id: int, before: dict[str, Any], delivery_id: int, data: CreateReturnDraftInput
+        self,
+        order_id: int,
+        before: dict[str, Any],
+        delivery_id: int,
+        data: CreateReturnDraftInput,
+        planned: list[dict[str, Any]],
     ) -> str:
         """The approver's question: order, delivery, each product by name and unit, and a one-line reason."""
         label = f"{before['name']} " if before.get("name") else ""
-        names = await self._product_labels([line.product_id for line in data.lines])
+        names = await self._approval_labels(planned)
         items = "; ".join(self._item_label(line, names.get(line.product_id)) for line in data.lines)
         reason = " ".join(data.reason.split())
         if len(reason) > _REASON_PREVIEW:
@@ -787,20 +792,30 @@ class OdooFieldServiceToolkit(OdooToolkit):
             f"against delivery #{delivery_id}: {items}. Reason: «{reason}»"
         )
 
-    async def _product_labels(self, product_ids: list[int]) -> dict[int, tuple[str | None, str | None]]:
-        """``product_id -> (name, unit)`` for the approval question; empty when the read fails (cosmetic)."""
-        try:
-            rows = await self._execute("product.product", "read", [product_ids], {"fields": ["display_name", "uom_id"]})
-        except Exception as exc:  # noqa: BLE001 — names are cosmetic; never block the approval on them
-            self.logger.warning("product names unavailable for approval: %s", type(exc).__name__)
-            return {}
+    async def _approval_labels(self, planned: list[dict[str, Any]]) -> dict[int, tuple[str | None, str | None]]:
+        """``product_id -> (name, unit)``; the unit is the PLANNED wizard line's — the one ``create_returns`` uses.
+
+        A product's default unit can differ from its delivery line's (units vs. cases), so it is never shown.
+        Names are cosmetic: an unreadable name or unit falls back to the id, never blocks the approval.
+        """
+        uom_by_product = {int(line["product_id"]): line.get("uom_id") for line in planned if line["quantity"] > 0}
+        names = await self._display_names("product.product", list(uom_by_product), "display_name")
+        units = await self._display_names("uom.uom", sorted({u for u in uom_by_product.values() if u}), "name")
         return {
-            int(row["id"]): (
-                " ".join(str(row.get("display_name") or "").split()) or None,
-                self._m2o_name(row.get("uom_id")),
-            )
-            for row in rows or []
+            product: (names.get(product), units.get(uom) or (f"uom #{uom}" if uom else None))
+            for product, uom in uom_by_product.items()
         }
+
+    async def _display_names(self, model: str, ids: list[int], field: str) -> dict[int, str]:
+        """``id -> one-line display text`` of *field*; empty when *ids* is empty or the read fails."""
+        if not ids:
+            return {}
+        try:
+            rows = await self._execute(model, "read", [ids], {"fields": [field]})
+        except Exception as exc:  # noqa: BLE001 — labels are cosmetic; never block the approval on them
+            self.logger.warning("%s names unavailable for approval: %s", model, type(exc).__name__)
+            return {}
+        return {int(row["id"]): " ".join(str(row[field]).split()) for row in rows or [] if row.get(field)}
 
     @staticmethod
     def _item_label(line: ReturnLine, label: tuple[str | None, str | None] | None) -> str:
@@ -840,7 +855,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
         header, planned, warnings = await self._plan_return(delivery_id, data.lines)
         if warnings:
             return FsmReturnDraftResult(status="conflict", warnings=warnings)
-        summary = await self._approval_summary(order_id, before, delivery_id, data)
+        summary = await self._approval_summary(order_id, before, delivery_id, data, planned)
         rep_id = self._m2o_id(before.get("person_id")) or 0
         if not await self._confirm_rep(rep_id, "create_return_draft", summary):
             return FsmReturnDraftResult(status="denied", warnings=["approval_not_granted"])

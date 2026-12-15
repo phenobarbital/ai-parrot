@@ -142,7 +142,8 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **Tracked products are refused.** A lot- or serial-tracked move ends in `conflict`
   (`tracked_product_unsupported`); they are deferred.
 - **Approval and stale re-check.** The representative's approvers see the order, delivery, each product (name,
-  id, quantity and unit) and the reason on one line, cut at 300 characters. After approval the order is read again (stage, representative, company) and its
+  id, quantity and the unit of the planned return line — the one the return is written with) and the reason on
+  one line, cut at 300 characters. After approval the order is read again (stage, representative, company) and its
   single done delivery resolved again, then the wizard is opened again and the planned lines compared; any
   difference is `conflict` (`stale_after_approval`) with no write. An older return still pending on the order
   is not a difference.
@@ -157,7 +158,9 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **Read-back.** A new return read back in `draft`, `done` or `cancel` is `unexpected_return_state` (`error`), with
   the picking still reported.
 - **URL sources elsewhere.** The generic `set_binary_field` / `attach_document` tools still accept an `http(s)`
-  URL, but fetch it only from public addresses, without following redirects, with a 30 s timeout and a 20 MiB cap.
+  URL, but fetch it only from public addresses (the host as aiohttp parses it, every resolved and connected
+  address), following at most 3 redirects with each hop re-checked, ignoring proxy environment variables, with a
+  30 s timeout and a 20 MiB cap.
 - **Representative permissions are a deployment prerequisite.** The return path was verified with an
   administrator user only; make sure the connected Odoo user may run the Reverse Transfer wizard and post
   messages on pickings.

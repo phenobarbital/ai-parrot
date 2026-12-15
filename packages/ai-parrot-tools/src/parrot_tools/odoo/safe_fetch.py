@@ -3,38 +3,68 @@
 ``set_binary_field`` / ``attach_document`` accept an ``http(s)`` source that a model may choose. A bare
 GET would let it read cloud metadata endpoints or internal services and store the bytes in Odoo, so:
 
-* only ``http``/``https`` URLs with a host are fetched;
-* every address the host resolves to must be globally routable — the filter runs inside the
-  connector's resolver, so the connection uses exactly the checked addresses (no DNS-rebinding gap);
-  IP-literal hosts, which aiohttp never resolves, are checked before the request;
-* redirects are refused (each hop would need the same checks);
-* the download has a timeout and a size cap.
+* the host is judged exactly as aiohttp will connect to it — parsed by ``yarl`` (which applies IDNA/NFKC:
+  ``①②⑦.0.0.1`` and ``127。0。0。1`` are ``127.0.0.1``), never by ``urllib``;
+* names are resolved by ``PublicOnlyResolver`` inside the connector, so the connection uses exactly the
+  checked addresses (no DNS-rebinding gap); IP-literal hosts, which aiohttp never resolves, are checked
+  before the request;
+* the connected peer address is checked again before the body is read (defence in depth);
+* "public" unwraps IPv4 embedded in IPv6 (mapped, 6to4, NAT64) and refuses site-local, Teredo and the
+  6to4 relay range, which ``is_global`` alone lets through;
+* redirects are followed by hand, at most ``MAX_REDIRECTS``, each hop re-checked the same way;
+* environment proxies are never used; the download has a timeout and a size cap.
 """
 
 from __future__ import annotations
 
 import ipaddress
 import socket
-from urllib.parse import urlsplit
+from typing import Any
 
 import aiohttp
 from aiohttp.abc import AbstractResolver, ResolveResult
 from aiohttp.resolver import DefaultResolver
+from yarl import URL
 
 MAX_BYTES = 20 * 1024 * 1024
+MAX_REDIRECTS = 3
 TIMEOUT = aiohttp.ClientTimeout(total=30, connect=10)
 _CHUNK = 64 * 1024
+_REDIRECTS = frozenset({301, 302, 303, 307, 308})
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+_DENIED = (
+    ipaddress.ip_network("fec0::/10"),  # deprecated site-local
+    ipaddress.ip_network("192.88.99.0/24"),  # 6to4 relay anycast
+    ipaddress.ip_network("2001::/32"),  # Teredo: tunnels to an arbitrary IPv4
+)
 
 
 class UnsafeSourceError(ValueError):
-    """The URL is not fetchable under the guard (scheme, private address, redirect or size)."""
+    """The URL is not fetchable under the guard (scheme, private address, redirects or size)."""
+
+
+def _embedded_ipv4(address: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 address carries (mapped, 6to4 or NAT64), if any."""
+    if address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    if address.sixtofour is not None:
+        return address.sixtofour
+    if any(address in net for net in _NAT64):
+        return ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return None
 
 
 def is_public_address(host: str) -> bool:
-    """True when *host* is an IP address that is globally routable and not multicast."""
+    """True when *host* is an IP address that is globally routable, not multicast, not a tunnel to a private one."""
     try:
         address = ipaddress.ip_address(host.split("%", 1)[0])
     except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address):
+        embedded = _embedded_ipv4(address)
+        if embedded is not None:
+            return is_public_address(str(embedded))
+    if any(address in net for net in _DENIED if net.version == address.version):
         return False
     return address.is_global and not address.is_multicast
 
@@ -59,12 +89,18 @@ class PublicOnlyResolver(AbstractResolver):
         await self._inner.close()
 
 
-def check_url(url: str) -> str:
-    """Return the URL's host after the static checks (scheme, host, IP literal); raise ``UnsafeSourceError``."""
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+def check_url(url: str | URL) -> str:
+    """Return the host aiohttp will connect to after the static checks; raise ``UnsafeSourceError``.
+
+    The URL is parsed with ``yarl`` — the parser aiohttp uses — so the host judged here is the host used.
+    """
+    try:
+        parsed = url if isinstance(url, URL) else URL(url)
+    except (ValueError, TypeError) as exc:
+        raise UnsafeSourceError("the URL cannot be parsed") from exc
+    host = parsed.host
+    if parsed.scheme not in ("http", "https") or not host:
         raise UnsafeSourceError("only http(s) URLs with a host can be fetched")
-    host = parts.hostname
     try:
         ipaddress.ip_address(host.split("%", 1)[0])
     except ValueError:
@@ -74,27 +110,56 @@ def check_url(url: str) -> str:
     return host
 
 
-async def read_capped(session: aiohttp.ClientSession, url: str, max_bytes: int = MAX_BYTES) -> bytes:
-    """GET *url* with *session*, refusing redirects and bodies over *max_bytes*."""
-    async with session.get(url, allow_redirects=False) as resp:
-        if 300 <= resp.status < 400:
-            raise UnsafeSourceError("redirects are not followed")
-        resp.raise_for_status()
-        if resp.content_length is not None and resp.content_length > max_bytes:
+def _check_peer(resp: aiohttp.ClientResponse) -> None:
+    """Refuse a response whose connected peer is not public (fails closed when the peer is unknown)."""
+    transport: Any = resp.connection.transport if resp.connection is not None else None
+    peer = transport.get_extra_info("peername") if transport is not None else None
+    if not peer or not is_public_address(str(peer[0])):
+        raise UnsafeSourceError("the connected peer is not a public address")
+
+
+async def _read_body(resp: aiohttp.ClientResponse, max_bytes: int) -> bytes:
+    """Read the body, refusing anything over *max_bytes* (declared or streamed)."""
+    if resp.content_length is not None and resp.content_length > max_bytes:
+        raise UnsafeSourceError(f"the source is larger than {max_bytes} bytes")
+    data = bytearray()
+    async for chunk in resp.content.iter_chunked(_CHUNK):
+        data.extend(chunk)
+        if len(data) > max_bytes:
             raise UnsafeSourceError(f"the source is larger than {max_bytes} bytes")
-        data = bytearray()
-        async for chunk in resp.content.iter_chunked(_CHUNK):
-            data.extend(chunk)
-            if len(data) > max_bytes:
-                raise UnsafeSourceError(f"the source is larger than {max_bytes} bytes")
-        return bytes(data)
+    return bytes(data)
+
+
+async def read_capped(
+    session: aiohttp.ClientSession, url: str, max_bytes: int = MAX_BYTES, *, guard: bool = False
+) -> bytes:
+    """GET *url*, following at most ``MAX_REDIRECTS`` redirects by hand, with a size cap.
+
+    With ``guard`` every hop's URL goes through ``check_url`` and every connected peer must be public.
+    """
+    current = URL(url)
+    for _ in range(MAX_REDIRECTS + 1):
+        if guard:
+            check_url(current)
+        async with session.get(current, allow_redirects=False) as resp:
+            if guard:
+                _check_peer(resp)
+            if resp.status in _REDIRECTS:
+                location = resp.headers.get("Location")
+                if not location:
+                    raise UnsafeSourceError("redirect without a Location header")
+                current = resp.url.join(URL(location))
+                continue
+            resp.raise_for_status()
+            return await _read_body(resp, max_bytes)
+    raise UnsafeSourceError(f"more than {MAX_REDIRECTS} redirects")
 
 
 async def fetch_public_url(url: str, max_bytes: int = MAX_BYTES) -> bytes:
-    """Download *url* only from public addresses, without redirects, within the timeout and size cap."""
+    """Download *url* only from public addresses (every hop), within the timeout and size cap."""
     check_url(url)
     connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver())
     # A name resolving only to private addresses fails inside the connector (OSError from
     # PublicOnlyResolver, surfaced by aiohttp as a connection error): nothing is ever sent to it.
-    async with aiohttp.ClientSession(connector=connector, timeout=TIMEOUT) as session:
-        return await read_capped(session, url, max_bytes)
+    async with aiohttp.ClientSession(connector=connector, timeout=TIMEOUT, trust_env=False) as session:
+        return await read_capped(session, url, max_bytes, guard=True)

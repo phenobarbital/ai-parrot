@@ -26,6 +26,14 @@ from parrot_tools.odoo.toolkit import OdooToolkit
         "http://[::1]/x",
         "http://[::ffff:127.0.0.1]/x",
         "http://0.0.0.0/x",
+        "http://①②⑦.0.0.1/x",  # yarl (aiohttp's parser) normalizes these to 127.0.0.1 ...
+        "http://127。0。0。1/x",  # ... urllib does not: the host must be judged as aiohttp sees it
+        "http://１６９.２５４.１６９.２５４/x",
+        "http://[64:ff9b::7f00:1]/x",  # NAT64 wrapping loopback
+        "http://[2002:7f00:1::]/x",  # 6to4 wrapping loopback
+        "http://[fec0::1]/x",  # site-local
+        "http://192.88.99.1/x",  # 6to4 relay
+        "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/x",  # Teredo
         "ftp://example.com/x",
         "file:///etc/passwd",
         "https:///nohost",
@@ -91,10 +99,81 @@ async def _serve(handler: Any) -> TestServer:
     return server
 
 
-async def test_read_capped_refuses_redirects_and_oversize_bodies() -> None:
-    async def redirect(request: web.Request) -> web.Response:
-        raise web.HTTPFound("http://169.254.169.254/")
+async def test_normalized_loopback_literal_never_reaches_a_real_listener() -> None:
+    """The reviewer's bypass, end to end: a circled-digit host is 127.0.0.1 to aiohttp."""
+    hits: list[int] = []
 
+    async def handler(request: web.Request) -> web.Response:
+        hits.append(1)
+        return web.Response(body=b"secret")
+
+    app = web.Application()
+    app.router.add_get("/x", handler)
+    async with TestServer(app, host="127.0.0.1") as server:
+        with pytest.raises(UnsafeSourceError):
+            await safe_fetch.fetch_public_url(f"http://①②⑦.0.0.1:{server.port}/x")
+    assert hits == []
+
+
+async def test_guarded_read_refuses_a_private_peer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defence in depth: even if a URL slipped past check_url, a private peer is refused before the body."""
+    monkeypatch.setattr(safe_fetch, "check_url", lambda url: "test")
+
+    async def ok(request: web.Request) -> web.Response:
+        return web.Response(body=b"secret")
+
+    server = await _serve(ok)
+    try:
+        async with aiohttp.ClientSession() as session:
+            with pytest.raises(UnsafeSourceError, match="peer"):
+                await read_capped(session, str(server.make_url("/x")), guard=True)
+    finally:
+        await server.close()
+
+
+async def test_redirects_are_followed_and_rechecked(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def hop(request: web.Request) -> web.Response:
+        raise web.HTTPFound("/final")
+
+    async def final(request: web.Request) -> web.Response:
+        return web.Response(body=b"img")
+
+    async def to_metadata(request: web.Request) -> web.Response:
+        raise web.HTTPFound("http://169.254.169.254/latest/meta-data/")
+
+    async def loop(request: web.Request) -> web.Response:
+        raise web.HTTPFound("/loop")
+
+    async def no_location(request: web.Request) -> web.Response:
+        return web.Response(status=302)
+
+    app = web.Application()
+    for path, handler in (
+        ("/x", hop),
+        ("/final", final),
+        ("/meta", to_metadata),
+        ("/loop", loop),
+        ("/bare", no_location),
+    ):
+        app.router.add_get(path, handler)
+    async with TestServer(app, host="127.0.0.1") as server:
+        async with aiohttp.ClientSession() as session:
+            assert await read_capped(session, str(server.make_url("/x"))) == b"img"  # old callers keep working
+            with pytest.raises(UnsafeSourceError, match="redirects"):
+                await read_capped(session, str(server.make_url("/loop")))
+            with pytest.raises(UnsafeSourceError, match="Location"):
+                await read_capped(session, str(server.make_url("/bare")))
+            # guarded: the local test peer is allowed so that the HOP check is what refuses
+            monkeypatch.setattr(safe_fetch, "_check_peer", lambda resp: None)
+            monkeypatch.setattr(safe_fetch, "check_url", lambda url: "test" if "127.0.0.1" in str(url) else _real(url))
+            with pytest.raises(UnsafeSourceError, match="non-public"):
+                await read_capped(session, str(server.make_url("/meta")), guard=True)
+
+
+_real = safe_fetch.check_url
+
+
+async def test_read_capped_refuses_oversize_bodies() -> None:
     async def big(request: web.Request) -> web.Response:
         return web.Response(body=b"a" * 2048)
 
@@ -108,7 +187,7 @@ async def test_read_capped_refuses_redirects_and_oversize_bodies() -> None:
     async def ok(request: web.Request) -> web.Response:
         return web.Response(body=b"img")
 
-    for handler, expected in ((redirect, "redirect"), (big, "larger"), (streamed, "larger"), (ok, None)):
+    for handler, expected in ((big, "larger"), (streamed, "larger"), (ok, None)):
         server = await _serve(handler)
         try:
             async with aiohttp.ClientSession() as session:
