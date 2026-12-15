@@ -36,7 +36,7 @@
       "feature_id": "FEAT-1030",
       "feature": "tool-optimizations-hooks-fixes",
       "spec": "sdd/specs/tool-optimizations-hooks-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -44,8 +44,9 @@
       "parallelism_notes": "No dependencies: hooks.py and test_hooks.py are touched by this task only.",
       "assigned_to": null,
       "started_at": "2026-12-15T01:02:07+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6465-codex-scope-hook-verdict.md"
+      "completed_at": "2026-12-15T01:05:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6465-codex-scope-hook-verdict.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6466",
