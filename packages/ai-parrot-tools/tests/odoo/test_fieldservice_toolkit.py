@@ -1033,7 +1033,7 @@ async def test_return_draft_success_posts_reason_and_reports_assigned() -> None:
     result = await toolkit.create_return_draft(1, [{"product_id": 42, "quantity": 3}], "broken bottle")
     assert result.status == "created" and result.warnings == []
     assert result.picking is not None and result.picking.id == 777 and result.picking.state == "assigned"
-    assert _calls(transport, "message_post")[0][2:] == ([[777]], {"body": "broken bottle"})
+    assert _calls(transport, "message_post")[0][2:] == ([[777]], {"body": "<p>broken bottle</p>"})
     toolkit.attach_document.assert_not_awaited()
     created = _calls(transport, "create", "stock.return.picking")[0][2][0]
     assert created["picking_id"] == 500 and created["product_return_moves"][0][2]["quantity"] == 3
@@ -1062,6 +1062,74 @@ async def test_return_draft_denied_and_stale_never_write() -> None:
     result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
     assert (result.status, result.warnings) == ("conflict", ["stale_after_approval"])
     assert _calls(transport, "create") == [] and _calls(transport, "create_returns") == []
+
+
+async def test_return_draft_reason_markup_is_posted_as_text() -> None:
+    toolkit, transport, _ = _return_toolkit(_return_routes())
+    toolkit.attach_document = AsyncMock()
+    reason = '<img src=x onerror="alert(1)"> 5 < 6 & "broken"'
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], reason)
+    assert result.status == "created"
+    body = _calls(transport, "message_post")[0][3]["body"]
+    assert body == "<p>&lt;img src=x onerror=&quot;alert(1)&quot;&gt; 5 &lt; 6 &amp; &quot;broken&quot;</p>"
+    assert "<img" not in body
+
+
+@pytest.mark.parametrize(
+    "drift",
+    ["person", "company", "stage", "rep_removed", "delivery_changed", "delivery_gone"],
+)
+async def test_return_draft_order_drift_after_approval_never_writes(drift: str) -> None:
+    routes = _return_routes()
+    base_read = routes[("fsm.order", "read")]
+    base_pickings = routes[("stock.picking", "search_read")]
+    reads: list[int] = []
+    outgoing: list[int] = []
+    changes = {
+        "person": {"person_id": [8, "Other"]},
+        "company": {"company_id": [10, "Other Co"]},
+        "stage": {"stage_id": [2, "Done"]},
+        "rep_removed": {"person_id": False},
+    }
+
+    def order_read(args, kwargs):
+        reads.append(1)
+        rows = base_read(args, kwargs)
+        return [{**rows[0], **changes.get(drift, {})}] if len(reads) > 1 else rows
+
+    def pickings(args, kwargs):
+        if ("picking_type_code", "=", "outgoing") in args[0]:
+            outgoing.append(1)
+            if len(outgoing) > 1 and drift == "delivery_changed":
+                return [{"id": 501}]
+            if len(outgoing) > 1 and drift == "delivery_gone":
+                return []
+        return base_pickings(args, kwargs)
+
+    routes[("fsm.order", "read")] = order_read
+    routes[("stock.picking", "search_read")] = pickings
+    toolkit, transport, _ = _return_toolkit(routes)
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert (result.status, result.warnings) == ("conflict", ["stale_after_approval"])
+    assert len(reads) == 2
+    assert _calls(transport, "create") == [] and _calls(transport, "create_returns") == []
+    assert _calls(transport, "message_post") == []
+
+
+async def test_return_draft_existing_pending_return_is_not_drift() -> None:
+    routes = _return_routes()
+    base_pickings = routes[("stock.picking", "search_read")]
+
+    def pickings(args, kwargs):
+        if ("picking_type_code", "=", "incoming") in args[0]:
+            return [{"id": 600}]  # an older return still pending on the order
+        return base_pickings(args, kwargs)
+
+    routes[("stock.picking", "search_read")] = pickings
+    toolkit, transport, _ = _return_toolkit(routes)
+    toolkit.attach_document = AsyncMock()
+    result = await toolkit.create_return_draft(1, [ReturnLine(product_id=42, quantity=3)], "r")
+    assert result.status == "created" and len(_calls(transport, "create_returns")) == 1
 
 
 async def test_return_draft_partial_outcomes() -> None:

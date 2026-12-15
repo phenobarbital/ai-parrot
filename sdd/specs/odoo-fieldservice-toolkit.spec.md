@@ -629,8 +629,8 @@ async def create_return_draft(
     """Require strict rep approval; create an unvalidated return via the Reverse Transfer wizard (§8 Q2).
 
     Order: validate input → resolve the order's single done delivery → open the wizard (onchange) and
-    check every line against its returnable quantity → `_confirm_rep` → re-open the wizard and re-check
-    (stale → `conflict`) → create the wizard with the adjusted lines → `create_returns` → post the reason
+    check every line against its returnable quantity → `_confirm_rep` → re-read the order (stage, rep,
+    company) and its done delivery, re-open the wizard and re-check (stale → `conflict`) → create the wizard with the adjusted lines → `create_returns` → post the reason
     on the new picking → optional photo → read back. Retain the picking identity after partial failure;
     after an ambiguous `create_returns` failure, look for a return created since the start, never replay.
     """
@@ -997,7 +997,9 @@ named arguments, never the four-positional form, because JSON-2 maps only one ID
 "stock.picking", "active_id": pid, "active_ids": [pid]}`; then `_execute("stock.return.picking", "create",
 [values], {"context": ctx})` and `_execute("stock.return.picking", "create_returns", [[wizard_id]],
 {"context": ctx})`. The reason is posted with `_execute("stock.picking", "message_post", [[picking_id]],
-{"body": reason})` — the one call of this path **not** exercised in the staging test; a failure is
+{"body": f"<p>{html.escape(reason)}</p>"})` — escaped because Odoo 16 treats a `str` body as HTML
+(sanitized, not escaped) and the reason is free text from a user or a model (Odoo 17+ escapes a `str`
+body itself; revisit if the target version moves) — the one call of this path **not** exercised in the staging test; a failure is
 `partial` with warning `reason_not_recorded`, never a reason to undo the return. Every one of these tuples has at most one positional ID collection, so the generic JSON-2 record-method
 path maps them; verify through `_build_body` (`test_fieldservice_json2_call_contracts`). Relational values
 in the onchange result arrive as `[id, name]` pairs: normalize to ids before `create`. The line set is

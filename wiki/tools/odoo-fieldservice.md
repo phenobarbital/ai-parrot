@@ -141,8 +141,12 @@ Use fake identifiers and take credentials from the environment; never put them i
 - **Tracked products are refused.** A lot- or serial-tracked move ends in `conflict`
   (`tracked_product_unsupported`); they are deferred.
 - **Approval and stale re-check.** The representative's approvers see the order, delivery, each product and
-  quantity, and the reason. After approval the wizard is opened again and the planned lines compared; any
-  difference is `conflict` (`stale_after_approval`) with no write.
+  quantity, and the reason. After approval the order is read again (stage, representative, company) and its
+  single done delivery resolved again, then the wizard is opened again and the planned lines compared; any
+  difference is `conflict` (`stale_after_approval`) with no write. An older return still pending on the order
+  is not a difference.
+- **The reason is posted as text.** It is HTML-escaped and wrapped in one paragraph before `message_post`,
+  because Odoo 16 reads a string body as HTML (sanitized, not escaped).
 - **Partial outcomes keep the picking and are never replayed.** A failed reason post, photo or read-back leaves
   the created return in `picking` with a warning (`partial`). If `create_returns` itself fails, the toolkit looks
   for a return created meanwhile (`create_returns_unconfirmed`, `partial`) and otherwise reports

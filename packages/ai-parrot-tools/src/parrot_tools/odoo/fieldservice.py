@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -621,7 +622,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
         """Post the reason, attach the photo, read back; the picking is reported whatever fails."""
         attachment = None
         try:
-            await self._execute("stock.picking", "message_post", [[picking_id]], {"body": reason})
+            await self._execute("stock.picking", "message_post", [[picking_id]], {"body": self._reason_html(reason)})
         except Exception as exc:  # noqa: BLE001 — the return exists; report, never undo
             self.logger.warning("reason post failed for picking %s: %s", picking_id, type(exc).__name__)
             warnings.append("reason_not_recorded")
@@ -664,10 +665,40 @@ class OdooFieldServiceToolkit(OdooToolkit):
             status="partial" if warnings else "created", picking=picking, attachment=attachment, warnings=warnings
         )
 
+    @staticmethod
+    def _reason_html(reason: str) -> str:
+        """The reason as a safe chatter body: escaped text in one paragraph.
+
+        Odoo 16 ``message_post`` treats a ``str`` body as HTML (it is sanitized, not escaped), and the
+        reason is free text from a user or a model — so markup in it must arrive as literal text.
+        """
+        return f"<p>{html.escape(reason)}</p>"
+
+    async def _order_moved_since(self, order_id: int, before: dict[str, Any], delivery_id: int) -> bool:
+        """True when the order's stage, rep or company moved, or its done delivery changed, since *before*.
+
+        *before* already passed ``_return_refusal``, so a rep or company change covers every new refusal.
+        Unlike ``_state_changed_since`` a pending return is not a change here: an order may already
+        have one, and that never blocks another return.
+        """
+        current = await self._read_order_stage(order_id)
+        for key in ("stage_id", "person_id", "company_id"):
+            if self._m2o_id(current.get(key)) != self._m2o_id(before.get(key)):
+                return True
+        current_delivery, _ = await self._done_delivery(order_id)
+        return current_delivery != delivery_id
+
     async def _approved_create(
-        self, order_id: int, delivery_id: int, data: CreateReturnDraftInput, planned: list[dict[str, Any]]
+        self,
+        order_id: int,
+        delivery_id: int,
+        data: CreateReturnDraftInput,
+        planned: list[dict[str, Any]],
+        before: dict[str, Any],
     ) -> FsmReturnDraftResult:
-        """Re-plan after approval (stale check), create the return once, then finish. Never replays."""
+        """Re-check order and plan after approval (stale check), create the return once, then finish. Never replays."""
+        if await self._order_moved_since(order_id, before, delivery_id):
+            return FsmReturnDraftResult(status="conflict", warnings=["stale_after_approval"])
         header2, planned2, warnings = await self._plan_return(delivery_id, data.lines)
         if warnings or self._line_set(planned2) != self._line_set(planned):
             return FsmReturnDraftResult(status="conflict", warnings=["stale_after_approval"])
@@ -729,4 +760,4 @@ class OdooFieldServiceToolkit(OdooToolkit):
         rep_id = self._m2o_id(before.get("person_id")) or 0
         if not await self._confirm_rep(rep_id, "create_return_draft", summary):
             return FsmReturnDraftResult(status="denied", warnings=["approval_not_granted"])
-        return await self._approved_create(order_id, delivery_id, data, planned)
+        return await self._approved_create(order_id, delivery_id, data, planned, before)
