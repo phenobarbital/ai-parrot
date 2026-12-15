@@ -58,7 +58,7 @@
       "feature_id": "FEAT-1032",
       "feature": "fixgroup-a0c627655385",
       "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -68,8 +68,9 @@
       "parallelism_notes": "needs _live_comment from TASK-6477 (telegram.py) and modifies the same files (telegram.py, test_telegram_hitl_comments.py)",
       "assigned_to": null,
       "started_at": "2026-12-15T02:03:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6478-release-pending-reason-entry.md"
+      "completed_at": "2026-12-15T02:17:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6478-release-pending-reason-entry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6479",
