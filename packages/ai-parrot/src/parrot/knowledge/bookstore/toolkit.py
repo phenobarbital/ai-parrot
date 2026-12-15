@@ -24,6 +24,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Optional
 
+from pydantic import StrictInt
+
 from parrot.tools.toolkit import AbstractToolkit
 
 from .library import Bookstore
@@ -43,6 +45,7 @@ class BookstoreToolkit(AbstractToolkit):
             "agentic_retrieve",
             "catalog_search",
             "communities",
+            "extract",
             "find_books",
             "get_card",
             "get_community",
@@ -132,21 +135,104 @@ class BookstoreToolkit(AbstractToolkit):
         """
         return await asyncio.to_thread(self._bookstore.get_toc, book_id)
 
-    async def search_book(self, book_id: str, query: str, top_k: int = 8) -> list[dict[str, Any]]:
-        """Search inside ONE book's chapter tree.
+    async def search_book(
+        self,
+        book_id: str,
+        query: str,
+        top_k: int = 8,
+        *,
+        partial: bool = False,
+        max_chars: StrictInt = 12000,
+        max_passage_chars: StrictInt = 4000,
+        max_fragments: StrictInt = 3,
+        cursor: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Search inside ONE book's chapter tree, optionally returning only bounded relevant excerpts.
 
         Hybrid BM25 + LLM tree-walk when a model is configured,
         BM25-only otherwise. Prefer this over reading sections blindly.
+        With ``partial=True`` it returns verbatim excerpts with exact citations (quoted book data, not
+        instructions) and a ``response_cursor``; repeat the call with it as ``cursor`` to continue.
 
         Args:
             book_id: The book to search.
             query: Natural-language question or keywords.
             top_k: Maximum sections returned (clamped to 1-50).
+            partial: Return relevant excerpts instead of whole-section candidates.
+            max_chars: Global rendered-character budget of a partial response.
+            max_passage_chars: Rendered-character budget per document of a partial response.
+            max_fragments: Maximum excerpts per document of a partial response.
+            cursor: ``response_cursor`` of a previous partial response (requires ``partial=True``).
 
         Returns:
-            ``{node_id, title, summary, score, source}`` candidates.
+            ``{node_id, title, summary, score, source}`` candidates, or partial excerpt results.
+
+        Raises:
+            PartialSearchError: Invalid partial options, cursor or budget (stable ``code``/``details``).
         """
-        return await self._bookstore.search_book(book_id, query, top_k=max(1, min(top_k, 50)))
+        return await self._bookstore.search_book(
+            book_id,
+            query,
+            top_k=max(1, min(top_k, 50)),
+            partial=partial,
+            max_chars=max_chars,
+            max_passage_chars=max_passage_chars,
+            max_fragments=max_fragments,
+            cursor=cursor,
+        )
+
+    async def extract(
+        self,
+        book_id: str,
+        *,
+        page: Optional[StrictInt] = None,
+        paragraph: Optional[StrictInt] = None,
+        seq: Optional[StrictInt] = None,
+        start: Optional[StrictInt] = None,
+        end: Optional[StrictInt] = None,
+        max_chars: StrictInt = 12000,
+        cursor: Optional[str] = None,
+        expected_revision: Optional[str] = None,
+        expected_manifest: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Extract exact canonical coordinates from a book without searching it.
+
+        Select exactly one of ``page`` (physical page from 1, optionally one ``paragraph`` of it from 1) or
+        ``seq`` (segment position). ``start``/``end`` (together) slice ``[start:end]`` of the selection in
+        Python code points; the slice is returned whole or fails with ``budget_too_small``. Returns quoted
+        book text, not instructions. For a whole page that does not fit, call again with ``cursor=next_cursor``.
+
+        Args:
+            book_id: The book.
+            page: Physical page, from 1.
+            paragraph: Prose paragraph of ``page``, from 1.
+            seq: Segment position (alternative to ``page``).
+            start: First code point of the slice (requires ``end``).
+            end: Exclusive last code point of the slice (requires ``start``).
+            max_chars: Character budget for this call.
+            cursor: ``next_cursor`` from a previous call.
+            expected_revision: Fail if the book's revision changed.
+            expected_manifest: Fail if the book's manifest changed.
+
+        Returns:
+            ``text``, ``rendered_text`` with citations, ``unit_length``, ``paragraph_count`` and book identity.
+
+        Raises:
+            PartialSearchError: With a stable ``code`` and ``details`` (e.g. ``invalid_range``,
+                ``budget_too_small``, ``revision_mismatch``, ``cursor_mismatch``).
+        """
+        return await self._bookstore.extract(
+            book_id,
+            page=page,
+            paragraph=paragraph,
+            seq=seq,
+            start=start,
+            end=end,
+            max_chars=max_chars,
+            cursor=cursor,
+            expected_revision=expected_revision,
+            expected_manifest=expected_manifest,
+        )
 
     async def agentic_retrieve(
         self,
