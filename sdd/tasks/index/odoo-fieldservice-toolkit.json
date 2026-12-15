@@ -83,7 +83,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -93,8 +93,9 @@
       "parallelism_notes": "modifies fieldservice.py created by TASK-6482 and calls its _search_all/_location_tz/_local_date helpers",
       "assigned_to": null,
       "started_at": "2026-12-15T04:31:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6483-fieldservice-summaries.md"
+      "completed_at": "2026-12-15T04:35:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6483-fieldservice-summaries.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6484",
