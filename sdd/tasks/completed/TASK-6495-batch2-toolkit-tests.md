@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md` (v0.6)
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6491, TASK-6492, TASK-6493, TASK-6487
@@ -244,8 +244,10 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder not_configured)
+**Date**: 2026-12-15
+**Notes**: Updated surface/export tests (BATCH2, DEFERRED, private set, four new exports, fieldservice_returns not in models.__all__); added _return_routes/_detail_routes builders, get_fso_detail tests (3), wizard-helper test, 8-case refusal matrix, success/denied+stale/partial/ambiguous/read-back/validation tests, and a JSON-2 mapping test for the new tuples. 62 passed; ruff/black clean.
+Mutation checks (all RED, sources restored, git status clean): (a) positional onchange in fieldservice_returns -> test_return_wizard_helpers + json2 test fail; (b) dropping the post-approval re-plan -> test_return_draft_denied_and_stale_never_write fails; (c) removing the company clause -> test_fso_detail_company_scope_and_missing (and batch-1 test_today_fsos_local_day_company_and_pages) fail.
+Env note: no ai-parrot venv existed in this sandbox; tests ran with the user's active fieldsync venv, read-only, with PYTHONPATH set to the worktree packages.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

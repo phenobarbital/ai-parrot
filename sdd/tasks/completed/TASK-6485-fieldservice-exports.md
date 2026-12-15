@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6481, TASK-6482
@@ -209,8 +209,11 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-15
+**Notes**: Anchors re-verified (count 1 each) and edits appended only: one import + one `__all__` entry in
+`odoo/__init__.py`; three import blocks + 17 `__all__` names in `models/__init__.py` (the `__all__` block starts with
+a `# fieldservice (FEAT-936)` group, as in the blueprint). Every name in both `__all__` lists resolves; no duplicates.
+Validation: helpdesk models + toolkit suites 47 passed; ruff clean.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

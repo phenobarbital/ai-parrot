@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md` (v0.6)
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6489, TASK-6484, TASK-6487
@@ -264,8 +264,8 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder not_configured)
+**Date**: 2026-12-15
+**Notes**: Added get_fso_detail, _order_pickings, _to_picking, _PICKING_FIELDS/_MOVE_FIELDS and imports. Smoke-checked with stubbed _search_all (company-scoped miss raises OdooError, delivery/return split, returned_move_id, returns_pending). Existing 44 toolkit tests pass; new tests are TASK-6495.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6484, TASK-6485, TASK-6487
@@ -207,8 +207,13 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-15
+**Notes**: Page written from the template; every statement checked against the merged code (statuses and warning codes
+from `complete_fso`, the +/-2 day UTC window then kiosk-local filter, `list_models` order, constructor arguments).
+The three deferred writes are listed as not available and not exposed. Examples use fake ids and `odoo.example.com`
+style placeholders only; no deployment names. `parrot sdd techwiki check --spec ... --root .` -> "Docs: required — ok".
+The page does not repeat the Helpdesk page's "subclass and set exclude_tools" hint, because the spec keeps the full
+inherited surface.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

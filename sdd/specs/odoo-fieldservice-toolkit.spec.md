@@ -96,7 +96,7 @@ Softhealer ticket models.
 | One `odoo` prefix has no deployment consequence | Default-prefix Odoo, Helpdesk and FSM toolkits cannot coexist in one ToolManager |
 | Decorators imply enforced permission/confirmation | Permission metadata needs a configured resolver; confirmation metadata alone may run without approval |
 | Successful validation RPC implies success | Read back picking state; return per-picking outcomes and unhandled wizard metadata |
-| `photo` accepts local path/URL/base64 | Domain input accepts strict base64 or HTTP(S) URL; no local-path reader exists |
+| `photo` accepts local path/URL/base64 | `create_return_draft` accepts a base64 image only (bare or `data:image/...;base64,`; no other URL: a model-supplied URL would make the server fetch internal hosts); no local-path reader exists |
 | FSM field names / manager RPC can be guessed later | Explicit implementation blockers with required evidence in §8 |
 | Tests belong in core package | New FSM tests belong to `packages/ai-parrot-tools/tests/odoo/`; retain existing core Odoo tests as regressions |
 
@@ -139,7 +139,7 @@ OdooHelpdeskToolkit -> OdooToolkit             sibling precedent; no FSM-to-Help
 | `ModelsResult`, `ModelInfo`, `ModelOperations` | Override `list_models()` with FSM + generic entries, each unique | Catalog ACLs are informational, not record-level authorization |
 | `@tool_schema`, `@requires_permission` | Eight input schemas; `odoo.write` metadata for four mutating methods | Decorators annotate; do not enforce permissions on direct Python calls |
 | `HumanInteractionManager` | Existing APPROVAL request + timeout/cancellation result | Trusted recipients, strict approval, no approval by default |
-| `attach_document` | Attach photo to the newly created return picking | URL/base64 only; partial failure must retain the created picking ID |
+| `attach_document` | Attach photo to the newly created return picking | base64 only from `create_return_draft`; partial failure must retain the created picking ID |
 | JSON-2 / XML-RPC / JSON-RPC | Existing `_execute` call shape | Transport availability does not prove target OCA compatibility |
 
 ### Connection and tool-surface contract
@@ -174,7 +174,7 @@ The original eight names and their argument meanings are retained; v0.6 adds `ge
 | `validate_returns(rep_id, pin)` | Resolve today's eligible draft returns with verified route/provenance, excluding unrelated transfers | PIN; `FsmValidationResult` |
 | `get_return_summary(rep_id, date=None)` | Consolidate remaining draft-return quantities by product and UoM | Read; `list[ReturnSummaryLine]` |
 | `complete_fso(order_id)` | Resolve representative, obtain approval, invoke the verified completion action and verify the terminal postcondition | Rep approval; `FsmStageResult` |
-| `get_fso_detail(order_id)` | One order (company-scoped) with its kiosk, its delivery and return pickings and their move lines (demand, done, state, returned-move link) and the `returns_pending` flag | Read; `FsmOrderDetail`; missing or out-of-scope order is an error |
+| `get_fso_detail(order_id)` | One order (company-scoped) with its kiosk, its delivery and return pickings and their move lines (demand, done, state, returned-move link) and the `returns_pending` flag | Read; `FsmOrderDetail`; missing or out-of-scope order is an error; an unreadable kiosk degrades to `location=None` + warning `kiosk_unreadable`; `returns_pending` is derived from the pickings already read |
 
 - `rep_id` is an Odoo identifier in the deployment's representative model; it is **not** assumed to be
   `res.users.id`, `hr.employee.id` or `fsm.person.id`. §8 Q1 must fix that meaning consistently.
@@ -199,10 +199,14 @@ The original eight names and their argument meanings are retained; v0.6 adds `ge
 - One call returns against **one** done delivery picking. Lines that resolve to several done deliveries
   of the order, a product that appears on more than one move of that picking, or a lot/serial-tracked
   move (`has_tracking != "none"`) end in `status="conflict"` with a warning code and no write; tracked
-  products are deferred. Quantities are in the original move's unit of measure.
+  products are deferred. Quantities are in the original move's unit of measure; a wizard line whose
+  `uom_id` (Odoo 16: the product's base unit) differs from the move's `product_uom` is refused as
+  `uom_mismatch:<product_id>` rather than converted, and an unreadable move unit as
+  `unit_unverified:<product_id>` (PR #2401 review, finding 4).
 - Re-read mutable order/picking state after approval before writes. A stale selection needs a new
   approval or a conflict outcome. Multiple RPCs are not atomic; document remaining concurrency limits.
-- `photo` is strict base64 or an HTTP(S) URL; reject local paths and arbitrary text before calling
+- `photo` is a base64 image (bare, or a `data:image/...;base64,` URL, stored bare) whose bytes carry a
+  JPEG/PNG/GIF/WebP/HEIF signature; reject other URLs, local paths and arbitrary text before calling
   the permissive inherited binary helper. Attachment policy remains the existing host policy.
 
 ### Authorization, secrets and state transitions
@@ -390,12 +394,12 @@ class GetKioskInput(_OdooBaseInput):
 
 
 class CreateReturnDraftInput(_OdooBaseInput):
-    """Validate order, nonempty lines, nonblank reason and URL/base64 photo before any mutation."""
+    """Validate order, nonempty lines, nonblank reason and base64 photo before any mutation."""
 
     order_id: int = Field(..., ge=1)
     lines: list[ReturnLine] = Field(..., min_length=1)   # duplicates rejected
     reason: str                                          # nonblank after strip
-    photo: str | None = None                             # strict base64 or http(s) URL; local paths rejected
+    photo: str | None = None                             # base64 image only; other URLs and local paths rejected
 
 
 class ValidateLoadingPickInput(_OdooBaseInput):
@@ -534,6 +538,7 @@ class FsmOrderDetail(BaseModel):
     deliveries: list[FsmPickingDetail] = Field(default_factory=list)
     returns: list[FsmPickingDetail] = Field(default_factory=list)
     returns_pending: bool = False          # same predicate complete_fso uses to block
+    warnings: list[str] = Field(default_factory=list)  # `kiosk_unreadable`: kiosk read failed, location None
 ```
 
 ### Module 2: Toolkit, read tools and model catalog
@@ -629,10 +634,11 @@ async def create_return_draft(
     """Require strict rep approval; create an unvalidated return via the Reverse Transfer wizard (§8 Q2).
 
     Order: validate input → resolve the order's single done delivery → open the wizard (onchange) and
-    check every line against its returnable quantity → `_confirm_rep` → re-open the wizard and re-check
-    (stale → `conflict`) → create the wizard with the adjusted lines → `create_returns` → post the reason
+    check every line against its returnable quantity → `_confirm_rep` → re-read the order (stage, rep,
+    company) and its done delivery, re-open the wizard and re-check (stale → `conflict`) → create the wizard with the adjusted lines → `create_returns` → post the reason
     on the new picking → optional photo → read back. Retain the picking identity after partial failure;
-    after an ambiguous `create_returns` failure, look for a return created since the start, never replay.
+    after an ambiguous `create_returns` failure, claim a new incoming picking only if its moves return exactly
+    the planned (move, quantity) set; otherwise report `return_may_exist`; never replay.
     """
 
 @requires_permission("odoo.write")
@@ -681,7 +687,8 @@ def plan_return_lines(
     """Map each requested product to exactly one wizard line; set its quantity, zero every other line.
 
     Returns the adjusted lines and warning codes (`product_not_delivered`, `ambiguous_product`,
-    `exceeds_returnable`, `tracked_product_unsupported`); any warning means the caller writes nothing.
+    `exceeds_returnable`, `tracked_product_unsupported`, `unit_unverified`, `uom_mismatch`); any warning means the
+    caller writes nothing.
     """
 
 
@@ -835,7 +842,8 @@ until those exist, fixtures that would assert a deployment field name stay out o
   the PIN is absent from logs, persisted conversations, returned data and RPC exception text.
 - [ ] **AC10:** Returns go through the Reverse Transfer wizard (onchange, then create, then
   `create_returns`) against one done delivery; quantities never exceed the wizard's returnable quantity;
-  the result is reported as an unvalidated return (`assigned`), never as `draft`; photo accepts URL/base64
+  the result is reported as an unvalidated return (`assigned`), never as `draft` (a read-back in `draft`, `done` or
+  `cancel` is `unexpected_return_state`); photo accepts base64
   only; a partial failure after creation reports the created picking ID; nothing is replayed.
 - [ ] **AC11:** Stock validation reports per-picking state, wizards, no-work and partial batches;
   `ok=True` requires observed terminal postconditions for a nonempty selection.
@@ -905,7 +913,7 @@ class OdooToolkit(AbstractToolkit):  # line 167
     async def _read_one(self, model: str, record_id: int, fields: list[str] | None = None) -> dict[str, Any]:  # line 294
     async def _get_fields_metadata(self, model: str) -> dict[str, Any]:  # line 307
     @staticmethod
-    async def _resolve_binary_source(source: str) -> bytes:  # line 319 — permissive; not a local-file reader
+    async def _resolve_binary_source(source: str) -> bytes:  # line 319 — not a local-file reader; URLs via odoo/safe_fetch.py (yarl-parsed host, public literal/resolved addresses only, ≤3 re-checked redirects, one 30 s deadline for the whole chain, 20 MiB cap — FEAT-936 review)
     async def list_models(self) -> ModelsResult:  # line 368
     async def attach_document(self, res_model: str, res_id: int, name: str, source: str,
                               mimetype: Optional[str] = None,
@@ -997,7 +1005,9 @@ named arguments, never the four-positional form, because JSON-2 maps only one ID
 "stock.picking", "active_id": pid, "active_ids": [pid]}`; then `_execute("stock.return.picking", "create",
 [values], {"context": ctx})` and `_execute("stock.return.picking", "create_returns", [[wizard_id]],
 {"context": ctx})`. The reason is posted with `_execute("stock.picking", "message_post", [[picking_id]],
-{"body": reason})` — the one call of this path **not** exercised in the staging test; a failure is
+{"body": f"<p>{html.escape(reason)}</p>"})` — escaped because Odoo 16 treats a `str` body as HTML
+(sanitized, not escaped) and the reason is free text from a user or a model (Odoo 17+ escapes a `str`
+body itself; revisit if the target version moves) — the one call of this path **not** exercised in the staging test; a failure is
 `partial` with warning `reason_not_recorded`, never a reason to undo the return. Every one of these tuples has at most one positional ID collection, so the generic JSON-2 record-method
 path maps them; verify through `_build_body` (`test_fieldservice_json2_call_contracts`). Relational values
 in the onchange result arrive as `[id, name]` pairs: normalize to ids before `create`. The line set is
@@ -1022,7 +1032,8 @@ Odoo's (only returnable moves get a line); a requested product without a line is
 - `ODOO_FIELDSERVICE_*` constants are absent; no such import is authorized by this spec.
 - No polymorphic base `known_models` hook: assigning a subclass `_DEFAULT_KNOWN_MODELS` would not
   affect the base loop. Use an override, as the implemented Helpdesk does.
-- `_resolve_binary_source` is not a local-file reader. `get_tools_filtered` is a permission-context
+- `_resolve_binary_source` is not a local-file reader, and since the FEAT-936 review it fetches URLs only through
+  `odoo/safe_fetch.py` (host judged as yarl parses it; public addresses checked in the connector's resolver; at most 3 redirects, each re-checked; no env proxies; one deadline for the whole chain; size cap). `get_tools_filtered` is a permission-context
   API, not an `exclude=` convenience wrapper. `requires_permission` is metadata, not direct-call enforcement.
 - Do not use legacy root `parrot/` filesystem paths or import concrete tools from `parrot.tools.odoo`.
 
@@ -1445,7 +1456,7 @@ Summary: **7** confirmed · **4** rejected · **0** escalated.
   - `wiki/tools/odoo-fieldservice.md` — create (batch 1), update (batch 2): the nine tools, typed outcomes, generic connection
     settings, trusted rep approval setup, manager-PIN prerequisites, supported deployment evidence,
     units/day selection, draft/validation/completion semantics, wizard/partial-failure recovery and
-    URL/base64 photo examples (fake identifiers and environment-sourced credentials only). It explains
+    base64 photo examples (fake identifiers and environment-sourced credentials only). It explains
     the boundaries between Odoo, Softhealer Helpdesk and OCA Field Service, the expose-all consequence,
     the default-prefix collision, permission-enforcement prerequisites and the direct-call gates.
 - **API modules** (informational — docstring completeness expectation):

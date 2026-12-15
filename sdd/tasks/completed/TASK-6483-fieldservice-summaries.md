@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6482
@@ -240,8 +240,13 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-15
+**Notes**: Added `_day_rows` (now also does the ordering by location name then id, so `get_today_fsos` is just
+`_to_order` over its rows), `_sum_moves`, `_parse_day`, plus a small private `_sorted_totals` helper shared by both
+summaries. For an explicit date the UTC window is [day-1, day+2) and the comparison target is that date; for
+`None` it is today in each kiosk's tz. Validation: test_odoo_toolkit 94-suite green; ruff clean; fake-transport
+smoke run (units never merged, product-less moves skipped, picking domains outgoing / incoming-not-done-or-cancel,
+an order whose local date differs is excluded, empty day returns []).
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

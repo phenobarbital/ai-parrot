@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md` (v0.6)
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6481, TASK-6487
@@ -318,8 +318,8 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder not_configured)
+**Date**: 2026-12-15
+**Notes**: Created fieldservice_returns.py with open_return_wizard, plan_return_lines, create_return per blueprint; FILL INs completed. Smoke-checked with a fake execute; ruff/black clean. Unit tests belong to TASK-6495.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -420,8 +420,12 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder not_configured)
+**Date**: 2026-12-15
+**Notes**: Three model files created. Validators written as decorated `@field_validator` classmethods
+(the blueprint's lambda form was the allowed fallback). `hide_input_in_errors=True` set on the two PIN inputs,
+because Pydantic's default error text echoes `input_value` (AC9). `black -l 120` added a blank line after the
+module docstring. Validation: test_json2_transport 4 passed; ruff clean; manual checks of each validator.
+Ran with another worktree's read-only venv + PYTHONPATH (this worktree has no .venv, no network).
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
