@@ -304,3 +304,11 @@ def test_manifest_accepts_multiline_segments_with_original_layout(page_text: str
     manifest = build_offset_manifest(revision, units)
     assert manifest.units[0].text == page_text
     assert manifest.windows
+
+
+def test_thematic_separator_is_not_a_prose_paragraph() -> None:
+    """``---`` between paragraphs takes no ordinal; the next paragraph is renumbered (spec 2.3)."""
+    text = "Para one.\n\nPara two.\n\n---\n\nPara three."
+    units = _units_from_pages([(1, text)])
+    kinds = [(block.kind, block.paragraph) for block in units[0].blocks]
+    assert kinds == [("paragraph", 1), ("paragraph", 2), ("separator", None), ("paragraph", 3)]

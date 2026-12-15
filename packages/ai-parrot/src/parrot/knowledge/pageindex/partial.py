@@ -507,6 +507,9 @@ def _unit_from_text(
             )
         if block_kind == "table" and not _is_table_block(block_text):
             block_kind = "other"
+        if block_kind == "paragraph" and "\n" not in block_text.strip() and _SEPARATOR_RE.match(block_text):
+            # A thematic separator is structure, never a prose paragraph (it takes no ordinal).
+            block_kind = "separator"
         ordinal: Optional[int] = None
         if block_kind == "paragraph":
             paragraph_no += 1
