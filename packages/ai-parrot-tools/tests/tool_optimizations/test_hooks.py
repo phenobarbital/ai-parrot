@@ -501,6 +501,7 @@ def test_scope_real_kernel_verdict_is_denied(tmp_path, monkeypatch):
 
 def test_scope_verdict_without_command_joins_argvs(workspace, monkeypatch):
     """When guard_bash returns None as the second value, argvs are joined with &&."""
+
     def fake(command, *, worktree):
         return _Outcome("verdict", (("python", "x.py"), ("pytest", "a.py")), "m"), None
 
@@ -513,6 +514,7 @@ def test_scope_verdict_without_command_joins_argvs(workspace, monkeypatch):
 
 def test_scope_block_denies_with_message(workspace, monkeypatch):
     """A block outcome is denied with its message as the reason."""
+
     def fake(command, *, worktree):
         return _Outcome("block", (), "no scoped tests"), None
 
@@ -525,9 +527,9 @@ def test_scope_block_denies_with_message(workspace, monkeypatch):
 
 def test_scope_guard_error_is_silent(workspace, monkeypatch):
     """A guard_bash exception is silent — the hook does not break the session."""
+
     def fake(command, *, worktree):
         raise RuntimeError("guard failed")
 
     monkeypatch.setattr(hooks_module, "_load_scope_guard", lambda cwd: (fake, workspace))
     assert _run(_bash_payload("pytest packages/ai-parrot/tests"), host="codex", cwd=workspace) == ""
-
