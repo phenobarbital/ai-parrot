@@ -1,6 +1,6 @@
 ---
 title: OdooFieldServiceToolkit
-summary: OCA Field Service route tools (orders, kiosks, loading/return summaries, gated completion) on top of OdooToolkit.
+summary: OCA Field Service route tools (orders, per-order detail, kiosks, loading/return summaries, gated returns and completion) on top of OdooToolkit.
 ---
 
 # OdooFieldServiceToolkit
@@ -27,6 +27,8 @@ connection settings and uses none of the Helpdesk credentials, field mappings or
 - `odoo_get_loading_summary(rep_id, date=None)` — outbound (delivery) quantities as `list[LoadingSummaryLine]`
 - `odoo_get_return_summary(rep_id, date=None)` — pending return quantities as `list[ReturnSummaryLine]`
 - `odoo_complete_fso(order_id)` — completes an order after approval, returns `FsmStageResult`
+- `odoo_get_fso_detail(order_id)` — one order with its kiosk, delivery and return pickings and their move lines, as `FsmOrderDetail`; raises when the order is missing or outside `company_id`
+- `odoo_create_return_draft(order_id, lines, reason, photo=None)` — creates an **unvalidated** return (Reverse Transfer) after approval, returns `FsmReturnDraftResult`
 - `list_models()` is overridden: it lists `fsm.order` and `fsm.location` first, then the generic models, each
   with the connected user's ACLs. A model the user cannot probe reports all operations as `False`.
 
@@ -55,6 +57,18 @@ configuration in your deployment.
   `applied` is `True` only when this call changed the order. Warning codes: `returns_pending`,
   `no_representative`, `approval_not_granted`, `out_of_company`, `order_closed_not_completed`,
   `stage_changed_after_approval`, `no_state_change`, `not_found`, `action_failed:<ExceptionType>`.
+- `FsmReturnDraftResult.status` is one of `created`, `denied`, `conflict`, `partial`, `error`. Warning codes:
+  `not_found`, `out_of_company`, `no_representative`, `no_done_delivery`, `multiple_done_deliveries`,
+  `product_not_delivered:<product_id>`, `ambiguous_product:<product_id>`, `exceeds_returnable:<product_id>`,
+  `tracked_product_unsupported:<product_id>`, `approval_not_granted`, `stale_after_approval`,
+  `create_returns_unconfirmed`, `create_failed:<ExceptionType>`, `reason_not_recorded`,
+  `attachment_failed:<ExceptionType>`, `verification_failed`, `unexpected_return_state`. Once the picking exists
+  it is always reported in `picking`, whatever else fails.
+- `FsmOrder.rep_id` is `None` for an order that has no representative assigned yet (`get_fso_detail` returns such
+  orders); it is never filled with a made-up id. `get_today_fsos` always sets it.
+- `FsmOrderDetail` holds `order`, `location`, `deliveries`, `returns` (each `FsmPickingDetail` with `FsmMoveLine`
+  lines: `demand_qty`, `done_qty`, `uom_id`, `returned_move_id`) and `returns_pending`, the same predicate
+  `complete_fso` uses to block.
 - Summary lines carry `product_id`, `product_name`, `uom_id` and a quantity. One line per product **and** unit
   of measure: different units are never added together.
 
@@ -77,6 +91,18 @@ kiosk = await toolkit.get_kiosk(location_id=10)
 result = await toolkit.complete_fso(order_id=orders[0].id)
 if result.status == "blocked" and "returns_pending" in result.warnings:
     ...  # the warehouse manager completes this order after validating the return
+
+detail = await toolkit.get_fso_detail(order_id=1)                    # read-only, no approval
+delivery = detail.deliveries[0]
+
+draft = await toolkit.create_return_draft(
+    order_id=1,
+    lines=[{"product_id": 42, "quantity": 2}],                       # or ReturnLine(...)
+    reason="Damaged in transit",
+    photo=None,                                                       # https URL or base64, never a local path
+)
+if draft.status == "partial":
+    ...  # the return exists (draft.picking.id); check draft.warnings, do not call again
 ```
 
 Use fake identifiers and take credentials from the environment; never put them in code.
@@ -105,9 +131,27 @@ Use fake identifiers and take credentials from the environment; never put them i
   the same records without the approval gate. The gates protect the domain methods only; rely on Odoo ACLs and
   record rules, and on the host's configured permission resolver (`requires_permission` metadata is not enforced
   by a direct Python call).
-- **Not available yet.** `create_return_draft`, `validate_loading_pick` and `validate_returns` are not part of
-  this release: they wait on a staging write test for return creation and on a server-side manager-PIN method in
-  the target Odoo (spec §8 Q2/Q4). They are not exposed as tools.
+- **Returns are unvalidated, not draft.** `create_return_draft` keeps its historical name, but Odoo creates the
+  return already reserved (`assigned`). `created` means: an incoming picking of the order, not done or cancelled.
+- **One delivery per call.** The order must have exactly one done delivery (`no_done_delivery` /
+  `multiple_done_deliveries` otherwise). Quantities are in the original move's unit and cannot exceed what the
+  Reverse Transfer wizard reports as returnable (`exceeds_returnable`); a product with no wizard line is
+  `product_not_delivered`, one on several moves is `ambiguous_product`. Every refusal happens before anyone is
+  asked and writes nothing.
+- **Tracked products are refused.** A lot- or serial-tracked move ends in `conflict`
+  (`tracked_product_unsupported`); they are deferred.
+- **Approval and stale re-check.** The representative's approvers see the order, delivery, each product and
+  quantity, and the reason. After approval the wizard is opened again and the planned lines compared; any
+  difference is `conflict` (`stale_after_approval`) with no write.
+- **Partial outcomes keep the picking and are never replayed.** A failed reason post, photo or read-back leaves
+  the created return in `picking` with a warning (`partial`). If `create_returns` itself fails, the toolkit looks
+  for a return created meanwhile (`create_returns_unconfirmed`, `partial`) and otherwise reports
+  `create_failed:<ExceptionType>`; it never calls the wizard twice.
+- **Representative permissions are a deployment prerequisite.** The return path was verified with an
+  administrator user only; make sure the connected Odoo user may run the Reverse Transfer wizard and post
+  messages on pickings.
+- **Not available yet.** `validate_loading_pick` and `validate_returns` wait on a server-side manager-PIN
+  method in the target Odoo (spec §8 Q4). They are not exposed as tools.
 
 ## Related
 
