@@ -303,10 +303,10 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-15T06:40:13+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-15T06:43:35+00:00",
       "parallel": true,
       "priority": "medium",
       "effort": "S",
@@ -316,7 +316,8 @@
         "TASK-6487"
       ],
       "parallelism_notes": "exports the four types created by TASK-6489; modifies models/__init__.py last edited by TASK-6485; validation runs test_fieldservice_toolkit.py created by TASK-6487",
-      "file": "sdd/tasks/active/TASK-6493-batch2-exports.md"
+      "file": "sdd/tasks/completed/TASK-6493-batch2-exports.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6494",
