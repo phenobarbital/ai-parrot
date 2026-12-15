@@ -26,9 +26,10 @@ docs:
 > anchors moved, and the HITL journal changed `request_human_input` failure modes (§2 Authorization).
 > Live schema evidence for §8 was read on 2026-12-14 from the target deployment (Odoo 16.0,
 > read-only `fields_get`/`search_read`/`search_count`); deployment identifiers are kept out of this spec.
-> As of 2026-12-14, Q1 and Q3 are resolved at schema level from live deployment evidence; Q2, Q4 and Q5
-> carry partial evidence; Q6 is unchanged; Q7 (read path first, scope unchanged) and Q8 (no outbound
-> webhook: consumers poll by `write_date`) were added and answered.
+> As of 2026-12-15, Q1, Q3, Q5 and Q6 are resolved; Q2 has its call path and waits for one write test
+> on a staging deployment; Q4 needs a server-side method that the deployment does not have yet (a
+> proposal to its Odoo maintainers is in progress); Q7 (read path first, scope unchanged) and Q8 (no
+> outbound webhook: consumers poll by `write_date`) are answered.
 > This document does not claim live OCA validation.
 >
 > **Renumbered (§8 Q0):** this feature carried FEAT-216 until 2026-12-02, which collided with
@@ -1154,6 +1155,21 @@ keeps that evidence privately.
   `allow_stock_move_creation` / `stock_move_creation_mode` switches on the order and its type: requested
   quantities per order are a first-class record, a candidate source for `get_loading_summary` alongside
   the delivery moves (to be confirmed with the Odoo maintainer).
+  *Call path found 2026-12-15 (read-only: form views and the deployment's addon source):*
+  - **Return creation:** the standard `stock.return.picking` wizard ("Reverse Transfer") — create it with
+    `active_model="stock.picking"` / `active_id=<done delivery picking>` in context, adjust its
+    `product_return_moves` lines, then call `create_returns`. The deployment overrides `create_returns` to
+    run with elevated rights for field users who are not dispatchers, so a representative's session can
+    call it. It returns an action whose `res_id` is the new return picking: that is the unique reference
+    `create_return_draft` reports.
+  - **Validation:** `stock.picking.button_validate`. The deployment adds a guard that raises `UserError`
+    for an FSM return picking whose source and destination are the same internal location. Upstream,
+    `button_validate` may return an action (immediate-transfer or backorder wizard) instead of `True`:
+    the toolkit must report that as a distinct outcome, never as success, and confirm `state == "done"`
+    by read-back.
+  - **Still open:** whether representatives use the wizard path or edit the return pickings created with
+    the order; lot/serial-tracked products; backorder policy. One write test on a staging deployment
+    settles them. — *Owner: Juan2coder (staging test) / target Odoo maintainer.*
 - [x] **Q3** — *Resolved at schema level 2026-12-14.* `fsm.location`: `ref` = the kiosk's business code
   (the stable key consumers join on); address on the location's own partner fields (`street`, `city`,
   `zip`, `state_id`, `country_id`) and `tz`; `inventory_location_id` = serving warehouse stock location;
@@ -1165,22 +1181,38 @@ keeps that evidence privately.
   location of the target company, so `FsmLocation` returns `None` for them (never zeros), per §2.
 - [ ] **Q4** — Exact server-side manager-PIN method and named args; manager identity and scope,
   response/error semantics, rate limit, secure collection/redaction/history path; evidence that supported
-  hosts do not persist/echo the PIN. — *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3
+  hosts do not persist/echo the PIN. — *Owner: Juan2coder (proposal) / target Odoo maintainer* — Blocks: M3
   `validate_loading_pick`, `validate_returns`, `_verify_manager_pin`; the AC8–AC9 security sign-off.
-  *Evidence 2026-12-14:* `res.users` exposes a `pin` char field (the HR employee PIN); it was not read.
-  Its existence does not supply a server-side verification method — still open.
-- [ ] **Q5** — Exact completion action or approved explicit stage update, target stage/terminal predicate,
-  expected-current-state behavior, and whether outstanding return/stock work blocks completion. —
-  *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3 `complete_fso`. *Partial evidence
-  2026-12-14:* terminal predicate = the shared stage named **"Completed"** (`is_closed = True`);
-  "Cancelled" is also closed but not a completion. The target company adds its own intermediate stages
-  (draft, open, in progress, returns, waiting for return), so stage ids must be resolved by configuration,
-  never hard-coded. `fieldservice_stage_validation` is installed, so stage changes may carry required-field
-  validations. Completion time is the latest tracked change of `stage_id` to the terminal stage
-  (`mail.tracking.value`), not `write_date`. The completion action itself remains open.
-- [ ] **Q6** — Trusted mapping from representative IDs to approval recipients/channel, caller-to-route
-  access rules, configured permission resolver and confirmation infrastructure for inherited tools. —
-  *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3 `_confirm_rep` routing fixtures; safe deployment.
+  *Finding 2026-12-15:* the target deployment has **no** server-side PIN verification method. Its custom
+  addons were searched and the only PIN data is the HR employee `pin` char field (mirrored on `res.users`),
+  which was not read. Reading that field and comparing it client-side is exactly what §2 forbids, so it is
+  not an option. *Next step:* propose to the deployment's Odoo maintainers a server-side method that takes
+  the manager identity, the PIN and the scope (the picking or order being approved), returns only a
+  boolean or a typed failure, rate-limits and audits attempts, and never returns or logs the PIN. The
+  toolkit takes that method's model, name and argument names from configuration, so no code here depends
+  on the deployment's naming. Until it exists, the two PIN-gated writes stay blocked; nothing else does.
+- [x] **Q5** — *Resolved 2026-12-15 (Juan2coder, from the deployment and its business owner).*
+  - **Action:** `fsm.order.action_complete` (core `fieldservice`; the form shows it to the field-user group
+    and hides it once the order is in a closed stage). No direct `stage_id` write.
+  - **Terminal predicate:** the shared stage named "Completed" (`is_closed = True`); "Cancelled" is also
+    closed but is not a completion. Stage ids are resolved by configuration, never hard-coded. No stage has
+    `validate_field_ids` configured today, so `fieldservice_stage_validation` adds no required fields;
+    the read-back must still surface a validation error if one is added later.
+  - **Outstanding returns block the representative.** The deployment has an intermediate "pending
+    return" stage: the visit is done but product must come back, and **the warehouse manager** completes
+    the order after receiving and validating the return. So `complete_fso` reads the order's return
+    pickings first; if any is neither `done` nor `cancel`, it refuses with a typed `returns_pending`
+    outcome and writes nothing. Moving the order to the pending-return stage stays with the deployment's
+    own process, not this toolkit.
+  - Completion time is the latest tracked change of `stage_id` to the terminal stage
+    (`mail.tracking.value`), not `write_date`.
+- [x] **Q6** — *Resolved 2026-12-15 (Juan2coder).* The approval recipient for `_confirm_rep` is the
+  **representative's manager**. The rep → manager mapping, the delivery channel (the consumer has several,
+  not one messaging platform) and caller-to-route access rules belong to the consumer application, not
+  to Odoo or this toolkit. M3 therefore takes them as constructor-injected dependencies: an async
+  recipient resolver and an access predicate, delivered through the channels the HITL manager is
+  configured with. There is no default mapping inside the toolkit; when either dependency is missing,
+  every write tool fails closed (not approved). Routing fixtures in M5 use fake resolvers.
 
 - [x] **Q7 — Delivery order of the tasks.** — *Answered 2026-12-14 (Juan2coder), pending jesuslarag's
   acknowledgement; the eight-operation scope is unchanged.* `/sdd-task` orders the tasks so that the
@@ -1285,3 +1317,4 @@ no historical Helpdesk/base spec rewrite is required for this feature.
 | 0.2 | 2026-12-02 | jesuslarag (via Codex) | Revisit against implemented Odoo/Helpdesk and current JSON-2/HITL contracts; domain model split, local catalog, verified outcomes, scoped modules/tests/docs, refreshed anchors and explicit readiness blockers; reopen as review |
 | 0.3 | 2026-12-02 | jesuslarag (via Claude) | Conform to the current template: Governing Decisions/Decisions/Consequences, full M1–M4 Interface Skeletons with `verified:` anchors, ladder evidence inline, 4-column delegation table, §6 split into Verified Imports/Signatures/Integration Points, one-anchor Edit Sites rows, parseable Validation Contract + Test Data/Fixtures, `[ ]` open questions with owners, template §9/§10/Worktree Strategy; renumbered FEAT-216 → FEAT-936 (Q0); status approved with Q1–Q6 as per-task blockers |
 | 0.4 | 2026-12-14 | Juan2coder (via Claude) | Re-verify §6 against `cf9eab6789` (`parrot_tools/odoo` unchanged; `parrot/` anchors renumbered); fail-closed note for the new HITL journal (`HitlAuditUnavailable`); resolve Q1 and Q3 and add partial evidence to Q2/Q4/Q5 from read-only reads of the target deployment (rep = `fsm.person`, date-only `scheduled_date_start`, dayroute 1:1 and no route order, `fsm.location.ref` as the kiosk key, planogram template lines, no coordinates, location tz); add and answer Q7 (read path first, scope unchanged) and Q8 (no outbound webhook, poll by `write_date`) |
+| 0.5 | 2026-12-15 | Juan2coder (via Claude) | Resolve Q5 (`action_complete`; outstanding returns block the representative, the warehouse manager completes) and Q6 (rep's manager approves; resolver and access predicate injected by the consumer, fail closed); add the Q2 call path (`stock.return.picking` → `create_returns`, `button_validate` outcomes), pending one staging write test; record that Q4 needs a server-side PIN method proposed to the deployment's maintainers |
