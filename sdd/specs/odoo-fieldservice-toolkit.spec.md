@@ -667,7 +667,8 @@ _RETURN_ONCHANGE_SPEC: dict[str, str]
 
 
 async def open_return_wizard(execute: Execute, picking_id: int) -> dict[str, Any]:
-    """Run `stock.return.picking.onchange` for `picking_id` (active_model/active_id/active_ids in context).
+    """Run `stock.return.picking.onchange` for `picking_id` with named arguments (§6 RPC shape) and the
+    active_model/active_id/active_ids context.
 
     Returns the header values and the line create-commands normalized to plain dicts. A plain `create`
     with only the context yields an empty wizard in the verified deployment; never rely on it.
@@ -989,14 +990,18 @@ in `kwargs`. The generic JSON-2 fallback accepts no positional arguments or one 
 arbitrary positional wizard/PIN arguments. ACL checks `[operation]` are now explicitly supported.
 The current create fallback is owned by the transport; do not add another retry in the domain layer.
 
-Return wizard (v0.6, verified on a staging deployment): `_execute("stock.return.picking", "onchange",
-[[], {"picking_id": pid}, "picking_id", spec], {"context": ctx})` with `ctx = {"active_model":
+Return wizard (v0.6, verified on a staging deployment; the named-argument `onchange` form re-verified
+read-only on production, wizard count unchanged): `_execute("stock.return.picking", "onchange", [[]],
+{"values": {"picking_id": pid}, "field_name": "picking_id", "field_onchange": spec, "context": ctx})` —
+named arguments, never the four-positional form, because JSON-2 maps only one ID collection (S6) — with `ctx = {"active_model":
 "stock.picking", "active_id": pid, "active_ids": [pid]}`; then `_execute("stock.return.picking", "create",
 [values], {"context": ctx})` and `_execute("stock.return.picking", "create_returns", [[wizard_id]],
 {"context": ctx})`. The reason is posted with `_execute("stock.picking", "message_post", [[picking_id]],
 {"body": reason})` — the one call of this path **not** exercised in the staging test; a failure is
-`partial` with warning `reason_not_recorded`, never a reason to undo the return. The JSON-2 transport needs `onchange`, `create_returns` and `message_post` mapped as
-record methods; verify the emitted tuples through `_build_body` (`test_fieldservice_json2_call_contracts`).
+`partial` with warning `reason_not_recorded`, never a reason to undo the return. Every one of these tuples has at most one positional ID collection, so the generic JSON-2 record-method
+path maps them; verify through `_build_body` (`test_fieldservice_json2_call_contracts`). Relational values
+in the onchange result arrive as `[id, name]` pairs: normalize to ids before `create`. The line set is
+Odoo's (only returnable moves get a line); a requested product without a line is `product_not_delivered`.
 
 ### Does NOT Exist (Anti-Hallucination)
 
@@ -1304,7 +1309,7 @@ keeps that evidence privately.
     delivery moves), so the wizard path is the deployment's own path. Observed, in order:
     1. `create` on the wizard with only `active_*` context yields **no lines and no return location**:
        Odoo 16 fills them in the `picking_id` onchange, which an RPC `create` never runs.
-    2. `onchange([], {"picking_id": pid}, "picking_id", spec)` returns the return location, the
+    2. `onchange` (named `values`/`field_name`/`field_onchange`, §6 RPC shape) returns the return location, the
        original/parent locations, the company and one line create-command per returnable move (default
        quantity = the returnable quantity).
     3. Creating the wizard with those values (requested line set, others 0) and calling `create_returns`
