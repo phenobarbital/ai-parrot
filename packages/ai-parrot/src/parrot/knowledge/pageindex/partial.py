@@ -662,6 +662,7 @@ def build_offset_manifest(revision: DocumentRevision, units: list[CanonicalUnit]
             "source_map_mismatch",
             {"doc_id": revision.doc_id, "revision": revision.revision, "limit": 0},
         )
+
     def mismatch(**extra: Any) -> PartialSearchError:
         return PartialSearchError(
             "source_map_mismatch", {"doc_id": revision.doc_id, "revision": revision.revision, **extra}
@@ -2089,10 +2090,17 @@ def _select_unit_candidates(
         if base_end - base_start <= options.max_passage_chars:
             pieces.append((base_start, base_end, _paragraph_for_unit_range(unit, base_start, base_end), []))
         else:
+            # An oversized topic reduces to the complete paragraphs of the hit window itself,
+            # never to every paragraph of the topic (hits localize at window granularity).
+            reduce_start, reduce_end = (
+                (window.start, window.end)
+                if (base_start, base_end) != (window.start, window.end)
+                else (base_start, base_end)
+            )
             blocks = [
                 block
                 for block in unit.blocks
-                if block.start < base_end and base_start < block.end and block.kind in ("paragraph", "table")
+                if block.start < reduce_end and reduce_start < block.end and block.kind in ("paragraph", "table")
             ]
             if not blocks:
                 pieces.append((base_start, base_end, None, []))

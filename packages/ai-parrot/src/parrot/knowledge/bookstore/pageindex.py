@@ -48,6 +48,7 @@ _READ_DELEGATES: tuple[str, ...] = (
     "read_pages",
     "read_segments",
     "agentic_retrieve",
+    "extract",
 )
 #: Single-tree PageIndex tools that write; ``_authorize(tree_name, op)`` runs before delegating.
 _WRITE_DELEGATES: tuple[str, ...] = (
