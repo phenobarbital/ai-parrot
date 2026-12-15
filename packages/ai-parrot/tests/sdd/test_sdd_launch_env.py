@@ -34,7 +34,6 @@ def _no_real_coder_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
     """The coder preflight has dedicated tests; elsewhere it must not spawn an MCP server."""
 
     def stub(worktree: Path, env: dict[str, str]) -> str:
-        env.setdefault("PARROT_SDD_CODER_PREFLIGHT", "reachable")
         return "launch-worker: parrot-sdd-coder preflight: reachable (stubbed)"
 
     monkeypatch.setattr(launcher, "_coder_preflight", stub)
