@@ -24,13 +24,14 @@ Usage:
 import json
 import secrets
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from navconfig.logging import logging
 
-from .base import HumanChannel, ESCALATE_OPTION_KEY
+from .base import HumanChannel, ESCALATE_OPTION_KEY, CommentCallback
 from ..journal import HitlAuditUnavailable
 from ..models import (
     HumanInteraction,
@@ -38,7 +39,10 @@ from ..models import (
     InteractionType,
     ChoiceOption,
     PromptState,
+    comment_requirement,
 )
+
+_COMMENT_SKIP_DATA = "hitl:comment:skip"
 
 try:
     from aiogram import Bot, Router, F
@@ -46,6 +50,7 @@ try:
     from aiogram.types import (
         CallbackQuery,
         ContentType,
+        ForceReply,
         InlineKeyboardMarkup,
         InlineKeyboardButton,
         Message,
@@ -58,6 +63,19 @@ except ImportError:
 
 
 _CANCEL_RETRY_TEXT = "⚠️ Cancellation not recorded. Please try again."
+
+
+@dataclass
+class _PendingComment:
+    """A chat waiting for the reason of one decision (FEAT-996)."""
+
+    interaction_id: str
+    respondent: str
+    response_id: str
+    held: Optional[HumanResponse] = None  # strict: the decision not yet submitted
+    token: Optional[str] = None  # strict: tombstoned only after the held submit
+    token_data: Optional[dict] = None
+    message: Any = None  # strict: the original prompt message, edited after submit
 
 
 class TelegramHumanChannel(HumanChannel):
@@ -83,6 +101,12 @@ class TelegramHumanChannel(HumanChannel):
 
     channel_type = "telegram"
     render_reject_button = True
+
+    # Comment prompt texts (overridable like render_reject_button)
+    comment_prompt_required: str = "✍️ Please reply with the reason for your decision."
+    comment_prompt_optional: str = "✍️ Reply with a comment, or tap Skip."
+    comment_skip_label: str = "Skip"
+    comment_recorded_ack: str = "✅ Comment recorded."
 
     def __init__(
         self,
@@ -119,6 +143,10 @@ class TelegramHumanChannel(HumanChannel):
         self._awaiting_text: Dict[int, str] = {}
         self._awaiting_delivery: Dict[int, Optional[str]] = {}
         self._delivery_ids: Dict[tuple[str, str], Optional[str]] = {}
+
+        # Chats waiting for a decision's reason (FEAT-996): {chat_id: _PendingComment}. In-memory only.
+        self._awaiting_comment: Dict[int, _PendingComment] = {}
+        self._comment_callback: Optional[CommentCallback] = None
 
         # Track every pending interaction per chat (all types) so /cancel can
         # abort them. Callback interactions live in Redis tokens; this is the
@@ -190,7 +218,7 @@ class TelegramHumanChannel(HumanChannel):
 
     def _awaiting_text_filter(self, message: "Message") -> bool:
         """Filter: only handle the message when we're awaiting a reply here."""
-        return message.chat.id in self._awaiting_text
+        return message.chat.id in self._awaiting_text or message.chat.id in self._awaiting_comment
 
     def _has_pending_filter(self, message: "Message") -> bool:
         """Filter: only handle /cancel when there is something to cancel."""
@@ -216,6 +244,10 @@ class TelegramHumanChannel(HumanChannel):
         ``"button_cancel"`` for the ✕ inline button.
         """
         self._cancel_callback = callback
+
+    async def register_comment_handler(self, callback: CommentCallback) -> None:
+        """Store the manager's ``attach_comment`` (soft-mode late reasons)."""
+        self._comment_callback = callback
 
     async def send_interaction(
         self,
@@ -262,7 +294,11 @@ class TelegramHumanChannel(HumanChannel):
             return False
 
     async def send_notification(self, recipient: str, message: str) -> bool:
-        """Send a simple text notification; ``False`` if Telegram did not accept it."""
+        """Send a simple text notification; ``False`` if Telegram did not accept it.
+
+        Comments are free text and can break Markdown entity parsing: on failure with a parse mode set,
+        retry once as plain text (FEAT-996 AC22).
+        """
         try:
             await self.bot.send_message(
                 chat_id=int(recipient),
@@ -270,10 +306,19 @@ class TelegramHumanChannel(HumanChannel):
                 parse_mode=self.parse_mode,
             )
         except Exception:
-            self.logger.exception(
-                "Failed to send notification to %s", recipient
-            )
-            return False
+            if self.parse_mode is None:
+                self.logger.exception("Failed to send notification to %s", recipient)
+                return False
+            # Retry once with plain text (AC22)
+            try:
+                await self.bot.send_message(
+                    chat_id=int(recipient),
+                    text=message,
+                    parse_mode=None,
+                )
+            except Exception:
+                self.logger.exception("Failed to send notification to %s (retry with plain text)", recipient)
+                return False
         return True
 
     async def cancel_interaction(
@@ -696,6 +741,14 @@ class TelegramHumanChannel(HumanChannel):
 
         telegram_user_id = str(callback_query.from_user.id)
 
+        # ── Skip button for comment prompt (FEAT-996) ──
+        if data == _COMMENT_SKIP_DATA:
+            pending = self._awaiting_comment.get(callback_query.message.chat.id)
+            if pending is not None and pending.held is None and pending.respondent == telegram_user_id:
+                self._awaiting_comment.pop(callback_query.message.chat.id, None)
+            await callback_query.answer()
+            return
+
         # ── Multi-choice toggle/done/cancel (master token path) ──
         if sub_action == "toggle" and sub_data:
             await self._handle_multi_toggle(
@@ -753,6 +806,35 @@ class TelegramHumanChannel(HumanChannel):
             },
         )
 
+        # FEAT-996: Check comment requirement and enforcement mode
+        requirement = await self._comment_requirement_for(interaction_id, value)
+        is_strict = await self._is_strict(interaction_id)
+        chat_id = callback_query.message.chat.id
+
+        if requirement == "required" and is_strict:
+            # Strict + required: hold the decision, prompt for comment with ForceReply
+            self._awaiting_comment[chat_id] = _PendingComment(
+                interaction_id=interaction_id,
+                respondent=telegram_user_id,
+                response_id=str(callback_query.id),
+                held=response,
+                token=token,
+                token_data=token_data,
+                message=callback_query.message,
+            )
+            await callback_query.answer()
+            try:
+                await self.bot.send_message(
+                    chat_id=chat_id,
+                    text=self.comment_prompt_required,
+                    reply_markup=ForceReply(),
+                    parse_mode=None,
+                )
+            except Exception:
+                self.logger.exception("Failed to send strict comment prompt to %s", chat_id)
+            return
+
+        # Soft path (or no comment required): submit the decision now
         if not await self._receive_response(response):
             return
 
@@ -777,9 +859,40 @@ class TelegramHumanChannel(HumanChannel):
         # Preserve authenticated provenance for late submissions while marking
         # this token consumed so it cannot reopen the interaction.
         await self._tombstone_response_token(token, token_data)
-        chat_id = callback_query.message.chat.id
         if not self._superseded(chat_id, interaction_id, token_data.get("delivery_id")):
             self._untrack_pending(chat_id, interaction_id)
+
+        # FEAT-996: After successful submission, prompt for comment if needed (soft mode)
+        if requirement != "none":
+            self._awaiting_comment[chat_id] = _PendingComment(
+                interaction_id=interaction_id,
+                respondent=telegram_user_id,
+                response_id=str(callback_query.id),
+            )
+            try:
+                if requirement == "required":
+                    prompt_text = self.comment_prompt_required
+                else:
+                    prompt_text = self.comment_prompt_optional
+
+                # Build keyboard with Skip button for optional comments
+                if requirement == "optional":
+                    keyboard = InlineKeyboardMarkup(
+                        inline_keyboard=[
+                            [InlineKeyboardButton(text=self.comment_skip_label, callback_data=_COMMENT_SKIP_DATA)]
+                        ]
+                    )
+                else:
+                    keyboard = None
+
+                await self.bot.send_message(
+                    chat_id=chat_id,
+                    text=prompt_text,
+                    reply_markup=keyboard,
+                    parse_mode=None,
+                )
+            except Exception:
+                self.logger.exception("Failed to send comment prompt to %s", chat_id)
 
     async def _handle_multi_toggle(
         self,
@@ -902,9 +1015,18 @@ class TelegramHumanChannel(HumanChannel):
         """Handle free-text replies from humans.
 
         Only processes messages from chats where we're actively
-        waiting for a text response.
+        waiting for a text response or a comment (FEAT-996).
         """
-        if message.chat.id not in self._awaiting_text:
+        chat_id = message.chat.id
+        telegram_user_id = str(message.from_user.id)
+
+        # FEAT-996: Route comment replies first
+        pending = self._awaiting_comment.get(chat_id)
+        if pending is not None and telegram_user_id == pending.respondent:
+            await self._finalize_comment(message, pending, (message.text or "").strip())
+            return
+
+        if chat_id not in self._awaiting_text:
             return  # Not waiting for input from this chat — ignore
 
         await self._finalize_text_response(message, message.text.strip())
@@ -961,6 +1083,84 @@ class TelegramHumanChannel(HumanChannel):
                 self._awaiting_text.pop(chat_id, None)
                 self._awaiting_delivery.pop(chat_id, None)
             self._untrack_pending(chat_id, interaction_id)
+
+    async def _finalize_comment(self, message: "Message", pending: _PendingComment, text: str) -> None:
+        """Deliver a reason reply: attach it (soft) or submit the held decision with it (strict)."""
+        chat_id = message.chat.id
+
+        # Empty text: re-send the prompt and keep the state
+        if not text:
+            try:
+                if pending.held is not None:
+                    # Strict mode: re-send required prompt
+                    await self.bot.send_message(
+                        chat_id=chat_id,
+                        text=self.comment_prompt_required,
+                        reply_markup=ForceReply(),
+                        parse_mode=None,
+                    )
+                else:
+                    # Soft mode: re-send optional prompt with Skip button
+                    keyboard = InlineKeyboardMarkup(
+                        inline_keyboard=[
+                            [InlineKeyboardButton(text=self.comment_skip_label, callback_data=_COMMENT_SKIP_DATA)]
+                        ]
+                    )
+                    await self.bot.send_message(
+                        chat_id=chat_id,
+                        text=self.comment_prompt_optional,
+                        reply_markup=keyboard,
+                        parse_mode=None,
+                    )
+            except Exception:
+                self.logger.exception("Failed to re-send comment prompt to %s", chat_id)
+            return
+
+        # Remove from awaiting state
+        self._awaiting_comment.pop(chat_id, None)
+
+        if pending.held is None:
+            # Soft mode: attach comment via callback
+            if self._comment_callback is not None:
+                try:
+                    ok = await self._comment_callback(
+                        pending.interaction_id,
+                        pending.respondent,
+                        pending.response_id,
+                        text,
+                    )
+                    if ok:
+                        await message.reply(self.comment_recorded_ack)
+                    else:
+                        await message.reply("⚠️ Could not record comment. It may have expired.")
+                except Exception:
+                    self.logger.exception("Failed to attach comment for %s", pending.interaction_id)
+                    await message.reply("⚠️ Could not record comment. Please try again.")
+            else:
+                await message.reply("⚠️ Comment handler not available.")
+        else:
+            # Strict mode: submit the held decision with the comment
+            pending.held.comment = text
+            if not await self._receive_response(pending.held):
+                return
+
+            # Acknowledge and edit the original message (mirror tap-path tail)
+            try:
+                await message.reply("✅ Response recorded.")
+                if pending.message is not None:
+                    await pending.message.edit_reply_markup(reply_markup=None)
+                    await pending.message.edit_text(
+                        pending.message.text + "\n\n✅ _Response recorded._",
+                        parse_mode=self.parse_mode,
+                    )
+            except Exception:
+                self.logger.debug("Failed to edit original message after strict comment submit")
+
+            # Tombstone the token and untrack
+            if pending.token and pending.token_data:
+                await self._tombstone_response_token(pending.token, pending.token_data)
+            if not self._superseded(chat_id, pending.interaction_id, pending.token_data.get("delivery_id") if pending.token_data else None):
+                self._untrack_pending(chat_id, pending.interaction_id)
 
     async def _handle_poll_answer(self, poll_answer: PollAnswer) -> None:
         """Forward an authenticated native-poll answer with delivery provenance."""
@@ -1418,6 +1618,8 @@ class TelegramHumanChannel(HumanChannel):
             "target_humans": interaction.target_humans,
             "recipient": recipient,
             "delivery_id": interaction.delivery_id,
+            "comment_mode": interaction.comment_mode,
+            "comment_enforcement": interaction.comment_enforcement,
         }
         if interaction.options:
             meta["options"] = [o.model_dump() for o in interaction.options]
@@ -1438,6 +1640,38 @@ class TelegramHumanChannel(HumanChannel):
         if not raw:
             return None
         return json.loads(raw)
+
+    async def _comment_requirement_for(self, interaction_id: str, value: Any) -> str:
+        """Return the comment requirement ('none' | 'optional' | 'required') for a decision.
+
+        Rebuilds a minimal HumanInteraction from stored meta and calls comment_requirement.
+        Returns 'none' on missing meta or validation error.
+        """
+        meta = await self._get_interaction_meta(interaction_id)
+        if meta is None:
+            return "none"
+        try:
+            # Rebuild minimal HumanInteraction for comment_requirement
+            from ..models import InteractionType
+
+            interaction = HumanInteraction(
+                question="",
+                interaction_type=InteractionType(meta.get("type", "approval")),
+                options=[ChoiceOption(**o) for o in meta.get("options") or []],
+                comment_mode=meta.get("comment_mode", "none"),
+                comment_enforcement=meta.get("comment_enforcement", "soft"),
+            )
+            return comment_requirement(interaction, value)
+        except Exception:
+            self.logger.exception("Failed to compute comment requirement for %s", interaction_id)
+            return "none"
+
+    async def _is_strict(self, interaction_id: str) -> bool:
+        """Return True if the interaction's comment_enforcement is 'strict'."""
+        meta = await self._get_interaction_meta(interaction_id)
+        if meta is None:
+            return False
+        return meta.get("comment_enforcement") == "strict"
 
     async def _store_message_id(
         self,
