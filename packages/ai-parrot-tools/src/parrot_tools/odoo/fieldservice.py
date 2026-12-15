@@ -17,25 +17,30 @@ from parrot.human import (
 )
 from parrot.interfaces.odoointerface import OdooError
 from parrot.tools.decorators import requires_permission, tool_schema
+from parrot_tools.odoo.models.entities import StockPicking
 from parrot_tools.odoo.models.envelopes import ModelInfo, ModelOperations, ModelsResult
 from parrot_tools.odoo.toolkit import OdooToolkit, _DEFAULT_KNOWN_MODELS
 
+from . import fieldservice_returns as returns
 from .models.fieldservice_entities import FsmLocation, FsmOrder
 from .models.fieldservice_envelopes import (
     FsmMoveLine,
     FsmOrderDetail,
     FsmPickingDetail,
+    FsmReturnDraftResult,
     FsmStageResult,
     LoadingSummaryLine,
     ReturnSummaryLine,
 )
 from .models.fieldservice_inputs import (
     CompleteFsoInput,
+    CreateReturnDraftInput,
     GetFsoDetailInput,
     GetKioskInput,
     GetLoadingSummaryInput,
     GetReturnSummaryInput,
     GetTodayFsosInput,
+    ReturnLine,
 )
 from .transport import AbstractOdooTransport, Protocol
 
@@ -563,3 +568,159 @@ class OdooFieldServiceToolkit(OdooToolkit):
         return self._stage_result(
             order_id, "error", before, stage_id=after.get("stage_id"), stage_name=name, warnings=["no_state_change"]
         )
+
+    # ------------------------------------------------------------------ returns (v0.6)
+
+    def _return_refusal(self, order_id: int, before: dict[str, Any]) -> FsmReturnDraftResult | None:
+        """Read-only refusals before planning; None means "may proceed"."""
+        if not before:
+            return FsmReturnDraftResult(status="error", warnings=["not_found"])
+        if self._company_id is not None and self._m2o_id(before.get("company_id")) != self._company_id:
+            return FsmReturnDraftResult(status="error", warnings=["out_of_company"])
+        if self._m2o_id(before.get("person_id")) is None:
+            return FsmReturnDraftResult(status="denied", warnings=["no_representative"])
+        return None
+
+    async def _done_delivery(self, order_id: int) -> tuple[int | None, str | None]:
+        """The order's single done delivery picking id, or (None, warning code)."""
+        rows = await self._search_all(
+            "stock.picking",
+            [("fsm_order_id", "=", order_id), ("picking_type_code", "=", "outgoing"), ("state", "=", "done")],
+            ["id"],
+        )
+        if not rows:
+            return None, "no_done_delivery"
+        if len(rows) > 1:
+            return None, "multiple_done_deliveries"
+        return int(rows[0]["id"]), None
+
+    async def _plan_return(
+        self, picking_id: int, lines: list[ReturnLine]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+        """Open the wizard, add each line's move tracking, plan the lines: (header, lines, warnings)."""
+        wizard = await returns.open_return_wizard(self._execute, picking_id)
+        move_ids = [line["move_id"] for line in wizard["lines"]]
+        if move_ids:
+            moves = await self._execute("stock.move", "read", [move_ids], {"fields": ["has_tracking"]})
+            tracking = {int(m["id"]): m.get("has_tracking") or "none" for m in moves or []}
+            for line in wizard["lines"]:
+                line["has_tracking"] = tracking.get(int(line["move_id"]), "none")
+        planned, warnings = returns.plan_return_lines(wizard["lines"], lines)
+        return wizard["header"], planned, warnings
+
+    async def _incoming_ids(self, order_id: int) -> set[int]:
+        """Ids of the order's incoming pickings (any state) — used to spot a return created by a failed call."""
+        rows = await self._search_all(
+            "stock.picking", [("fsm_order_id", "=", order_id), ("picking_type_code", "=", "incoming")], ["id"]
+        )
+        return {int(r["id"]) for r in rows}
+
+    async def _finish_return(
+        self, order_id: int, picking_id: int, reason: str, photo: str | None, warnings: list[str]
+    ) -> FsmReturnDraftResult:
+        """Post the reason, attach the photo, read back; the picking is reported whatever fails."""
+        attachment = None
+        try:
+            await self._execute("stock.picking", "message_post", [[picking_id]], {"body": reason})
+        except Exception as exc:  # noqa: BLE001 — the return exists; report, never undo
+            self.logger.warning("reason post failed for picking %s: %s", picking_id, type(exc).__name__)
+            warnings.append("reason_not_recorded")
+        if photo:
+            try:
+                attachment = await self.attach_document(
+                    "stock.picking", picking_id, f"return-{picking_id}-photo", photo
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.logger.warning("photo attach failed for picking %s: %s", picking_id, type(exc).__name__)
+                warnings.append(f"attachment_failed:{type(exc).__name__}")
+        fields = [
+            "name",
+            "state",
+            "picking_type_code",
+            "fsm_order_id",
+            "location_id",
+            "location_dest_id",
+            "origin",
+            "move_ids",
+        ]
+        try:
+            row = await self._read_one("stock.picking", picking_id, fields)
+        except Exception as exc:  # noqa: BLE001
+            self.logger.warning("return read-back failed for picking %s: %s", picking_id, type(exc).__name__)
+            warnings.append("verification_failed")
+            return FsmReturnDraftResult(
+                status="partial", picking=StockPicking(id=picking_id), attachment=attachment, warnings=warnings
+            )
+        ok = (
+            row.get("picking_type_code") == "incoming"
+            and self._m2o_id(row.get("fsm_order_id")) == order_id
+            and row.get("state") not in ("done", "cancel")
+        )
+        picking = StockPicking(id=picking_id, **{k: (None if v is False else v) for k, v in row.items() if k != "id"})
+        if not ok:
+            warnings.append("unexpected_return_state")
+            return FsmReturnDraftResult(status="error", picking=picking, attachment=attachment, warnings=warnings)
+        return FsmReturnDraftResult(
+            status="partial" if warnings else "created", picking=picking, attachment=attachment, warnings=warnings
+        )
+
+    async def _approved_create(
+        self, order_id: int, delivery_id: int, data: CreateReturnDraftInput, planned: list[dict[str, Any]]
+    ) -> FsmReturnDraftResult:
+        """Re-plan after approval (stale check), create the return once, then finish. Never replays."""
+        header2, planned2, warnings = await self._plan_return(delivery_id, data.lines)
+        if warnings or self._line_set(planned2) != self._line_set(planned):
+            return FsmReturnDraftResult(status="conflict", warnings=["stale_after_approval"])
+        existing = await self._incoming_ids(order_id)
+        try:
+            picking_id = await returns.create_return(self._execute, delivery_id, header2, planned2)
+        except Exception as exc:  # noqa: BLE001 — ambiguous: detect a created return, never replay
+            self.logger.warning("create_returns failed for order %s: %s", order_id, type(exc).__name__)
+            new = await self._incoming_ids(order_id) - existing
+            if len(new) == 1:
+                return FsmReturnDraftResult(
+                    status="partial", picking=StockPicking(id=next(iter(new))), warnings=["create_returns_unconfirmed"]
+                )
+            return FsmReturnDraftResult(status="error", warnings=[f"create_failed:{type(exc).__name__}"])
+        return await self._finish_return(order_id, picking_id, data.reason, data.photo, [])
+
+    @staticmethod
+    def _line_set(lines: list[dict[str, Any]]) -> list[tuple[int, float]]:
+        """Comparable view of a plan: ``(move_id, quantity)`` of the lines that will be returned."""
+        return sorted((int(line["move_id"]), float(line["quantity"])) for line in lines if line["quantity"] > 0)
+
+    @requires_permission("odoo.write")
+    @tool_schema(CreateReturnDraftInput)
+    async def create_return_draft(
+        self,
+        order_id: int,
+        lines: list[ReturnLine],
+        reason: str,
+        photo: str | None = None,
+    ) -> FsmReturnDraftResult:
+        """Create an unvalidated return (Reverse Transfer) after the representative's approval (§8 Q2).
+
+        The result is an incoming picking in a non-final state (observed ``assigned``), never ``draft``.
+        Refusals happen before approval; nothing is replayed after an ambiguous failure.
+        """
+        data = CreateReturnDraftInput(order_id=order_id, lines=lines, reason=reason, photo=photo)
+        before = await self._read_order_stage(order_id)
+        refusal = self._return_refusal(order_id, before)
+        if refusal is not None:
+            return refusal
+        delivery_id, problem = await self._done_delivery(order_id)
+        if delivery_id is None:
+            return FsmReturnDraftResult(status="conflict", warnings=[problem or "no_done_delivery"])
+        header, planned, warnings = await self._plan_return(delivery_id, data.lines)
+        if warnings:
+            return FsmReturnDraftResult(status="conflict", warnings=warnings)
+        label = f"{before['name']} " if before.get("name") else ""
+        items = "; ".join(f"product {line.product_id} x {line.quantity:g}" for line in data.lines)
+        summary = (
+            f"Create an unvalidated return for field service order {label}(#{order_id}) "
+            f"against delivery #{delivery_id}: {items}. Reason: {data.reason}"
+        )
+        rep_id = self._m2o_id(before.get("person_id")) or 0
+        if not await self._confirm_rep(rep_id, "create_return_draft", summary):
+            return FsmReturnDraftResult(status="denied", warnings=["approval_not_granted"])
+        return await self._approved_create(order_id, delivery_id, data, planned)
