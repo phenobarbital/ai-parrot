@@ -24,7 +24,8 @@ Usage:
 import json
 import secrets
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
@@ -63,6 +64,8 @@ except ImportError:
 
 
 _CANCEL_RETRY_TEXT = "⚠️ Cancellation not recorded. Please try again."
+_COMMENT_PROMPT_INACTIVE_TEXT = "⌛ This prompt is no longer active."
+_RESPONSE_RETRY_TEXT = "⚠️ Response not recorded. Please try again."
 
 
 @dataclass
@@ -76,6 +79,9 @@ class _PendingComment:
     token: Optional[str] = None  # strict: tombstoned only after the held submit
     token_data: Optional[dict] = None
     message: Any = None  # strict: the original prompt message, edited after submit
+    prompt_message_id: Optional[int] = None  # the reason prompt this entry waits on (reply routing, FEAT-1032)
+    skip_nonce: str = field(default_factory=lambda: secrets.token_urlsafe(8))  # binds the Skip button to this entry
+    created_at: float = field(default_factory=time.monotonic)  # expiry clock, compared with comment_reply_ttl
 
 
 class TelegramHumanChannel(HumanChannel):
@@ -107,6 +113,8 @@ class TelegramHumanChannel(HumanChannel):
     comment_prompt_optional: str = "✍️ Reply with a comment, or tap Skip."
     comment_skip_label: str = "Skip"
     comment_recorded_ack: str = "✅ Comment recorded."
+    # Seconds a reason prompt (soft) or a held decision (strict) stays live (FEAT-1032).
+    comment_reply_ttl: float = 900.0
 
     def __init__(
         self,
@@ -218,11 +226,58 @@ class TelegramHumanChannel(HumanChannel):
 
     def _awaiting_text_filter(self, message: "Message") -> bool:
         """Filter: only handle the message when we're awaiting a reply here."""
-        return message.chat.id in self._awaiting_text or message.chat.id in self._awaiting_comment
+        chat_id = message.chat.id
+        return chat_id in self._awaiting_text or self._live_comment(chat_id) is not None
 
     def _has_pending_filter(self, message: "Message") -> bool:
         """Filter: only handle /cancel when there is something to cancel."""
         return bool(self._pending_by_chat.get(message.chat.id))
+
+    def _live_comment(self, chat_id: int) -> Optional[_PendingComment]:
+        """Return the chat's pending comment entry while it is live, else None.
+
+        An entry older than comment_reply_ttl seconds (monotonic clock) is removed from
+        _awaiting_comment, logged at INFO, and None is returned, so the chat's next message is
+        routed as if nothing were pending. Removing an expired strict hold submits nothing; its
+        decision token stays valid, so the human can tap again.
+        """
+        pending = self._awaiting_comment.get(chat_id)
+        if pending is None:
+            return None
+        if time.monotonic() - pending.created_at > self.comment_reply_ttl:
+            self._awaiting_comment.pop(chat_id, None)
+            self.logger.info(
+                "Reason prompt for interaction %s in chat %s expired after %.0fs",
+                pending.interaction_id,
+                chat_id,
+                self.comment_reply_ttl,
+            )
+            return None
+        return pending
+
+    async def _send_comment_prompt(self, chat_id: int, pending: _PendingComment, *, required: bool) -> None:
+        """Send the reason prompt for pending and record pending.prompt_message_id.
+
+        Strict hold: comment_prompt_required with ForceReply. Soft and required: comment_prompt_required,
+        no keyboard. Soft and not required: comment_prompt_optional with a Skip button bound to
+        pending.skip_nonce. A send failure is logged and swallowed; prompt_message_id stays unchanged.
+        """
+        if pending.held is not None:
+            text, markup = self.comment_prompt_required, ForceReply()
+        elif required:
+            text, markup = self.comment_prompt_required, None
+        else:
+            skip = InlineKeyboardButton(
+                text=self.comment_skip_label,
+                callback_data=f"{_COMMENT_SKIP_DATA}:{pending.skip_nonce}",
+            )
+            text, markup = self.comment_prompt_optional, InlineKeyboardMarkup(inline_keyboard=[[skip]])
+        try:
+            sent = await self.bot.send_message(chat_id=chat_id, text=text, reply_markup=markup, parse_mode=None)
+        except Exception:
+            self.logger.exception("Failed to send comment prompt to %s", chat_id)
+            return
+        pending.prompt_message_id = sent.message_id
 
     # ─── HumanChannel interface ──────────────────────────────────────────
 
@@ -741,12 +796,23 @@ class TelegramHumanChannel(HumanChannel):
 
         telegram_user_id = str(callback_query.from_user.id)
 
-        # ── Skip button for comment prompt (FEAT-996) ──
-        if data == _COMMENT_SKIP_DATA:
-            pending = self._awaiting_comment.get(callback_query.message.chat.id)
-            if pending is not None and pending.held is None and pending.respondent == telegram_user_id:
-                self._awaiting_comment.pop(callback_query.message.chat.id, None)
-            await callback_query.answer()
+        # ── Skip button for comment prompt (FEAT-996), bound to its prompt by nonce (FEAT-1032) ──
+        if data == _COMMENT_SKIP_DATA or data.startswith(_COMMENT_SKIP_DATA + ":"):
+            skip_chat = callback_query.message.chat.id
+            nonce = data[len(_COMMENT_SKIP_DATA) + 1:]
+            pending = self._live_comment(skip_chat)
+            matched = (
+                pending is not None
+                and pending.held is None
+                and pending.respondent == telegram_user_id
+                and bool(nonce)
+                and secrets.compare_digest(nonce, pending.skip_nonce)
+            )
+            if matched:
+                self._awaiting_comment.pop(skip_chat, None)
+                await callback_query.answer()
+            else:
+                await callback_query.answer(_COMMENT_PROMPT_INACTIVE_TEXT)
             return
 
         # ── Multi-choice toggle/done/cancel (master token path) ──
@@ -813,7 +879,7 @@ class TelegramHumanChannel(HumanChannel):
 
         if requirement == "required" and is_strict:
             # Strict + required: hold the decision, prompt for comment with ForceReply
-            self._awaiting_comment[chat_id] = _PendingComment(
+            pending = _PendingComment(
                 interaction_id=interaction_id,
                 respondent=telegram_user_id,
                 response_id=str(callback_query.id),
@@ -822,16 +888,9 @@ class TelegramHumanChannel(HumanChannel):
                 token_data=token_data,
                 message=callback_query.message,
             )
+            self._awaiting_comment[chat_id] = pending
             await callback_query.answer()
-            try:
-                await self.bot.send_message(
-                    chat_id=chat_id,
-                    text=self.comment_prompt_required,
-                    reply_markup=ForceReply(),
-                    parse_mode=None,
-                )
-            except Exception:
-                self.logger.exception("Failed to send strict comment prompt to %s", chat_id)
+            await self._send_comment_prompt(chat_id, pending, required=True)
             return
 
         # Soft path (or no comment required): submit the decision now
@@ -864,35 +923,13 @@ class TelegramHumanChannel(HumanChannel):
 
         # FEAT-996: After successful submission, prompt for comment if needed (soft mode)
         if requirement != "none":
-            self._awaiting_comment[chat_id] = _PendingComment(
+            pending = _PendingComment(
                 interaction_id=interaction_id,
                 respondent=telegram_user_id,
                 response_id=str(callback_query.id),
             )
-            try:
-                if requirement == "required":
-                    prompt_text = self.comment_prompt_required
-                else:
-                    prompt_text = self.comment_prompt_optional
-
-                # Build keyboard with Skip button for optional comments
-                if requirement == "optional":
-                    keyboard = InlineKeyboardMarkup(
-                        inline_keyboard=[
-                            [InlineKeyboardButton(text=self.comment_skip_label, callback_data=_COMMENT_SKIP_DATA)]
-                        ]
-                    )
-                else:
-                    keyboard = None
-
-                await self.bot.send_message(
-                    chat_id=chat_id,
-                    text=prompt_text,
-                    reply_markup=keyboard,
-                    parse_mode=None,
-                )
-            except Exception:
-                self.logger.exception("Failed to send comment prompt to %s", chat_id)
+            self._awaiting_comment[chat_id] = pending
+            await self._send_comment_prompt(chat_id, pending, required=requirement == "required")
 
     async def _handle_multi_toggle(
         self,
@@ -1020,11 +1057,18 @@ class TelegramHumanChannel(HumanChannel):
         chat_id = message.chat.id
         telegram_user_id = str(message.from_user.id)
 
-        # FEAT-996: Route comment replies first
-        pending = self._awaiting_comment.get(chat_id)
+        # FEAT-996: route reason replies first, only when unambiguous (FEAT-1032)
+        pending = self._live_comment(chat_id)
         if pending is not None and telegram_user_id == pending.respondent:
-            await self._finalize_comment(message, pending, (message.text or "").strip())
-            return
+            reply_to = getattr(message, "reply_to_message", None)
+            to_comment = chat_id not in self._awaiting_text or (
+                reply_to is not None
+                and pending.prompt_message_id is not None
+                and reply_to.message_id == pending.prompt_message_id
+            )
+            if to_comment:
+                await self._finalize_comment(message, pending, (message.text or "").strip())
+                return
 
         if chat_id not in self._awaiting_text:
             return  # Not waiting for input from this chat — ignore
@@ -1090,34 +1134,14 @@ class TelegramHumanChannel(HumanChannel):
 
         # Empty text: re-send the prompt and keep the state
         if not text:
-            try:
-                if pending.held is not None:
-                    # Strict mode: re-send required prompt
-                    await self.bot.send_message(
-                        chat_id=chat_id,
-                        text=self.comment_prompt_required,
-                        reply_markup=ForceReply(),
-                        parse_mode=None,
-                    )
-                else:
-                    # Soft mode: re-send optional prompt with Skip button
-                    keyboard = InlineKeyboardMarkup(
-                        inline_keyboard=[
-                            [InlineKeyboardButton(text=self.comment_skip_label, callback_data=_COMMENT_SKIP_DATA)]
-                        ]
-                    )
-                    await self.bot.send_message(
-                        chat_id=chat_id,
-                        text=self.comment_prompt_optional,
-                        reply_markup=keyboard,
-                        parse_mode=None,
-                    )
-            except Exception:
-                self.logger.exception("Failed to re-send comment prompt to %s", chat_id)
+            await self._send_comment_prompt(chat_id, pending, required=False)
             return
 
-        # Remove from awaiting state
-        self._awaiting_comment.pop(chat_id, None)
+        def _release() -> None:
+            # Remove only the entry this call submitted: a newer hold installed
+            # while the submit was awaited is never removed by the older submit.
+            if self._awaiting_comment.get(chat_id) is pending:
+                self._awaiting_comment.pop(chat_id, None)
 
         if pending.held is None:
             # Soft mode: attach comment via callback
@@ -1129,20 +1153,35 @@ class TelegramHumanChannel(HumanChannel):
                         pending.response_id,
                         text,
                     )
-                    if ok:
-                        await message.reply(self.comment_recorded_ack)
-                    else:
-                        await message.reply("⚠️ Could not record comment. It may have expired.")
                 except Exception:
+                    # Keep the entry so the human can retry the comment.
                     self.logger.exception("Failed to attach comment for %s", pending.interaction_id)
                     await message.reply("⚠️ Could not record comment. Please try again.")
+                    return
+                _release()
+                if ok:
+                    await message.reply(self.comment_recorded_ack)
+                else:
+                    await message.reply("⚠️ Could not record comment. It may have expired.")
             else:
+                _release()
                 await message.reply("⚠️ Comment handler not available.")
         else:
             # Strict mode: submit the held decision with the comment
             pending.held.comment = text
-            if not await self._receive_response(pending.held):
+            try:
+                received = await self._receive_response(pending.held)
+            except HitlAuditUnavailable:
+                # Keep the hold: the retry notice already went out, so the
+                # human's next reply retries the same decision.
+                raise
+            except Exception:
+                _release()
+                raise
+            if not received:
+                await message.reply(_RESPONSE_RETRY_TEXT)
                 return
+            _release()
 
             # Acknowledge and edit the original message (mirror tap-path tail)
             try:
@@ -1250,7 +1289,7 @@ class TelegramHumanChannel(HumanChannel):
                 try:
                     await self.bot.send_message(
                         chat_id=int(chat_id),
-                        text="⚠️ Response not recorded. Please try again.",
+                        text=_RESPONSE_RETRY_TEXT,
                         parse_mode=self.parse_mode,
                     )
                 except Exception:  # noqa: BLE001

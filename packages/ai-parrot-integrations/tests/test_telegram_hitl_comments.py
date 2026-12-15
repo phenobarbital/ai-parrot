@@ -7,6 +7,7 @@ strict hold, plain-text notice fallback.
 from __future__ import annotations
 
 import sys
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -30,7 +31,10 @@ from parrot.human.channels.telegram import (
     TelegramHumanChannel,
     _PendingComment,
     _COMMENT_SKIP_DATA,
+    _COMMENT_PROMPT_INACTIVE_TEXT,
+    _RESPONSE_RETRY_TEXT,
 )
+from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import (
     HumanInteraction,
     HumanResponse,
@@ -146,7 +150,11 @@ class TestAwaitingTextFilter:
     def test_filter_returns_true_for_awaiting_comment(self, channel):
         mock_msg = MagicMock()
         mock_msg.chat.id = 12345
-        channel._awaiting_comment[12345] = MagicMock()
+        channel._awaiting_comment[12345] = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+        )
         assert channel._awaiting_text_filter(mock_msg) is True
 
     def test_filter_returns_false_when_not_awaiting(self, channel):
@@ -297,7 +305,7 @@ class TestSkipCallback:
             held=None,
         )
         channel._awaiting_comment[12345] = pending
-        mock_callback_query.data = _COMMENT_SKIP_DATA
+        mock_callback_query.data = f"{_COMMENT_SKIP_DATA}:{pending.skip_nonce}"
 
         await channel._handle_callback(mock_callback_query)
 
@@ -484,3 +492,273 @@ class TestPendingCommentDataclass:
         assert pc.token is None
         assert pc.token_data is None
         assert pc.message is None
+
+
+# ── Tests: FEAT-1032 pending-comment lifecycle ────────────────────────────────
+
+
+class TestPendingCommentLifecycle:
+    """FEAT-1032 — keep, expire and bind the pending reason entry."""
+
+    @pytest.mark.asyncio
+    async def test_strict_audit_failure_keeps_hold(self, channel, mock_message):
+        """AC1: HitlAuditUnavailable propagates and the strict hold is kept."""
+        channel._response_callback = AsyncMock(side_effect=HitlAuditUnavailable("journal down"))
+
+        held_response = HumanResponse(
+            interaction_id="interaction_123",
+            response_id="response_123",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        with pytest.raises(HitlAuditUnavailable):
+            await channel._finalize_comment(mock_message, pending, "My strict reason")
+
+        assert channel._awaiting_comment.get(12345) is pending
+
+    @pytest.mark.asyncio
+    async def test_strict_unrecorded_keeps_hold(self, channel, mock_message):
+        """AC2: a False receipt keeps the hold and replies _RESPONSE_RETRY_TEXT."""
+        channel._response_callback = None  # _receive_response returns False
+
+        held_response = HumanResponse(
+            interaction_id="interaction_123",
+            response_id="response_123",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        await channel._finalize_comment(mock_message, pending, "My strict reason")
+
+        assert channel._awaiting_comment.get(12345) is pending
+        mock_message.reply.assert_called_once_with(_RESPONSE_RETRY_TEXT)
+
+    @pytest.mark.asyncio
+    async def test_strict_unexpected_error_drops_hold(self, channel, mock_message):
+        """AC3: an unexpected exception removes the entry and propagates."""
+        channel._response_callback = AsyncMock(side_effect=RuntimeError("boom"))
+
+        held_response = HumanResponse(
+            interaction_id="interaction_123",
+            response_id="response_123",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        with pytest.raises(RuntimeError):
+            await channel._finalize_comment(mock_message, pending, "My strict reason")
+
+        assert 12345 not in channel._awaiting_comment
+
+    @pytest.mark.asyncio
+    async def test_strict_success_keeps_newer_hold(self, channel, mock_message):
+        """AC3: a successful submit removes only its own entry (identity guard)."""
+        newer = _PendingComment(
+            interaction_id="interaction_456",
+            respondent="12345",
+            response_id="response_456",
+        )
+
+        async def install_newer(response):
+            channel._awaiting_comment[12345] = newer
+
+        channel._response_callback = AsyncMock(side_effect=install_newer)
+
+        held_response = HumanResponse(
+            interaction_id="interaction_123",
+            response_id="response_123",
+            respondent="12345",
+            response_type=InteractionType.APPROVAL,
+            value=False,
+        )
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=held_response,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        await channel._finalize_comment(mock_message, pending, "My strict reason")
+
+        assert channel._awaiting_comment.get(12345) is newer
+
+    @pytest.mark.asyncio
+    async def test_soft_callback_error_keeps_pending(self, channel, mock_message):
+        """AC4: a soft entry survives an exception from the comment callback."""
+        channel._comment_callback = AsyncMock(side_effect=RuntimeError("boom"))
+
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=None,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        await channel._finalize_comment(mock_message, pending, "My reason")
+
+        assert channel._awaiting_comment.get(12345) is pending
+        mock_message.reply.assert_called_once()
+        assert "Please try again" in mock_message.reply.call_args[0][0]
+
+    @pytest.mark.asyncio
+    async def test_expired_entry_falls_through(self, channel, mock_message):
+        """AC5: an entry older than comment_reply_ttl is dropped on lookup."""
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+        )
+        pending.created_at = time.monotonic() - channel.comment_reply_ttl - 1
+        channel._awaiting_comment[12345] = pending
+
+        assert channel._awaiting_text_filter(mock_message) is False
+        assert 12345 not in channel._awaiting_comment
+
+    @pytest.mark.asyncio
+    async def test_live_entry_within_ttl_kept(self, channel, mock_message):
+        """AC5: a fresh entry keeps the filter True and stays in place."""
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+        )
+        channel._awaiting_comment[12345] = pending
+
+        assert channel._awaiting_text_filter(mock_message) is True
+        assert channel._awaiting_comment.get(12345) is pending
+
+    @pytest.mark.asyncio
+    async def test_skip_with_matching_nonce_clears(self, channel, mock_callback_query):
+        """AC10: Skip with the entry's nonce removes the entry."""
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=None,
+        )
+        channel._awaiting_comment[12345] = pending
+        mock_callback_query.data = f"{_COMMENT_SKIP_DATA}:{pending.skip_nonce}"
+
+        await channel._handle_callback(mock_callback_query)
+
+        assert 12345 not in channel._awaiting_comment
+        mock_callback_query.answer.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_skip_with_wrong_or_missing_nonce_keeps_pending(self, channel, mock_callback_query):
+        """AC10: a wrong or missing nonce keeps the entry and answers inactive."""
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=None,
+        )
+        channel._awaiting_comment[12345] = pending
+
+        mock_callback_query.data = f"{_COMMENT_SKIP_DATA}:wrong-nonce"
+        await channel._handle_callback(mock_callback_query)
+
+        assert channel._awaiting_comment.get(12345) is pending
+        mock_callback_query.answer.assert_called_with(_COMMENT_PROMPT_INACTIVE_TEXT)
+
+        mock_callback_query.answer.reset_mock()
+        mock_callback_query.data = _COMMENT_SKIP_DATA
+        await channel._handle_callback(mock_callback_query)
+
+        assert channel._awaiting_comment.get(12345) is pending
+        mock_callback_query.answer.assert_called_with(_COMMENT_PROMPT_INACTIVE_TEXT)
+
+    @pytest.mark.asyncio
+    async def test_text_goes_to_free_text_when_not_replying_to_comment_prompt(self, channel, mock_message):
+        """AC11: with a free-text prompt open, plain text goes to the free-text prompt."""
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=None,
+        )
+        channel._awaiting_comment[12345] = pending
+        channel._awaiting_text[12345] = "free_1"
+        mock_message.reply_to_message = None
+        channel._response_callback = AsyncMock()
+        channel.redis.get = AsyncMock(return_value=None)  # _get_interaction_meta → None
+
+        await channel._handle_text_reply(mock_message)
+
+        channel._response_callback.assert_called_once()
+        response = channel._response_callback.call_args[0][0]
+        assert response.interaction_id == "free_1"
+        assert channel._awaiting_comment.get(12345) is pending
+
+    @pytest.mark.asyncio
+    async def test_reply_to_comment_prompt_goes_to_comment(self, channel, mock_message):
+        """AC11: a reply quoting the reason prompt goes to the comment."""
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=None,
+            prompt_message_id=555,
+        )
+        channel._awaiting_comment[12345] = pending
+        channel._awaiting_text[12345] = "free_1"
+        reply_to = MagicMock()
+        reply_to.message_id = 555
+        mock_message.reply_to_message = reply_to
+        channel._response_callback = AsyncMock()
+        channel._comment_callback = AsyncMock(return_value=True)
+
+        await channel._handle_text_reply(mock_message)
+
+        channel._comment_callback.assert_called_once_with(
+            "interaction_123", "12345", "response_123", mock_message.text.strip()
+        )
+        channel._response_callback.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_comment_prompt_records_message_id(self, channel):
+        """AC12: the prompt send records prompt_message_id and binds the Skip nonce."""
+        channel.bot.send_message = AsyncMock(return_value=MagicMock(message_id=555))
+        pending = _PendingComment(
+            interaction_id="interaction_123",
+            respondent="12345",
+            response_id="response_123",
+            held=None,
+        )
+
+        await channel._send_comment_prompt(12345, pending, required=False)
+
+        assert pending.prompt_message_id == 555
+        from parrot.human.channels import telegram as telegram_module
+
+        telegram_module.InlineKeyboardButton.assert_called_with(
+            text=channel.comment_skip_label,
+            callback_data=f"{_COMMENT_SKIP_DATA}:{pending.skip_nonce}",
+        )
