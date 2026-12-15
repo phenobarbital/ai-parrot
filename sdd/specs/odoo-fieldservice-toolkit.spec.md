@@ -266,7 +266,7 @@ a signature cannot express.
 
 | Type(s) | Semantics |
 |---|---|
-| `FsmOrder` | `rep_id`, `scheduled_start`, `route_sequence` are normalized output keys, **not asserted Odoo field names** (§8 Q1). |
+| `FsmOrder` | `rep_id`, `scheduled_start`, `route_sequence` are normalized output keys, **not asserted Odoo field names** (§8 Q1). v0.6: `rep_id` is optional — orders can exist before a representative is assigned, and `get_fso_detail` must return them; `None` means unassigned, never a fabricated id. `get_today_fsos` always fills it (it filters by representative). |
 | `FsmLocation` | Normalize verified source fields; unknown optional values stay `None`, never fabricated zero coordinates (§8 Q3). |
 | The nine `*Input` types | One per tool; field names and types match the §3 tool signatures. |
 | `ReturnLine` | The draft tool rejects products that cannot be unambiguously tied to one allowed source/UoM under §8 Q2. |
@@ -341,7 +341,7 @@ class FsmOrder(_OdooEntity):
 
     name: str | None = None
     stage_id: Many2one = None
-    rep_id: int                           # normalized key, not an asserted Odoo field (§8 Q1)
+    rep_id: int | None = None             # normalized key (§8 Q1); v0.6: None for an unassigned order (get_fso_detail)
     location_id: Many2one = None
     scheduled_start: str | None = None    # normalized key (§8 Q1)
     route_sequence: int | None = None     # normalized key (§8 Q1)
@@ -1488,5 +1488,5 @@ no historical Helpdesk/base spec rewrite is required for this feature.
 | 0.3 | 2026-12-02 | jesuslarag (via Claude) | Conform to the current template: Governing Decisions/Decisions/Consequences, full M1–M4 Interface Skeletons with `verified:` anchors, ladder evidence inline, 4-column delegation table, §6 split into Verified Imports/Signatures/Integration Points, one-anchor Edit Sites rows, parseable Validation Contract + Test Data/Fixtures, `[ ]` open questions with owners, template §9/§10/Worktree Strategy; renumbered FEAT-216 → FEAT-936 (Q0); status approved with Q1–Q6 as per-task blockers |
 | 0.4 | 2026-12-14 | Juan2coder (via Claude) | Re-verify §6 against `cf9eab6789` (`parrot_tools/odoo` unchanged; `parrot/` anchors renumbered); fail-closed note for the new HITL journal (`HitlAuditUnavailable`); resolve Q1 and Q3 and add partial evidence to Q2/Q4/Q5 from read-only reads of the target deployment (rep = `fsm.person`, date-only `scheduled_date_start`, dayroute 1:1 and no route order, `fsm.location.ref` as the kiosk key, planogram template lines, no coordinates, location tz); add and answer Q7 (read path first, scope unchanged) and Q8 (no outbound webhook, poll by `write_date`) |
 | 0.5 | 2026-12-15 | Juan2coder (via Claude) | Resolve Q5 (`action_complete`; outstanding returns block the representative, the warehouse manager completes) and Q6 (rep's manager approves; resolver and access predicate injected by the consumer, fail closed); add the Q2 call path (`stock.return.picking` → `create_returns`, `button_validate` outcomes), pending one staging write test; record that Q4 needs a server-side PIN method proposed to the deployment's maintainers |
-| 0.6 | 2026-12-15 | Juan2coder (via Claude) | Resolve Q2 from a staging write test (wizard needs `onchange` before `create`; return is `assigned`, auto-linked to the order; `button_validate` needs `quantity_done`); `create_return_draft` contract = unvalidated return against one done delivery, tracked products refused; add `get_fso_detail` + `GetFsoDetailInput`/`FsmMoveLine`/`FsmPickingDetail`/`FsmOrderDetail` (AC17); return-wizard helpers in new private `fieldservice_returns.py`; batch 2 on the same branch/PR as batch 1 |
+| 0.6 | 2026-12-15 | Juan2coder (via Claude) | Resolve Q2 from a staging write test (wizard needs `onchange` before `create`; return is `assigned`, auto-linked to the order; `button_validate` needs `quantity_done`); `create_return_draft` contract = unvalidated return against one done delivery, tracked products refused; add `get_fso_detail` + `GetFsoDetailInput`/`FsmMoveLine`/`FsmPickingDetail`/`FsmOrderDetail` (AC17); `FsmOrder.rep_id` becomes optional (unassigned orders); return-wizard helpers in new private `fieldservice_returns.py`; batch 2 on the same branch/PR as batch 1 |
 | 0.5.1 | 2026-12-15 | Juan2coder (via Claude) | Align Q5/Q6 with the existing skeleton (`status="blocked"` + `returns_pending` warning; consumer passes `approval_targets`/`approval_channel`, no resolver); add keyword-only `company_id` to the M2 constructor (Q1 tenant scope); Q7: tasks are generated per batch as contracts close |
