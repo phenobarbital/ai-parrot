@@ -11,6 +11,7 @@ Covers spec §4 M5 rows:
   - end-to-end: reject with reason → manager → decided event comment, journal
     details.comment, notice "Motivo:", resolved card "Reason:".
 """
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -35,8 +36,8 @@ from parrot.human.models import (
 from parrot.integrations.msteams.graph import GraphClient, ResolvedTeamsUser
 from parrot.integrations.msteams.hitl_cards import TeamsCardRenderer
 
-
 # ── Renderer helpers ──────────────────────────────────────────────────────────
+
 
 def _make_interaction(
     itype: InteractionType = InteractionType.APPROVAL,
@@ -64,6 +65,7 @@ def _inputs(card: dict, input_id: str) -> list[dict]:
 
 
 # ── AC1 / AC16: approval cards per comment_mode ───────────────────────────────
+
 
 def test_render_approval_none_unchanged() -> None:
     """comment_mode='none' emits exactly the pre-FEAT-996 card JSON (AC1)."""
@@ -153,6 +155,7 @@ def test_render_approval_required_on_reject_showcard() -> None:
 
 # ── AC17: SINGLE_CHOICE comment input ─────────────────────────────────────────
 
+
 def test_render_single_choice_comment_input() -> None:
     """A comment input appears when any option asks for it, labelled with the required ones (AC17)."""
     options = [
@@ -160,9 +163,7 @@ def test_render_single_choice_comment_input() -> None:
         ChoiceOption(key="b", label="Opción B", comment="required"),
         ChoiceOption(key="c", label="Opción C", comment="optional"),
     ]
-    card = TeamsCardRenderer().render(
-        _make_interaction(InteractionType.SINGLE_CHOICE, options=options)
-    )
+    card = TeamsCardRenderer().render(_make_interaction(InteractionType.SINGLE_CHOICE, options=options))
     comment = _inputs(card, "comment")
     assert len(comment) == 1
     assert comment[0]["label"] == "Comment (required for: Opción B)"
@@ -188,6 +189,7 @@ def test_render_single_choice_comment_input() -> None:
 
 
 # ── AC19: resolved cards show the reason ──────────────────────────────────────
+
 
 def test_render_resolved_comment() -> None:
     """Decision states show 'Reason: …' (cut at 500 + '…'); non-decision states omit it (AC19)."""
@@ -221,6 +223,7 @@ def test_render_resolved_comment() -> None:
 
 
 # ── AC29: text overrides ──────────────────────────────────────────────────────
+
 
 def test_texts_override_comment_keys() -> None:
     """Every new string is overridable via TeamsCardRenderer(texts=...) (AC29)."""
@@ -262,6 +265,7 @@ def test_texts_override_comment_keys() -> None:
 
 
 # ── Channel fakes (mirrors test_teams_channel.py) ─────────────────────────────
+
 
 class _Config:
     app_id = "hitl-app-id"
@@ -324,6 +328,7 @@ def _make_turn_context(
 
 # ── AC18: comment parsing and strict refusal ──────────────────────────────────
 
+
 @pytest.mark.asyncio
 async def test_on_turn_reads_comment_precedence() -> None:
     """reject_comment wins over comment; plain comment is used otherwise (AC18)."""
@@ -381,13 +386,12 @@ async def test_on_turn_strict_refusal_reply() -> None:
 
     await channel.on_turn(turn_ctx)
 
-    turn_ctx.send_activity.assert_awaited_once_with(
-        "Please write the reason in the card before deciding."
-    )
+    turn_ctx.send_activity.assert_awaited_once_with("Please write the reason in the card before deciding.")
     turn_ctx.update_activity.assert_not_called()
 
 
 # ── Integration: reject with reason end to end ────────────────────────────────
+
 
 class _LocalHitlJournal:
     """Minimal in-memory journal double implementing the interface the manager uses."""
@@ -590,10 +594,7 @@ async def test_teams_reject_with_reason_end_to_end() -> None:
     assert decided_events[0].comment == "No hay presupuesto"
 
     # The journal receipt keeps the comment in details.
-    receipts = [
-        e for e in mgr._event_journal.events
-        if e.event_name == "hitl.response.rejected"
-    ]
+    receipts = [e for e in mgr._event_journal.events if e.event_name == "hitl.response.rejected"]
     assert len(receipts) == 1
     assert receipts[0].details["comment"] == "No hay presupuesto"
 

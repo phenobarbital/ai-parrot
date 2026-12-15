@@ -263,9 +263,7 @@ class TeamsCardRenderer:
                 elements.append(TextBlock(text=self.text("decided_at").format(when=when)))
             if comment:
                 shown = (
-                    comment
-                    if len(comment) <= _RESOLVED_COMMENT_DISPLAY
-                    else comment[:_RESOLVED_COMMENT_DISPLAY] + "…"
+                    comment if len(comment) <= _RESOLVED_COMMENT_DISPLAY else comment[:_RESOLVED_COMMENT_DISPLAY] + "…"
                 )
                 elements.append(
                     TextBlock(
