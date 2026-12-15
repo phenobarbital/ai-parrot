@@ -348,10 +348,10 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-15T06:40:13+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-15T06:46:13+00:00",
       "parallel": true,
       "priority": "high",
       "effort": "L",
@@ -362,7 +362,8 @@
         "TASK-6487"
       ],
       "parallelism_notes": "tests get_fso_detail (TASK-6491), create_return_draft and helpers (TASK-6492/6490), imports exports from TASK-6493; modifies test_fieldservice_toolkit.py created by TASK-6487",
-      "file": "sdd/tasks/active/TASK-6495-batch2-toolkit-tests.md"
+      "file": "sdd/tasks/completed/TASK-6495-batch2-toolkit-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6496",
