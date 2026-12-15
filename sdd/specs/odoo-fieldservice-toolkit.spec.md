@@ -13,7 +13,7 @@ docs:
 
 **Feature ID**: FEAT-936
 **Date**: 2026-06-02
-**Updated**: 2026-12-14
+**Updated**: 2026-12-15
 **Author**: jesuslarag (initial specification via Claude; revision via Codex; template conformance via Claude)
 **Status**: approved
 **Target version**: 0.x — delivery depends on the deployment contracts in §8
@@ -26,8 +26,8 @@ docs:
 > anchors moved, and the HITL journal changed `request_human_input` failure modes (§2 Authorization).
 > Live schema evidence for §8 was read on 2026-12-14 from the target deployment (Odoo 16.0,
 > read-only `fields_get`/`search_read`/`search_count`); deployment identifiers are kept out of this spec.
-> As of 2026-12-15, Q1, Q3, Q5 and Q6 are resolved; Q2 has its call path and waits for one write test
-> on a staging deployment; Q4 needs a server-side method that the deployment does not have yet (a
+> As of 2026-12-15 (v0.6), Q1, Q2, Q3, Q5 and Q6 are resolved (Q2 by one controlled write test on a
+> staging deployment); Q4 needs a server-side method that the deployment does not have yet (a
 > proposal to its Odoo maintainers is in progress); Q7 (read path first, scope unchanged) and Q8 (no
 > outbound webhook: consumers poll by `write_date`) are answered.
 > This document does not claim live OCA validation.
@@ -56,8 +56,9 @@ Softhealer ticket models.
 
 ### Goals
 
-- **G1 — Eight domain operations:** `get_today_fsos`, `get_loading_summary`, `get_kiosk`,
-  `create_return_draft`, `validate_loading_pick`, `validate_returns`, `get_return_summary`, `complete_fso`.
+- **G1 — Nine domain operations:** `get_today_fsos`, `get_loading_summary`, `get_kiosk`,
+  `create_return_draft`, `validate_loading_pick`, `validate_returns`, `get_return_summary`, `complete_fso`,
+  and (v0.6) `get_fso_detail`, a per-order read for consumers that show one order with its stock lines.
 - **G2 — Reuse:** subclass `OdooToolkit`; all Odoo RPCs use inherited `_execute`; reuse `_read_one`,
   `_get_fields_metadata`, `attach_document` and existing entity/envelope primitives where applicable.
 - **G3 — Typed contracts:** isolated `fieldservice_entities.py`, `fieldservice_inputs.py` and
@@ -109,7 +110,7 @@ Softhealer ticket models.
 
 ### Overview
 
-`OdooFieldServiceToolkit(OdooToolkit)` is a sibling of `OdooHelpdeskToolkit`. It adds eight public
+`OdooFieldServiceToolkit(OdooToolkit)` is a sibling of `OdooHelpdeskToolkit`. It adds nine public
 async domain methods and overrides `list_models()`. `AbstractToolkit._generate_tools()` reflects
 public async methods, applies the inherited `odoo` prefix and excludes private helpers. No custom
 registry, tool factory or second transport is needed.
@@ -160,7 +161,7 @@ OdooHelpdeskToolkit -> OdooToolkit             sibling precedent; no FSM-to-Help
 
 ### Domain semantics and invariants
 
-The eight names and their argument meanings are retained. The concrete Odoo fields/methods are
+The original eight names and their argument meanings are retained; v0.6 adds `get_fso_detail`. The concrete Odoo fields/methods are
 **unverified deployment contracts**, not defaults that an implementation may infer from these names.
 
 | Tool | Required behavior | Gate / outcome |
@@ -168,11 +169,12 @@ The eight names and their argument meanings are retained. The concrete Odoo fiel
 | `get_today_fsos(rep_id)` | Select the representative's orders for the business day; use verified route order with `id` tie-breaker; fetch all pages | Read; `list[FsmOrder]` |
 | `get_loading_summary(rep_id, date=None)` | Identify the day's loading/outbound pickings through the verified route relation; consolidate stock moves by product and UoM | Read; `list[LoadingSummaryLine]` |
 | `get_kiosk(location_id)` | Return location identity, linked address, coordinates and planogram reference using verified relations | Read; `FsmLocation`; missing record is an error |
-| `create_return_draft(order_id, lines, reason, photo=None)` | Resolve original delivery/move provenance, validate quantities, obtain rep approval, create draft return and optionally attach photo | Rep approval; `FsmReturnDraftResult` |
+| `create_return_draft(order_id, lines, reason, photo=None)` | Resolve the order's single done delivery and its moves, check each quantity against the wizard's returnable quantity, obtain rep approval, run the Reverse Transfer wizard (§8 Q2), record the reason, optionally attach the photo, read the new picking back | Rep approval; `FsmReturnDraftResult` |
 | `validate_loading_pick(rep_id, pin)` | Resolve today's loading pickings; validate each only after server-side manager verification | PIN; `FsmValidationResult` |
 | `validate_returns(rep_id, pin)` | Resolve today's eligible draft returns with verified route/provenance, excluding unrelated transfers | PIN; `FsmValidationResult` |
 | `get_return_summary(rep_id, date=None)` | Consolidate remaining draft-return quantities by product and UoM | Read; `list[ReturnSummaryLine]` |
 | `complete_fso(order_id)` | Resolve representative, obtain approval, invoke the verified completion action and verify the terminal postcondition | Rep approval; `FsmStageResult` |
+| `get_fso_detail(order_id)` | One order (company-scoped) with its kiosk, its delivery and return pickings and their move lines (demand, done, state, returned-move link) and the `returns_pending` flag | Read; `FsmOrderDetail`; missing or out-of-scope order is an error |
 
 - `rep_id` is an Odoo identifier in the deployment's representative model; it is **not** assumed to be
   `res.users.id`, `hr.employee.id` or `fsm.person.id`. §8 Q1 must fix that meaning consistently.
@@ -189,8 +191,15 @@ The eight names and their argument meanings are retained. The concrete Odoo fiel
   nonblank reason. Reject duplicates/ambiguous provenance rather than guessing which original move
   to return. UoM, warehouse/source/destination, lot/serial and remaining-returnable quantity rules
   must be fixed in §8 Q2. A generic `stock.picking.create` with guessed locations is not sufficient.
-- The supported return-draft path must leave an unvalidated picking. An Odoo wizard that creates a
-  confirmed transfer cannot be relabeled as a draft; resolve the lifecycle in §8 Q2.
+- **Return lifecycle (resolved, §8 Q2):** the Reverse Transfer wizard creates an *unvalidated* incoming
+  picking in state `assigned` (observed), not `draft`. The method name `create_return_draft` is kept
+  (fixed API), but its contract, envelope and docs say "unvalidated return": success means the read-back
+  picking is incoming, linked to the order (`fsm_order_id`) and in neither `done` nor `cancel`. Never
+  report or write its state as `draft`.
+- One call returns against **one** done delivery picking. Lines that resolve to several done deliveries
+  of the order, a product that appears on more than one move of that picking, or a lot/serial-tracked
+  move (`has_tracking != "none"`) end in `status="conflict"` with a warning code and no write; tracked
+  products are deferred. Quantities are in the original move's unit of measure.
 - Re-read mutable order/picking state after approval before writes. A stale selection needs a new
   approval or a conflict outcome. Multiple RPCs are not atomic; document remaining concurrency limits.
 - `photo` is strict base64 or an HTTP(S) URL; reject local paths and arbitrary text before calling
@@ -257,12 +266,13 @@ a signature cannot express.
 
 | Type(s) | Semantics |
 |---|---|
-| `FsmOrder` | `rep_id`, `scheduled_start`, `route_sequence` are normalized output keys, **not asserted Odoo field names** (§8 Q1). |
+| `FsmOrder` | `rep_id`, `scheduled_start`, `route_sequence` are normalized output keys, **not asserted Odoo field names** (§8 Q1). v0.6: `rep_id` is optional — orders can exist before a representative is assigned, and `get_fso_detail` must return them; `None` means unassigned, never a fabricated id. `get_today_fsos` always fills it (it filters by representative). |
 | `FsmLocation` | Normalize verified source fields; unknown optional values stay `None`, never fabricated zero coordinates (§8 Q3). |
-| The eight `*Input` types | One per tool; field names and types match the §3 tool signatures. |
+| The nine `*Input` types | One per tool; field names and types match the §3 tool signatures. |
 | `ReturnLine` | The draft tool rejects products that cannot be unambiguously tied to one allowed source/UoM under §8 Q2. |
 | `LoadingSummaryLine`, `ReturnSummaryLine` | One line per `(product_id, uom_id)`; quantities in different units are never summed. |
-| `FsmReturnDraftResult` | `partial` must include the created picking when the attachment or a later step fails. |
+| `FsmReturnDraftResult` | `created` = the read-back picking is an unvalidated return of the order. `partial` must include the created picking when recording the reason, the attachment or the read-back fails. |
+| `FsmMoveLine`, `FsmPickingDetail`, `FsmOrderDetail` | (v0.6) Read-only view of one order: `demand_qty` = `product_uom_qty`, `done_qty` = `quantity_done`, `returned_move_id` = `origin_returned_move_id`; one `FsmPickingDetail` per non-cancelled picking, split into `deliveries` (outgoing) and `returns` (incoming). |
 | `FsmPickingOutcome` | Only sanitized actionable wizard identifiers; no arbitrary action/context dump. |
 | `FsmValidationResult` | `picking_ids` identify the selected batch, including failures; `outcomes` is authoritative per ID. |
 | `FsmStageResult` | `applied` means this invocation changed state; already-complete is `False`. |
@@ -284,14 +294,14 @@ Paths abbreviate `odoo/` = `packages/ai-parrot-tools/src/parrot_tools/odoo/` and
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: FSM models | R7 | `_OdooEntity`, `Many2one`, `StockPicking` — verified: `odoo/models/entities.py:22`, `:19`, `:227`; `_OdooBaseInput` — `odoo/models/inputs.py:19`; `BinaryFieldResult` — `odoo/models/envelopes.py` (re-exported at `odoo/models/__init__.py:17`). Nothing covers FSM types: Does NOT Exist N1 (query: `rg -n 'OdooFieldServiceToolkit\|FsmOrder\|FsmLocation' packages/ai-parrot-tools/src packages/ai-parrot/src`) | G3, AC3 | Three domain model files, 17 types | ~170 |
-| M2: Toolkit, read tools, catalog | R7 | `OdooToolkit` — `odoo/toolkit.py:167` (`_execute` `:278`, `_read_one` `:294`, `_get_fields_metadata` `:307`); catalog-override precedent `OdooHelpdeskToolkit.list_models` — `odoo/helpdesk.py:354`. No FSM toolkit: Does NOT Exist N1 (same query) | G1–G3, G6, AC1–AC6 | One subclass, four reads, catalog override, trusted HITL routing | ~220 |
-| M3: Workflow writes and gates | R7 | `OdooToolkit._execute` — `odoo/toolkit.py:278`; `attach_document` — `odoo/toolkit.py:923`; `HumanInteractionManager.request_human_input` — `parrot/human/manager.py:1399`. No FSM write or PIN helper: Does NOT Exist N2 (query: `rg -n '_verify_manager_pin\|def .*fso\|fsm.order\|fsm.location' packages/ai-parrot-tools/src packages/ai-parrot/src`) | G1, G4–G5, AC7–AC12 | Four writes and two private gate helpers in the M2 class | ~260 |
+| M1: FSM models | R7 | `_OdooEntity`, `Many2one`, `StockPicking` — verified: `odoo/models/entities.py:22`, `:19`, `:227`; `_OdooBaseInput` — `odoo/models/inputs.py:19`; `BinaryFieldResult` — `odoo/models/envelopes.py` (re-exported at `odoo/models/__init__.py:17`). Nothing covers FSM types: Does NOT Exist N1 (query: `rg -n 'OdooFieldServiceToolkit\|FsmOrder\|FsmLocation' packages/ai-parrot-tools/src packages/ai-parrot/src`) | G3, AC3 | Three domain model files, 21 types (v0.6: +`GetFsoDetailInput`, `FsmMoveLine`, `FsmPickingDetail`, `FsmOrderDetail`) | ~210 |
+| M2: Toolkit, read tools, catalog | R7 | `OdooToolkit` — `odoo/toolkit.py:167` (`_execute` `:278`, `_read_one` `:294`, `_get_fields_metadata` `:307`); catalog-override precedent `OdooHelpdeskToolkit.list_models` — `odoo/helpdesk.py:354`. No FSM toolkit: Does NOT Exist N1 (same query) | G1–G3, G6, AC1–AC6, AC17 | One subclass, five reads (v0.6: +`get_fso_detail`), catalog override, trusted HITL routing | ~270 |
+| M3: Workflow writes and gates | R7 | `OdooToolkit._execute` — `odoo/toolkit.py:278`; `attach_document` — `odoo/toolkit.py:923`; `HumanInteractionManager.request_human_input` — `parrot/human/manager.py:1399`. No FSM write or PIN helper: Does NOT Exist N2 (query: `rg -n '_verify_manager_pin\|def .*fso\|fsm.order\|fsm.location' packages/ai-parrot-tools/src packages/ai-parrot/src`) | G1, G4–G5, AC7–AC12 | Four writes and two private gate helpers in the M2 class; v0.6 puts the Reverse Transfer mechanics (onchange, line planning, create/create_returns) in the private `odoo/fieldservice_returns.py`, testable without the toolkit class | ~300 |
 | M4: Exports | R6 | Existing import blocks and `__all__` lists — §6 Edit Sites MODIFY rows (`odoo/__init__.py:29`, `:31`; `odoo/models/__init__.py:93`, `:128`) | G3, G6, AC1, AC3 | Appended imports and `__all__` entries only | ~35 |
 | M5: Tests | R7 | Fake-transport pattern `_fake_transport` — `packages/ai-parrot/tests/test_odoo_helpdesk_toolkit.py:68`. No FSM tests: Does NOT Exist N3 (query: `ls packages/ai-parrot-tools/tests/odoo/`) | AC1–AC14 | Two test files beside the tools distribution | 0 non-test |
 | M6: Documentation | R7 | Existing pages `wiki/tools/odoo-helpdesk.md`, `wiki/tools/odoo_toolkit_capabilities.md`. No FSM page: Does NOT Exist N3 (query: `ls wiki/tools/ \| grep -i odoo`) | AC15 | One usage/limitations page | 0 code |
 
-Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 5 · deferred 3 · est. new LOC ~685
+Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 5 · deferred 3 · est. new LOC ~815
 
 - This table is binding downstream. A task that needs a public symbol, a file
   or a dependency that is not here goes back to the spec; it is not added
@@ -306,7 +316,7 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|---|
 | M1: FSM models | no | File layout, type names and fields fixed by the M1 skeleton | Wire mappings and UoM semantics wait for §8 Q1–Q3 |
 | M2: Toolkit, read tools, catalog | no | Base reuse, constructor, catalog override and read signatures fixed by the M2 skeleton | Target version, day selection, routes and kiosk relations wait for §8 Q1, Q3, Q6 |
-| M3: Workflow writes and gates | no | Gates, outcomes and envelopes fixed by §2 and the M3 skeleton | Return lifecycle (Q2), PIN RPC and secret path (Q4), completion action (Q5) are open |
+| M3: Workflow writes and gates | no | Gates, outcomes and envelopes fixed by §2 and the M3 skeleton; Q2 call path fixed in §8 | PIN RPC and secret path (Q4) are open; the return path needs the wizard semantics, not pattern-following |
 | M4: Exports | yes | Exact names in the M4 skeleton; appended at the §6 Edit Sites anchors | — (runs after M1–M3) |
 | M5: Tests | no | Test matrix fixed in §4; fixture shape follows `_fake_transport` | RPC fixtures must reflect the resolved Q1–Q5 contracts |
 | M6: Documentation | yes | Page path and contents fixed in §10 | — (runs after the contracts freeze) |
@@ -331,7 +341,7 @@ class FsmOrder(_OdooEntity):
 
     name: str | None = None
     stage_id: Many2one = None
-    rep_id: int                           # normalized key, not an asserted Odoo field (§8 Q1)
+    rep_id: int | None = None             # normalized key (§8 Q1); v0.6: None for an unassigned order (get_fso_detail)
     location_id: Many2one = None
     scheduled_start: str | None = None    # normalized key (§8 Q1)
     route_sequence: int | None = None     # normalized key (§8 Q1)
@@ -415,11 +425,18 @@ class CompleteFsoInput(_OdooBaseInput):
     order_id: int = Field(..., ge=1)
 
 
+class GetFsoDetailInput(_OdooBaseInput):
+    """Input for get_fso_detail (v0.6)."""
+
+    order_id: int = Field(..., ge=1)
+
+
 # packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_envelopes.py  (new)
 from typing import Literal
 from pydantic import BaseModel, Field
 from .entities import Many2one, StockPicking  # verified: odoo/models/entities.py:19, :227
 from .envelopes import BinaryFieldResult      # verified: defined in odoo/models/envelopes.py, re-exported odoo/models/__init__.py:17
+from .fieldservice_entities import FsmLocation, FsmOrder  # v0.6: FsmOrderDetail embeds them
 
 
 class LoadingSummaryLine(BaseModel):
@@ -481,6 +498,42 @@ class FsmStageResult(BaseModel):
     stage_name: str | None = None
     method_used: str | None = None
     warnings: list[str] = Field(default_factory=list)
+
+
+class FsmMoveLine(BaseModel):
+    """One stock move of an order's picking (v0.6); quantities are in the move's own unit of measure."""
+
+    move_id: int
+    product_id: int
+    product_name: str
+    uom_id: int
+    demand_qty: float
+    done_qty: float
+    state: str
+    returned_move_id: int | None = None   # origin_returned_move_id: the delivery move this line returns
+
+
+class FsmPickingDetail(BaseModel):
+    """One non-cancelled delivery or return picking of the order with its move lines (v0.6)."""
+
+    picking_id: int
+    name: str | None = None
+    state: str
+    picking_type_code: Literal["outgoing", "incoming"]
+    location_id: Many2one = None
+    location_dest_id: Many2one = None
+    date_done: str | None = None
+    lines: list[FsmMoveLine] = Field(default_factory=list)
+
+
+class FsmOrderDetail(BaseModel):
+    """Read-only view of one order (v0.6): order, kiosk, deliveries, returns and the returns_pending flag."""
+
+    order: FsmOrder
+    location: FsmLocation | None = None
+    deliveries: list[FsmPickingDetail] = Field(default_factory=list)
+    returns: list[FsmPickingDetail] = Field(default_factory=list)
+    returns_pending: bool = False          # same predicate complete_fso uses to block
 ```
 
 ### Module 2: Toolkit, read tools and model catalog
@@ -547,6 +600,14 @@ class OdooFieldServiceToolkit(OdooToolkit):
     @tool_schema(GetReturnSummaryInput)
     async def get_return_summary(self, rep_id: int, date: str | None = None) -> list[ReturnSummaryLine]:
         """Summarize only the selected route's pending draft returns by product/UoM."""
+
+    @tool_schema(GetFsoDetailInput)
+    async def get_fso_detail(self, order_id: int) -> FsmOrderDetail:
+        """Read one order within the company scope, its kiosk and its non-cancelled pickings with move lines.
+
+        Reuses `_order_domain`, `_search_all`, `_to_order` and `_to_location`; raises on a missing or
+        out-of-scope order. `returns_pending` uses the same predicate as `complete_fso`. Read-only, no gate.
+        """
 ```
 
 ### Module 3: Write workflow, approval and manager authorization
@@ -565,7 +626,14 @@ class OdooFieldServiceToolkit(OdooToolkit):
 async def create_return_draft(
     self, order_id: int, lines: list[ReturnLine], reason: str, photo: str | None = None,
 ) -> FsmReturnDraftResult:
-    """Require strict rep approval; create a verified draft; retain picking identity after partial failure."""
+    """Require strict rep approval; create an unvalidated return via the Reverse Transfer wizard (§8 Q2).
+
+    Order: validate input → resolve the order's single done delivery → open the wizard (onchange) and
+    check every line against its returnable quantity → `_confirm_rep` → re-open the wizard and re-check
+    (stale → `conflict`) → create the wizard with the adjusted lines → `create_returns` → post the reason
+    on the new picking → optional photo → read back. Retain the picking identity after partial failure;
+    after an ambiguous `create_returns` failure, look for a return created since the start, never replay.
+    """
 
 @requires_permission("odoo.write")
 @tool_schema(ValidateLoadingPickInput)
@@ -587,6 +655,41 @@ async def _confirm_rep(self, rep_id: int, operation: str, summary: str) -> bool:
 
 async def _verify_manager_pin(self, rep_id: int, pin: str, operation: str) -> bool:
     """Use only the Q4-verified Odoo RPC; bind authority to scope, sanitize failures, never log/persist PIN."""
+
+
+# packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice_returns.py  (new, v0.6; private module, no tools)
+from collections.abc import Awaitable, Callable
+
+Execute = Callable[..., Awaitable[Any]]   # the toolkit's bound `_execute(model, method, args, kwargs)`
+
+#: onchange spec for `stock.return.picking` (header fields + product_return_moves sub-fields), module-private.
+_RETURN_ONCHANGE_SPEC: dict[str, str]
+
+
+async def open_return_wizard(execute: Execute, picking_id: int) -> dict[str, Any]:
+    """Run `stock.return.picking.onchange` for `picking_id` with named arguments (§6 RPC shape) and the
+    active_model/active_id/active_ids context.
+
+    Returns the header values and the line create-commands normalized to plain dicts. A plain `create`
+    with only the context yields an empty wizard in the verified deployment; never rely on it.
+    """
+
+
+def plan_return_lines(
+    wizard_lines: list[dict[str, Any]], requested: list[ReturnLine],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Map each requested product to exactly one wizard line; set its quantity, zero every other line.
+
+    Returns the adjusted lines and warning codes (`product_not_delivered`, `ambiguous_product`,
+    `exceeds_returnable`, `tracked_product_unsupported`); any warning means the caller writes nothing.
+    """
+
+
+async def create_return(execute: Execute, picking_id: int, header: dict[str, Any], lines: list[dict[str, Any]]) -> int:
+    """Create the wizard with `header` + `lines`, call `create_returns`, return the action's `res_id`.
+
+    Raises when the response is not a `stock.picking` action with an integer `res_id`.
+    """
 ```
 
 ### Module 4: Package exports
@@ -603,12 +706,12 @@ from .fieldservice import OdooFieldServiceToolkit
 # packages/ai-parrot-tools/src/parrot_tools/odoo/models/__init__.py  (modifies after :93 import block, :128 __all__)
 from .fieldservice_entities import FsmLocation, FsmOrder
 from .fieldservice_inputs import (
-    CompleteFsoInput, CreateReturnDraftInput, GetKioskInput, GetLoadingSummaryInput,
+    CompleteFsoInput, CreateReturnDraftInput, GetFsoDetailInput, GetKioskInput, GetLoadingSummaryInput,
     GetReturnSummaryInput, GetTodayFsosInput, ReturnLine, ValidateLoadingPickInput, ValidateReturnsInput,
 )
 from .fieldservice_envelopes import (
-    FsmPickingOutcome, FsmReturnDraftResult, FsmStageResult, FsmValidationResult,
-    LoadingSummaryLine, ReturnSummaryLine,
+    FsmMoveLine, FsmOrderDetail, FsmPickingDetail, FsmPickingOutcome, FsmReturnDraftResult,
+    FsmStageResult, FsmValidationResult, LoadingSummaryLine, ReturnSummaryLine,
 )
 ```
 
@@ -640,7 +743,7 @@ from .fieldservice_envelopes import (
 |---|---|---|
 | `test_fsm_input_validation` | M1/M3 | Invalid IDs, empty/duplicate lines, nonfinite/negative quantities, blank reason, malformed dates/PIN, local-path photo rejected before mutation; PIN absent from validation messages |
 | `test_fsm_wire_normalization` | M1/M2 | False/None/list relations, missing optional address/coords/planogram, extra wire fields preserved; no fabricated required values |
-| `test_fieldservice_surface_and_exports` | M2/M4 | Exactly eight additional domain methods; overridden catalog; inherited tool names remain; helpers/HITL routing not exposed; all new types importable |
+| `test_fieldservice_surface_and_exports` | M2/M4 | Exactly nine additional domain methods; overridden catalog; inherited tool names remain; helpers/HITL routing not exposed; all new types importable |
 | `test_inherited_confirmation_metadata` | M2 | Base shell confirmation markers survive subclass creation |
 | `test_fieldservice_configuration_and_lifecycle` | M2 | Generic config/explicit args/injected transport, no Helpdesk fallback; lazy construction and inherited empty-database behavior documented/tested |
 | `test_fieldservice_catalog_is_local` | M2 | FSM and base ACL entries unique; denied/missing model reported; generic and Helpdesk catalogs unchanged |
@@ -649,7 +752,9 @@ from .fieldservice_envelopes import (
 | `test_kiosk_verified_relations` | M2 | Address/coordinate/planogram source mapping; missing record/schema errors differ from optional nulls |
 | `test_rep_approval_fails_closed` | M3 | Missing manager/targets/channel, denial, timeout, cancellation, malformed boolean: no write/attachment/action RPC |
 | `test_rep_approval_binds_payload` | M3 | Trusted recipients, order/lines/reason in prompt, one gate per operation, changed state after approval produces conflict; direct calls also gate |
-| `test_return_draft_provenance_and_partial_failure` | M3 | Correct original moves, quantity/UoM constraints and draft lifecycle; photo failure retains picking; no automatic create replay |
+| `test_return_draft_provenance_and_partial_failure` | M3 | Onchange-then-create call order; one done delivery only; requested qty above the wizard's returnable qty, unknown/duplicate product, tracked move, several done deliveries → `conflict` with no write; unrequested lines zeroed; read-back `assigned` incoming linked picking = `created` (never relabeled `draft`); reason/photo/read-back failure retains the picking (`partial`); ambiguous `create_returns` failure detects a new return and is never replayed |
+| `test_return_wizard_helpers` | M3 | `open_return_wizard` sends the context and spec; `plan_return_lines` mapping and warning codes; `create_return` rejects a non-picking or missing `res_id` action |
+| `test_fso_detail_read` | M2 | Company-scoped order read; missing/out-of-scope order raises; deliveries vs returns split by `picking_type_code`, cancelled pickings dropped; move quantities/UoM/`returned_move_id` mapped; `returns_pending` matches `complete_fso`'s predicate |
 | `test_manager_pin_scope_and_redaction` | M3 | Leading zeroes, invalid/non-manager/wrong-scope/unavailable verifier: no validation; no PIN in logs, results, errors, traces or persisted history under supported host |
 | `test_validation_readback_wizard_and_partial_batch` | M3 | True RPC/no change, wizard, already done, no work, denial, first failure and not-attempted remainder; `ok` matches actual postconditions |
 | `test_complete_fso_postcondition` | M3 | Confirmed transition, already complete, no-op/wizard, concurrent change; no guessed stage fallback |
@@ -712,7 +817,7 @@ until those exist, fixtures that would assert a deployment field name stay out o
 ## 5. Acceptance Criteria
 
 - [ ] **AC1:** `OdooFieldServiceToolkit(OdooToolkit)` is importable from `parrot_tools.odoo`; exactly
-  eight new domain tools plus the overridden catalog and inherited tool surface are discoverable.
+  nine new domain tools plus the overridden catalog and inherited tool surface are discoverable.
 - [ ] **AC2:** All Odoo RPCs use `_execute`; lazy authentication/transport cleanup and the accepted
   `odoo` prefix remain intact. Co-registration limitation is tested and documented.
 - [ ] **AC3:** All §2 models exist in domain files and exports; validated inputs and relational
@@ -728,8 +833,10 @@ until those exist, fixtures that would assert a deployment field name stay out o
   a numeric string, never becomes a stored credential or a client-side credential comparison.
 - [ ] **AC9:** Secret-handling evidence covers the supported host's input/history/trace/error paths;
   the PIN is absent from logs, persisted conversations, returned data and RPC exception text.
-- [ ] **AC10:** Return drafts preserve verified delivery provenance, quantities/UoM and draft state;
-  photo accepts URL/base64 only; partial creation/attachment failure reports the created picking ID.
+- [ ] **AC10:** Returns go through the Reverse Transfer wizard (onchange, then create, then
+  `create_returns`) against one done delivery; quantities never exceed the wizard's returnable quantity;
+  the result is reported as an unvalidated return (`assigned`), never as `draft`; photo accepts URL/base64
+  only; a partial failure after creation reports the created picking ID; nothing is replayed.
 - [ ] **AC11:** Stock validation reports per-picking state, wizards, no-work and partial batches;
   `ok=True` requires observed terminal postconditions for a nonempty selection.
 - [ ] **AC12:** Completion verifies the actual FSO postcondition and reports no-op/conflict/error;
@@ -742,6 +849,9 @@ until those exist, fixtures that would assert a deployment field name stay out o
 - [ ] **AC15:** Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`)
   and explain setup, connection defaults, trusted rep routing, full inherited exposure, the
   one-default-prefix-toolkit-per-agent rule and the verified limitations.
+- [ ] **AC17 (v0.6):** `get_fso_detail` returns the company-scoped order with its kiosk, delivery and
+  return pickings and move lines; a missing or out-of-scope order raises; `returns_pending` equals the
+  predicate `complete_fso` uses.
 - [ ] **AC16 (contract evidence):** every §8 question a task depends on has a recorded answer with
   sanitized evidence before that task starts; no Odoo field, RPC, stage or PIN method is chosen by the
   implementer. Tasks, branch, worktree and state use FEAT-936, never FEAT-216.
@@ -867,7 +977,7 @@ def _make_helpdesk_toolkit(transport: MagicMock | None = None) -> OdooHelpdeskTo
 | `create_return_draft` | `OdooToolkit.attach_document()` | method call after the picking exists | `odoo/toolkit.py:923` |
 | `_confirm_rep` | `HumanInteractionManager.request_human_input()` | method call, `InteractionType.APPROVAL`, `TimeoutAction.CANCEL`; any exception = not approved | `parrot/human/manager.py:1399` |
 | `_confirm_rep` (no injected manager) | `get_default_human_manager()` | lazy lookup | `parrot/human/__init__.py:130` |
-| Eight domain methods | `AbstractToolkit._generate_tools()` | reflection under the `odoo` prefix | `parrot/tools/toolkit.py:597` |
+| Nine domain methods | `AbstractToolkit._generate_tools()` | reflection under the `odoo` prefix | `parrot/tools/toolkit.py:597` |
 | Package exports | `odoo/__init__.py`, `odoo/models/__init__.py` | appended imports and `__all__` entries | §6 Edit Sites |
 
 ### RPC shape constraints
@@ -879,6 +989,19 @@ existing transport contract. Record actions use `[[id]]`; further arguments must
 in `kwargs`. The generic JSON-2 fallback accepts no positional arguments or one ID collection, not
 arbitrary positional wizard/PIN arguments. ACL checks `[operation]` are now explicitly supported.
 The current create fallback is owned by the transport; do not add another retry in the domain layer.
+
+Return wizard (v0.6, verified on a staging deployment; the named-argument `onchange` form re-verified
+read-only on production, wizard count unchanged): `_execute("stock.return.picking", "onchange", [[]],
+{"values": {"picking_id": pid}, "field_name": "picking_id", "field_onchange": spec, "context": ctx})` —
+named arguments, never the four-positional form, because JSON-2 maps only one ID collection (S6) — with `ctx = {"active_model":
+"stock.picking", "active_id": pid, "active_ids": [pid]}`; then `_execute("stock.return.picking", "create",
+[values], {"context": ctx})` and `_execute("stock.return.picking", "create_returns", [[wizard_id]],
+{"context": ctx})`. The reason is posted with `_execute("stock.picking", "message_post", [[picking_id]],
+{"body": reason})` — the one call of this path **not** exercised in the staging test; a failure is
+`partial` with warning `reason_not_recorded`, never a reason to undo the return. Every one of these tuples has at most one positional ID collection, so the generic JSON-2 record-method
+path maps them; verify through `_build_body` (`test_fieldservice_json2_call_contracts`). Relational values
+in the onchange result arrive as `[id, name]` pairs: normalize to ids before `create`. The line set is
+Odoo's (only returnable moves get a line); a requested product without a line is `product_not_delivered`.
 
 ### Does NOT Exist (Anti-Hallucination)
 
@@ -892,6 +1015,10 @@ The current create fallback is owned by the transport; do not add another retry 
 - **N3:** the two planned FSM test files and `wiki/tools/odoo-fieldservice.md`. Search:
   `ls packages/ai-parrot-tools/tests/odoo/` lists only `test_json2_transport.py`;
   `ls wiki/tools/ | grep -i odoo` lists only `odoo-helpdesk.md` and `odoo_toolkit_capabilities.md`.
+- **N4 (v0.6):** `get_fso_detail`, `GetFsoDetailInput`, `FsmMoveLine`, `FsmPickingDetail`, `FsmOrderDetail`,
+  `create_return_draft` and `odoo/fieldservice_returns.py` are absent from the batch 1 branch
+  (`feat-FEAT-936-odoo-fieldservice-toolkit`). Search there: `git grep -n 'get_fso_detail\|FsmOrderDetail\|create_return_draft\|fieldservice_returns'
+  -- packages/ai-parrot-tools/src` at `be613df9a5` finds only the docstring of the batch 1 envelope `FsmReturnDraftResult`.
 - `ODOO_FIELDSERVICE_*` constants are absent; no such import is authorized by this spec.
 - No polymorphic base `known_models` hook: assigning a subclass `_DEFAULT_KNOWN_MODELS` would not
   affect the base loop. Use an override, as the implemented Helpdesk does.
@@ -918,6 +1045,11 @@ points (the import block and the `__all__` list), so it takes one row per anchor
 | `packages/ai-parrot-tools/tests/odoo/test_fieldservice_models.py` | CREATE | — | — | — |
 | `packages/ai-parrot-tools/tests/odoo/test_fieldservice_toolkit.py` | CREATE | — | — | — |
 | `wiki/tools/odoo-fieldservice.md` | CREATE | — | — | — |
+| `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice_returns.py` | CREATE (v0.6, batch 2) | — | — | — |
+
+Batch 2 (v0.6) modifies files that batch 1 created on the same feature branch (`fieldservice.py`, the three
+model files, the two exports, the two test files, the wiki page). Those anchors exist only on that branch:
+`/sdd-task` takes them from the branch tip, not from `dev`, and records the commit it read.
 
 ---
 
@@ -1147,7 +1279,7 @@ keeps that evidence privately.
     location (picking type "Delivery Orders"), return = customer location → warehouse stock ("Returns").
   - Order types: `fsm.order.type` distinguishes a replenishment visit from a removal visit, each with its
     own `fsm.template`; `team_id` is the market.
-- [ ] **Q2** — Exact return-creation method/wizard and call tuple; original delivery/move provenance, draft
+- [x] **Q2** — Exact return-creation method/wizard and call tuple; original delivery/move provenance, draft
   lifecycle, UoM/quantity and lot/serial rules, loading-pick cardinality, safe repeated-call behavior;
   verified `button_validate` outcomes. — *Owner: jesuslarag / target Odoo maintainer* — Blocks: M3
   `create_return_draft`, `validate_loading_pick`, `validate_returns`. *Partial evidence 2026-12-14:* return
@@ -1172,9 +1304,31 @@ keeps that evidence privately.
     `button_validate` may return an action (immediate-transfer or backorder wizard) instead of `True`:
     the toolkit must report that as a distinct outcome, never as success, and confirm `state == "done"`
     by read-back.
-  - **Still open:** whether representatives use the wizard path or edit the return pickings created with
-    the order; lot/serial-tracked products; backorder policy. One write test on a staging deployment
-    settles them. — *Owner: Juan2coder (staging test) / target Odoo maintainer.*
+  - **Resolved 2026-12-15 by one controlled write test on a staging deployment (Juan2coder).** Existing
+    returns there were made by the same wizard (their moves carry `origin_returned_move_id` to the
+    delivery moves), so the wizard path is the deployment's own path. Observed, in order:
+    1. `create` on the wizard with only `active_*` context yields **no lines and no return location**:
+       Odoo 16 fills them in the `picking_id` onchange, which an RPC `create` never runs.
+    2. `onchange` (named `values`/`field_name`/`field_onchange`, §6 RPC shape) returns the return location, the
+       original/parent locations, the company and one line create-command per returnable move (default
+       quantity = the returnable quantity).
+    3. Creating the wizard with those values (requested line set, others 0) and calling `create_returns`
+       returns a `stock.picking` action whose `res_id` is the new return.
+    4. The return is incoming, from the customer location to the warehouse stock, **state `assigned`**,
+       one move per returned product with `origin_returned_move_id` set, and Odoo links it to the order
+       (`fsm_order_id`, `picking_return_ids`) with no extra write.
+    5. `button_validate` with `quantity_done = 0` returns the `stock.immediate.transfer` action and
+       changes nothing; with `quantity_done` set to the demand it returns `True` and the read-back state
+       is `done`.
+  - **Consequences:** `create_return_draft` uses onchange → create → `create_returns` (§3 M3); its success
+    state is "unvalidated" (`assigned`), never `draft`. `validate_returns` (still blocked by Q4) sets
+    `quantity_done` from the approved demand before `button_validate` and reports any action response as
+    `wizard_required`.
+  - **Not covered, accepted as residual risk:** the test ran as an administrator integration user, so a
+    representative's own permissions are a deployment prerequisite to re-check before production (the
+    deployment's `create_returns` override claims field users may call it); no lot/serial-tracked product
+    existed in the sample (tracked moves are refused, §2); partial `quantity_done` and backorders were not
+    exercised (they stay `wizard_required`).
 - [x] **Q3** — *Resolved at schema level 2026-12-14.* `fsm.location`: `ref` = the kiosk's business code
   (the stable key consumers join on); address on the location's own partner fields (`street`, `city`,
   `zip`, `state_id`, `country_id`) and `tz`; `inventory_location_id` = serving warehouse stock location;
@@ -1233,10 +1387,15 @@ keeps that evidence privately.
     (`fsm.location.ref`, the date of `scheduled_date_start`, the `fsm.person` email). It reuses the M1
     `FsmOrder` / `FsmLocation` types and the inherited read tools; its matching, change detection and
     storage live in that application, not in this toolkit.
+  - *Batch 2 (v0.6, Juan2coder 2026-12-15):* `get_fso_detail` and `create_return_draft`, on the **same
+    feature branch and pull request** as batch 1 (merge `origin/dev` into the branch first so the worker
+    sees the new tasks). `validate_loading_pick`, `validate_returns` and `_verify_manager_pin` stay for
+    a later batch, after Q4.
   - *Consequence for this spec:* the spec text is unchanged. `get_today_fsos(rep_id)` keeps its
     rep-centric contract and has no driving order to return (Q1). A lookup by location and date, or by
     `write_date`, is served by the inherited `odoo_search_records`; adding one as a ninth operation is a
-    revision of this spec, not something an implementer adds.
+    revision of this spec, not something an implementer adds. (v0.6 is that revision for a per-order
+    read: `get_fso_detail(order_id)`; a location/date lookup is still not added.)
 - [x] **Q8 — Does Odoo push FSO changes?** — *Answered 2026-12-14 from a production read:* **no.** The
   deployment's webhook addon is **inbound**: its manifest describes generating field-service orders from
   a webhook, i.e. an external (routing) system creates FSOs through it, configured by a company-level
@@ -1283,7 +1442,7 @@ Summary: **7** confirmed · **4** rejected · **0** escalated.
 
 - **Policy**: `required`
 - **Pages** (one bullet per `wiki/<section>/<page>.md`, action: create | update):
-  - `wiki/tools/odoo-fieldservice.md` — create: the eight tools, typed outcomes, generic connection
+  - `wiki/tools/odoo-fieldservice.md` — create (batch 1), update (batch 2): the nine tools, typed outcomes, generic connection
     settings, trusted rep approval setup, manager-PIN prerequisites, supported deployment evidence,
     units/day selection, draft/validation/completion semantics, wizard/partial-failure recovery and
     URL/base64 photo examples (fake identifiers and environment-sourced credentials only). It explains
@@ -1312,6 +1471,9 @@ no historical Helpdesk/base spec rewrite is required for this feature.
   - M1 has no in-feature dependency. M5 and M6 have no edge between them and can run concurrently.
 - **Shared files:** `packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py` (M2, M3) — their tasks
   are serialized.
+- **Batch 2 (v0.6):** reuses the existing branch `feat-FEAT-936-odoo-fieldservice-toolkit` and its open pull
+  request; `parrot sdd worktree ensure` re-attaches it. Before the worker starts, the host merges
+  `origin/dev` into the branch (SDD artifacts only on `dev`, code only on the branch: no overlap).
 - **Exclusive resources:** none (no lockfile, migration or native build).
 - **Cross-feature dependencies:** none. The generic Odoo, Helpdesk and JSON-2 work is already on `dev` at
   the baseline; do not schedule its reimplementation. The deployment contracts Q1–Q6 are external
@@ -1326,4 +1488,5 @@ no historical Helpdesk/base spec rewrite is required for this feature.
 | 0.3 | 2026-12-02 | jesuslarag (via Claude) | Conform to the current template: Governing Decisions/Decisions/Consequences, full M1–M4 Interface Skeletons with `verified:` anchors, ladder evidence inline, 4-column delegation table, §6 split into Verified Imports/Signatures/Integration Points, one-anchor Edit Sites rows, parseable Validation Contract + Test Data/Fixtures, `[ ]` open questions with owners, template §9/§10/Worktree Strategy; renumbered FEAT-216 → FEAT-936 (Q0); status approved with Q1–Q6 as per-task blockers |
 | 0.4 | 2026-12-14 | Juan2coder (via Claude) | Re-verify §6 against `cf9eab6789` (`parrot_tools/odoo` unchanged; `parrot/` anchors renumbered); fail-closed note for the new HITL journal (`HitlAuditUnavailable`); resolve Q1 and Q3 and add partial evidence to Q2/Q4/Q5 from read-only reads of the target deployment (rep = `fsm.person`, date-only `scheduled_date_start`, dayroute 1:1 and no route order, `fsm.location.ref` as the kiosk key, planogram template lines, no coordinates, location tz); add and answer Q7 (read path first, scope unchanged) and Q8 (no outbound webhook, poll by `write_date`) |
 | 0.5 | 2026-12-15 | Juan2coder (via Claude) | Resolve Q5 (`action_complete`; outstanding returns block the representative, the warehouse manager completes) and Q6 (rep's manager approves; resolver and access predicate injected by the consumer, fail closed); add the Q2 call path (`stock.return.picking` → `create_returns`, `button_validate` outcomes), pending one staging write test; record that Q4 needs a server-side PIN method proposed to the deployment's maintainers |
+| 0.6 | 2026-12-15 | Juan2coder (via Claude) | Resolve Q2 from a staging write test (wizard needs `onchange` before `create`; return is `assigned`, auto-linked to the order; `button_validate` needs `quantity_done`); `create_return_draft` contract = unvalidated return against one done delivery, tracked products refused; add `get_fso_detail` + `GetFsoDetailInput`/`FsmMoveLine`/`FsmPickingDetail`/`FsmOrderDetail` (AC17); `FsmOrder.rep_id` becomes optional (unassigned orders); return-wizard helpers in new private `fieldservice_returns.py`; batch 2 on the same branch/PR as batch 1 |
 | 0.5.1 | 2026-12-15 | Juan2coder (via Claude) | Align Q5/Q6 with the existing skeleton (`status="blocked"` + `returns_pending` warning; consumer passes `approval_targets`/`approval_channel`, no resolver); add keyword-only `company_id` to the M2 constructor (Q1 tenant scope); Q7: tasks are generated per batch as contracts close |
