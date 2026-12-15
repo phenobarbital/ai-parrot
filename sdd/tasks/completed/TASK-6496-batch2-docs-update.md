@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md` (v0.6)
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-6491, TASK-6492, TASK-6493, TASK-6488
@@ -166,8 +166,8 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder not_configured)
+**Date**: 2026-12-15
+**Notes**: Updated wiki/tools/odoo-fieldservice.md: API bullets, result statuses and warning codes (checked against merged code), rep_id None note, FsmOrderDetail description, usage examples (fake ids), gotchas replacing the "Not available yet" bullet; PIN-gated writes still listed unavailable. `parrot sdd techwiki check` -> "Docs: required — ok"; test_odoo_toolkit.py 55 passed.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
