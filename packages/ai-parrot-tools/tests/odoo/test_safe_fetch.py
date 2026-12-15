@@ -48,9 +48,20 @@ def test_check_url_refuses_non_public_targets(url: str) -> None:
         check_url(url)
 
 
-def test_check_url_lets_names_and_public_literals_through() -> None:
-    assert check_url("https://example.com/p.png") == "example.com"  # name: resolver decides
-    assert check_url("http://8.8.8.8/p.png") == "8.8.8.8"
+@pytest.mark.parametrize(
+    ("url", "host"),
+    [
+        ("https://example.com/p.png", "example.com"),  # name: the resolver decides
+        ("http://8.8.8.8/p.png", "8.8.8.8"),
+        ("http://[2606:4700:4700::1111]/p.png", "2606:4700:4700::1111"),
+        ("http://[64:ff9b::808:808]/p.png", "64:ff9b::808:808"),  # well-known NAT64 of a public IPv4
+        ("http://[2002:808:808::1]/p.png", "2002:808:808::1"),  # 6to4 of a public IPv4
+        ("http://[::ffff:8.8.8.8]/p.png", "::ffff:8.8.8.8"),
+    ],
+)
+def test_check_url_lets_names_and_public_literals_through(url: str, host: str) -> None:
+    """Guard against over-denial: ordinary public IPv4/IPv6 (incl. public embeddings) must pass."""
+    assert check_url(url) == host
 
 
 class _FakeResolver(AbstractResolver):

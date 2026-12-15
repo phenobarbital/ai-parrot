@@ -29,7 +29,7 @@ from yarl import URL
 MAX_BYTES = 20 * 1024 * 1024
 MAX_REDIRECTS = 3
 DEADLINE_S = 30.0  # the whole redirect chain plus the body
-TIMEOUT = aiohttp.ClientTimeout(total=DEADLINE_S, connect=10)
+CONNECT_TIMEOUT_S = 10.0
 _CHUNK = 64 * 1024
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")  # IPv4 in the last 32 bits (RFC 6052)
@@ -166,6 +166,7 @@ async def fetch_public_url(url: str, max_bytes: int = MAX_BYTES) -> bytes:
     connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver())
     # A name resolving only to private addresses fails inside the connector (OSError from
     # PublicOnlyResolver, surfaced by aiohttp as a connection error): nothing is ever sent to it.
-    async with aiohttp.ClientSession(connector=connector, timeout=TIMEOUT, trust_env=False) as session:
+    timeout = aiohttp.ClientTimeout(total=DEADLINE_S, connect=CONNECT_TIMEOUT_S)  # read at call time, like the deadline
+    async with aiohttp.ClientSession(connector=connector, timeout=timeout, trust_env=False) as session:
         async with asyncio.timeout(DEADLINE_S):  # one deadline for every hop and the body
             return await read_capped(session, url, max_bytes, guard=True)
