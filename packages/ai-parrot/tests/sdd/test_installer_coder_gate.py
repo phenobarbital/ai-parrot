@@ -46,4 +46,7 @@ def test_bare_and_coder_free_payloads_unchanged(tmp_path: Path, monkeypatch: pyt
     assert installer._rendered_payload(entry, installer.GUARD_HOOK_LINE) == text.encode()
     plain = f"a: '{installer.GUARD_HOOK_LINE}'\n"
     entry = _payload(tmp_path, plain, monkeypatch)
-    assert installer._rendered_payload(entry, BAKED) == plain.replace(installer.GUARD_HOOK_LINE, BAKED.replace("'", "''")).encode()
+    assert (
+        installer._rendered_payload(entry, BAKED)
+        == plain.replace(installer.GUARD_HOOK_LINE, BAKED.replace("'", "''")).encode()
+    )

@@ -47,8 +47,12 @@ def test_inactive_never_denies(git_worktree: Path) -> None:
 def test_edit_rules(git_worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
     assert _denied(gate.gate_decision(_edit(git_worktree, str(git_worktree / "packages" / "x.py")), environ=ACTIVE))
     assert _denied(gate.gate_decision(_edit(git_worktree, "packages/x.py", tool="Write"), environ=ACTIVE))
-    nb = {"session_id": "s1", "cwd": str(git_worktree), "tool_name": "NotebookEdit",
-          "tool_input": {"notebook_path": str(git_worktree / "a.ipynb")}}
+    nb = {
+        "session_id": "s1",
+        "cwd": str(git_worktree),
+        "tool_name": "NotebookEdit",
+        "tool_input": {"notebook_path": str(git_worktree / "a.ipynb")},
+    }
     assert _denied(gate.gate_decision(nb, environ=ACTIVE))
     assert gate.gate_decision(_edit(git_worktree, str(git_worktree / "sdd/tasks/index/x.json")), environ=ACTIVE) == {}
     outside = tmp_path_factory.mktemp("outside") / "f.txt"
