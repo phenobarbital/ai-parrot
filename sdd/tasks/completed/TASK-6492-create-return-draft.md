@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md` (v0.6)
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6490, TASK-6491, TASK-6487
@@ -321,8 +321,8 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: sdd-worker (sequential fallback; parrot-sdd-coder not_configured)
+**Date**: 2026-12-15
+**Notes**: Added create_return_draft, _return_refusal, _done_delivery, _plan_return, _incoming_ids, _finish_return, plus two private helpers beyond the listed set: `_approved_create` (the task explicitly allows this to keep the method <= 60 lines) and `_line_set` (static, compares plans). Smoke-checked with stubbed execute: denied / created(assigned) / exceeds_returnable conflict. Existing batch-1 test `test_surface_batch1_and_inherited` now fails because it asserts create_return_draft is hidden — expected, rewritten by TASK-6495 (tests not touched here). Remaining 43 toolkit tests pass.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
