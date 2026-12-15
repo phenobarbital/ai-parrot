@@ -575,9 +575,7 @@ class HumanInteractionManager:
         return text, False
 
     @staticmethod
-    def _comment_details(
-        interaction: HumanInteraction, response: HumanResponse, truncated: bool
-    ) -> Dict[str, Any]:
+    def _comment_details(interaction: HumanInteraction, response: HumanResponse, truncated: bool) -> Dict[str, Any]:
         """Detail fragment for response evidence (keys allowlisted in events._ALLOWED_DETAIL_KEYS)."""
         details: Dict[str, Any] = {}
         if response.comment is not None:
@@ -2167,7 +2165,9 @@ class HumanInteractionManager:
                         respondent=response.respondent,
                         value=approved,
                         comment=response.comment,
-                        comment_missing=self._comment_details(interaction, response, False).get("comment_missing", False),
+                        comment_missing=self._comment_details(interaction, response, False).get(
+                            "comment_missing", False
+                        ),
                         comments=[
                             ResponseComment(
                                 respondent=r.respondent,
