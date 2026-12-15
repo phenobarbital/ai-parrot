@@ -1,0 +1,115 @@
+---
+title: OdooFieldServiceToolkit
+summary: OCA Field Service route tools (orders, kiosks, loading/return summaries, gated completion) on top of OdooToolkit.
+---
+
+# OdooFieldServiceToolkit
+
+## Purpose
+
+`OdooFieldServiceToolkit(OdooToolkit)` (`parrot_tools.odoo.fieldservice`) gives a field representative's agent
+their day in an OCA Field Service deployment: today's orders, kiosk details, what to load and what to bring back,
+and completing an order after the representative's manager approves. Every inherited `odoo_*` tool (CRUD,
+metadata, diagnostics, shell) is exposed too, under the same `odoo` prefix.
+
+It is a sibling of [`OdooHelpdeskToolkit`](odoo-helpdesk.md), not a child: it reads the generic `ODOO_*`
+connection settings and uses none of the Helpdesk credentials, field mappings or helpers.
+
+> **One Odoo toolkit per agent.** Every Odoo-family toolkit registers `odoo_*` names. Registering this one
+> next to `OdooToolkit` or `OdooHelpdeskToolkit` in the same `ToolManager` raises `ToolNameCollisionError`
+> (no silent overwrite). Load only `OdooFieldServiceToolkit`: it is a superset of the generic toolkit.
+
+## Public API
+
+- [`OdooFieldServiceToolkit`](ref:parrot_tools.odoo.fieldservice) — the toolkit
+- `odoo_get_today_fsos(rep_id)` — the representative's orders for today, as `list[FsmOrder]`
+- `odoo_get_kiosk(location_id)` — one kiosk (`fsm.location`) as `FsmLocation`; raises when it is missing
+- `odoo_get_loading_summary(rep_id, date=None)` — outbound (delivery) quantities as `list[LoadingSummaryLine]`
+- `odoo_get_return_summary(rep_id, date=None)` — pending return quantities as `list[ReturnSummaryLine]`
+- `odoo_complete_fso(order_id)` — completes an order after approval, returns `FsmStageResult`
+- `list_models()` is overridden: it lists `fsm.order` and `fsm.location` first, then the generic models, each
+  with the connected user's ACLs. A model the user cannot probe reports all operations as `False`.
+
+## Configuration & Parameters
+
+**Connection.** The generic settings: `ODOO_URL`, `ODOO_DATABASE`, `ODOO_USERNAME`, `ODOO_PASSWORD`,
+`ODOO_TIMEOUT`, `ODOO_VERIFY_SSL`. Explicit constructor arguments win over them. Construction performs no I/O;
+authentication happens on the first call. An explicit **empty** `database` does not override a non-empty
+`ODOO_DATABASE`: the inherited base behavior falls back to the environment value, so verify the effective
+configuration in your deployment.
+
+**Constructor arguments** (keyword-only, trusted configuration — never tool arguments the model can set):
+
+| Argument | Meaning |
+|---|---|
+| `company_id` | `res.company` id. When set, every `fsm.order` search adds `("company_id", "=", company_id)`. |
+| `approval_targets` | `{fsm.person id: [recipient ids]}`: the representative's **manager(s)**. The toolkit copies it. There is no default mapping. |
+| `approval_channel` | Channel used to reach them (default `"telegram"`). |
+| `human_manager` | A `HumanInteractionManager`. When omitted, `get_default_human_manager()` is used. |
+
+`rep_id` is an `fsm.person` id. It is not assumed to be a `res.users` or `hr.employee` id.
+
+**Result statuses.**
+
+- `FsmStageResult.status` is one of `completed`, `already_complete`, `denied`, `conflict`, `blocked`, `error`;
+  `applied` is `True` only when this call changed the order. Warning codes: `returns_pending`,
+  `no_representative`, `approval_not_granted`, `out_of_company`, `order_closed_not_completed`,
+  `stage_changed_after_approval`, `no_state_change`, `not_found`, `action_failed:<ExceptionType>`.
+- Summary lines carry `product_id`, `product_name`, `uom_id` and a quantity. One line per product **and** unit
+  of measure: different units are never added together.
+
+## Usage Examples
+
+```python
+from parrot_tools.odoo import OdooFieldServiceToolkit
+
+toolkit = OdooFieldServiceToolkit(
+    company_id=1,
+    approval_targets={42: ["manager-recipient-id"]},
+    approval_channel="telegram",
+)
+
+orders = await toolkit.get_today_fsos(rep_id=42)
+loading = await toolkit.get_loading_summary(rep_id=42)               # today
+returns = await toolkit.get_return_summary(rep_id=42, date="2026-12-15")
+kiosk = await toolkit.get_kiosk(location_id=10)
+
+result = await toolkit.complete_fso(order_id=orders[0].id)
+if result.status == "blocked" and "returns_pending" in result.warnings:
+    ...  # the warehouse manager completes this order after validating the return
+```
+
+Use fake identifiers and take credentials from the environment; never put them in code.
+
+## Gotchas
+
+- **Business day.** "Today" is the order's scheduled date (`scheduled_date_start`) in the **kiosk's**
+  timezone (`fsm.location.tz`, UTC when unset), never the host's local time and never the representative's
+  timezone. A single search reads a window of two days either side in UTC, then filters by the local date.
+- **No route order.** The deployment stores none, so `get_today_fsos` returns orders sorted by location name,
+  then id. That is deterministic, not a driving sequence. `FsmOrder.route_sequence` stays `None`.
+- **Completion is gated and verified.** `complete_fso` refuses without side effects when the order is missing,
+  outside `company_id`, already complete (`already_complete`), closed but not completed (`conflict`) or has no
+  representative. It is **blocked** (`status="blocked"`, warning `returns_pending`) while an incoming picking of
+  the order is neither done nor cancelled. Otherwise it asks the approvers, re-reads the order (a changed stage
+  is a `conflict`), calls `action_complete` once and reports `completed` only when the order is observed in
+  the closed stage named "Completed". It never writes `stage_id` directly and never replays the action.
+- **Approval fails closed.** Missing targets, no manager or channel, any exception while asking (including a
+  journal failure), a rejection, a timeout, a cancellation or anything other than a literal `True` means no
+  mutation. A delivery problem usually surfaces as a timeout.
+- **Zero coordinates are unknown.** `FsmLocation.latitude` / `longitude` are `None` when the stored value is 0;
+  they are never reported as `0.0`. The planogram name is read only when the deployment has that field.
+- **Reads do not hide errors.** A missing field, module or access right raises the usual Odoo error; an empty
+  list means a valid empty day.
+- **Full inherited exposure.** The generic CRUD and shell tools are exposed on the same instance and can reach
+  the same records without the approval gate. The gates protect the domain methods only; rely on Odoo ACLs and
+  record rules, and on the host's configured permission resolver (`requires_permission` metadata is not enforced
+  by a direct Python call).
+- **Not available yet.** `create_return_draft`, `validate_loading_pick` and `validate_returns` are not part of
+  this release: they wait on a staging write test for return creation and on a server-side manager-PIN method in
+  the target Odoo (spec §8 Q2/Q4). They are not exposed as tools.
+
+## Related
+
+- [OdooHelpdeskToolkit](odoo-helpdesk.md) — sibling specialization (Softhealer helpdesk)
+- [Odoo toolkit capabilities](odoo_toolkit_capabilities.md) — the inherited generic surface
