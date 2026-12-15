@@ -74,6 +74,7 @@ from .partial import (
     _is_strict_int,
     _manifest_id,
     _select_excerpts_with_context,
+    _unit_from_text,
     _units_from_revision,
     build_offset_manifest,
     canonical_revision_id,
@@ -165,16 +166,52 @@ def _draft_revision(segments: list, source: SourceInfo) -> DocumentRevision:
 
 
 def _canonical_units(
-    segments: list, source: SourceInfo, pages: Optional[Sequence[tuple[int, str]]] = None
+    segments: list,
+    source: SourceInfo,
+    pages: Optional[Sequence[tuple[int, str]]] = None,
+    section_texts: Optional[Sequence[tuple[int, int, str]]] = None,
 ) -> list[CanonicalUnit]:
-    """Canonical units of ``segments``, keeping captured pages that produced no segment as empty units.
+    """Canonical units of ``segments`` built from the ORIGINAL texts captured at import time.
 
-    Pages come from the extraction step (``_pages``) before it is discarded; a blank page has no segment but
-    stays addressable. Nothing is reconstructed for text that was never captured.
+    ``pages`` are the extraction step's page texts (``_pages``) and ``section_texts`` the per-node markdown as
+    ``(first_segment_index, end_segment_index, text)``. Each unit keeps its original layout (blank-line runs, CRLF);
+    a text that does not map verbatim onto its segments raises ``source_map_mismatch`` (the import stays v1).
+    Only text that was never captured falls back to the segments' own join. Blank captured pages stay addressable
+    as empty units.
     """
     units = _units_from_revision(_draft_revision(segments, source))
+    page_text = {int(page_no): text for page_no, text in pages or ()}
+    by_page: dict[int, list] = {}
+    for segment in segments:
+        if segment.page is not None:
+            by_page.setdefault(segment.page, []).append(segment)
+    rebuilt: list[CanonicalUnit] = []
+    for unit in units:
+        original = page_text.get(unit.page) if unit.page is not None else None
+        if original is not None and by_page.get(unit.page):
+            rebuilt.append(
+                _unit_from_text(unit.unit_id, original, page=unit.page, section=None, segments=by_page[unit.page])
+            )
+        else:
+            rebuilt.append(unit)
+    units = rebuilt
+    if section_texts:
+        units = [unit for unit in units if unit.page is not None]
+        for start, end, text in section_texts:
+            node_segments = segments[start:end]
+            if not node_segments:
+                continue
+            units.append(
+                _unit_from_text(
+                    f"section:{node_segments[0].seq}",
+                    text,
+                    page=None,
+                    section=list(node_segments[0].section or []),
+                    segments=node_segments,
+                )
+            )
     have = {unit.page for unit in units if unit.page is not None}
-    for page_no, _text in pages or ():
+    for page_no in page_text:
         if page_no in have:
             continue
         have.add(page_no)
@@ -2799,7 +2836,13 @@ class PageIndexToolkit(AbstractToolkit):
         source = SourceInfo(name=doc_name or "ingested.md", kind="markdown", sha256=_texts_sha256(segments))
         # Section texts were consumed to build ``segments``; the canonical map is prepared from them here,
         # before ``_mutate`` (no tree lock held). Nested imports stay legacy v1 (no top-level root to reference).
-        prep = await self._prepare_partial(tree_name, segments, source) if segments and parent_node_id is None else None
+        prep = (
+            await self._prepare_partial(
+                tree_name, segments, source, section_texts=_node_texts(own_by_id, node_markdown)
+            )
+            if segments and parent_node_id is None
+            else None
+        )
         imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False, "partial_ready": False}
 
         async def apply(txn: WriteTransaction) -> list[str]:
@@ -2881,7 +2924,13 @@ class PageIndexToolkit(AbstractToolkit):
         )
         # Section texts were consumed to build ``segments``; the canonical map is prepared from them here,
         # before ``_mutate`` (no tree lock held). Nested imports stay legacy v1 (no top-level root to reference).
-        prep = await self._prepare_partial(tree_name, segments, source) if segments and parent_node_id is None else None
+        prep = (
+            await self._prepare_partial(
+                tree_name, segments, source, section_texts=_node_texts(own_by_id, node_markdown)
+            )
+            if segments and parent_node_id is None
+            else None
+        )
         imported: dict[str, Any] = {"doc_id": None, "revision": None, "reused": False, "partial_ready": False}
 
         async def apply(txn: WriteTransaction) -> list[str]:
@@ -3366,6 +3415,7 @@ class PageIndexToolkit(AbstractToolkit):
         segments: list,
         source: SourceInfo,
         pages: Optional[Sequence[tuple[int, str]]] = None,
+        section_texts: Optional[Sequence[tuple[int, int, str]]] = None,
     ) -> Optional[_PartialPrep]:
         """Canonical units and fragment matrix for a new import, computed before ``_mutate`` (no lock held).
 
@@ -3375,7 +3425,7 @@ class PageIndexToolkit(AbstractToolkit):
         if not segments or not await asyncio.to_thread(self._store.exists, tree_name):
             return None
         try:
-            units = await asyncio.to_thread(_canonical_units, segments, source, pages)
+            units = await asyncio.to_thread(_canonical_units, segments, source, pages, section_texts)
             manifest = await asyncio.to_thread(build_offset_manifest, _draft_revision(segments, source), units)
         except (PartialSearchError, ValueError) as exc:
             logger.warning("canonical map unavailable for %r; importing without partial support: %s", source.name, exc)
@@ -3859,6 +3909,14 @@ def _texts_sha256(segments: list) -> Optional[str]:
     if not segments:
         return None
     return hashlib.sha256("\x1e".join(seg.text for seg in segments).encode("utf-8")).hexdigest()
+
+
+def _node_texts(own_by_id: dict[str, tuple[int, int]], texts: dict[str, str]) -> list[tuple[int, int, str]]:
+    """``(first, end, original markdown)`` of every node that produced segments, in segment order."""
+    items = [
+        (start, end, texts[node_id]) for node_id, (start, end) in own_by_id.items() if end > start and node_id in texts
+    ]
+    return sorted(items)
 
 
 def _section_segments(roots: list[dict[str, Any]], texts: dict[str, str]) -> tuple[list, dict[str, tuple[int, int]]]:

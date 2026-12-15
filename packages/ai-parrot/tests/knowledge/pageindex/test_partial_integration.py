@@ -622,3 +622,32 @@ async def test_output_reduction_with_complete_evidence(tmp_path: Path, monkeypat
             "warm_seconds": round(warm, 6),
         },
     )
+
+
+async def _import_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, label: str, pages: list[tuple[int, str]]):
+    root = tmp_path / label
+    root.mkdir()
+    tk = _toolkit(root)
+    _stub_builder(monkeypatch, pages, name=f"{label}.pdf")
+    await tk.create_tree(TREE)
+    result = await _import(tk, root, pages, name=f"{label}.pdf")
+    return tk, result
+
+
+@pytest.mark.asyncio
+async def test_import_keeps_original_page_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Production import path: blank-line runs and CRLF belong to the canonical page text (spec 2.1/2.4)."""
+    tight = "First para.\n\nSecond para."
+    loose = "First para.\n\n\n\n\nSecond para."
+    crlf = "Line a\r\nline b\r\n\r\nSecond para."
+    tk_a, _ = await _import_fresh(tmp_path, monkeypatch, "tight", [(1, tight)])
+    tk_b, _ = await _import_fresh(tmp_path, monkeypatch, "loose", [(1, loose)])
+    tk_c, _ = await _import_fresh(tmp_path, monkeypatch, "crlf", [(1, crlf)])
+    for tk, page in ((tk_a, tight), (tk_b, loose), (tk_c, crlf)):
+        doc_id = (await tk.list_documents(TREE))[0]["doc_id"]
+        whole = await tk.extract(TREE, doc_id, page=1, max_chars=2000)
+        assert whole["unit_length"] == len(page)
+        sliced = await tk.extract(TREE, doc_id, page=1, start=3, end=len(page) - 2, max_chars=2000)
+        assert sliced["text"] == page[3 : len(page) - 2]
+    manifests = [(await tk.list_documents(TREE))[0]["manifest_id"] for tk in (tk_a, tk_b)]
+    assert manifests[0] != manifests[1]
