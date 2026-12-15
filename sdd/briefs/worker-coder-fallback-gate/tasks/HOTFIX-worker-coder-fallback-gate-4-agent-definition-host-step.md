@@ -69,4 +69,33 @@ issue:469d5269653a.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Applied from a host session (the worker cannot write `.claude/agents/` or `native_claude_sandbox.py`). Commit ca80f7474c:
+both sdd-worker twins carry the availability rule (placed just before step 0, which it gates), the engine-requested
+fallback sentence in step 0, the reworded description and Fallback heading, and a STOP condition for "verified reachable
+but the tools never arrived / transport error". The Claude twin registers `coder-gate` (PreToolUse, next to the guard)
+and `coder-mark` (PostToolUse on `coder_begin_execution|coder_plan`). The agy twin has no hooks, so its rule says nothing
+enforces it there instead of naming the hook. `check_asset_sync.py --write` regenerated the two packaged copies and
+`--check` is clean. `coder_fallback_gate.py` and `coder_preflight.py` are now control files. New prompt pins:
+`test_worker_prompt_fallback_requires_verified_unreachable` and `test_worker_frontmatter_wires_the_coder_fallback_gate`
+(the latter checks `_agent_hook_commands` allowlists all three lines and that the matcher equals `ENGINE_TOOLS`). The gate
+module was added to `test_hook_runtime_import_closure_is_protected`.
+
+Validation: 808 passed across the 20 affected test files. 2 failed, both also red on dev d36bcd8af4 with the same
+assertion: `test_sdd_cli_mounts_every_helper` (codex_review neither mounted nor in `_UNMOUNTED`) and
+`test_installer_dangerous_guard::test_existing_blocker_makes_it_skip_with_note`. `parrot sdd lint check` was clean.
+
+Live hook probe (scratch repo, stub `parrot-sdd-coder` stdio server, `claude -p --agent`, hook commands = this branch's
+`parrot sdd hooks coder-gate|coder-mark --hook`, `PARROT_SDD_CODER_PREFLIGHT=reachable`):
+1. A Write before the engine answered was denied with the gate's reason.
+2. The PostToolUse hook fired for the MCP tool. Its `tool_response` was a list of `{"type": "text"}` content items, and it
+   wrote an `engine` mark.
+3. The next Write was allowed.
+Caveat found by the probe: Claude Code 2.1.347 skips a **main-thread agent's frontmatter hooks** when the folder its
+definition came from is not trusted ("Skipping frontmatter hooks for main-thread agent …"). A folder under the trusted main
+checkout is not trusted for this check in `-p` mode, so the probe passed the agent through `--agents` (flag source).
+Real launcher-started workers are interactive and do run frontmatter hooks: the FEAT-996 worker transcript shows the
+frontmatter guard succeeding on every Bash call. Hand-started `claude -p --agent sdd-worker` sessions in an untrusted folder
+would get no gate.
+
+Not done here: relaunching FEAT-996 with the new launcher. Its worktree is based on origin/dev and carries the old agent
+definition, so that check only means something after this branch merges.
