@@ -1651,7 +1651,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # Point the sync callback and repl_locals at the session tool
             if dm:
                 dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
-                dm.set_repl_locals_getter(lambda: session_pandas_tool.locals)
+                dm.set_repl_locals_getter(session_pandas_tool.snapshot)
             self.logger.debug(
                 "Created session-isolated PythonPandasTool for agent '%s'.",
                 agent.name,
