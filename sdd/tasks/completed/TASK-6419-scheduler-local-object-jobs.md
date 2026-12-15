@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -182,4 +182,15 @@ Use a deterministic event for one local fire; assert the denied default never ru
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6419
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: 0e47794bfe0142f585eca03cf14ec812c1761075
+- Closed at (UTC): 2026-12-14T18:35:37+00:00
+- Fix commits: 0e47794bfe0142f585eca03cf14ec812c1761075
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 235.7s · Tokens: 3007612 in / 14847 out |

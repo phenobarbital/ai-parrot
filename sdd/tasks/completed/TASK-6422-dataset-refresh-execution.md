@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6421
@@ -203,4 +203,15 @@ Cover all M2 §4 execution, queue/shutdown, multiworker and outage behaviors wit
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6422
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: 5f8864d5996092cdb9d410ae4398b1d8065a83c6
+- Closed at (UTC): 2026-12-14T21:49:06+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: native · Backend: native · Model: sonnet · Attempts: 1 · Duration: 2h20m · Tokens: n/a |

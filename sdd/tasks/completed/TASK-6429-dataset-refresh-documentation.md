@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6418, TASK-6419, TASK-6421, TASK-6422, TASK-6423, TASK-6424, TASK-6425, TASK-6426, TASK-6427, TASK-6428
@@ -180,4 +180,15 @@ Validate techwiki module references and page structure, then review the examples
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6429
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: f7e206d4a4dccb89b3273027a9945e66dd1d5e9f
+- Closed at (UTC): 2026-12-15T01:29:16+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 3m · Tokens: n/a |

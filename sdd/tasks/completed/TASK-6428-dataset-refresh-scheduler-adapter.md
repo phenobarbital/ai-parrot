@@ -4,7 +4,7 @@
 
 **Feature**: FEAT-1027 - DatasetManager Background Refresh v1
 **Spec**: `sdd/specs/datasetmanager-background-refresh.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6419, TASK-6422
@@ -207,4 +207,15 @@ Combine a recording fake service with the actual scheduler/app lifecycle, plus a
 
 ## Completion Note
 
-Pending implementation; populated by the task finalizer with verified completion evidence.
+
+- Task: TASK-6428
+- Feature: datasetmanager-background-refresh
+- Implementation SHA: 8f3dda0b55a3f32e14fb3e342f3d50b1f66321d0
+- Closed at (UTC): 2026-12-14T22:11:39+00:00
+- Fix commits: 8f3dda0b55a3f32e14fb3e342f3d50b1f66321d0
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: qwen→glm · Backend: nova · Model: qwen.qwen3-coder-next/zai.glm-4.7-flash · Attempts: 3 · Duration: 18m (+orchestrator fix) · Tokens: 12.4M in / 32k out |
