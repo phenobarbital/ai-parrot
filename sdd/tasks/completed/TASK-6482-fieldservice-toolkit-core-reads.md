@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-936 — OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fieldservice-toolkit.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6481
@@ -382,8 +382,13 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+**Completed by**: sdd-worker (sequential fallback)
+**Date**: 2026-12-15
+**Notes**: `fieldservice.py` created per blueprint. Additions beyond the blueprint, all private: module-level `_zone()`
+(UTC fallback + debug log), `_m2o_name()`, `_ODOO_DT_FORMAT`. `False` wire values are normalized to `None` for
+every key, not only relations. Black split the `requires_permission` import, so the `noqa` was re-attached on one line.
+Validation: test_odoo_helpdesk_toolkit + test_odoo_toolkit 94 passed; ruff clean; fake-transport smoke run
+(window domain with company_id, ordering by location name then id, tz-aware day filter, zero coords to None,
+missing kiosk raises, catalog unique, no private helper in the tool list).
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none

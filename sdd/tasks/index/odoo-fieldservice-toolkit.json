@@ -62,7 +62,7 @@
       "feature_id": "FEAT-936",
       "feature": "odoo-fieldservice-toolkit",
       "spec": "sdd/specs/odoo-fieldservice-toolkit.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -72,8 +72,9 @@
       "parallelism_notes": "imports FsmOrder/FsmLocation and GetTodayFsosInput/GetKioskInput from TASK-6481 (models/fieldservice_*.py)",
       "assigned_to": null,
       "started_at": "2026-12-15T04:31:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6482-fieldservice-toolkit-core-reads.md"
+      "completed_at": "2026-12-15T04:35:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6482-fieldservice-toolkit-core-reads.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6483",
