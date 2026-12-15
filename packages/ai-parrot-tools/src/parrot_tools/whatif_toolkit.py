@@ -53,7 +53,6 @@ from parrot_tools.whatif import (
 from parrot_tools.whatif_models import (
     ExecutionLimits,
     MetricDelta,
-    MetricDefinition,
     ScenarioAction,
     ScenarioDefinition,
     ScenarioSummary,
@@ -1169,15 +1168,15 @@ class WhatIfToolkit(AbstractToolkit):
     def _probe_dsl(self, job: _Job, state: ScenarioState, df: pd.DataFrame) -> WhatIfDSL:
         """Build the DSL for a state (validating references/metrics/params) without solving."""
         calculator_check = MetricsCalculator()
-        for dm in state.derived_metrics:
-            calculator_check.register_metric(dm.name, dm.formula, dm.description or "")
-        for dm in state.derived_metrics:
-            try:
-                calculator_check.calculate(df, dm.name)
-            except Exception as exc:
-                raise WhatIfToolkitError(
-                    "INVALID_METRIC", f"Invalid formula for derived metric '{dm.name}': {exc}", field="derived_metrics"
-                ) from exc
+        try:
+            for dm in state.derived_metrics:
+                calculator_check.register_definition(dm.to_definition())
+            for dm in state.derived_metrics:
+                calculator_check.aggregate(df, dm.name)
+        except Exception as exc:
+            raise WhatIfToolkitError(
+                "INVALID_METRIC", f"Invalid derived metric '{dm.name}': {exc}", field="derived_metrics"
+            ) from exc
         if state.definition is None and not state.canonical_actions:
             dsl = WhatIfDSL(df, name=state.description)
         else:
@@ -1188,7 +1187,8 @@ class WhatIfToolkit(AbstractToolkit):
             except ValueError as exc:
                 raise _coded(exc, "INVALID_ACTION", field="actions") from exc
         for dm in state.derived_metrics:
-            dsl.register_derived_metric(dm.name, dm.formula, dm.description or "")
+            dsl.calculator.register_definition(dm.to_definition())
+            dsl.calculator.descriptions[dm.name] = dm.description or ""
         return dsl
 
     async def _create_state(
@@ -1905,9 +1905,7 @@ class WhatIfToolkit(AbstractToolkit):
             metrics = list(base_definition.metrics)
             known_metrics = {metric.name for metric in metrics}
             metrics.extend(
-                MetricDefinition(name=metric.name, formula=metric.formula, aggregation="sum")
-                for metric in state.derived_metrics
-                if metric.name not in known_metrics
+                metric.to_definition() for metric in state.derived_metrics if metric.name not in known_metrics
             )
             definition = base_definition.model_copy(
                 update={"actions": list(state.canonical_actions), "metrics": metrics}
@@ -1954,7 +1952,10 @@ class WhatIfToolkit(AbstractToolkit):
     def _quick_action(action_type: str, target: str, parameters: Dict[str, Any]) -> WhatIfAction:
         """Normalize the quick request into one explicit action: no parameter is ignored."""
         kind = action_type.lower()
-        params = dict(parameters)
+        try:
+            params = WhatIfAction(type=kind, target=target, parameters=parameters).percentage_parameters()
+        except ValueError as exc:
+            raise _coded(exc, "INVALID_ACTION", field="parameters") from exc
         if kind == "exclude_values":
             params["column"] = params.get("column", target)
             params["values"] = params.get("values", [target])
@@ -1997,6 +1998,12 @@ class WhatIfToolkit(AbstractToolkit):
         and returns before/after comparison -- all in one call.
         Use for questions like 'what if we remove X?' or 'what if we increase Y by Z%?'.
         It creates a queryable scenario and returns its scenario ID and run ID.
+
+        For adjust_metric, scale_entity and scale_proportional, parameters.scale=1.1
+        means +10%; alternatively pass min_pct=max_pct=10. Do not mix both forms.
+        Proportional effects require a metric named <affected_column>_per_<target>.
+        parameters.derived_metrics accepts explicit aggregation: for rates use
+        ratio_of_sums with numerator and denominator, rather than the default sum.
         """
         fmt = self._check_format(output_format)
         state: Optional[ScenarioState] = None
@@ -2145,7 +2152,7 @@ class WhatIfToolkit(AbstractToolkit):
         """How a metric is defined in a scenario (``None`` = raw column)."""
         for derived in state.derived_metrics:
             if derived.name == metric:
-                return {"formula": derived.formula}
+                return derived.to_definition().model_dump(mode="json")
         if state.definition is not None:
             for declared in state.definition.metrics:
                 if declared.name == metric:
