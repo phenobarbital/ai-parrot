@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-996 — Reason / comment on HITL approval decisions
 **Spec**: `sdd/specs/reject-reason-adaptive-card.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6459
@@ -371,4 +371,15 @@ Standard (see `sdd/templates/task.md`). Prefix pytest with
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6461
+- Feature: reject-reason-adaptive-card
+- Implementation SHA: c0d32c98e6ef5e0bded986f88b9fe9480b5adabf
+- Closed at (UTC): 2026-12-15T00:46:13+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 427s · Tokens: 2705106 in / 21418 out |

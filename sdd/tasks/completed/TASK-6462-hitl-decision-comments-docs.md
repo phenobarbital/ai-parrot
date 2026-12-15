@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-996 — Reason / comment on HITL approval decisions
 **Spec**: `sdd/specs/reject-reason-adaptive-card.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6266 (done), TASK-6459, TASK-6460, TASK-6461
@@ -201,4 +201,16 @@ Standard (see `sdd/templates/task.md`).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6462
+- Feature: reject-reason-adaptive-card
+- Implementation SHA: aa8a1ed0121065ea5139c4628420723bf72a87c9
+- Closed at (UTC): 2026-12-15T00:55:48+00:00
+- Fix commits: aa8a1ed0121065ea5139c4628420723bf72a87c9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:c85320889413968a4f8db3ee (doc-section-inserted-inside-table, fixed in aa8a1ed012). Known pre-existing failure: test_hitl_audit_documentation_contract (module-level (ref:) format) fails at base too. |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 214s · Tokens: 2476590 in / 6068 out |

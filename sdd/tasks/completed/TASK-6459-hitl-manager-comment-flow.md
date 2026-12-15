@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-996 — Reason / comment on HITL approval decisions
 **Spec**: `sdd/specs/reject-reason-adaptive-card.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: none (phase-1 contract TASK-6266 / TASK-6267 is already `done` in `dev`)
@@ -511,4 +511,15 @@ Standard (see `sdd/templates/task.md` § Agent Instructions). Worktree slug `rej
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6459
+- Feature: reject-reason-adaptive-card
+- Implementation SHA: 2c02ca5229f6ef6f935033cfdaf294052ef43a80
+- Closed at (UTC): 2026-12-15T00:34:38+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 352s · Tokens: 3545129 in / 17068 out |
