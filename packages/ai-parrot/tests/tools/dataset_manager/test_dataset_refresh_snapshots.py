@@ -16,6 +16,13 @@ from parrot.tools.pythonpandas import PythonPandasTool
 from parrot.tools.dataset_manager.refresh import DatasetRefreshConfig, DatasetRefreshService
 
 
+@pytest.fixture(autouse=True)
+def _writable_static_dir(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep PandasAgent report directories inside the test's own temporary tree."""
+    monkeypatch.setattr("parrot.bots.data.STATIC_DIR", tmp_path)
+    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path)
+
+
 class _Pool:
     """Minimal binary Redis connection-pool shape accepted by the service."""
 
