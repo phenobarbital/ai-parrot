@@ -8,6 +8,7 @@ from typing import Any, AsyncIterator, ClassVar, Iterator, List, Dict, Sequence,
 import ast
 import asyncio
 import copy
+import functools
 import inspect
 import json
 import re
@@ -26,6 +27,7 @@ from datamodel.parsers.json import json_decoder  # pylint: disable=E0611 # noqa
 from navconfig.logging import logging
 from ..tools import AbstractTool
 from ..tools.dataset_manager import DatasetManager
+from ..tools.dataset_manager.tool import _RefreshSnapshotHolder, _refresh_snapshot_holder
 from ..tools.pythonpandas import PythonPandasTool
 from ..tools.pythonrepl import resolve_execution_mode
 from ..tools.json_tool import ToJsonTool
@@ -998,13 +1000,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         self._register_refresh_frames(operation, staged)
         operation.dirty = False
 
-    @contextlib.asynccontextmanager
-    async def _refresh_operation(self) -> AsyncIterator[None]:
-        """Cover one ask with a refresh-snapshot operation when its DatasetManager has managed datasets.
+    def _start_refresh_operation(self) -> Optional[_AgentRefreshOperation]:
+        """Create and count a new refresh operation, or return None when none is needed.
 
-        Nested asks of the same agent (for example the HITL recursion) reuse the outer operation. Standalone
-        operations (no session manager bound) are counted privately on the agent; the count and the
-        ContextVar are always released, whatever way the block exits.
+        None means a live operation of this agent already covers the current context (nested ask) or the
+        DatasetManager has no managed datasets. Standalone operations (no session manager bound) are counted
+        privately on the agent; :meth:`_finish_refresh_operation` always releases the count.
         """
         manager = self._dataset_manager
         if (
@@ -1012,20 +1013,38 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             or not isinstance(manager, DatasetManager)
             or not manager._bound_entries()
         ):
-            yield
-            return
+            return None
         operation = _AgentRefreshOperation(agent=self, standalone=self._bound_session_dataset_manager() is None)
-        token = _agent_refresh_operation.set(operation)
         if operation.standalone:
             self.__dict__["_refresh_active_ops"] = self._refresh_active_count() + 1
+        return operation
+
+    def _finish_refresh_operation(self, operation: _AgentRefreshOperation) -> None:
+        """Close ``operation`` and release its standalone count (idempotent)."""
+        if operation.closed:
+            return
+        operation.closed = True
+        if operation.standalone:
+            self.__dict__["_refresh_active_ops"] = max(0, self._refresh_active_count() - 1)
+
+    @contextlib.asynccontextmanager
+    async def _refresh_operation(self) -> AsyncIterator[None]:
+        """Cover one ask with a refresh-snapshot operation when its DatasetManager has managed datasets.
+
+        Nested asks of the same agent (for example the HITL recursion) reuse the outer operation. The count and
+        the ContextVar are always released, whatever way the block exits.
+        """
+        operation = self._start_refresh_operation()
+        if operation is None:
+            yield
+            return
+        token = _agent_refresh_operation.set(operation)
         try:
-            async with manager.refresh_snapshot_scope():
+            async with self._dataset_manager.refresh_snapshot_scope():
                 await self._adopt_refresh_into_repl(operation)
                 yield
         finally:
-            operation.closed = True
-            if operation.standalone:
-                self.__dict__["_refresh_active_ops"] = max(0, self._refresh_active_count() - 1)
+            self._finish_refresh_operation(operation)
             _agent_refresh_operation.reset(token)
 
     def _get_default_tools(self, tools: list = None, use_tools: bool = True) -> List[AbstractTool]:
@@ -1885,6 +1904,13 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         ctx: Optional[Any] = None,
     ) -> RequestToolPreparation:
         """Apply the dataset router to an inherited ``ask_stream()`` call (same rules as ``ask()``)."""
+        # FEAT-1027: the stream wrapper bound this stream's operation; adopt it after the inherited permission and
+        # session binding and before routing or prompt construction, so both read the pinned frames.
+        operation = self._current_refresh_operation()
+        manager = self._dataset_manager
+        if operation is not None and operation.adopting and isinstance(manager, DatasetManager):
+            async with manager.refresh_snapshot_scope():
+                await self._adopt_refresh_into_repl(operation)
         return await self._prepare_routed_request(
             question,
             client=llm,
@@ -1893,6 +1919,50 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             use_tools=use_tools,
             structured_output=structured_output,
         )
+
+    @functools.wraps(BasicAgent.ask_stream)
+    async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        """Forward inherited events within a step-scoped refresh operation lifetime.
+
+        The refresh operation and its snapshot pin are bound to the ContextVars only while one step of the
+        inherited stream runs, never across a ``yield``: the consumer keeps its own context, and each token
+        is reset in the task that set it, so the stream can be resumed or closed from another task.
+        """
+        stream = super().ask_stream(*args, **kwargs)
+        operation = self._start_refresh_operation()
+        if operation is None:
+            try:
+                async for item in stream:
+                    yield item
+            finally:
+                await stream.aclose()
+            return
+        holder = _refresh_snapshot_holder.get() or _RefreshSnapshotHolder(snapshots={}, managers=set())
+        try:
+            while True:
+                operation_token = _agent_refresh_operation.set(operation)
+                holder_token = _refresh_snapshot_holder.set(holder)
+                try:
+                    item = await stream.__anext__()
+                except StopAsyncIteration:
+                    return
+                finally:
+                    holder = _refresh_snapshot_holder.get() or holder
+                    operation = _agent_refresh_operation.get() or operation
+                    _refresh_snapshot_holder.reset(holder_token)
+                    _agent_refresh_operation.reset(operation_token)
+                yield item
+        finally:
+            try:
+                operation_token = _agent_refresh_operation.set(operation)
+                holder_token = _refresh_snapshot_holder.set(holder)
+                try:
+                    await stream.aclose()
+                finally:
+                    _refresh_snapshot_holder.reset(holder_token)
+                    _agent_refresh_operation.reset(operation_token)
+            finally:
+                self._finish_refresh_operation(operation)
 
     async def _route_data_tools(
         self,
