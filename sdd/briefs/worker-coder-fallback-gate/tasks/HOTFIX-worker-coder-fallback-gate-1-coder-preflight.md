@@ -164,4 +164,4 @@ Validation Commands with `PYTHONPATH=packages/ai-parrot/src`, commit, then close
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by seat kimi-k3 (nova, us.moonshotai.kimi-k3), 1 attempt, 0 retries. Added coder_preflight.py (+tests, CLI `coder` noun). Merge-tier validation green; only baseline red: test_sdd_cli_mounts_every_helper (codex_review, pre-existing). Review: no fixes needed (review_ref coder-review:f90a7293e9fbffe83bb144a7).
