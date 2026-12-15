@@ -74,9 +74,7 @@ class FlakyLLMClient:
         if self.call_count == 1:
             return _FakeAIMessage("not json")
         return _FakeAIMessage(
-            json.dumps(
-                {"title": "T2", "body": "B2", "category": "lesson", "confidence": 0.9}
-            )
+            json.dumps({"title": "T2", "body": "B2", "category": "lesson", "confidence": 0.9, "personal_data": False})
         )
 
 
@@ -189,7 +187,7 @@ class TestCluster:
 class TestDistill:
     async def test_llm_json_contract(self, episodic_store, namespace, brain):
         canned = json.dumps(
-            {"title": "T", "body": "B", "category": "lesson", "confidence": 0.9}
+            {"title": "T", "body": "B", "category": "lesson", "confidence": 0.9, "personal_data": False}
         )
         runner = DreamCycleRunner(
             episodic_store, brain, namespace, llm_client=StubLLMClient(canned)
@@ -216,7 +214,7 @@ class TestDistill:
 
     async def test_low_confidence_becomes_note(self, episodic_store, backend, namespace, brain):
         canned = json.dumps(
-            {"title": "T", "body": "B", "category": "lesson", "confidence": 0.1}
+            {"title": "T", "body": "B", "category": "lesson", "confidence": 0.1, "personal_data": False}
         )
         runner = DreamCycleRunner(
             episodic_store, brain, namespace, llm_client=StubLLMClient(canned)

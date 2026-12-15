@@ -709,6 +709,10 @@ tests:
 - packages/ai-parrot-integrations/tests/test_teams_hitl_integration.py
 - packages/ai-parrot-integrations/tests/test_telegram_integration.py
 - packages/ai-parrot/tests/human/test_hitl_bootstrap.py
+- packages/ai-parrot/tests/human/test_decision_comments.py
+- packages/ai-parrot-integrations/tests/test_teams_hitl_comments.py
+- packages/ai-parrot-integrations/tests/test_telegram_hitl_comments.py
+- packages/ai-parrot-integrations/tests/test_hitl_telegram_voice.py
 markers: none
 
 ### Test Data / Fixtures
@@ -1327,3 +1331,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | 0.1 | 2026-12-09 | Jesus Lara (with Claude Code) | Initial draft from the reject-reason-adaptive-card brainstorm (issue #2320) |
 | 0.2 | 2026-12-09 | Jesus Lara (with Claude Code) | Q1–Q4 resolved (Telegram strict holds the decision; consumer builds the web UI; English overridable strings now, #2319 later; M2/M5 wait for FEAT-995); AC29 added; status approved |
 | 0.3 | 2026-12-09 | Jesus Lara (with Claude Code) | Task-time revision: Q4 refined into two phases (M1, M3, M4, M7, M8 now; M2, M5, M6, M9 after FEAT-995 merges); comments on interactions that ask for none are discarded; normalized comment written back to the response; Telegram soft prompt uses an inline Skip button without ForceReply (one reply_markup per message); `_response_event(comment_truncated=)`, `hitl.tier.commented` and the conditional `comment=` pass named in M2; HumanTool shape follows the value type; `test_hitl_bootstrap.py` added to the Validation Contract (topic-catalogue test); `hitl-audit.md` shared by M1 and M9; Validation Contract narrowed to files phase 1 declares (the three phase-2 test files return with phase 2) and `test_tool_severity.py` added |
+| 0.4 | 2026-12-14 | Jesus Lara (with Claude Code) | Phase 2 decomposed after FEAT-995 merged (TASK-6459–6462); the three phase-2 test files and `test_hitl_telegram_voice.py` added back to the Validation Contract; M2/M5/M6 Edit Sites re-verified in the tasks against `c2cca21c36` |

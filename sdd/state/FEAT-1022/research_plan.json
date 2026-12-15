@@ -1,0 +1,238 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1022",
+  "mode": "enrichment",
+  "queries": [
+    {
+      "id": "Q001",
+      "type": "read",
+      "intent": "Which of the requested capabilities already exist as columns?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py"
+        ]
+      }
+    },
+    {
+      "id": "Q002",
+      "type": "read",
+      "intent": "Can a writer state the date of the source?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q003",
+      "type": "read",
+      "intent": "Does re-ingesting identical content create a version?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/embeddings/graphindex.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q004",
+      "type": "read",
+      "intent": "Is the node body searchable?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/embeddings/graphindex.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q005",
+      "type": "read",
+      "intent": "Can a relation carry a role such as from, to or cc?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q006",
+      "type": "read",
+      "intent": "Do vectors reach Postgres through the builder?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/embeddings/graphindex.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/builder.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/factory.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/protocols.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_builder_protocols.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q007",
+      "type": "read",
+      "intent": "Can the hybrid query use an embedder shipped by ai-parrot?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/embeddings/graphindex.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q008",
+      "type": "read",
+      "intent": "Can the graph leg go from a topic to the emails that mention it?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q009",
+      "type": "read",
+      "intent": "Is there an operation that returns every node linked to several entities?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot-tools/src/parrot_tools/graphindex/toolkit.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q010",
+      "type": "read",
+      "intent": "Are tenants isolated in the Postgres graph plane?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/factory.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py",
+          "packages/ai-parrot/src/parrot/knowledge/ontology/schema.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q011",
+      "type": "read",
+      "intent": "What breaks once valid time can be written?",
+      "priority": 1,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "sdd/state/FEAT-1022/probe-output.txt"
+        ]
+      }
+    },
+    {
+      "id": "Q012",
+      "type": "read",
+      "intent": "How is a PDF tree linked from its graph node?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py"
+        ]
+      }
+    },
+    {
+      "id": "Q013",
+      "type": "read",
+      "intent": "Are there node and edge kinds for people and senders?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py"
+        ]
+      }
+    },
+    {
+      "id": "Q014",
+      "type": "grep",
+      "intent": "Does anything turn an email into graph nodes?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/core/hooks/imap.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/llm.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py"
+        ]
+      }
+    },
+    {
+      "id": "Q015",
+      "type": "read",
+      "intent": "Does any approved work depend on these contracts?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/protocols.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/persistence_conformance.py",
+          "sdd/specs/bigquery-graph-db.spec.md"
+        ]
+      }
+    },
+    {
+      "id": "Q016",
+      "type": "read",
+      "intent": "Where does the new retrieval method fit?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot-tools/src/parrot_tools/graphindex/toolkit.py"
+        ]
+      }
+    },
+    {
+      "id": "Q017",
+      "type": "git_log",
+      "intent": "What changed in this area recently?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/protocols.py"
+        ]
+      }
+    },
+    {
+      "id": "Q018",
+      "type": "read",
+      "intent": "Could the graph live in SQLite?",
+      "priority": 2,
+      "params": {
+        "targets": [
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py",
+          "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_sqlite.py",
+          "packages/ai-parrot/src/parrot/knowledge/wiki/store.py",
+          "sdd/state/FEAT-1022/probe-sqlite-output.txt"
+        ]
+      }
+    }
+  ]
+}

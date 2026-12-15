@@ -47,6 +47,14 @@ def store(tmp_path: Path) -> CoderFeedbackStore:
     return CoderFeedbackStore(LedgerLog(str(tmp_path / "events.jsonl")))
 
 
+def test_feedback_accepts_brief_task_ids_only_in_the_known_shapes() -> None:
+    """A brief task (``HOTFIX-<key>-<n>``) can carry feedback like a ``TASK-<n>``; other ids still fail."""
+    assert feedback(task_id="HOTFIX-tool-source-documents-3").task_id == "HOTFIX-tool-source-documents-3"
+    for bad in ("HOTFIX-3", "hotfix-x-3", "TASK-x", "FEAT-559", ""):
+        with pytest.raises(ValidationError):
+            feedback(task_id=bad)
+
+
 async def test_replay_deduplicates_occurrences_and_isolates_models(store: CoderFeedbackStore) -> None:
     """Repeated recording is one occurrence; another attempt is reinforcement."""
     first = feedback()

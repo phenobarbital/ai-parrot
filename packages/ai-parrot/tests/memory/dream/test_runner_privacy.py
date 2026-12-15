@@ -298,7 +298,13 @@ async def test_disabled_heuristic_keeps_the_llm_path(
     """Disabling the heuristic does not stop a runner that has a client from distilling."""
     await backend.store(_episode(lesson_learned="Retry with a smaller batch"))
     client = StubLLMClient(
-        {"title": "Batch size", "body": "Retry with a smaller batch.", "category": "lesson", "confidence": 0.9}
+        {
+            "title": "Batch size",
+            "body": "Retry with a smaller batch.",
+            "category": "lesson",
+            "confidence": 0.9,
+            "personal_data": False,
+        }
     )
     runner = DreamCycleRunner(
         episodic_store, brain, namespace, llm_client=client, config=DreamConfig(heuristic_distill=False)
@@ -307,3 +313,37 @@ async def test_disabled_heuristic_keeps_the_llm_path(
     report = await runner.run_cycle(DreamState(agent_id="test-agent"))
 
     assert len(report.pages_written) == 1
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [{}, {"personal_data": None}, {"personal_data": "false"}, {"personal_data": 0}],
+    ids=["missing", "null", "string", "integer"],
+)
+async def test_unusable_privacy_flag_never_publishes(
+    episodic_store: EpisodicMemoryStore,
+    backend: FAISSBackend,
+    brain: BrainStore,
+    namespace: MemoryNamespace,
+    caplog: pytest.LogCaptureFixture,
+    flag: dict[str, Any],
+) -> None:
+    """Without an explicit boolean no page is written, the group stays pending, and the reply is not logged."""
+    episode = _episode()
+    await backend.store(episode)
+    client = StubLLMClient(
+        {"title": "Contact Zelda", "body": "Zelda's number is 555-0100.", "category": "note", "confidence": 0.9, **flag}
+    )
+    runner = DreamCycleRunner(episodic_store, brain, namespace, llm_client=client)
+    state = DreamState(agent_id="test-agent")
+
+    report = await runner.run_cycle(state)
+
+    assert report.pages_written == []
+    assert report.groups_skipped == 1
+    assert report.aborted is False
+    assert await brain.list_pages() == []
+    assert "consolidated_into" not in episode.metadata
+    assert [candidate.episode_id for candidate in await runner._collect(state)] == [episode.episode_id]
+    assert "Distill failed" in caplog.text
+    assert "Zelda" not in caplog.text

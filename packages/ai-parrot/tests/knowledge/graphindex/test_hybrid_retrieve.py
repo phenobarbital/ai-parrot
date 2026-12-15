@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import math
-import os
 import uuid
 from typing import Any, Optional
 from unittest.mock import MagicMock
 
 import asyncpg
+import numpy as np
 import pytest
 
-from parrot.conf import default_dsn
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex import pg_schema
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 from parrot.knowledge.graphindex.schema import EdgeKind, NodeKind, UniversalEdge, UniversalNode
@@ -19,8 +19,8 @@ from parrot.models.stores import SearchResult
 from parrot.rerankers.abstract import AbstractReranker
 from parrot.rerankers.models import RerankedDocument
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN") or default_dsn
-pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
+PG_DSN = GRAPHINDEX_PG_DSN
+pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs a disposable pgvector database in GRAPHINDEX_PG_DSN")
 
 DIM = pg_schema.GRAPHINDEX_EMBEDDING_DIM
 
@@ -54,10 +54,12 @@ class _StubReranker(AbstractReranker):
     def __init__(self, fail: bool = False, nan: bool = False) -> None:
         self._fail = fail
         self._nan = nan
+        self.documents: list[SearchResult] = []
 
     async def rerank(
         self, query: str, documents: list[SearchResult], top_n: Optional[int] = None
     ) -> list[RerankedDocument]:
+        self.documents = documents
         if self._fail:
             raise RuntimeError("stub reranker forced failure")
         docs = documents[:top_n] if top_n else documents
@@ -130,10 +132,48 @@ async def test_graph_leg_only(pg_persistence, ctx):
     assert by_id["a"].score > by_id["b"].score > by_id["c"].score
 
 
+async def test_person_reaches_emails(pg_persistence, ctx):
+    """Incoming edges are followed only for the first hop from a person seed."""
+    nodes = [
+        make_node("person"),
+        make_node("email-1"),
+        make_node("other-person"),
+        make_node("email-2"),
+    ]
+    edges = [
+        make_edge("email-1", "person"),
+        make_edge("email-1", "other-person"),
+        make_edge("email-2", "other-person"),
+    ]
+    await pg_persistence.persist_graph(ctx, nodes, edges)
+
+    results = await pg_persistence.hybrid_retrieve(ctx, seeds=["person"])
+    ids = {result.concept_id for result in results}
+
+    assert "email-1" in ids
+    assert "other-person" in ids
+    assert "email-2" not in ids
+
+
 async def test_knn_leg_only(pg_persistence, ctx):
     await _seed_small_corpus(pg_persistence, ctx)
     results = await pg_persistence.hybrid_retrieve(ctx, query_embedding=_vec(0.1))
     assert results[0].concept_id == "a"  # nearest
+
+
+async def test_model_filter_and_numpy_query(pg_persistence, ctx):
+    """Numpy queries are codec-safe and the KNN leg never mixes embedding models."""
+    await pg_persistence.persist_graph(ctx, [make_node("a"), make_node("b")], [])
+    await pg_persistence.upsert_embeddings(ctx, {"a": _vec(0.9)}, model="a")
+    await pg_persistence.upsert_embeddings(ctx, {"b": _vec(0.1)}, model="b")
+
+    results = await pg_persistence.hybrid_retrieve(
+        ctx,
+        query_embedding=np.asarray(_vec(0.1), dtype=np.float32),
+        model="a",
+    )
+
+    assert [result.concept_id for result in results] == ["a"]
 
 
 async def test_fts_leg_only(pg_persistence, ctx):
@@ -141,6 +181,20 @@ async def test_fts_leg_only(pg_persistence, ctx):
     results = await pg_persistence.hybrid_retrieve(ctx, fts_terms="alpha")
     assert results
     assert results[0].concept_id == "a"
+
+
+async def test_accents_do_not_matter(pg_persistence, ctx):
+    """An accented query also searches its accent-folded form."""
+    await pg_persistence.persist_graph(
+        ctx,
+        [make_node("pokemon", title="Pokemon archive", summary="collectible cards")],
+        [],
+    )
+
+    results = await pg_persistence.hybrid_retrieve(ctx, fts_terms="Pokémon")
+
+    assert [result.concept_id for result in results] == ["pokemon"]
+    assert results[0].snippet == "collectible cards"
 
 
 async def test_rrf_fusion_math(pg_persistence, ctx):
@@ -203,6 +257,29 @@ async def test_rerank_replaces_order(pg_persistence, ctx):
     results = await pg_persistence.hybrid_retrieve(ctx, fts_terms="topics", reranker=reranker, rerank_top_k=3)
     # Stub reverses order -> the fused-last candidate should now be first.
     assert len(results) <= 3
+
+
+async def test_reranker_reads_the_body(pg_persistence, ctx):
+    """The reranker receives the full inline body while readers get a snippet."""
+    await pg_persistence.persist_graph(ctx, [make_node("a", title="Alpha document", summary="summary")], [])
+    body = "body text used by the reranker " * 20
+    pool = await pg_persistence._ensure_pool()
+    async with pool.acquire() as conn:
+        await conn.execute(
+            f"""
+            UPDATE {pg_persistence._schema}.node_versions
+            SET body = $1 WHERE concept_id = $2 AND upper_inf(validity)
+            """,
+            body,
+            "a",
+        )
+    reranker = _StubReranker()
+
+    results = await pg_persistence.hybrid_retrieve(ctx, fts_terms="alpha", reranker=reranker)
+
+    assert len(reranker.documents) == 1
+    assert body in reranker.documents[0].content
+    assert results[0].snippet == body[:300]
 
 
 async def test_rerank_failure_falls_back(pg_persistence, ctx):

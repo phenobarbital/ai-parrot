@@ -75,6 +75,9 @@ Distillation then applies the privacy rules:
 - The prompt forbids personal data. A group the model flags `personal_data: true` is **not
   archived**: no page is written, its episodes stay unconsolidated, and the report counts it in
   `groups_rejected_privacy`.
+- The decision must be explicit. A reply without `personal_data`, or with anything but `true` or
+  `false`, is refused: no page is written, the report counts the group in `groups_skipped`, and its
+  episodes are retried in a later cycle. The log names the invalid field, never the reply's text.
 - Without an LLM client, pages are built from `lesson_learned` only. A group with no lesson is
   skipped; raw `situation` / `action_taken` text is never copied. Nothing checks those lessons for
   personal data, so `DreamConfig(heuristic_distill=False)` turns this path off: a runner without a
@@ -137,9 +140,14 @@ itself authorised, because a shared agent can expose one request's `ToolManager`
 # - brain_admin_search(query, tenant_id=None)
 # - brain_admin_list_pages(tenant_id=None, category=None)
 # - brain_admin_read_page(page_id, tenant_id=None)
-# - brain_admin_cycle_status()  — lease held, known tenants, per-scope state
+# - brain_admin_cycle_status()  — lease held, per-scope state, forgotten pages still to delete
 # - brain_admin_run_cycle(tenant_id=None)  — trigger a cycle now
 ```
+
+`search`, `list_pages` and `read_page` never create a scope: an unknown tenant id gives an empty result.
+(The agent's own search does create it; that is how the scheduler learns a tenant.) A
+`pending_forgotten_pages` count that stays above zero in `cycle_status` means the deletion of those
+pages keeps failing, or no process holds the scheduler lease.
 
 ### Forget Derived Pages
 
@@ -148,8 +156,13 @@ user asks to be forgotten or data is retracted):
 
 ```python
 # `episodes` are the EpisodicMemory records being forgotten
-deleted_page_ids = await brain_service.forget_derived(tenant_id, episodes)
+removed_page_ids = await brain_service.forget_derived(tenant_id, episodes)
 ```
+
+It returns the ids that no longer exist, whether it deleted them or they were already gone. If a page
+cannot be deleted it raises `RuntimeError` naming the ids left, after trying all the others. Call it
+again to retry. AI-Parrot itself never calls it: the memory mixin only checks that a brain service
+offers it. Code that does call it has to catch that error and retry.
 
 A user's forget reaches the brain without calling it directly. `AgentMemoryToolkit.memory_forget`
 (and `wikitoolkit memory forget`) goes through `UnifiedMemoryManager.forget_user_knowledge`, which
@@ -188,19 +201,23 @@ cycle wrote after the forget, and records `forgotten_page_removed` on the episod
 gone. A deletion that fails stays pending for the next drain; each tenant scope is drained on its own,
 so one failing scope never holds up another. So:
 
-- a derived page stays readable until the next drain, a few minutes, and only while the agent runs;
+- a derived page is hidden from every read, the agent's search and the administrator tools alike, as
+  soon as its episodes are marked `forgotten`. Its text stays in `wiki.db` until a drain deletes it,
+  which takes a few minutes and a running agent;
+- a read that cannot list the forgotten episodes shows nothing: the agent's search returns no brain
+  knowledge, and an administrator read fails;
 - the brain's own root is used, wherever it lives;
 - a failure on either side never undoes the committed forget: the queue (forget side, retried on the
   principal's next forget, the next `configure()` or the next toolkit open) or the episode flags (brain
   side) keep the work for a retry.
 
 Listing forgotten episodes needs the SQLite episode backend, the one `create_memory_manager` builds;
-another backend logs one WARNING and its derived pages are not removed.
+another backend logs one WARNING and its derived pages are neither hidden nor removed.
 
 ## Gotchas
 
 - **Tool episodes come from the unified path**: every executed tool attempt becomes a `tool_execution` episode under the request's scope. Its situation is the tool's name (`Tool execution: <tool>`), never the user's question. The result summary and raw error message are not stored; a raised attempt retains only its exception class and classified error type, so text a tool echoes from its input cannot reach the episode. A raised attempt is a failure, a cancelled one is skipped, and the tool's arguments are not stored. Unverified conversation turns are excluded, so an agent that runs no tools and records no lessons gets an empty brain
-- **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified
+- **Personal data is self-reported**: detection relies on the model setting `personal_data`; it is not independently verified. A missing answer is refused, but a wrong `false` is not detected
 - **Forgetting deletes whole pages**: `forget_derived` and the drain delete a page even when other episodes contributed — another user's lesson distilled into the same page goes with it; the remaining sources are not re-distilled in Phase 1
 - **Collection limit**: 5000 episodes per scope per cycle — older eligible episodes can be starved if the backlog is large
 - **`flock` is single-host/Linux only**: The scheduler lease uses `fcntl.flock`; cross-host coordination requires external coordination

@@ -2,22 +2,22 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 from typing import Any
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 
-from parrot.conf import default_dsn
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex import pg_schema
 from parrot.knowledge.graphindex.persist_postgres import PostgresPersistence
 from parrot.knowledge.graphindex.schema import NodeKind, UniversalNode
 from parrot.knowledge.wiki.postgres_store import PostgresWikiStore
 from parrot.knowledge.wiki.store import WikiPageRecord
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN") or default_dsn
-pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
+PG_DSN = GRAPHINDEX_PG_DSN
+pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs a disposable pgvector database in GRAPHINDEX_PG_DSN")
 
 DIM = pg_schema.GRAPHINDEX_EMBEDDING_DIM
 
@@ -93,6 +93,47 @@ async def test_upsert_and_knn_roundtrip(pg_persistence, ctx):
     assert [r["concept_id"] for r in rows][0] == "a"  # nearest-first
 
 
+async def test_mapping_of_numpy_vectors(pg_persistence, ctx):
+    """Mappings of numpy arrays and pair sequences persist the same concept rows."""
+    await pg_persistence.persist_graph(ctx, [make_node("a"), make_node("b")], [])
+    vectors = {
+        "a": np.asarray(_vec(0.1), dtype=np.float32),
+        "b": np.asarray(_vec(0.5), dtype=np.float32),
+    }
+
+    assert await pg_persistence.upsert_embeddings(ctx, vectors, model="mapping") == 2
+    assert await pg_persistence.upsert_embeddings(ctx, list(vectors.items()), model="pairs") == 2
+
+    pool = await pg_persistence._ensure_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(f"""
+            SELECT model, array_agg(concept_id ORDER BY concept_id) AS concept_ids
+            FROM {pg_persistence._schema}.embeddings
+            GROUP BY model ORDER BY model
+            """)
+    assert [(row["model"], row["concept_ids"]) for row in rows] == [
+        ("mapping", ["a", "b"]),
+        ("pairs", ["a", "b"]),
+    ]
+
+
+async def test_vector_of_old_text_is_skipped(pg_persistence, ctx, caplog):
+    """A vector produced from stale text is not attached to the current version."""
+    current = make_node("a", summary="current summary")
+    await pg_persistence.persist_graph(ctx, [current], [])
+    stale = current.model_copy(update={"summary": "old summary"})
+
+    with caplog.at_level("WARNING"):
+        written = await pg_persistence.upsert_embeddings(ctx, {"a": np.asarray(_vec(0.1))}, nodes=[stale])
+
+    assert written == 0
+    assert "has no current version with that text, skipped" in caplog.text
+    pool = await pg_persistence._ensure_pool()
+    async with pool.acquire() as conn:
+        count = await conn.fetchval(f"SELECT count(*) FROM {pg_persistence._schema}.embeddings")
+    assert count == 0
+
+
 async def test_knn_excludes_closed_versions(pg_persistence, ctx):
     await pg_persistence.persist_graph(ctx, [make_node("a", title="Node a", summary="v1")], [])
     await pg_persistence.upsert_embeddings(ctx, [("a", _vec(0.1))])
@@ -133,6 +174,10 @@ async def test_dimension_guard_persistence(pg_persistence, ctx):
     await pg_persistence.persist_graph(ctx, [make_node("a")], [])
     with pytest.raises(ValueError):
         await pg_persistence.upsert_embeddings(ctx, [("a", [0.1, 0.2, 0.3])])
+    pool = await pg_persistence._ensure_pool()
+    async with pool.acquire() as conn:
+        count = await conn.fetchval(f"SELECT count(*) FROM {pg_persistence._schema}.embeddings")
+    assert count == 0
 
 
 async def test_dimension_guard_wiki(pg_wiki_store):

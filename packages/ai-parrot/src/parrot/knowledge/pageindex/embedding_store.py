@@ -27,9 +27,11 @@ hot nodes across multiple search calls.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 from collections import OrderedDict
@@ -39,9 +41,15 @@ from typing import Callable, Optional
 import numpy as np
 
 from .hybrid_search import key_item_text
+from .partial import CANONICAL_VERSION as _CANONICAL_VERSION
+from .partial import OffsetManifest, _window_id
 from .store import JSONTreeStore
 
 logger = logging.getLogger("parrot.knowledge.pageindex.embedding_store")
+
+_MATRIX_ID_RE = re.compile(r"[0-9a-f]{64}")
+# Title component of the global-tier key for window vectors; keeps them apart from node vectors.
+_FRAGMENT_TITLE = "fragment:" + _CANONICAL_VERSION
 
 
 class NodeEmbeddingStore:
@@ -434,6 +442,240 @@ class NodeEmbeddingStore:
             logger.warning("Invalid tree matrix or node order for %r", tree_name)
             return None
         return matrix, node_id_order
+
+    # ---- fragment (window) matrices -------------------------------------
+
+    def _fragments_dir(self, tree_name: str) -> Path:
+        """Return the fragment-matrix directory for a tree (separate from node matrices)."""
+        JSONTreeStore._validate_name(tree_name)
+        return self._storage_dir / tree_name / "embeddings" / "fragments"
+
+    def _fragment_paths(self, tree_name: str, matrix_id: str) -> tuple[Path, Path]:
+        """Return validated ``(.npy, .json)`` paths; reject malformed ids, traversal and symlinks."""
+        if not isinstance(matrix_id, str) or not _MATRIX_ID_RE.fullmatch(matrix_id):
+            raise ValueError("invalid fragment matrix id")
+        directory = self._fragments_dir(tree_name)
+        root = self._storage_dir.resolve()
+        for path in (directory / f"{matrix_id}.npy", directory / f"{matrix_id}.json"):
+            if path.is_symlink():
+                raise ValueError("fragment matrix artifacts must not be symlinks")
+        for parent in (directory, directory.parent, directory.parent.parent):
+            if parent.is_symlink():
+                raise ValueError("fragment matrix directories must not be symlinks")
+        if directory.exists() and not directory.resolve().is_relative_to(root):
+            raise ValueError("fragment matrix directory escapes the storage root")
+        return directory / f"{matrix_id}.npy", directory / f"{matrix_id}.json"
+
+    def _fragment_matrix_id(self, window_ids: list[str]) -> str:
+        """Deterministic id from model, dimension, canonical version and the ordered window ids.
+
+        Window ids already hash each window's exact text, range and canonical version.
+        """
+        payload = {
+            "kind": "pageindex-fragment-matrix",
+            "canonical_version": _CANONICAL_VERSION,
+            "model_id": self._model_id,
+            "dimension": self._dimension,
+            "window_ids": window_ids,
+        }
+        raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _fsync_dir(directory: Path) -> None:
+        """Flush a directory entry to disk (best effort where unsupported)."""
+        try:
+            fd = os.open(str(directory), os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _atomic_write(path: Path, data: bytes) -> None:
+        """Write bytes through a temp file with fsync, then atomically replace ``path``."""
+        fd, temp_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_name, path)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+        NodeEmbeddingStore._fsync_dir(path.parent)
+
+    def _window_texts(self, manifest: OffsetManifest) -> tuple[list[str], list[str]]:
+        """Return ``(window_ids, texts)`` in manifest order, verifying each window id against its text."""
+        units = {unit.unit_id: unit.text for unit in manifest.units}
+        window_ids: list[str] = []
+        texts: list[str] = []
+        seen: set[str] = set()
+        for window in manifest.windows:
+            unit_text = units[window.unit_id]
+            if window.end > len(unit_text):
+                raise ValueError(f"window {window.window_id!r} exceeds its unit text")
+            text = unit_text[window.start : window.end]
+            if _window_id(window.unit_id, window.start, window.end, text) != window.window_id:
+                raise ValueError(f"window {window.window_id!r} does not match its canonical text")
+            if window.window_id in seen:
+                raise ValueError(f"duplicate window id {window.window_id!r}")
+            seen.add(window.window_id)
+            window_ids.append(window.window_id)
+            texts.append(text)
+        return window_ids, texts
+
+    def build_fragment_matrix(
+        self,
+        tree_name: str,
+        manifest: OffsetManifest,
+        embed_fn: Callable[[list[str]], np.ndarray],
+    ) -> str:
+        """Persist validated immutable fragment vectors and return their matrix identity.
+
+        Window vectors reuse the global content-addressed tier (keyed by model
+        and exact window text) so unchanged windows incur no embedding cost.
+        The matrix is published as ``embeddings/fragments/<matrix_id>.npy`` plus
+        a ``.json`` sidecar holding the ordered window ids and a checksum. An
+        identical rebuild reuses the artifacts; incompatible existing bytes abort.
+
+        Args:
+            tree_name: Tree the manifest belongs to.
+            manifest: Validated offset manifest whose windows are embedded.
+            embed_fn: Callable mapping texts to an ``(n, d)`` float array.
+
+        Returns:
+            The deterministic matrix id.
+
+        Raises:
+            ValueError: On invalid windows/vectors or incompatible existing artifacts.
+        """
+        JSONTreeStore._validate_name(tree_name)
+        window_ids, texts = self._window_texts(manifest)
+        matrix_id = self._fragment_matrix_id(window_ids)
+        npy_path, json_path = self._fragment_paths(tree_name, matrix_id)
+
+        if npy_path.exists() or json_path.exists():
+            if npy_path.exists() and json_path.exists():
+                if self.load_fragment_matrix(tree_name, matrix_id) is not None:
+                    return matrix_id
+            elif json_path.exists():
+                raise ValueError("fragment matrix sidecar exists without its array")
+            # Array without sidecar: interrupted publication; it is rebuilt below.
+
+        keys = [self.content_key(self._model_id, _FRAGMENT_TITLE, text) for text in texts]
+        vectors: dict[str, np.ndarray] = {}
+        missing: list[int] = []
+        pending: set[str] = set()
+        for idx, key in enumerate(keys):
+            if key in vectors or key in pending:
+                continue
+            vec = self._cache_get(key)
+            if vec is None:
+                vec = self._load_global(tree_name, key)
+                if vec is not None:
+                    self._cache_put(key, vec)
+            if vec is not None:
+                vectors[key] = vec
+            else:
+                missing.append(idx)
+                pending.add(key)
+        if missing:
+            new_vecs = np.asarray(embed_fn([texts[i] for i in missing]), dtype=np.float32)
+            if new_vecs.shape != (len(missing), self._dimension) or not np.isfinite(new_vecs).all():
+                raise ValueError("embed_fn returned an invalid embedding batch")
+            for pos, idx in enumerate(missing):
+                self._save_global(tree_name, keys[idx], new_vecs[pos])
+                self._cache_put(keys[idx], new_vecs[pos])
+                vectors[keys[idx]] = new_vecs[pos]
+
+        matrix = np.empty((len(keys), self._dimension), dtype=np.float32)
+        for row, key in enumerate(keys):
+            matrix[row] = vectors[key]
+        matrix = np.ascontiguousarray(matrix, dtype=np.float32)
+
+        buffer = io.BytesIO()
+        np.save(buffer, matrix, allow_pickle=False)
+        data = buffer.getvalue()
+        sidecar = {
+            "schema_version": 1,
+            "canonical_version": _CANONICAL_VERSION,
+            "matrix_id": matrix_id,
+            "model_id": self._model_id,
+            "dimension": self._dimension,
+            "shape": [int(matrix.shape[0]), int(matrix.shape[1])],
+            "window_ids": window_ids,
+            "sha256": hashlib.sha256(data).hexdigest(),
+        }
+        npy_path.parent.mkdir(parents=True, exist_ok=True)
+        # Array first, sidecar last: a crash between them leaves no loadable matrix.
+        self._atomic_write(npy_path, data)
+        self._atomic_write(json_path, json.dumps(sidecar, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+        logger.debug("Built fragment matrix %s for %r: shape=%s", matrix_id, tree_name, matrix.shape)
+        return matrix_id
+
+    def load_fragment_matrix(
+        self,
+        tree_name: str,
+        matrix_id: str,
+    ) -> Optional[tuple[np.ndarray, list[str]]]:
+        """Read exact validated vectors and window order without pickle.
+
+        Args:
+            tree_name: Tree owning the matrix.
+            matrix_id: Identity returned by ``build_fragment_matrix``.
+
+        Returns:
+            ``(matrix, window_ids)`` or ``None`` when the matrix was never published.
+
+        Raises:
+            ValueError: When artifacts exist but are corrupt or incompatible; they are
+                never interpreted as another matrix.
+        """
+        npy_path, json_path = self._fragment_paths(tree_name, matrix_id)
+        if not json_path.exists():
+            return None
+        if not npy_path.exists():
+            raise ValueError("fragment matrix array is missing")
+        try:
+            data = npy_path.read_bytes()
+            meta = json.loads(json_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ValueError("fragment matrix artifacts are unreadable") from exc
+        if not isinstance(meta, dict):
+            raise ValueError("fragment matrix sidecar is malformed")
+        if hashlib.sha256(data).hexdigest() != meta.get("sha256"):
+            raise ValueError("fragment matrix checksum mismatch")
+        if (
+            meta.get("schema_version") != 1
+            or meta.get("canonical_version") != _CANONICAL_VERSION
+            or meta.get("matrix_id") != matrix_id
+            or meta.get("model_id") != self._model_id
+            or meta.get("dimension") != self._dimension
+        ):
+            raise ValueError("fragment matrix identity mismatch")
+        window_ids = meta.get("window_ids")
+        if not isinstance(window_ids, list) or not all(isinstance(w, str) for w in window_ids):
+            raise ValueError("fragment matrix window order is malformed")
+        if len(set(window_ids)) != len(window_ids) or self._fragment_matrix_id(window_ids) != matrix_id:
+            raise ValueError("fragment matrix window order does not match its identity")
+        try:
+            matrix = np.load(io.BytesIO(data), allow_pickle=False)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError("fragment matrix array is unreadable") from exc
+        if (
+            matrix.dtype != np.float32
+            or matrix.ndim != 2
+            or matrix.shape != (len(window_ids), self._dimension)
+            or meta.get("shape") != [int(matrix.shape[0]), int(matrix.shape[1])]
+            or not np.isfinite(matrix).all()
+        ):
+            raise ValueError("fragment matrix shape or values are invalid")
+        return matrix, list(window_ids)
 
     def invalidate_tree(self, tree_name: str) -> None:
         """Delete the per-tree matrix without touching global-tier entries.

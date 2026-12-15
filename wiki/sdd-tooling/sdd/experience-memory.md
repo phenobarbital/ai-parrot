@@ -100,8 +100,9 @@ ignores noisy executables such as `pytest`, `ruff`, `mypy`, `black`, `grep`, `ls
 
 - **Task start** (`/sdd-start`): `parrot sdd experience brief --task-file <task>` — fails open (`|| true`).
 - **Coders**: MCP/in-process seats return `lessons: []` in `DevelopmentOutput`; native Claude output is not parsed, so
-  a native session uses `parrot sdd experience record`. The worker forwards `prepared.experience_briefing` as a
-  separate *Known pitfalls* field, leaving `prepared.coder_feedback` untouched.
+  a native session uses `parrot sdd experience record`. The worker forwards `prepared.experience_briefing`
+  (or `native_retry.experience_briefing` on a native retry) as a separate *Known pitfalls* field, leaving the
+  matching `coder_feedback` untouched.
 - **Host launch**: the sandbox preflight runs `sync_global`, and the installer calls `register_namespace`; neither can
   block a launch.
 - **Closeout** (`/sdd-done` Step 7): inside the feature worktree run `sync` then `export`, and stage only the newly

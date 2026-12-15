@@ -1,0 +1,22 @@
+A steven(from)+pokemon total 6 paged ['e6', 'e5', 'e4', 'e2', 'e1', 'e0'] unique True
+B steven as cc ['m0']
+C steven(from) AND maria(to) 7
+D attribute only to=maria 7
+E date range 2
+F hood from a person [('p:steven', 0), ('e0', 1), ('e1', 1), ('e2', 1), ('e3', 1), ('e4', 1), ('e5', 1), ('e6', 1), ('m0', 1), ('p:maria', 2)]
+G same text -> vectors on the new version 1
+G new text -> vectors on the new version 0
+H 2 MB unique ascii ok, lexemes 23832
+H 2-char cyrillic ok, lexemes 22351
+H accented ok, lexemes 55929
+H cjk ok, lexemes 19103
+H one long word ok, lexemes 1
+H hangul ok, lexemes 20871
+I NUL rejected by the driver/server: CharacterNotInRepertoireError
+I lone surrogate rejected by the driver/server: DataError
+J sqlite load may rows 1 -> may
+J sqlite load jan rows 0 -> may
+J sqlite load may-v2 rows 1 -> may-v2
+J legacy row without date replaced: dated
+K sqlite attributes {"('to', 'a')": 1, "('to', 'z')": 0, "('o', 'x')": 1, "('n', 3)": 1, "('flag', True)": 1, "('missing', 'x')": 0}
+L tool receives {'types': ['Cond'], 'attributes': {'n': 3}} | schema has any_of: True

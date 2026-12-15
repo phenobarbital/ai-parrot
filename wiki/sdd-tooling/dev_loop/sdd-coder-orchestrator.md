@@ -629,12 +629,22 @@ engine's `_run_attempt` write an `AttemptContext` (tier, task id/file, base ref)
 presence is what activates `guard_argv`/`guard_bash` (`test_scope/guard.py`) for that attempt;
 outside an attempt (no context file) every guard call is a no-op. When the attempt issues a
 pytest invocation broader than its task plan (no path, `tests/`, `packages/<dist>/tests`, or
-similar), the guard either **rewrites** it to the task-tier plan (MCP seats via
-`dispatchers/llm.py`'s `_run_guarded_invocations`, and the native Claude hook in
-`worktree_environment.py`) or, when the plan is empty, **blocks** it outright. A codex seat
-cannot have its argv rewritten transparently, so `parrot_tools.tool_optimizations.hooks.py`
-(wired through `.codex/hooks.json` + `scripts/sdd/codex_hook.sh`) **denies** the call instead,
-returning the scoped command the seat should run in its place.
+similar), the guard replaces it with the task-tier **verdict** command (action `verdict`:
+`python scripts/sdd/select_tests.py --tier task --run --verdict --worktree <worktree>`), which the MCP seats
+(`dispatchers/llm.py`'s `_tool_run_command`) and the native Claude hook in `worktree_environment.py` run in its
+place; when the plan is empty it **blocks** the command outright (action `block`). A codex seat cannot have its
+command rewritten transparently, so `parrot_tools.tool_optimizations.hooks.py` (wired through `.codex/hooks.json` +
+`scripts/sdd/codex_hook.sh`) **denies** both: a `verdict` denial quotes the verdict command the seat should run
+instead, a `block` denial carries the block message (FEAT-1030).
+
+`guard_bash` decides on one runner command, bare or wrapped the way native coders write it. It peels, in this order:
+
+- a leading `cd <worktree root> &&`;
+- `source <path>/bin/activate &&`, which the rewritten command keeps;
+- a trailing `2>&1` and a final `| tail …` or `| head …`, which the rewritten command drops.
+
+Anything else that is compound is allowed untouched and left to the engine gate: a second command, `;`, `||`, another
+pipe, a redirection to a file, or a `cd` to any other directory (FEAT-1029).
 
 ### Core detection and escalation
 
@@ -706,9 +716,156 @@ above fire at all. Codex **review** profiles (`CodexCodeReviewProfile`,
 `CodexAdversarialReviewProfile`) still pass `--ignore-user-config` and stay pinned: a review's
 model/sandbox/approval must never vary with the operator's local config.
 
+## Diff-scoped lint (FEAT-1025)
+
+Automated fixes and formatting are confined to the delivery's original diff.
+A touched path does not authorize rewriting its untouched lines: permission to
+fix a diagnostic is decided by every edit in its fix, not by the diagnostic's
+first line, and a fix with one out-of-scope edit is rejected atomically.
+Diagnostics still read the whole file, so a finding on an untouched line is
+reported as residual debt — never an instruction to clean it up. Read-only
+whole-file diagnostics and permission to edit stay distinct.
+
+### Public API
+
+- [run_lint_pass](ref:parrot.flows.dev_loop.sdd_coder.lint) — the one writer:
+  engine merge boundary and shared CLI both delegate to it.
+- [Lint command](ref:parrot.sdd.scripts.lint_scope) — `parrot sdd lint
+  check|apply`, the packaged CLI every non-engine surface invokes.
+- [run_bounded explicit stdin](ref:parrot.flows.dev_loop.procs) — bounded
+  subprocess runner whose `input_text` feeds formatter stdin.
+
+### Configuration and migration
+
+- **Ruff configuration is required for writes.** For each selected file the
+  pass searches from its parent up to the checkout root: `.ruff.toml`, then
+  `ruff.toml`, then a `pyproject.toml` with a `[tool.ruff]` table (a pyproject
+  without that table does not stop the search). Every Ruff child is pinned
+  with `--config`, so user-home and above-checkout configuration can never
+  activate a write policy. Local `extend` chains are honoured; malformed,
+  cyclic, outside-checkout or symlink-escaping extensions are rejected with
+  `invalid_config` — never a fallback to default fixes.
+- **Nested configs run from their own directory.** With `--config`, Ruff
+  resolves path-based settings (`per-file-ignores`, `exclude`, `src`) against
+  the process working directory, so files are grouped by resolved
+  configuration and every child runs with its cwd set to that configuration's
+  directory; report paths are mapped back to checkout-relative.
+- **No Ruff configuration**: Ruff autofix and configured-style diagnostics are
+  skipped (`ruff_not_configured`); the explicit correctness selection
+  (`error_select`, default E9/F63/F7/F82) still runs read-only under
+  `--isolated`. Configured Black is independent and may still format in scope.
+- **Roster policy, one source.** The CLI builds its `LintConfig` from the same
+  roster the engine reads (`kwargs.lint` next to `kwargs.roster` in
+  `.parrot/mcp-toolkits.yaml`), loaded through the engine's roster-loading
+  path. `autofix`, `autofix_unfixable`, `formatter` and `error_select` come
+  from the roster; no roster means `LintConfig()` defaults; an unloadable
+  roster is `invalid_config` and zero writes. `format_scope: file` is
+  engine-only: the CLI always runs `changed-lines` and notes a roster `file`
+  value once as `.: out_of_scope format_scope=file is engine-only`.
+- **Protected F401.** `autofix_unfixable` (default `F401`) is passed as
+  `--unfixable` and added to the repository's own unfixable rules: those
+  findings are reported, never fixed — Ruff's safe F401 fix deletes
+  intentional re-exports.
+- **Migration.** The historical no-base whole-file fallback is gone:
+  `diff_base=None` in default mode skips writes (`scope_unavailable`), and
+  there is no fallback to `HEAD~1`, another branch or whole-file mode.
+  Explicit `format_scope="file"` remains as an engine-only opt-in for already
+  configured repositories; it does not bypass configuration, dirty-tree, path
+  or safe-fix checks. The CLI has no flag that widens scope.
+
+### Usage examples
+
+```bash
+# Standalone worker, per task: commit the task first, then lint the task diff.
+git rev-parse HEAD   # <task-base-sha>, noted before implementation
+# ... implement, git add <task files>, git commit ...
+parrot sdd lint apply --worktree <wt> --base <task-base-sha> \
+    --path src/pkg/a.py --path src/pkg/b.py
+
+# Hook / closeout, cumulative feature diff: base is the flow's own base_branch
+# from its index, never HEAD~1 or a repo-wide default. No --path: changed
+# Python files are derived from the resolved merge base.
+parrot sdd lint apply --worktree <wt> --base origin/<base_branch> --deadline-s 120
+
+# Read-only check (sdd-done --dry-run, hand implementation): no source, index
+# or commit writes; --commit-message exists only on apply.
+parrot sdd lint check --worktree <wt> --base origin/<base_branch>
+```
+
+`--path` is repeatable and literal; an explicit unchanged path grants no write
+scope. `apply` commits accepted edits itself (default message `style: apply
+diff-scoped SDD lint`) and stages only the paths it wrote. Both verbs emit the
+`LintReport` JSON on stdout — read `skipped`, `errors`, `residual` and
+`tool_error` on **every** exit code. After any commit the command made,
+validate the final HEAD (the worker's step (f) does this).
+
+### Reports and recovery
+
+`LintReport.skipped` entries are `<repo-relative-path>: <reason-code>
+<detail>` (`.` for pass-level skips). Reason classes and exit precedence:
+
+| Reason code | Class | Exit when alone |
+|---|---|---|
+| `ruff_not_configured`, `out_of_scope`, `conflicting_fixes`, `unsupported_file` | policy | 0 |
+| `scope_unavailable`, `invalid_config`, `dirty_worktree`, `stale_snapshot`, `tool_unavailable`, `tool_failed`, `interrupted_pass`, `deadline_exceeded` | failure | 2 |
+
+Exit precedence is **1, then 2, then 0**: exit 1 means `errors` (correctness
+findings) is non-empty whatever else happened, so a tool failure never hides a
+correctness error. Exit 1 does not mean the pass completed — on exit 2, or on
+exit 1 with a failure-class reason or a `tool_error`, a caller must not record
+the lint pass as performed. An argument error exits 2 without a report.
+`tool_unavailable` applies only to a tool the repository configures; an
+unconfigured tool is not a skip.
+
+- **Ownership bases.** A standalone task owns its task-base diff; the hook and
+  closeout own the cumulative feature diff against `origin/<base_branch>`. The
+  engine passes its consolidation diff base; a base that is not an ancestor of
+  HEAD (the re-merge case) is reduced to `merge-base(<base>, HEAD)` so sibling
+  tasks' hunks are never presented as this task's lines, and an unresolvable
+  merge base authorizes no writes (`scope_unavailable`).
+- **Clean-state requirements.** An apply pass requires a clean tracked
+  worktree and empty index (`dirty_worktree` otherwise) and refuses selected
+  untracked paths. HEAD, file and configuration bytes are snapshotted before
+  planning and rechecked before any write; a change in between is
+  `stale_snapshot` and nothing is overwritten.
+- **Interrupted-pass journal.** Before the first write the pass records a
+  journal in the worktree's own Git directory (pre-image and candidate blobs
+  per path). The next apply recovers it: if HEAD still matches and every
+  journaled path holds exactly its pre-image or candidate bytes, the
+  pre-images are restored and a fresh pass proceeds; otherwise nothing is
+  touched and the report carries `interrupted_pass`. A killed pass never
+  leaves a permanently dirty tree that later passes silently skip.
+- **Deadline.** `--deadline-s` bounds the whole invocation; each child's
+  timeout is the smaller of `LINT_TIMEOUT_S` and the time left, and the write
+  phase starts only before the deadline — on expiry nothing is written and the
+  report carries `deadline_exceeded`. The hook's 120 s lint deadline plus the
+  retained 150 s pylint cap stay under its 300 s timeout.
+- **Conservative limits.** Detected renames/copies, non-UTF-8 sources,
+  ambiguous edit coordinates and unsafe paths are visible skips
+  (`unsupported_file`), never guesses. A genuinely added file authorizes its
+  whole content; empty ranges and deletion-only changes authorize no writes.
+
+### Gotchas
+
+- Correctness diagnostics are unchanged: `errors` reports the original
+  findings even when their source lines are untouched (a deletion elsewhere
+  can cause an undefined-name regression), and they remain merge blockers.
+  Scope skips are visible but do not imply a clean lint result.
+- Formatter candidates are validated as a unit against the frozen original
+  snapshot: one replacement of an untouched line rejects the whole candidate
+  (`out_of_scope`), and no partial formatter patch is committed. Range flags
+  (`black --line-ranges`, `ruff format --range`) are only an optimization.
+- A repeated pass with no remaining eligible edits is a no-op and creates no
+  commit; residual findings never justify widening the original delivery
+  scope. Unsupported files and missing bases have no fallback.
+- Formatter stdin runs through `run_bounded`'s explicit `input_text` pipe;
+  without it the child's stdin stays `DEVNULL`, and the timeout/cancellation
+  guarantees (process-group kill, rc 124) are unchanged.
+
 ## Related
 
 - Spec: `sdd/specs/sdd-worker-subagents.spec.md`
+- Spec: `sdd/specs/sdd-lint-diff-scope.spec.md` — the diff-scoped lint policy above.
 - Brainstorm: `sdd/proposals/sdd-worker-subagents.brainstorm.md`
 - The FEAT-323 dev-loop pool (`DevAgentPool`/`TaskScheduler`/
   `SubWorktreeManager`) this kernel composes but does not replace.

@@ -1,0 +1,3 @@
+CONC opposite order ok 38 of 120 | errors {'DeadlockDetectedError': 82} | people with one current version: True
+CONC sorted by id ok 120 of 120 | errors {} | people with one current version: True
+IMPORT lexicon adds 211 modules in 0.31 s | pokemon nandu

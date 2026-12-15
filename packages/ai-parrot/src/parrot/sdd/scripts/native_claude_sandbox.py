@@ -347,6 +347,10 @@ def _control_files(root: Path) -> list[Path]:
         "experience_hook.py",
         "procedure_advice.py",
         "procedure_sources.py",
+        # The sdd-worker's coder fallback gate / engine mark hooks and the preflight they import (brief
+        # worker-coder-fallback-gate): a worker that could rewrite them could unlock its own fallback.
+        "coder_fallback_gate.py",
+        "coder_preflight.py",
     )
     found: list[Path] = []
     shim_dir = here.parent.parent / "flows" / "dev_loop"
@@ -1241,6 +1245,9 @@ def _prefix_mcp_argv(document: Mapping[str, Any], environ: Mapping[str, str]) ->
 #: Oldest Claude Code on which the prefix was verified live to receive every Bash call
 #: (HOTFIX-legacy-sandbox-shell-prefix-3). An older CLI could run hooks through the prefix but not Bash.
 MIN_PREFIX_CLAUDE_VERSION = (2, 1, 321)
+#: Oldest Claude Code on which the prefix was verified live to run inside the native sandbox; 2.1.321 did not
+#: call it there.
+MIN_NATIVE_PREFIX_CLAUDE_VERSION = (2, 1, 347)
 
 
 def _claude_version(claude: str) -> tuple[int, int, int] | None:
@@ -1254,7 +1261,7 @@ def _claude_version(claude: str) -> tuple[int, int, int] | None:
     """
     try:
         result = subprocess.run([claude, "--version"], capture_output=True, text=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):  # ValueError: undecodable output
         return None
     match = re.search(r"(\d+)\.(\d+)\.(\d+)", result.stdout) if result.returncode == 0 else None
     if match is None:
@@ -1296,8 +1303,11 @@ def _remove_expired_prefix_sessions(state_root: Path) -> None:
                 pass
 
 
-#: The prefix entry point and the one sibling module it imports; copied into every session directory.
-_PREFIX_RUNTIME_FILES = ("shell_prefix.py", "worktree_environment.py")
+#: The prefix entry point and the sibling modules it imports; copied into every session directory.
+_PREFIX_RUNTIME_FILES = ("shell_prefix.py", "worktree_environment.py", "native_claude_sandbox.py")
+#: Agents whose frontmatter hooks a policy lists, by mode. A legacy entry runs outside Bubblewrap, so that list holds
+#: the worker only; a native entry just gets the token, and native coder seats need it too.
+_PREFIX_HOOK_AGENTS = {"legacy": ("sdd-worker.md",), "native": ("sdd-worker.md", "sdd-coder.md")}
 
 
 def load_prefix_mcp_config(cwd: Path) -> dict[str, Any]:
@@ -1342,12 +1352,15 @@ def load_prefix_mcp_config(cwd: Path) -> dict[str, Any]:
 def prepare_shell_prefix(
     cwd: Path, settings: dict, mode: str, *, rtk: bool, environ: Mapping[str, str] | None = None
 ) -> dict[str, str]:
-    """Write an immutable legacy shell-prefix policy, runtime copy and executable launcher.
+    """Write an immutable shell-prefix policy, runtime copy and executable launcher.
+
+    In ``legacy`` mode the prefix is the sandbox boundary, so the MCP servers it lets through are frozen in a session
+    snapshot. In ``native`` mode it only adjusts the environment and applies RTK; MCP loading stays Claude's own.
 
     Args:
         cwd: The linked worker worktree.
         settings: Final launcher settings, including notification hooks.
-        mode: Prefix sandbox mode.
+        mode: Prefix policy mode, ``legacy`` or ``native``.
         rtk: Whether the prefix applies RTK rewrites.
         environ: The child environment used for MCP expansion; defaults to os.environ.
 
@@ -1357,7 +1370,8 @@ def prepare_shell_prefix(
     Raises:
         RuntimeError: If the state root is writable by the session or the MCP source is unsafe.
     """
-    mcp_config = load_prefix_mcp_config(cwd)
+    legacy = mode == "legacy"
+    mcp_config: dict[str, Any] = load_prefix_mcp_config(cwd) if legacy else {"mcpServers": {}}
     state_root = _canonical(shell_prefix_state_root())
     writable = _prefix_writable_roots(cwd)
     if any(_is_within(state_root, root) for root in writable):
@@ -1374,11 +1388,13 @@ def prepare_shell_prefix(
     hook_commands = _hook_commands(settings.get("hooks", {}))
     for path in (cwd / ".claude" / "settings.json", cwd / ".claude" / "settings.local.json"):
         hook_commands.extend(_hook_commands(_load_json(path).get("hooks", {})))
-    hook_commands.extend(_agent_hook_commands(cwd / ".claude" / "agents" / "sdd-worker.md"))
-    mcp_path = session_dir / "mcp.json"
-    mcp_path.write_text(json.dumps(mcp_config), encoding="utf-8")
-    mcp_path.chmod(0o400)
-    if not mcp_config["mcpServers"]:
+    for agent in _PREFIX_HOOK_AGENTS[mode]:
+        hook_commands.extend(_agent_hook_commands(cwd / ".claude" / "agents" / agent))
+    if legacy:
+        mcp_path = session_dir / "mcp.json"
+        mcp_path.write_text(json.dumps(mcp_config), encoding="utf-8")
+        mcp_path.chmod(0o400)
+    if legacy and not mcp_config["mcpServers"]:
         sys.stderr.write(
             "launch_worker: WARNING no MCP servers: the primary checkout has no usable .mcp.json; "
             "the session starts without MCP tools\n"
@@ -1426,9 +1442,31 @@ def prepare_shell_prefix(
     return {"CLAUDE_CODE_SHELL_PREFIX": str(prefix_path), "PARROT_SDD_SHELL_PREFIX_POLICY": str(policy_path)}
 
 
-# The HOTFIX-legacy-sandbox-shell-prefix-3 live probe on Claude Code 2.1.321 did not observe a
-# prefix invocation while native sandboxing was active, so native sessions must not rely on it.
-_NATIVE_PREFIX_RTK_QUALIFIED = False
+def _shell_prefix_environment(
+    claude: str, cwd: Path, settings: dict[str, Any], mode: str, env: Mapping[str, str]
+) -> dict[str, str]:
+    """Prepare the shell prefix for one launch after checking that this Claude Code supports it.
+
+    Args:
+        claude: Path of the ``claude`` executable.
+        cwd: The linked worker worktree.
+        settings: Final launcher settings, including notification hooks.
+        mode: Prefix policy mode, ``legacy`` or ``native``.
+        env: The child environment.
+
+    Returns:
+        Environment variables that select the prefix and its policy.
+
+    Raises:
+        RuntimeError: If the CLI is too old or the prefix state cannot be prepared safely.
+    """
+    version = _claude_version(claude)
+    minimum = MIN_PREFIX_CLAUDE_VERSION if mode == "legacy" else MIN_NATIVE_PREFIX_CLAUDE_VERSION
+    if version is None or version < minimum:
+        found = ".".join(map(str, version)) if version else "unknown"
+        required = ".".join(map(str, minimum))
+        raise RuntimeError(f"Claude Code {found}; the {mode} prefix needs >= {required}")
+    return prepare_shell_prefix(cwd, settings, mode, rtk=True, environ=env)
 
 
 def launch_worker(
@@ -1538,36 +1576,30 @@ def launch_worker(
                 )
                 env["PARROT_SDD_NOTIFY_PYTHON"] = str(Path(sys.executable).absolute())
                 env["PARROT_SDD_NOTIFY_HELPER"] = str(helper_path)
-    uses_prefix = mode == "legacy" or (not degraded and _NATIVE_PREFIX_RTK_QUALIFIED)
-    # A token is only ever minted by the prefix for one hook invocation; never inherit one.
-    env.pop("PARROT_SDD_SHELL_PREFIX_TOKEN", None)
-    if uses_prefix:
-        version = _claude_version(claude)
-        if version is None or version < MIN_PREFIX_CLAUDE_VERSION:
-            found = ".".join(map(str, version)) if version else "unknown"
-            required = ".".join(map(str, MIN_PREFIX_CLAUDE_VERSION))
+    legacy = mode == "legacy"
+    # A token is only ever minted by the prefix for one hook invocation; never inherit one. A prefix inherited from
+    # a parent session belongs to that session's policy, not this one.
+    for name in ("PARROT_SDD_SHELL_PREFIX_TOKEN", "CLAUDE_CODE_SHELL_PREFIX", "PARROT_SDD_SHELL_PREFIX_POLICY"):
+        env.pop(name, None)
+    if legacy or not degraded:
+        try:
+            env.update(_shell_prefix_environment(claude, cwd, settings, "legacy" if legacy else "native", env))
+        except (OSError, RuntimeError, ValueError) as exc:  # ValueError: undecodable settings or agent file
+            if legacy:  # the prefix is the sandbox boundary there
+                print(f"launch_worker: shell prefix unavailable ({exc})", file=sys.stderr)
+                return 1
             print(
-                f"launch_worker: shell prefix unavailable (Claude Code {found}; the prefix boundary needs "
-                f">= {required})",
+                f"launch_worker: WARNING native shell prefix unavailable ({exc}); under auto mode, commands that the "
+                "hook rewrites are refused once",
                 file=sys.stderr,
             )
-            return 1
-        try:
-            env.update(prepare_shell_prefix(cwd, settings, mode, rtk=True, environ=env))
-        except RuntimeError as exc:
-            print(f"launch_worker: shell prefix unavailable ({exc})", file=sys.stderr)
-            return 1
-    else:
-        # A prefix inherited from a parent session belongs to that session's policy, not this one.
-        env.pop("CLAUDE_CODE_SHELL_PREFIX", None)
-        env.pop("PARROT_SDD_SHELL_PREFIX_POLICY", None)
     try:
         configure_codex_review(cwd, settings, env)
     except (OSError, ValueError) as exc:
         logger.error("Codex review exception setup failed: %s", exc)
         return 2
     command = [claude, "--agent", "sdd-worker"]
-    if uses_prefix:
+    if legacy:
         # Both consumers use the one session snapshot; Claude expands its variable references using
         # the same child environment used to compile the allowlist. Never reopen the primary config.
         mcp_config = Path(env["PARROT_SDD_SHELL_PREFIX_POLICY"]).with_name("mcp.json")

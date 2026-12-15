@@ -457,3 +457,79 @@ def test_scope_inactive_falls_back_to_read_guard(workspace, monkeypatch):
 def test_scope_missing_kernel_is_silent(tmp_path):
     """A directory that is not a git repo (or has no kernel) → no decision, never an exception."""
     assert evaluate_scope("pytest packages/ai-parrot/tests", tmp_path) is None
+
+
+def test_scope_verdict_denies_with_verdict_command(workspace, monkeypatch):
+    """issue:805da8dd182e — the kernel's ``verdict`` is denied for codex, quoting the verdict command."""
+    verdict_command = f"cd {workspace} && python scripts/sdd/select_tests.py --tier task --run --verdict"
+
+    def fake(command, *, worktree):
+        return _Outcome("verdict", (("python", "scripts/sdd/select_tests.py"),), "uses the verdict"), verdict_command
+
+    monkeypatch.setattr(hooks_module, "_load_scope_guard", lambda cwd: (fake, workspace))
+    out = json.loads(_run(_bash_payload("pytest packages/ai-parrot/tests"), host="codex", cwd=workspace))
+    output = out["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert verdict_command in output["permissionDecisionReason"]
+
+
+def test_scope_real_kernel_verdict_is_denied(tmp_path, monkeypatch):
+    """The hook and the real kernel agree on the action vocabulary (spec G4)."""
+    # Lazy: the other tests of this module must not depend on importing the kernel through `parrot`.
+    from parrot.flows.dev_loop.test_scope import guard as guard_mod
+    from parrot.flows.dev_loop.test_scope.datatypes import Invocation, ScopePlan
+
+    plan = ScopePlan(
+        tier="task",
+        invocations=(Invocation(distribution="a", argv=("pytest", "a.py"), targets=()),),
+        escalated=(),
+        core_hits=(),
+        skipped_escalations=(),
+        notes=(),
+    )
+    # Patch the same module object whose guard_bash the hook receives.
+    monkeypatch.setattr(guard_mod, "_task_plan", lambda worktree: plan)
+    monkeypatch.setattr(hooks_module, "_load_scope_guard", lambda cwd: (guard_mod.guard_bash, tmp_path))
+    decision = evaluate_scope("pytest packages/ai-parrot/tests", tmp_path)
+    assert decision is not None
+    assert decision.deny
+    assert "scripts/sdd/select_tests.py" in decision.reason
+    # Split the quoted command off after "Run the scoped command instead: " and assert evaluate_scope(quoted, tmp_path) is None
+    quoted = decision.reason.split("Run the scoped command instead: ", 1)[1]
+    assert evaluate_scope(quoted, tmp_path) is None
+
+
+def test_scope_verdict_without_command_joins_argvs(workspace, monkeypatch):
+    """When guard_bash returns None as the second value, argvs are joined with &&."""
+
+    def fake(command, *, worktree):
+        return _Outcome("verdict", (("python", "x.py"), ("pytest", "a.py")), "m"), None
+
+    monkeypatch.setattr(hooks_module, "_load_scope_guard", lambda cwd: (fake, workspace))
+    out = json.loads(_run(_bash_payload("pytest packages/ai-parrot/tests"), host="codex", cwd=workspace))
+    output = out["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert "python x.py && pytest a.py" in output["permissionDecisionReason"]
+
+
+def test_scope_block_denies_with_message(workspace, monkeypatch):
+    """A block outcome is denied with its message as the reason."""
+
+    def fake(command, *, worktree):
+        return _Outcome("block", (), "no scoped tests"), None
+
+    monkeypatch.setattr(hooks_module, "_load_scope_guard", lambda cwd: (fake, workspace))
+    out = json.loads(_run(_bash_payload("pytest packages/ai-parrot/tests"), host="codex", cwd=workspace))
+    output = out["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert output["permissionDecisionReason"] == "no scoped tests"
+
+
+def test_scope_guard_error_is_silent(workspace, monkeypatch):
+    """A guard_bash exception is silent — the hook does not break the session."""
+
+    def fake(command, *, worktree):
+        raise RuntimeError("guard failed")
+
+    monkeypatch.setattr(hooks_module, "_load_scope_guard", lambda cwd: (fake, workspace))
+    assert _run(_bash_payload("pytest packages/ai-parrot/tests"), host="codex", cwd=workspace) == ""

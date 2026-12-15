@@ -1,0 +1,16 @@
+200 undated loads, same content -> versions: 1
+random loads: newest is current 120/120 | history right at every date 120/120 | exact undo 1428/1428
+node_versions undo under a later nested write -> applied: False | unchanged: True
+node_versions same load again -> rows written: 0
+node_versions future date -> current: future | starts in the past: True
+node_versions undated load after a removal -> current: back
+edges undo under a later nested write -> applied: False | unchanged: True
+edges same load again -> rows written: 0
+edges future date -> current: future | starts in the past: True
+edges undated load after a removal -> current: back
+FTS 'hablamos de Pokémon' ~ 'pokemon' True
+FTS 'hablamos de Pokémon' ~ 'pokémon' True
+FTS 'hablamos de Pokémon' ~ 'pokemon digimon' False
+FTS 'hablamos de pokemon' ~ 'pokemon' True
+FTS 'hablamos de pokemon' ~ 'pokémon' True
+FTS 'hablamos de pokemon' ~ 'pokemon digimon' False

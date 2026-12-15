@@ -1,0 +1,7 @@
+CASE case_apply_and_revert ok
+CASE case_seq_monotonic ok
+CASE case_edge_key_identity ok
+CASE case_incident_edge_preimages ok
+CASE case_revert_conflict ok
+CASE case_slice_atomic_idempotent ok
+CASE case_missing_store_reads_empty ok

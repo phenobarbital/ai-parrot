@@ -1,0 +1,6 @@
+1. acme Steven untouched by globex: True | files: ['acme.db', 'globex.db']
+2. crossing: [('mail:1', 'Weekly plan'), ('mail:2', 'Layout')] | since april: [('mail:2', 'Layout')]
+3. role after reload: {}
+4. late older load, current: OLD
+5. fts 'cards': [('mail:1',)] | sqlite 3.45.1
+6. same bytes same id: True | edited file same id: False

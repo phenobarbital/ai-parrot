@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import asyncpg
 import pytest
 
-from parrot.conf import default_dsn
+from parrot.conf import GRAPHINDEX_PG_DSN, default_dsn
 from parrot.knowledge.graphindex import pg_schema
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN") or default_dsn
+PG_DSN = GRAPHINDEX_PG_DSN
 pytestmark = pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
 
 
@@ -142,7 +141,77 @@ async def test_vector_codec_roundtrip(pg_pool, tmp_schema):
             f"SELECT embedding FROM {tmp_schema}.embeddings WHERE version_id = $1",
             version_id,
         )
-    assert list(roundtripped) == pytest.approx(vec)
+    # Newer pgvector drivers return a ``Vector`` object (``to_list()``); older ones return an array.
+    values = roundtripped.to_list() if hasattr(roundtripped, "to_list") else list(roundtripped)
+    assert values == pytest.approx(vec)
+
+
+def test_tenant_schema_name():
+    names = [pg_schema.tenant_schema_name(t) for t in ("Acme-1", "acme_1", "ACME 1", "x" * 200, "!!!")]
+    for name in names:
+        pg_schema.validate_schema_name(name)
+        assert len(name) <= 60
+    assert len(set(names)) == len(names)
+    assert names[0].startswith("graphindex_acme_1_")
+    assert names[4].startswith("graphindex__")
+    for bad in ("", "   "):
+        with pytest.raises(ValueError):
+            pg_schema.tenant_schema_name(bad)
+
+
+_NEW_PG = GRAPHINDEX_PG_DSN
+_needs_env_dsn = pytest.mark.skipif(not _NEW_PG, reason="needs GRAPHINDEX_PG_DSN pointing at a disposable pgvector db")
+
+
+@_needs_env_dsn
+async def test_migration_adds_feat_1022_columns(pg_pool, tmp_schema):
+    await pg_schema.ensure_schema(pg_pool, schema=tmp_schema)
+    async with pg_pool.acquire() as conn:
+        cols = {
+            (r["table_name"], r["column_name"])
+            for r in await conn.fetch(
+                "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = $1",
+                tmp_schema,
+            )
+        }
+        indexes = {
+            r["indexname"]
+            for r in await conn.fetch("SELECT indexname FROM pg_indexes WHERE schemaname = $1", tmp_schema)
+        }
+    assert ("edges", "domain_tags") in cols
+    assert ("commit_items", "undo") in cols
+    assert "nv_domain_tags" in indexes
+    assert pg_schema.PG_SCHEMA_VERSION == "2"
+
+
+@_needs_env_dsn
+async def test_migration_from_version_1(pg_pool, tmp_schema):
+    await pg_schema.ensure_schema(pg_pool, schema=tmp_schema)
+    async with pg_pool.acquire() as conn:
+        await conn.execute(f"ALTER TABLE {tmp_schema}.edges DROP COLUMN domain_tags")
+        await conn.execute(f"ALTER TABLE {tmp_schema}.commit_items DROP COLUMN undo")
+        await conn.execute(f"UPDATE {tmp_schema}.meta SET value = '1' WHERE key = 'schema_version'")
+        await conn.execute(f"INSERT INTO {tmp_schema}.edges (src, dst, rel) VALUES ('a', 'b', 'relates_to')")
+    await pg_schema.ensure_schema(pg_pool, schema=tmp_schema)
+    await pg_schema.ensure_schema(pg_pool, schema=tmp_schema)
+    async with pg_pool.acquire() as conn:
+        row = await conn.fetchrow(f"SELECT src, dst, domain_tags FROM {tmp_schema}.edges")
+        undo = await conn.fetchval(
+            "SELECT count(*) FROM information_schema.columns "
+            "WHERE table_schema = $1 AND table_name = 'commit_items' AND column_name = 'undo'",
+            tmp_schema,
+        )
+        version = await conn.fetchval(f"SELECT value FROM {tmp_schema}.meta WHERE key = 'schema_version'")
+    assert (row["src"], row["dst"], row["domain_tags"]) == ("a", "b", None)
+    assert undo == 1
+    assert version == "2"
+
+
+@_needs_env_dsn
+async def test_concurrent_first_use(pg_pool, tmp_schema):
+    import asyncio
+
+    await asyncio.gather(*(pg_schema.ensure_schema(pg_pool, schema=tmp_schema) for _ in range(8)))
 
 
 def test_resolve_regconfig_mapping():

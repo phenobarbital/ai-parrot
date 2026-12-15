@@ -203,7 +203,7 @@ notification metadata, which can reduce notification availability.
 | Value | Behavior |
 |---|---|
 | unset (`auto`, default) | One wrapper that decides **when the command runs**: inside Claude Code's native sandbox it runs the command directly (`env` + bounded shell); outside it, through the legacy `bwrap` boundary. Exactly one branch runs and nothing runs unsandboxed. |
-| `claude-native` (set by the launcher) | Never wraps in `bwrap`. The hook cannot see the sandbox, so it **trusts the launcher's backend variable** only beside the launcher markers it always exports with it (`PARROT_SDD_SANDBOX_ROOTS` and `PARROT_SDD_CACHE_DIR`; the dev-loop dispatcher sets both too). A hand-exported `claude-native` without them is downgraded to `auto`, so it runs natively inside the native sandbox and under Bubblewrap outside it, never unsandboxed. With the markers there is no runtime check: the variable is coordination metadata, the enforcement boundary is the native settings. The launcher exports the session-fixed variables (`UV_NO_SYNC`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPATH` for the session worktree, `XDG_CACHE_HOME`, `UV_CACHE_DIR`), so a plain command passes through **unchanged**; the hook rewrites only when the guard/RTK changed the command, the environment differs (a sub-worktree task cwd gets its own `PYTHONPATH`), the launch is degraded (banner), or the call carries an explicit `timeout`/`run_in_background` (the in-sandbox `timeout` backstop is kept only there; a plain call is bounded by the host). A hand-written `bwrap …` command is denied (`native sandbox is active; resend the command without the bwrap wrapper`). |
+| `claude-native` (set by the launcher) | Never wraps in `bwrap`. The hook cannot see the sandbox, so it **trusts the launcher's backend variable** only beside the launcher markers it always exports with it (`PARROT_SDD_SANDBOX_ROOTS` and `PARROT_SDD_CACHE_DIR`; the dev-loop dispatcher sets both too). A hand-exported `claude-native` without them is downgraded to `auto`, so it runs natively inside the native sandbox and under Bubblewrap outside it, never unsandboxed. With the markers there is no runtime check: the variable is coordination metadata, the enforcement boundary is the native settings. The launcher exports the session-fixed variables (`UV_NO_SYNC`, `PYTHONDONTWRITEBYTECODE`, `PYTHONPATH` for the session worktree, `XDG_CACHE_HOME`, `UV_CACHE_DIR`), so a plain command passes through **unchanged**. With the [native shell prefix](#native-shell-prefix) the hook rewrites only when the test-scope guard changed the command or the call carries an explicit `timeout`/`run_in_background` (the in-sandbox `timeout` backstop is kept only there; a plain call is bounded by the host). Without the prefix it also rewrites for RTK, for a sub-worktree task cwd (its own `PYTHONPATH`) and in a degraded launch (banner). A hand-written `bwrap …` command is denied (`native sandbox is active; resend the command without the bwrap wrapper`). |
 | `bubblewrap` (explicit opt-in) | The legacy wrapper, always. |
 
 The hook process runs outside the sandbox and cannot see it, so the wrapped command checks for itself:
@@ -215,6 +215,9 @@ so `bwrap` fails with `No permissions to create new namespace`.
 **Auto mode.** Claude Code's auto mode reviews a Bash call before hooks run. When the hook rewrites it, the
 review is refused once and the agent must resend the rewritten text **verbatim**; the hook recognises its own
 output and passes it through unchanged, so the resend is approved. Each rewritten call therefore costs one extra turn.
+The rewrite computes `PYTHONPATH` in the shell (`printf … packages/*/src`) instead of listing every root, which keeps
+it short enough to resend: a literal list ran to about 10 KB for a sub-worktree. Only interactive sessions refuse;
+headless `claude -p --permission-mode auto` on 2.1.347 ran the same rewritten calls.
 
 ## Sandbox mode
 
@@ -250,16 +253,46 @@ empty server snapshot.
 The policy and executable live below `$XDG_STATE_HOME/parrot-sdd/shell-prefix/<session>/` (or
 `~/.local/state/parrot-sdd/shell-prefix/<session>/`), outside the worktree and session-writable cache roots.  The
 directory is mode 0700, its executable is 0500, and its policy is 0400.  The directory also holds read-only (0400)
-copies of `shell_prefix.py` and `worktree_environment.py`, plus the `0400` MCP snapshot; the executable runs those copies, so a launcher started
+copies of `shell_prefix.py`, `worktree_environment.py` and `native_claude_sandbox.py`, plus (legacy only) the `0400` MCP snapshot; the executable runs those copies, so a launcher started
 from a feature worktree never executes prefix code the session could edit.  `owner.pid` records the launcher
 process (which becomes Claude Code); a session directory is removed after 7 days only once that process is gone.
-A prefix launch requires Claude Code >= 2.1.321, the version on which Bash was verified live to go through the
+A legacy launch requires Claude Code >= 2.1.321, the version on which Bash was verified live to go through the
 prefix; an older or unreadable `claude --version` makes the launcher exit 1.  A launch that prepares no prefix
 drops an inherited `CLAUDE_CODE_SHELL_PREFIX`.  RTK runs in the prefix against Claude's
 `eval` payload, so neither its optimization nor the legacy Bubblewrap boundary changes Bash input after auto mode
-has reviewed it.  The task-3 live probe on Claude Code 2.1.321 did not observe a prefix invocation while the native
-sandbox was active; native sessions therefore keep their established launcher/native-hook path and do not rely on
-the prefix.
+has reviewed it.
+
+### Native shell prefix
+
+A `required` or `preferred` launch that is not degraded also sets `CLAUDE_CODE_SHELL_PREFIX`, with a policy of mode
+`native`. Here the prefix is an **optimisation, not a boundary**: the native sandbox already encloses it. It moves two
+changes below auto-mode review, so the hook returns an ordinary command unchanged:
+
+- **The task worktree's environment.** For `cd <sub-worktree> && …` it sets that worktree's `PYTHONPATH`.
+- **RTK**, on Claude's `eval` payload, as in legacy mode.
+
+It costs about 65 ms per command. Differences from legacy mode:
+
+- It needs Claude Code >= 2.1.347, the version on which the prefix was verified live inside the native sandbox
+  (2.1.321 did not call it there). On an older CLI, or when the state directory is unsafe, the launcher prints
+  `WARNING native shell prefix unavailable` and starts without it; legacy refuses to start.
+- Which MCP servers load does not change: no snapshot, no `--mcp-config` and no `--strict-mcp-config`. Claude Code
+  starts stdio servers through the prefix, which runs them as they are.
+- The policy lists the frontmatter hooks of `sdd-worker.md` and `sdd-coder.md`, so a native coder seat's hook also gets
+  the token. A legacy policy lists the worker's only, because there a listed command runs outside Bubblewrap.
+- It never blocks a command: if the task worktree cannot be resolved, the command runs with the session's environment
+  and a warning on stderr. Denials stay with the hook.
+
+Claude Code ends its preamble with `eval '<command>' < /dev/null && pwd -P >| …`, and leaves out `< /dev/null` when the
+command has its own stdin (a heredoc or a `<` redirect). The prefix reads both forms. Any other preamble runs unchanged
+with `unrecognised Claude Code preamble` on stderr; that command then imports from the session worktree, so treat the
+message as a defect after a Claude Code update. A preamble without an `eval` word gives no warning: it cannot be told
+from a hook or an MCP server command.
+
+Calls with an explicit `timeout` or `run_in_background`, and calls the test-scope guard changes, are still rewritten and
+refused once; the hook applies RTK to them, because the prefix cannot see into that wrapper. `sdd-worker.md` and
+`sdd-coder.md` say how to resend them. Live result:
+`sdd/state/BRIEF-native-sandbox-shell-prefix/prefix-qualification.md`.
 
 An agent frontmatter `permissionMode` does not apply to a `claude --agent <name>` session: the session keeps the
 launcher's/account permission mode.  The launcher deliberately does not override it; frontmatter permission mode
@@ -396,7 +429,7 @@ version change requires re-qualification):
 3. `config`, `config.worktree`, hooks and lock files stay read-only by design; worktree administration
    under the primary checkout's worktree root remains possible.
 4. A native `sdd-coder` seat prefixes every Bash command with `cd <its sub-worktree> && …`: `cd` does
-   not persist between tool calls, and the hook uses that exact prefix to pick the task cwd for the
+   not persist between tool calls, and the hook and the native shell prefix use that exact form to pick the task cwd for the
    scope guard and `PYTHONPATH`. Known limitation: only that exact form is recognised — `cd X; …`,
    `cd\tX && …` and `pushd` fall through to the session cwd (any other leading `cd` form is denied). This
    affects the test-scope guard only; the OS boundary does not depend on cwd.

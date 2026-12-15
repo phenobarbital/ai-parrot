@@ -15,6 +15,7 @@ import io
 import re
 import warnings
 from collections import OrderedDict
+from collections.abc import AsyncIterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,7 @@ from ..toolkit import AbstractToolkit
 from ...conf import REDIS_DATASET_URL
 from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource
 from .sources.base import DataSource
+from .refresh import DatasetRefreshError, DatasetRefreshStatus
 from parrot.datacatalog.caller import CallerScope, current_caller
 
 # Runtime import (not TYPE_CHECKING): these contracts are referenced as string
@@ -223,9 +225,27 @@ class DatasetInfo(BaseModel):
         default_factory=list,
         description="What this dataset should NOT be used for (e.g. 'Do not use for headcount')",
     )
+    refresh: DatasetRefreshStatus | None = Field(
+        default=None,
+        description="Safe background-refresh status of a managed dataset (None when refresh is not configured)",
+    )
 
 
 GOVERNED_FRAME_SLOTS: int = 32  # FEAT-880: max subjects whose governed frames one entry keeps (LRU)
+
+
+@dataclass
+class _RefreshSnapshotHolder:
+    """Mutable operation pin shared with child tasks through a ContextVar."""
+
+    snapshots: Dict[Tuple[int, str], Any]
+    managers: Set[int]
+
+
+_refresh_snapshot_holder: ContextVar[Optional[_RefreshSnapshotHolder]] = ContextVar(
+    "dataset_manager_refresh_snapshot_holder", default=None
+)
+_UNSET_REFRESH_SNAPSHOT = object()
 
 
 class DatasetEntry:
@@ -323,9 +343,71 @@ class DatasetEntry:
         """Return the subject that owns the current request (``source.current_owner()``)."""
         return self.source.current_owner()
 
+    # ─────────────────────────────────────────────────────────────
+    # FEAT-1027: refresh-bound entries keep no frame of their own
+    # ─────────────────────────────────────────────────────────────
+
+    def _refresh_bound(self) -> Any:
+        """Return the private refresh binding of this entry, or None for an ordinary entry."""
+        return getattr(self, "_refresh_binding", None)
+
+    def _bound_snapshot(self) -> Any:
+        """Return the operation-pinned or newest process version of a bound entry.
+
+        The decoded frame lives in the refresh service, once per process, so sessions that share this
+        entry never copy it and one session's adoption cannot change another's data.
+        """
+        binding = self._refresh_bound()
+        if binding is None:
+            return None
+        holder = _refresh_snapshot_holder.get()
+        key = (id(binding.service), binding.identity)
+        if holder is not None and key in holder.snapshots:
+            return holder.snapshots[key]
+        return getattr(binding.service, "_snapshots", {}).get(binding.identity)
+
+    def _refresh_local_status(self) -> Optional[DatasetRefreshStatus]:
+        """Build the safe refresh status of the version this process holds, without touching Redis.
+
+        Returns:
+            The status of the process snapshot (its true age and version), or None for an ordinary entry
+            or when the service cannot describe the binding.
+        """
+        binding = self._refresh_bound()
+        if binding is None:
+            return None
+        service = binding.service
+        try:
+            control = service._local_control(binding)
+            snapshot = self._bound_snapshot()
+            control["current_version"] = "" if snapshot is None else snapshot.version
+            control["last_success_at"] = (
+                ""
+                if snapshot is None or snapshot.last_success_at is None
+                else str(snapshot.last_success_at.timestamp())
+            )
+            return service._overlay(binding.identity, service._status(control))
+        except Exception:  # noqa: BLE001 - metadata must never fail because status is unavailable
+            logger.warning("Refresh status of dataset '%s' is unavailable", self.name)
+            return None
+
+    @staticmethod
+    def _reject_bound_write(name: str) -> DatasetRefreshError:
+        """Build the error raised when legacy code tries to write a bound entry's frame."""
+        return DatasetRefreshError(
+            "refresh_config_conflict",
+            f"Dataset '{name}' is managed by refresh; its data cannot be written directly",
+        )
+
     @property
     def _df(self) -> Optional[pd.DataFrame]:
-        """Loaded frame: the single frame for ordinary sources, the caller's slot for governed ones."""
+        """Loaded frame: the single frame for ordinary sources, the caller's slot for governed ones.
+
+        A refresh-bound entry resolves the refresh service's process snapshot instead.
+        """
+        if self._refresh_bound() is not None:
+            snapshot = self._bound_snapshot()
+            return None if snapshot is None else snapshot.frame
         if not self._governed():
             return self._frame
         owner = self._owner()
@@ -336,6 +418,8 @@ class DatasetEntry:
 
     @_df.setter
     def _df(self, value: Optional[pd.DataFrame]) -> None:
+        if self._refresh_bound() is not None:
+            raise self._reject_bound_write(self.name)
         if not self._governed():
             self._frame = value
             return
@@ -355,7 +439,13 @@ class DatasetEntry:
 
     @property
     def _column_types(self) -> Optional[Dict[str, str]]:
-        """Column types: single value for ordinary sources, the caller's slot for governed ones."""
+        """Column types: single value for ordinary sources, the caller's slot for governed ones.
+
+        A refresh-bound entry resolves the types of the same snapshot as its frame.
+        """
+        if self._refresh_bound() is not None:
+            snapshot = self._bound_snapshot()
+            return None if snapshot is None else snapshot.column_types
         if not self._governed():
             return self._frame_types
         owner = self._owner()
@@ -365,6 +455,8 @@ class DatasetEntry:
 
     @_column_types.setter
     def _column_types(self, value: Optional[Dict[str, str]]) -> None:
+        if self._refresh_bound() is not None:
+            raise self._reject_bound_write(self.name)
         if not self._governed():
             self._frame_types = value
             return
@@ -447,7 +539,12 @@ class DatasetEntry:
 
         Returns:
             The loaded DataFrame.
+
+        Raises:
+            DatasetRefreshError: If the entry is bound to a refresh service, which owns every fetch.
         """
+        if self._refresh_bound() is not None:
+            raise self._reject_bound_write(self.name)
         if self._df is None or force:
             frame = await self.source.fetch(**params)
             self._df = frame
@@ -465,7 +562,10 @@ class DatasetEntry:
 
         Source reference and schema (_schema on source, _column_types) are cleared.
         The source itself is retained so the dataset can be re-materialized later.
+        A refresh-bound entry is managed by its service, so this is a harmless no-op for it.
         """
+        if self._refresh_bound() is not None:
+            return
         self._df = None
         self._column_types = None
 
@@ -664,6 +764,7 @@ class DatasetEntry:
             cache_key=self.source.cache_key,
             usage_do=self.usage_guidance.get("do", []),
             usage_dont=self.usage_guidance.get("dont", []),
+            refresh=self._refresh_local_status(),
         )
 
 
@@ -720,6 +821,7 @@ class DatasetManager(AbstractToolkit):
         "list_available",
         "replay_datasources",
         "load_catalog",
+        "refresh_snapshot_scope",
     )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
@@ -834,6 +936,8 @@ class DatasetManager(AbstractToolkit):
         self._datasets: Dict[str, DatasetEntry] = {}
         self._query_loader: Optional[Any] = None
         self._on_change_callback: Optional[Callable[[], None]] = None
+        self._last_change_notification_error: Optional[Exception] = None
+        self._refresh_seen_versions: Dict[str, str] = {}
         # FEAT-380 (TASK-1944): async — the REPL namespace lives in a worker
         # process now; every registered getter awaits a `snapshot()` round-trip.
         self._repl_locals_getter: Optional[Callable[[], Awaitable[Dict[str, Any]]]] = None
@@ -888,6 +992,294 @@ class DatasetManager(AbstractToolkit):
         if target is None:
             return bound_method
         return getattr(target, bound_method.__name__, bound_method)
+
+    # ── FEAT-1027: refresh-bound (managed) datasets ───────────────
+
+    @staticmethod
+    def _refresh_binding_of(entry: Optional[DatasetEntry]) -> Any:
+        """Return the private refresh binding of ``entry``, or None for an ordinary entry."""
+        return None if entry is None else entry._refresh_bound()
+
+    @staticmethod
+    def _check_bound_recipe(binding: Any, sql: Optional[str], conditions: Optional[Dict[str, Any]]) -> None:
+        """Require omitted or recipe-equal SQL/conditions before anything is executed.
+
+        Args:
+            binding: The entry's refresh binding (holds the trusted recipe).
+            sql: SQL supplied by the caller, if any.
+            conditions: Conditions supplied by the caller, if any.
+
+        Raises:
+            DatasetRefreshError: ``refresh_recipe_mismatch`` when a supplied value differs from the recipe.
+        """
+        recipe = binding.config.recipe
+        supplied_sql = sql.strip() if isinstance(sql, str) else sql
+        if supplied_sql and (recipe.sql is None or supplied_sql != recipe.sql.strip()):
+            raise DatasetRefreshError(
+                "refresh_recipe_mismatch",
+                "this dataset uses a fixed managed query; pass only the dataset name",
+            )
+        if conditions and dict(conditions) != dict(recipe.conditions):
+            raise DatasetRefreshError(
+                "refresh_recipe_mismatch",
+                "this dataset uses fixed managed conditions; pass only the dataset name",
+            )
+
+    async def _refresh_status(self, entry: DatasetEntry) -> Optional[DatasetRefreshStatus]:
+        """Build the coherent refresh status for the exact version this process serves.
+
+        The version, success time, age and freshness describe the snapshot the consumer sees; the latest
+        published version, attempt times, activity and error come from the shared control record, so a newer
+        version that has not been adopted yet is reported honestly as ``latest_version``.
+
+        Args:
+            entry: The dataset entry.
+
+        Returns:
+            The status, or None when the entry is not refresh-bound.
+        """
+        binding = entry._refresh_bound()
+        if binding is None:
+            return None
+        service = binding.service
+        local = entry._refresh_local_status()
+        if local is None:
+            return None
+        try:
+            remote = await service._binding_status(binding)
+        except DatasetRefreshError as exc:
+            return local.model_copy(update={"activity": "error", "error_code": exc.code, "last_error": str(exc)})
+        except Exception:  # noqa: BLE001 - metadata must never fail because the store is unavailable
+            self.logger.warning("Refresh status of dataset '%s' could not be read", entry.name)
+            return local
+        return local.model_copy(
+            update={
+                "latest_version": remote.latest_version,
+                "last_attempt_at": remote.last_attempt_at,
+                "next_attempt_at": remote.next_attempt_at,
+                "activity": remote.activity,
+                "error_code": remote.error_code,
+                "last_error": remote.last_error,
+            }
+        )
+
+    @staticmethod
+    def _refresh_notice(status: Optional[DatasetRefreshStatus]) -> Optional[str]:
+        """Return an explicit stale/expired notice for a status, or None when the data is current."""
+        if status is None or status.freshness not in ("stale", "expired"):
+            return None
+        age = "" if status.age_seconds is None else f" (age {status.age_seconds:.0f}s)"
+        return f"The data of this dataset is {status.freshness}{age}; do not present it as current."
+
+    def _on_bound_version_changed(self, name: str) -> None:
+        """Invalidate what this manager derived from an older version of bound dataset ``name``."""
+        self.clear_filter_values_cache()
+        self._evict_composites_of(name)
+        if self.generate_guide:
+            self.df_guide = self._generate_dataframe_guide()
+        self._last_change_notification_error = None
+        self._notify_change()
+        if self._last_change_notification_error is not None:
+            raise RuntimeError(
+                f"Dataset '{name}' refresh could not synchronize its consumer"
+            ) from self._last_change_notification_error
+
+    @staticmethod
+    def _refresh_snapshot_key(binding: Any) -> Tuple[int, str]:
+        """Return the operation-holder key for a private refresh binding."""
+        return id(binding.service), binding.identity
+
+    def _bound_entries(self) -> List[Tuple[str, DatasetEntry, Any]]:
+        """Return the manager's currently refresh-bound entries and bindings."""
+        entries: List[Tuple[str, DatasetEntry, Any]] = []
+        for name, entry in list(self._datasets.items()):
+            binding = self._refresh_binding_of(entry)
+            if binding is not None:
+                entries.append((name, entry, binding))
+        return entries
+
+    def _pin_new_snapshot(
+        self,
+        holder: _RefreshSnapshotHolder,
+        name: str,
+        binding: Any,
+        snapshot: Any,
+    ) -> None:
+        """Advance one holder and invalidate manager state before recording adoption."""
+        key = self._refresh_snapshot_key(binding)
+        previous = holder.snapshots.get(key, _UNSET_REFRESH_SNAPSHOT)
+        holder.snapshots[key] = snapshot
+        if snapshot is None or self._refresh_seen_versions.get(name) == snapshot.version:
+            return
+        try:
+            self._on_bound_version_changed(name)
+        except Exception:
+            if previous is _UNSET_REFRESH_SNAPSHOT:
+                holder.snapshots.pop(key, None)
+            else:
+                holder.snapshots[key] = previous
+            raise
+        self._refresh_seen_versions[name] = snapshot.version
+
+    async def _adopt_refresh_snapshots(self, holder: _RefreshSnapshotHolder) -> None:
+        """Load process snapshots, pin them together, then invalidate newly seen versions."""
+        entries = self._bound_entries()
+        services: Dict[int, Any] = {}
+        for _name, _entry, binding in entries:
+            services[id(binding.service)] = binding.service
+        for service in services.values():
+            await service.adopt(self)
+
+        current: List[Tuple[str, Any, Any]] = [
+            (
+                name,
+                binding,
+                getattr(binding.service, "_snapshots", {}).get(binding.identity),
+            )
+            for name, _entry, binding in entries
+        ]
+        previous = {
+            self._refresh_snapshot_key(binding): holder.snapshots.get(
+                self._refresh_snapshot_key(binding), _UNSET_REFRESH_SNAPSHOT
+            )
+            for _name, binding, _snapshot in current
+        }
+        for _name, binding, snapshot in current:
+            holder.snapshots[self._refresh_snapshot_key(binding)] = snapshot
+        try:
+            for name, binding, snapshot in current:
+                self._pin_new_snapshot(holder, name, binding, snapshot)
+        except Exception:
+            for key, snapshot in previous.items():
+                if snapshot is _UNSET_REFRESH_SNAPSHOT:
+                    holder.snapshots.pop(key, None)
+                else:
+                    holder.snapshots[key] = snapshot
+            raise
+
+    @contextlib.asynccontextmanager
+    async def refresh_snapshot_scope(self) -> AsyncIterator[None]:
+        """Adopt and pin one operation; nested calls reuse it and every exit releases it."""
+        holder = _refresh_snapshot_holder.get()
+        token = None
+        if holder is None:
+            holder = _RefreshSnapshotHolder(snapshots={}, managers=set())
+            token = _refresh_snapshot_holder.set(holder)
+        try:
+            manager_key = id(self)
+            if manager_key not in holder.managers:
+                await self._adopt_refresh_snapshots(holder)
+                holder.managers.add(manager_key)
+            yield
+        finally:
+            if token is not None:
+                _refresh_snapshot_holder.reset(token)
+
+    async def _adopt_bound(self, binding: Any) -> None:
+        """Load newer complete versions into the process snapshot and invalidate derived state."""
+        if _refresh_snapshot_holder.get() is not None:
+            return
+        holder = _RefreshSnapshotHolder(snapshots={}, managers=set())
+        await self._adopt_refresh_snapshots(holder)
+
+    async def _bound_frame(
+        self,
+        name: str,
+        entry: DatasetEntry,
+        binding: Any,
+        *,
+        sql: Optional[str] = None,
+        conditions: Optional[Dict[str, Any]] = None,
+        force_refresh: bool = False,
+    ) -> pd.DataFrame:
+        """Resolve the frame of a bound dataset through the refresh service.
+
+        Only omitted or recipe-equal SQL/conditions are valid. An unforced call never re-fetches an
+        existing version; a forced call, or the first call when no version exists, runs one attempt through
+        the service's shared lease and publication path.
+
+        Args:
+            name: Resolved dataset name.
+            entry: The bound entry.
+            binding: The entry's refresh binding.
+            sql: SQL supplied by the caller, if any.
+            conditions: Conditions supplied by the caller, if any.
+            force_refresh: Whether to run a new source attempt even when a version exists.
+
+        Returns:
+            The process-snapshot frame of the version served.
+
+        Raises:
+            DatasetRefreshError: On a recipe mismatch or any refresh failure; no source is queried first.
+        """
+        self._check_bound_recipe(binding, sql, conditions)
+        holder = _refresh_snapshot_holder.get()
+        if holder is None:
+            await self._adopt_bound(binding)
+        if force_refresh or entry._df is None:
+            before = entry._bound_snapshot()
+            await binding.service.refresh(self, name)
+            after = getattr(binding.service, "_snapshots", {}).get(binding.identity)
+            if after is not None and (before is None or before.version != after.version):
+                if holder is None:
+                    self._on_bound_version_changed(name)
+                    self._refresh_seen_versions[name] = after.version
+                else:
+                    self._pin_new_snapshot(holder, name, binding, after)
+        frame = entry._df
+        if frame is None:
+            raise DatasetRefreshError("refresh_unavailable", "the published dataset version could not be loaded")
+        return frame
+
+    async def _bound_error(self, name: str, entry: DatasetEntry, exc: DatasetRefreshError) -> Dict[str, Any]:
+        """Build the existing error envelope plus ``error_code`` and safe refresh status.
+
+        A refresh failure never marks the entry unavailable: the last good version stays readable.
+        """
+        status = await self._refresh_status(entry)
+        if status is None:
+            status = getattr(exc, "status", None)
+        hints = {
+            "refresh_recipe_mismatch": f"Call fetch_dataset(name='{name}') with only the dataset name.",
+            "refresh_in_progress": "Another refresh owns this dataset. Wait and call fetch_dataset again.",
+        }
+        hint = hints.get(exc.code, "The last good version, if any, remains available. Do not retry in a loop.")
+        result: Dict[str, Any] = {
+            "status": "error",
+            "success": False,
+            "result": None,
+            "error": f"Dataset '{name}' could not be refreshed ({exc.code}): {exc}",
+            "error_code": exc.code,
+            "hint": hint,
+        }
+        if status is not None:
+            result["refresh"] = status.model_dump(mode="json")
+        return result
+
+    async def _fetch_bound(
+        self,
+        name: str,
+        resolved: str,
+        entry: DatasetEntry,
+        binding: Any,
+        sql: Optional[str],
+        conditions: Optional[Dict[str, Any]],
+        force_refresh: bool,
+    ) -> Dict[str, Any]:
+        """Serve ``fetch_dataset`` for a bound dataset, before any source-specific or legacy cache branch."""
+        if conditions is not None and not isinstance(conditions, dict):
+            self.logger.warning(
+                "fetch_dataset: 'conditions' must be a dict, got %s — ignoring",
+                type(conditions).__name__,
+            )
+            conditions = None
+        try:
+            df = await self._bound_frame(
+                resolved, entry, binding, sql=sql, conditions=conditions, force_refresh=force_refresh
+            )
+        except DatasetRefreshError as exc:
+            return await self._bound_error(resolved, entry, exc)
+        return await self._finish_fetch(resolved, entry, df, {}, await self._refresh_status(entry))
 
     # ── FEAT-228: Data-plane authorization factory ────────────────
 
@@ -961,10 +1353,12 @@ class DatasetManager(AbstractToolkit):
 
     def _notify_change(self) -> None:
         """Invoke the on-change callback if registered."""
+        self._last_change_notification_error = None
         if self._on_change_callback is not None:
             try:
                 self._on_change_callback()
             except Exception as exc:
+                self._last_change_notification_error = exc
                 self.logger.error(
                     "on_change callback failed (DataFrames may not sync to REPL): %s",
                     exc,
@@ -2683,10 +3077,26 @@ class DatasetManager(AbstractToolkit):
         )
 
     def remove(self, name: str) -> str:
-        """Remove a dataset from the catalog."""
+        """Remove a dataset from the catalog.
+
+        Removing a dataset still bound to a refresh service from its owner manager is a two-step operation:
+        ``await service.unbind(manager, name)`` first fences shared publication, then this method removes
+        the local entry. A session manager that merely holds the shared entry removes it locally.
+
+        Raises:
+            ValueError: If the dataset is not registered.
+            DatasetRefreshError: ``refresh_config_conflict`` for the owner of a still-bound dataset.
+        """
         name = self._resolve_name(name)
         if name not in self._datasets:
             raise ValueError(f"Dataset '{name}' not found")
+        binding = self._refresh_binding_of(self._datasets[name])
+        if binding is not None and binding.owner is self:
+            raise DatasetRefreshError(
+                "refresh_config_conflict",
+                f"Dataset '{name}' is still bound to a refresh service; run "
+                f"`await service.unbind(manager, name)` first, then remove it",
+            )
         del self._datasets[name]
         self._evict_composites_of(name)
 
@@ -2791,10 +3201,18 @@ class DatasetManager(AbstractToolkit):
         }
 
     async def get_active_dataframes_lazy(self) -> Dict[str, pd.DataFrame]:
-        """Get non-governed active frames, loading from queries if needed."""
+        """Get non-governed active frames, loading from queries if needed.
+
+        A managed (refresh-bound) dataset contributes its process-snapshot frame when one exists and is never
+        loaded through the legacy query loader.
+        """
         result = {}
         for name, entry in self._datasets.items():
             if entry._governed() or not entry.is_active:
+                continue
+            if entry._refresh_bound() is not None:
+                if entry.loaded:
+                    result[name] = entry.df
                 continue
             if not entry.loaded and entry.query_slug:
                 await self._load_query(name)
@@ -3048,6 +3466,13 @@ class DatasetManager(AbstractToolkit):
         entry = self._datasets.get(resolved)
         if entry is None:
             return f"Dataset '{dataset_name}' not found. " f"Available datasets: {list(self._datasets.keys())}."
+
+        if entry._refresh_bound() is not None:
+            # The definition of a managed dataset is fixed: a new column would not survive the next refresh.
+            return (
+                f"refresh_config_conflict: dataset '{resolved}' is managed by background refresh and its "
+                f"definition is fixed; computed columns cannot be added."
+            )
 
         # Validate source columns exist when dataset is loaded or has schema
         known_cols: List[str] = []
@@ -3455,8 +3880,21 @@ class DatasetManager(AbstractToolkit):
             column: Get metadata for a specific column only
 
         Returns:
-            Comprehensive dataset metadata including schema, EDA, and samples
+            Comprehensive dataset metadata including schema, EDA, and samples. A managed
+            (refresh-configured) dataset adds ``refresh``: policy, version, latest published
+            version, attempt times, age, freshness, activity and sanitized error of the same
+            version as the returned frame.
         """
+        if _refresh_snapshot_holder.get() is None:
+            async with self.refresh_snapshot_scope():
+                return await self.get_metadata(
+                    name,
+                    include_eda=include_eda,
+                    include_samples=include_samples,
+                    include_column_stats=include_column_stats,
+                    include_metrics_guide=include_metrics_guide,
+                    column=column,
+                )
         resolved_name = self._resolve_name(name)
         entry = self._datasets.get(resolved_name)
 
@@ -3464,13 +3902,53 @@ class DatasetManager(AbstractToolkit):
             available = list(self._datasets.keys())
             return {"error": f"Dataset '{name}' not found. Available: {available}"}
 
+        bound = self._refresh_binding_of(entry)
+        if bound is not None:
+            # Load the newest published version first so frame, types and status describe one version.
+            await self._adopt_bound(bound)
+        response_or_result = await self._get_metadata_for(
+            entry,
+            resolved_name,
+            include_eda=include_eda,
+            include_samples=include_samples,
+            include_column_stats=include_column_stats,
+            include_metrics_guide=include_metrics_guide,
+            column=column,
+        )
+        if bound is not None and "error" not in response_or_result:
+            status = await self._refresh_status(entry)
+            if status is not None:
+                response_or_result["refresh"] = status.model_dump(mode="json")
+                notice = self._refresh_notice(status)
+                if notice:
+                    response_or_result["refresh_notice"] = notice
+        return response_or_result
+
+    async def _get_metadata_for(
+        self,
+        entry: DatasetEntry,
+        resolved_name: str,
+        *,
+        include_eda: bool,
+        include_samples: bool,
+        include_column_stats: bool,
+        include_metrics_guide: bool,
+        column: Optional[str],
+    ) -> Dict[str, Any]:
+        """Build the authorized metadata of one registered dataset (see ``get_metadata``)."""
         if not entry.loaded:
             alias_map_unloaded = self._get_alias_map()
             info = entry.to_info(alias=alias_map_unloaded.get(resolved_name))
             source_type = info.source_type
 
             # Source-specific guidance telling the LLM how to call fetch_dataset.
-            if source_type == "table":
+            if entry._refresh_bound() is not None:
+                message = (
+                    f"Dataset not loaded. It is managed data refreshed by the application: call "
+                    f"fetch_dataset('{resolved_name}') with only the name to load it. Do not pass SQL or "
+                    f"conditions."
+                )
+            elif source_type == "table":
                 table_name = getattr(entry.source, "table", resolved_name)
                 message = (
                     f"Dataset not loaded. Call fetch_dataset(name='{resolved_name}', "
@@ -3652,6 +4130,8 @@ class DatasetManager(AbstractToolkit):
         try:
             result = self.remove(resolved)
             return result
+        except DatasetRefreshError as e:
+            return f"Error: {e}"
         except ValueError as e:
             available = list(self._datasets.keys())
             return f"Error: {e}. Available datasets: {available}"
@@ -3859,10 +4339,23 @@ class DatasetManager(AbstractToolkit):
                 semantic query.
             force_refresh: If True, bypass caches and re-fetch from source.
 
+        For a managed (refresh-configured) dataset pass only ``name`` (and ``force_refresh`` to request a
+        new source attempt): the query is fixed, an unforced call never re-fetches an existing version, and
+        the result carries a ``refresh`` entry with version, freshness and error status.
+
         Returns:
             Dict with status, shape, column schema, data or sample rows, and
-            python_variable/python_alias for use in python_repl_pandas.
+            python_variable/python_alias for use in python_repl_pandas. Managed datasets add ``refresh``
+            and, on failure, ``error_code``.
         """
+        if _refresh_snapshot_holder.get() is None:
+            async with self.refresh_snapshot_scope():
+                return await self.fetch_dataset(
+                    name,
+                    sql=sql,
+                    conditions=conditions,
+                    force_refresh=force_refresh,
+                )
         # ── Resolve entry early to tailor param handling per source type ──
         resolved = self._resolve_name(name)
         entry = self._datasets.get(resolved)
@@ -3872,6 +4365,12 @@ class DatasetManager(AbstractToolkit):
                 "available": list(self._datasets.keys()),
                 "hint": "Call list_datasets() to see all datasets.",
             }
+
+        # FEAT-1027: managed (refresh-bound) datasets use their fixed recipe and the service's version store.
+        # Routed before every source-specific check and legacy cache so no SQL rule or cache hit applies.
+        bound = self._refresh_binding_of(entry)
+        if bound is not None:
+            return await self._fetch_bound(name, resolved, entry, bound, sql, conditions, force_refresh)
 
         if entry.unavailable_reason is not None:
             return _terminal_fetch_error(name, entry._unavailable_kind or "missing_table", entry.unavailable_reason)
@@ -4117,6 +4616,29 @@ class DatasetManager(AbstractToolkit):
                 "hint": hint,
             }
 
+        return await self._finish_fetch(resolved, entry, df, semantic_meta, None)
+
+    async def _finish_fetch(
+        self,
+        resolved: str,
+        entry: DatasetEntry,
+        df: pd.DataFrame,
+        semantic_meta: Dict[str, Any],
+        refresh: Optional[DatasetRefreshStatus],
+    ) -> Dict[str, Any]:
+        """Build the ``fetch_dataset`` success result for a materialized frame.
+
+        Args:
+            resolved: Resolved dataset name.
+            entry: The dataset entry the frame belongs to.
+            df: The materialized frame (never modified in place; shared snapshots stay intact).
+            semantic_meta: Semantic-result metadata, empty for non-semantic sources.
+            refresh: Safe refresh status of the served version, for managed datasets only.
+
+        Returns:
+            Dict with status, shape, column schema, data or sample rows and, when ``refresh`` is
+            given, the refresh status plus a stale/expired warning.
+        """
         # PBAC: drop forbidden columns from the returned DataFrame (drop-silent).
         # The registered entry keeps its full data; only the *returned* df is trimmed.
         pctx_fetch = self._get_current_pctx()
@@ -4255,6 +4777,11 @@ class DatasetManager(AbstractToolkit):
                     f"- Dataset '{resolved}' is a TRUNCATED semantic result: the policy row limit was reached "
                     f"({semantic['row_count']} rows materialized). Aggregate further in the semantic query."
                 )
+        if refresh is not None:
+            result["refresh"] = refresh.model_dump(mode="json")
+            notice = self._refresh_notice(refresh)
+            if notice:
+                nan_warnings = list(nan_warnings or []) + [notice]
         if nan_warnings:
             result["warnings"] = nan_warnings
         return result
@@ -4264,7 +4791,8 @@ class DatasetManager(AbstractToolkit):
         Release a materialized dataset from memory.
 
         Source reference and schema are retained. The dataset can be re-fetched
-        with fetch_dataset later.
+        with fetch_dataset later. A managed (refresh-configured) dataset is not
+        evictable: the refresh service owns its data.
 
         Args:
             name: Dataset name or alias.
@@ -4406,6 +4934,31 @@ class DatasetManager(AbstractToolkit):
     # ─────────────────────────────────────────────────────────────
     # DataFrame Guide Generation
     # ─────────────────────────────────────────────────────────────
+    def _managed_guide_lines(self, entry: DatasetEntry, ds_name: str) -> List[str]:
+        """Guide lines describing a refresh-bound dataset as managed data (no SQL guidance).
+
+        Args:
+            entry: The bound entry.
+            ds_name: The dataset's registered name.
+
+        Returns:
+            Guide lines, with an explicit notice when the served data is stale or expired.
+        """
+        lines = [
+            "- **Managed data**: refreshed by the application from a fixed query. Do NOT write SQL for it.",
+            f'- **To use**: `fetch_dataset("{ds_name}")` with only the name; it returns the current version.',
+        ]
+        status = entry._refresh_local_status()
+        if status is not None:
+            lines.append(
+                f"- **Freshness**: {status.freshness}" + (f" (version {status.version})" if status.version else "")
+            )
+            notice = self._refresh_notice(status)
+            if notice:
+                lines.append(f"- **⚠️ {notice}**")
+        lines.append("")
+        return lines
+
     def _generate_dataframe_guide(self) -> str:
         """Generate DataFrame guide for the LLM — supports mixed load states."""
         if not self._datasets and not self._file_entries:
@@ -4470,6 +5023,8 @@ class DatasetManager(AbstractToolkit):
                         "",
                     ]
                 )
+                if entry._refresh_bound() is not None:
+                    guide_parts.extend(self._managed_guide_lines(entry, ds_name))
 
                 if self.include_summary_stats:
                     numeric_cols = df.select_dtypes(include=[np.number]).columns
@@ -4508,7 +5063,10 @@ class DatasetManager(AbstractToolkit):
                 else:
                     guide_parts.append("- **Columns**: unknown until fetched")
 
-                if info.source_type == "table":
+                if entry._refresh_bound() is not None:
+                    # Managed data: the query is fixed by the application, so never tell the LLM to write SQL.
+                    guide_parts.extend(self._managed_guide_lines(entry, ds_name))
+                elif info.source_type == "table":
                     # Use the actual table name (fully-qualified) for the SQL example
                     _table_name = getattr(entry.source, "table", ds_name)
                     guide_parts.append(
@@ -4739,13 +5297,27 @@ class DatasetManager(AbstractToolkit):
         Returns:
             The materialized DataFrame.
 
+        Managed (refresh-bound) datasets are routed first, before any source branch or legacy cache: only
+        omitted or recipe-equal ``sql``/conditions are accepted, an unforced call never re-fetches an
+        existing version, and a missing first version runs one attempt through the refresh service.
+
         Raises:
             ValueError: If dataset not found.
+            DatasetRefreshError: For a managed dataset, on a recipe mismatch or refresh failure.
         """
         resolved = self._resolve_name(name)
         entry = self._datasets.get(resolved)
         if entry is None:
             raise ValueError(f"Dataset '{name}' not found. Available: {list(self._datasets.keys())}")
+
+        bound = self._refresh_binding_of(entry)
+        if bound is not None:
+            # Everything but ``sql`` is a condition, exactly as fetch_dataset spreads them into ``params``.
+            bound_params = dict(params)
+            bound_sql = bound_params.pop("sql", None)
+            return await self._bound_frame(
+                resolved, entry, bound, sql=bound_sql, conditions=bound_params, force_refresh=force_refresh
+            )
 
         if entry.source.self_governed:
             # FEAT-880: rows are query- and subject-specific — always re-fetch, never cache.
@@ -4802,6 +5374,8 @@ class DatasetManager(AbstractToolkit):
         entry = self._datasets.get(resolved)
         if entry is None:
             return f"Dataset '{name}' not found."
+        if entry._refresh_bound() is not None:
+            return f"Dataset '{resolved}' is managed by background refresh and is not evicted."
         entry.evict()
         self.logger.debug("Evicted dataset '%s' from memory", resolved)
         return f"Dataset '{resolved}' evicted from memory."
@@ -4809,10 +5383,12 @@ class DatasetManager(AbstractToolkit):
     def evict_all(self) -> str:
         """Release all materialized DataFrames from memory.
 
+        Managed (refresh-bound) datasets are skipped: the refresh service owns their data.
+
         Returns:
             Confirmation message with count.
         """
-        count = sum(1 for e in self._datasets.values() if e.loaded)
+        count = sum(1 for e in self._datasets.values() if e.loaded and e._refresh_bound() is None)
         for entry in self._datasets.values():
             entry.evict()
         return f"Evicted {count} datasets from memory."
@@ -4827,6 +5403,8 @@ class DatasetManager(AbstractToolkit):
 
         Eagerly-loaded DataFrames (InMemorySource) and QuerySlugSources are
         NOT evicted — they are complete datasets, not query fragments.
+        Managed (refresh-bound) table datasets are skipped too: their frame is a shared
+        version owned by the refresh service, not a per-question query fragment.
 
         Returns:
             Number of datasets evicted.
@@ -4835,6 +5413,8 @@ class DatasetManager(AbstractToolkit):
 
         count = 0
         for name, entry in self._datasets.items():
+            if entry._refresh_bound() is not None:
+                continue
             if isinstance(entry.source, TableSource) and entry.loaded:
                 entry.evict()
                 self.logger.debug("Evicted table source '%s'", name)
@@ -4851,6 +5431,8 @@ class DatasetManager(AbstractToolkit):
         """
         count = 0
         for entry in self._datasets.values():
+            if entry._refresh_bound() is not None:
+                continue
             if not entry.is_active and entry.loaded:
                 entry.evict()
                 count += 1

@@ -571,4 +571,6 @@ class DreamCycleRunner:
             body=body[:_MAX_BODY_CHARS],
             category=category,
             confidence=0.5,
+            # Unchecked: no model reviewed these lessons; DreamConfig.heuristic_distill gates this path.
+            personal_data=False,
         )

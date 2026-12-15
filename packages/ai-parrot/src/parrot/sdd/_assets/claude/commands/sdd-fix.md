@@ -95,8 +95,10 @@ worktree-local ledger, and exit non-zero WITHOUT claiming anything.
      `--base-branch <base_branch>` is what selects the `fix-` prefix. Edit inside `<wt>`, then test from `<wt>`:
      when `sdd/config.json` sets `test_command`, run it once; otherwise run the affected package's tests, with
      `PYTHONPATH` set to the worktree's package source when the repository's shared venv is editable-installed
-     against the main checkout (a bare `pytest` there imports the main checkout). Lint the changed files with
-     the linters the repository configures (`ruff check --fix` only when it configures ruff), `git -C <wt> commit`,
+     against the main checkout (a bare `pytest` there imports the main checkout). Commit the fix with `git -C <wt> commit`, then run
+     `parrot sdd lint apply --worktree <wt> --base origin/<base_branch>` (it edits only lines you changed and
+     commits them itself); read its report (`skipped`, `errors`, `residual`, `tool_error`) and re-run the
+     tests on the final post-lint HEAD,
      `git -C <wt> push -u origin fix-<issue-short-id>-<suggested_slug>` (the tree has no
      upstream by design), then `gh pr create --base <base_branch> --title … --body …`.
      ALWAYS a PR — there is no direct-push path. Once step 6 has closed the group's issues, reap

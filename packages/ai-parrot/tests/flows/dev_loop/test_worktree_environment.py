@@ -911,9 +911,7 @@ def test_native_hook_retains_operational_guards(tmp_path: Path, monkeypatch: pyt
     assert seen == [("pytest", feature.resolve())]
     assert command[0] == "env"
     assert "bwrap" not in command
-    assert next(value for value in command if value.startswith("PYTHONPATH=")).split(os.pathsep)[0] == (
-        f"PYTHONPATH={feature / 'packages' / 'test-package' / 'src'}"
-    )
+    assert shlex.split(policy.derived_pythonpath_assignment(feature))[0] in command
     assert command[-7:] == [
         "/usr/bin/timeout",
         "-k",
@@ -936,9 +934,23 @@ def test_native_hook_uses_cd_prefix_task_cwd(tmp_path: Path, monkeypatch: pytest
     )
     command = _native_argv(response["hookSpecificOutput"]["updatedInput"]["command"])
     assert seen == [task.resolve()]
-    assert next(value for value in command if value.startswith("PYTHONPATH=")).split(os.pathsep)[0] == (
-        f"PYTHONPATH={task / 'packages' / 'test-package' / 'src'}"
+    assert shlex.split(policy.derived_pythonpath_assignment(task))[0] in command
+
+
+def test_native_hook_blocks_broad_pytest_behind_cd_prefix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real guard sees through the ``cd <task worktree> &&`` every native coder command starts with."""
+    feature, task, _main = _native_hook_worktrees(tmp_path)
+    # The hook loads the kernel as `test_scope.guard`, a different module object from `parrot.…test_scope.guard`.
+    kernel = sys.modules[policy._load_guard_bash().__module__]
+    monkeypatch.setattr(kernel, "_task_plan", lambda worktree: SimpleNamespace(invocations=()))
+    response = policy.hook_response(
+        {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": f"cd {task} && pytest"}},
+        backend="claude-native",
     )
+    output = response["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert kernel.BLOCK_MESSAGE in output["permissionDecisionReason"]
+    assert "updatedInput" not in output
 
 
 def test_native_hook_prepends_degraded_banner_only_with_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1665,6 +1677,57 @@ def _launcher_environment(monkeypatch: pytest.MonkeyPatch, session: Path) -> dic
     return env
 
 
+def _native_prefix_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, feature: Path) -> None:
+    """Make the hook see a launcher session that runs through an authenticated native shell prefix."""
+    _launcher_environment(monkeypatch, feature)
+    policy_path = _write_prefix_policy(tmp_path, feature, mode="native", rtk=True)
+    monkeypatch.setenv("PARROT_SDD_SHELL_PREFIX_POLICY", str(policy_path))
+    monkeypatch.setenv("PARROT_SDD_SHELL_PREFIX_TOKEN", _prefix_token(policy_path))
+    monkeypatch.setattr(policy, "rtk_rewrite", lambda command: pytest.fail(f"RTK ran in the hook: {command}"))
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Monitor"])
+def test_native_prefix_leaves_sub_worktree_command_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """The prefix sets the task environment, so auto mode has no rewritten input to refuse."""
+    feature, task, _main = _native_hook_worktrees(tmp_path)
+    _native_prefix_session(tmp_path, monkeypatch, feature)
+    payload = {"cwd": str(feature), "tool_name": tool, "tool_input": {"command": f"cd {task} && git status"}}
+    assert policy.hook_response(payload, backend="claude-native") == {
+        "hookSpecificOutput": {"hookEventName": "PreToolUse"}
+    }
+
+    monkeypatch.setenv("PARROT_SDD_SHELL_PREFIX_TOKEN", "forged")
+    monkeypatch.setattr(policy, "rtk_rewrite", lambda command: None)
+    assert "updatedInput" in policy.hook_response(payload, backend="claude-native")["hookSpecificOutput"]
+
+
+def test_native_prefix_keeps_guard_denials_and_timeout_backstop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the environment moves to the prefix: guards still deny and an explicit timeout is still bounded."""
+    feature, task, _main = _native_hook_worktrees(tmp_path)
+    _native_prefix_session(tmp_path, monkeypatch, feature)
+    outside = {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": f"cd {tmp_path} && true"}}
+    denied = policy.hook_response(outside, backend="claude-native")["hookSpecificOutput"]
+    assert denied["permissionDecision"] == "deny"
+
+    # The prefix cannot see into the bounded wrapper, so RTK runs in the hook for this call.
+    monkeypatch.setattr(policy, "rtk_rewrite", lambda command: command.replace("printf-raw", "printf"))
+    command = f'cd {task} && printf-raw %s "$PYTHONPATH"'
+    bounded = {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": command, "timeout": 30_000}}
+    emitted = policy.hook_response(bounded, backend="claude-native")["hookSpecificOutput"]["updatedInput"]["command"]
+    assert "timeout" in shlex.split(emitted)[2]
+    result = _run_emitted(emitted, sandbox=True, tmp_path=tmp_path)
+    assert result.stdout == native.native_command_environment(task)["PYTHONPATH"]
+
+    monkeypatch.setattr(policy, "_scope_guard", lambda command, cwd: ("block", "over-broad pytest"))
+    blocked = {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": f"cd {task} && pytest"}}
+    denied = policy.hook_response(blocked, backend="claude-native")["hookSpecificOutput"]
+    assert (denied["permissionDecision"], denied["permissionDecisionReason"]) == ("deny", "over-broad pytest")
+
+
 def test_launcher_environment_is_a_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Re-deriving the environment from what the launcher exported changes nothing (no duplicated PYTHONPATH)."""
     from parrot.sdd.scripts import native_claude_sandbox as native
@@ -1697,9 +1760,40 @@ def test_claude_native_sub_worktree_gets_only_its_own_pythonpath(
     argv = shlex.split(
         policy.hook_response(payload, backend="claude-native")["hookSpecificOutput"]["updatedInput"]["command"]
     )
-    assignments = [item for item in argv if "=" in item and not item.startswith("/")]
-    assert [item.split("=", 1)[0] for item in assignments] == ["PYTHONPATH"]
-    assert assignments[0].split("=", 1)[1].split(os.pathsep)[0] == str(task / "packages" / "test-package" / "src")
+    assert argv[0] == "env" and argv[2:4] == ["/bin/bash", "-c"]
+    assert argv[1] == shlex.split(policy.derived_pythonpath_assignment(task))[0]
+
+
+@pytest.mark.parametrize("field", [{}, {"timeout": 30_000}])
+def test_native_rewrite_sets_the_task_pythonpath(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: dict[str, Any]
+) -> None:
+    """Running the emitted text yields the task worktree's roots followed by the inherited session value."""
+    feature, task, _main = _native_hook_worktrees(tmp_path)
+    (task / "packages" / "other-package" / "src").mkdir(parents=True)
+    _launcher_environment(monkeypatch, feature)
+    monkeypatch.setattr(policy, "rtk_rewrite", lambda command: None)
+    tool_input = {"command": f'cd {task} && printf %s "$PYTHONPATH"', **field}
+    payload = {"cwd": str(feature), "tool_name": "Bash", "tool_input": tool_input}
+    first = policy.hook_response(payload, backend="claude-native")
+    result = _run_emitted(first["hookSpecificOutput"]["updatedInput"]["command"], sandbox=True, tmp_path=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == native.native_command_environment(task)["PYTHONPATH"]
+    assert _resend(first, payload, "claude-native") == {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
+
+def test_native_rewrite_stays_short_with_many_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After an auto-mode refusal the agent echoes the rewrite back, so its size must not grow with the workspace."""
+    feature, task, _main = _native_hook_worktrees(tmp_path)
+    for worktree in (feature, task):
+        for number in range(30):
+            (worktree / "packages" / f"package-{number}" / "src").mkdir(parents=True)
+    _launcher_environment(monkeypatch, feature)
+    monkeypatch.setattr(policy, "rtk_rewrite", lambda command: None)
+    command = f"cd {task} && pytest x.py"
+    payload = {"cwd": str(feature), "tool_name": "Bash", "tool_input": {"command": command}}
+    rewritten = policy.hook_response(payload, backend="claude-native")["hookSpecificOutput"]["updatedInput"]["command"]
+    assert len(rewritten) < len(command) + 1_000
 
 
 @pytest.mark.parametrize("field", [{"timeout": 30_000}, {"run_in_background": True}])

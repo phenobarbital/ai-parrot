@@ -65,6 +65,7 @@ from parrot.human.channels.base import (
 )
 from parrot.human.journal import HitlAuditUnavailable
 from parrot.human.models import (
+    HitlCommentRequired,
     HumanInteraction,
     HumanResponse,
     InteractionResult,
@@ -358,6 +359,7 @@ class TeamsHumanChannel(HumanChannel):
                 value=parsed_value,
                 timestamp=datetime.now(timezone.utc),
                 metadata=metadata,
+                comment=self._parse_comment(value),
             )
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
@@ -372,6 +374,10 @@ class TeamsHumanChannel(HumanChannel):
             sent_before = await self._sent_store.get(interaction_id, delivery_id)
             try:
                 verdict = await self._response_callback(human_response)
+            except HitlCommentRequired:
+                # Nothing was recorded: ask for the reason and leave the card live (FEAT-996 AC18).
+                await turn_context.send_activity(self._renderer.text("reply_comment_required"))
+                return
             except HitlAuditUnavailable:
                 # The journal could not durably record the receipt: tell the
                 # user to retry, never acknowledge success or mutate the card,
@@ -445,7 +451,7 @@ class TeamsHumanChannel(HumanChannel):
         respondent: str,
         respondent_name: Optional[str],
         decided_at: datetime,
-    ) -> tuple[Optional[str], Optional[datetime]]:
+    ) -> tuple[Optional[str], Optional[datetime], Optional[str]]:
         """Resolve server-owned display attribution for a terminal clicked card.
 
         Reads the persisted :class:`~parrot.human.models.InteractionResult` and
@@ -463,11 +469,13 @@ class TeamsHumanChannel(HumanChannel):
             decided_at: Timestamp of the response being acknowledged.
 
         Returns:
-            A ``(respondent, decided_at)`` pair to render; both may be ``None``.
+            A ``(respondent, decided_at, comment)`` triple to render; every
+            element may be ``None``. The comment comes from the same canonical
+            snapshot, never from the clicker's submit (FEAT-996 AC19).
         """
         fallback_respondent = respondent_name or respondent
         if not verdict.is_terminal:
-            return fallback_respondent, decided_at
+            return fallback_respondent, decided_at, None
         try:
             raw = await self._redis.get(f"{_TOMBSTONE_PREFIX}{interaction_id}")
         except Exception:  # noqa: BLE001
@@ -476,9 +484,9 @@ class TeamsHumanChannel(HumanChannel):
                 interaction_id,
                 exc_info=True,
             )
-            return None, decided_at
+            return None, decided_at, None
         if raw is None:
-            return None, decided_at
+            return None, decided_at, None
         try:
             if isinstance(raw, bytes):
                 raw = raw.decode("utf-8")
@@ -489,12 +497,12 @@ class TeamsHumanChannel(HumanChannel):
                 interaction_id,
                 exc_info=True,
             )
-            return None, decided_at
+            return None, decided_at, None
         snapshot = result.action_metadata.get("_prompt")
         if not isinstance(snapshot, dict) or snapshot.get("state") != verdict.value:
             # Legacy result without the canonical snapshot (or one that does not
             # match this verdict): never invent a decider.
-            return None, decided_at
+            return None, decided_at, None
         snap_respondent = snapshot.get("respondent")
         if not isinstance(snap_respondent, str) or not snap_respondent:
             snap_respondent = None
@@ -505,7 +513,10 @@ class TeamsHumanChannel(HumanChannel):
                 snap_decided_at = datetime.fromisoformat(raw_decided_at)
             except ValueError:
                 snap_decided_at = None
-        return snap_respondent, snap_decided_at if snap_decided_at is not None else decided_at
+        snap_comment = snapshot.get("comment")
+        if not isinstance(snap_comment, str) or not snap_comment:
+            snap_comment = None
+        return snap_respondent, snap_decided_at if snap_decided_at is not None else decided_at, snap_comment
 
     async def _update_clicked_card(
         self,
@@ -548,7 +559,7 @@ class TeamsHumanChannel(HumanChannel):
             if not verdict.is_terminal and (record is None or await self._has_result(interaction_id)):
                 # The interaction is already closed: never overwrite the final card.
                 return False
-            display_respondent, display_decided_at = await self._canonical_prompt_context(
+            display_respondent, display_decided_at, display_comment = await self._canonical_prompt_context(
                 interaction_id,
                 verdict,
                 respondent,
@@ -562,6 +573,7 @@ class TeamsHumanChannel(HumanChannel):
                     question=(record or {}).get("question") or question,
                     respondent=display_respondent,
                     decided_at=display_decided_at,
+                    comment=display_comment,
                 )
                 update = Activity(
                     id=reply_to_id,
@@ -613,6 +625,24 @@ class TeamsHumanChannel(HumanChannel):
         if isinstance(parsed_value, dict):
             return InteractionType.FORM
         return InteractionType.FREE_TEXT
+
+    @staticmethod
+    def _parse_comment(value: dict) -> Optional[str]:
+        """Raw comment from the submit data: ``reject_comment`` when a non-empty str, else ``comment``.
+
+        The manager normalizes it (strip / empty → None / 1000 cut); this only picks the field.
+
+        Args:
+            value: The raw ``activity.value`` dict.
+
+        Returns:
+            The raw comment string, or ``None`` when no usable field is present.
+        """
+        reject_comment = value.get("reject_comment")
+        if isinstance(reject_comment, str) and reject_comment.strip():
+            return reject_comment
+        comment = value.get("comment")
+        return comment if isinstance(comment, str) else None
 
     @staticmethod
     def _parse_response_value(value: dict) -> Any:
@@ -877,6 +907,7 @@ class TeamsHumanChannel(HumanChannel):
         state: PromptState,
         respondent: Optional[str] = None,
         decided_at: Optional[datetime] = None,
+        comment: Optional[str] = None,
     ) -> bool:
         """Replace the card of one delivery with the resolved card for ``state``.
 
@@ -892,6 +923,7 @@ class TeamsHumanChannel(HumanChannel):
             state: What the prompt must now show.
             respondent: Display name (or id) of who decided, for terminal states.
             decided_at: When the state was reached (UTC).
+            comment: The decider's reason, shown on decision-state cards (FEAT-996 AC19).
 
         Returns:
             ``True`` when the sent card was found and replaced.
@@ -940,6 +972,7 @@ class TeamsHumanChannel(HumanChannel):
                 question=record.get("question"),
                 respondent=respondent,
                 decided_at=decided_at,
+                comment=comment,
             )
             if not await self._replace_card(recipient, activity_id, card):
                 return False

@@ -147,17 +147,55 @@ def _trim_blank_edges(lines: list[str]) -> str:
     return "\n".join(lines[start:end])
 
 
-def split_blocks(markdown: str) -> list[tuple[SegmentKind, str, Optional[int]]]:
-    """Split markdown into ``(kind, text, heading_level)`` blocks following spec §7 v1 rules."""
-    lines = (markdown or "").split("\n")
-    blocks: list[tuple[SegmentKind, str, Optional[int]]] = []
-    para: list[str] = []
+def split_blocks_with_spans(
+    markdown: str,
+) -> list[tuple[SegmentKind, str, Optional[int], list[tuple[int, int, int, int]]]]:
+    """Split markdown into blocks and exact original/block coordinate pieces.
+
+    Returns one ``(kind, text, heading_level, pieces)`` tuple per block, where
+    ``text`` and ``heading_level`` are exactly the legacy v1 values and each
+    piece is ``(original_start, original_end, block_start, block_end)`` with
+    ``markdown[original_start:original_end] == text[block_start:block_end]``.
+    Pieces come from one offset-tracking traversal of the original text —
+    never from ``str.find`` — so repeated text and Unicode keep verifiable
+    provenance. A CRLF normalization (each ``\\r`` dropped by the legacy
+    output) is represented by ending the line's piece before the ``\\r``; the
+    pieces of a block always cover its whole text contiguously.
+    """
+    source = markdown or ""
+    lines = source.split("\n")
+    starts: list[int] = []
+    pos = 0
+    for line in lines:
+        starts.append(pos)
+        pos += len(line) + 1
+    blocks: list[tuple[SegmentKind, str, Optional[int], list[tuple[int, int, int, int]]]] = []
+    para: list[int] = []
+
+    def emit(kind: SegmentKind, level: Optional[int], line_indexes: list[int]) -> None:
+        """Append one block from ``line_indexes`` with trimmed edges and mapped pieces."""
+        start, end = 0, len(line_indexes)
+        while start < end and not lines[line_indexes[start]].strip():
+            start += 1
+        while end > start and not lines[line_indexes[end - 1]].strip():
+            end -= 1
+        kept = line_indexes[start:end]
+        if not kept:
+            return
+        bodies = [lines[idx][:-1] if lines[idx].endswith("\r") else lines[idx] for idx in kept]
+        text = "\n".join(bodies)
+        if not text.strip():
+            return
+        pieces: list[tuple[int, int, int, int]] = []
+        block_pos = 0
+        for idx, body in zip(kept, bodies):
+            pieces.append((starts[idx], starts[idx] + len(body), block_pos, block_pos + len(body)))
+            block_pos += len(body) + 1
+        blocks.append((kind, text, level, pieces))
 
     def flush_para() -> None:
-        text = _trim_blank_edges(para)
+        emit("paragraph", None, para)
         para.clear()
-        if text.strip():
-            blocks.append(("paragraph", text, None))
 
     i, n = 0, len(lines)
     while i < n:
@@ -169,17 +207,17 @@ def split_blocks(markdown: str) -> list[tuple[SegmentKind, str, Optional[int]]]:
         header = _HEADER_RE.match(line.strip())
         if header:
             flush_para()
-            blocks.append(("heading", line.rstrip("\r"), len(header.group(1))))
+            emit("heading", len(header.group(1)), [i])
             i += 1
             continue
         marker = _fence_marker(line)
         if marker is not None:
             flush_para()
-            block = [line]
+            block = [i]
             i += 1
             while i < n:
                 cur = lines[i]
-                block.append(cur)
+                block.append(i)
                 i += 1
                 closer = _fence_marker(cur)
                 stripped = cur.strip()
@@ -190,36 +228,45 @@ def split_blocks(markdown: str) -> list[tuple[SegmentKind, str, Optional[int]]]:
                     and stripped == closer[0] * len(stripped)
                 ):
                     break
-            blocks.append(("code", _trim_blank_edges(block), None))
+            emit("code", None, block)
             continue
         if line.lstrip().startswith("|"):
             flush_para()
             block = []
             while i < n and lines[i].lstrip().startswith("|"):
-                block.append(lines[i])
+                block.append(i)
                 i += 1
-            blocks.append(("table", _trim_blank_edges(block), None))
+            emit("table", None, block)
             continue
         if _LIST_RE.match(line):
             flush_para()
-            block = [line]
+            block = [i]
             i += 1
             while i < n and lines[i].strip() and (
                 _LIST_RE.match(lines[i]) or lines[i][:1] in (" ", "\t")
             ):
-                block.append(lines[i])
+                block.append(i)
                 i += 1
-            blocks.append(("list", _trim_blank_edges(block), None))
+            emit("list", None, block)
             continue
         if line.strip().startswith("!["):
             flush_para()
-            blocks.append(("caption", line.rstrip("\r"), None))
+            emit("caption", None, [i])
             i += 1
             continue
-        para.append(line)
+        para.append(i)
         i += 1
     flush_para()
     return blocks
+
+
+def split_blocks(markdown: str) -> list[tuple[SegmentKind, str, Optional[int]]]:
+    """Split markdown into ``(kind, text, heading_level)`` blocks following spec §7 v1 rules.
+
+    This is a projection of :func:`split_blocks_with_spans` onto the unchanged
+    v1 block contract; both share the same offset-tracking traversal.
+    """
+    return [(kind, text, level) for kind, text, level, _ in split_blocks_with_spans(markdown)]
 
 
 def _make(seq: int, kind: SegmentKind, text: str, level: Optional[int], *, page: Optional[int],

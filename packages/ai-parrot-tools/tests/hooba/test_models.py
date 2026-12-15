@@ -97,6 +97,23 @@ def test_invoice_draft_requires_exactly_one_contact_selector():
         InvoiceDraft(contact_id=1, contact_query="ACME", lines=[line])
 
 
+def test_invoice_draft_period_must_be_complete_and_ordered():
+    """The service period needs both ends, with the end not before the start."""
+    line = InvoiceLineDraft(name="service", price=Decimal("1"))
+
+    with pytest.raises(ValidationError):
+        InvoiceDraft(contact_id=1, period_start=dt.date(2026, 11, 17), lines=[line])
+    with pytest.raises(ValidationError):
+        InvoiceDraft(contact_id=1, period_end=dt.date(2026, 11, 30), lines=[line])
+    with pytest.raises(ValidationError):
+        InvoiceDraft(contact_id=1, period_start=dt.date(2026, 11, 30), period_end=dt.date(2026, 11, 17), lines=[line])
+    draft = InvoiceDraft(
+        contact_id=1, period_start=dt.date(2026, 11, 17), period_end=dt.date(2026, 11, 30), lines=[line]
+    )
+    assert draft.currency_id == "EUR"
+    assert draft.language_id is None
+
+
 def test_drafts_require_at_least_one_line():
     """Sales and purchase drafts reject empty line collections."""
     with pytest.raises(ValidationError):

@@ -12,6 +12,7 @@ ORM/SQL-toolkit imports (spec U4/D8).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Optional
@@ -48,9 +49,32 @@ def validate_schema_name(schema: str) -> None:
         )
 
 
+def tenant_schema_name(tenant_id: str) -> str:
+    """Return the schema that isolates one tenant: ``graphindex_<name>_<hash>``.
+
+    The name is the tenant id in lower case with every other character as ``_`` (at most 40). The hash is the first 8 hex
+    digits of the SHA-256 of the id, and keeps apart tenants whose names look alike. The result has at most 60 characters,
+    under the limit of Postgres (63).
+
+    Args:
+        tenant_id: The tenant identifier.
+
+    Returns:
+        A schema name accepted by :func:`validate_schema_name`.
+
+    Raises:
+        ValueError: When ``tenant_id`` is empty.
+    """
+    if not tenant_id or not tenant_id.strip():
+        raise ValueError("tenant_schema_name: tenant_id must be a non-empty string")
+    name = re.sub(r"[^a-z0-9]+", "_", tenant_id.lower()).strip("_")[:40]
+    digest = hashlib.sha256(tenant_id.encode("utf-8")).hexdigest()[:8]
+    return f"graphindex_{name}_{digest}"
+
+
 #: Version of the ``graphindex.*`` Postgres schema. Bumped whenever
 #: ``_MIGRATION_COLUMNS`` grows a new entry.
-PG_SCHEMA_VERSION = "1"
+PG_SCHEMA_VERSION = "2"
 
 # ---------------------------------------------------------------------------
 # navconfig-backed settings
@@ -347,9 +371,13 @@ CREATE TABLE IF NOT EXISTS {schema}.commit_items (
 #: missing (idempotent, no data rewrite) — same shape as
 #: ``wiki/store.py:166`` / ``persist_sqlite.py:109``. Module 8 (TASK-2772)
 #: adds the symbol FTS column here — ``simple`` regconfig only, never
-#: language-stemmed (D7: code/symbols never get stemming).
+#: language-stemmed (D7: code/symbols never get stemming). Schema version 2
+#: (FEAT-1022) adds ``edges.domain_tags`` (queryable edge attributes) and
+#: ``commit_items.undo`` (exact revert).
 _MIGRATION_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "symbols": [("search_tsv", "tsvector")],
+    "edges": [("domain_tags", "jsonb")],
+    "commit_items": [("undo", "jsonb")],
 }
 
 
@@ -402,7 +430,11 @@ async def ensure_schema(pool: asyncpg.Pool, schema: str = DEFAULT_PG_SCHEMA) -> 
     """Idempotently create/migrate the ``graphindex.*`` schema.
 
     Safe to call on every store initialization: a second call against an
-    already-migrated schema is a no-op beyond the version-stamp upsert.
+    already-migrated schema is a no-op beyond the version-stamp upsert. A
+    session-level advisory lock, taken before the transaction opens,
+    serialises concurrent first uses of the same schema, and the
+    post-migration block creates the GIN index on
+    ``node_versions.domain_tags``.
 
     Args:
         pool: An asyncpg connection pool (see ``create_pg_pool``).
@@ -414,25 +446,37 @@ async def ensure_schema(pool: asyncpg.Pool, schema: str = DEFAULT_PG_SCHEMA) -> 
     validate_schema_name(schema)
     async with pool.acquire() as conn:
         await _ensure_extensions(conn)
-        async with conn.transaction():
-            await conn.execute(_ddl(schema))
-            await _migrate(conn, schema)
-            # Post-migration indexes on migrated columns (search_tsv must
-            # already exist — guaranteed by _migrate() above).
-            await conn.execute(f"""
-                CREATE INDEX IF NOT EXISTS symbols_search_tsv_idx ON {schema}.symbols USING gin (search_tsv);
-                CREATE INDEX IF NOT EXISTS symbols_qualname_trgm_idx
-                    ON {schema}.symbols USING gin (qualname gin_trgm_ops);
-                CREATE INDEX IF NOT EXISTS symbols_name_trgm_idx
-                    ON {schema}.symbols USING gin (name gin_trgm_ops);
-                """)
-            await conn.execute(
-                f"""
-                INSERT INTO {schema}.meta (key, value) VALUES ('schema_version', $1)
-                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-                """,
-                PG_SCHEMA_VERSION,
-            )
+        # Two first uses of the same schema race in the catalog ("CREATE ... IF NOT EXISTS" is not atomic), so an
+        # advisory lock serialises them. It is a session-level lock taken BEFORE the transaction opens: a session
+        # that waits for the lock inside an already open transaction keeps a stale catalog view (the search_path
+        # lookups of _ensure_extensions cached the schema as missing), and its CREATE SCHEMA IF NOT EXISTS then
+        # fails on pg_namespace once the holder commits. A transaction opened after the lock is granted reads the
+        # committed catalog. The pool's reset on release also drops the lock if the unlock below cannot run.
+        await conn.execute("SELECT pg_advisory_lock(hashtext($1))", schema)
+        try:
+            async with conn.transaction():
+                await conn.execute(_ddl(schema))
+                await _migrate(conn, schema)
+                # Post-migration indexes on migrated columns (search_tsv must
+                # already exist — guaranteed by _migrate() above).
+                await conn.execute(f"""
+                    CREATE INDEX IF NOT EXISTS symbols_search_tsv_idx ON {schema}.symbols USING gin (search_tsv);
+                    CREATE INDEX IF NOT EXISTS symbols_qualname_trgm_idx
+                        ON {schema}.symbols USING gin (qualname gin_trgm_ops);
+                    CREATE INDEX IF NOT EXISTS symbols_name_trgm_idx
+                        ON {schema}.symbols USING gin (name gin_trgm_ops);
+                    CREATE INDEX IF NOT EXISTS nv_domain_tags
+                        ON {schema}.node_versions USING gin (domain_tags jsonb_path_ops);
+                    """)
+                await conn.execute(
+                    f"""
+                    INSERT INTO {schema}.meta (key, value) VALUES ('schema_version', $1)
+                    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+                    """,
+                    PG_SCHEMA_VERSION,
+                )
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock(hashtext($1))", schema)
     logger.info("graphindex Postgres schema '%s' ensured at version %s", schema, PG_SCHEMA_VERSION)
 
 

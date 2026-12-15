@@ -4,44 +4,35 @@ VectorStoreSearchTool - A tool for performing similarity search on vector stores
 This tool accepts a StoreConfig to configure the vector store and performs
 similarity searches based on user queries.
 """
+
 import importlib
 from typing import Any, Dict, List, Optional, Union
-from pydantic import BaseModel, Field
-from navconfig.logging import logging
+from pydantic import Field
 from .abstract import AbstractTool, AbstractToolArgsSchema, ToolResult
+from .sources import SOURCE_DOCUMENTS_KEY, source_documents_from_results
 from ..stores import AbstractStore, supported_stores
 from ..models.stores import StoreConfig, SearchResult
 
 
 class VectorSearchArgs(AbstractToolArgsSchema):
     """Arguments schema for VectorStoreSearchTool."""
-    query: str = Field(
-        ...,
-        description="The search query to find similar documents in the vector store"
-    )
-    limit: int = Field(
-        default=10,
-        description="Maximum number of results to return",
-        ge=1,
-        le=100
-    )
+
+    query: str = Field(..., description="The search query to find similar documents in the vector store")
+    limit: int = Field(default=10, description="Maximum number of results to return", ge=1, le=100)
     score_threshold: Optional[float] = Field(
-        default=None,
-        description="Minimum similarity score threshold (0.0 to 1.0)"
+        default=None, description="Minimum similarity score threshold (0.0 to 1.0)"
     )
     metadata_filters: Optional[Dict[str, Any]] = Field(
-        default=None,
-        description="Optional metadata filters to apply to the search"
+        default=None, description="Optional metadata filters to apply to the search"
     )
     use_mmr: bool = Field(
-        default=False,
-        description="Whether to use Maximal Marginal Relevance (MMR) search for diversity"
+        default=False, description="Whether to use Maximal Marginal Relevance (MMR) search for diversity"
     )
     lambda_mult: float = Field(
         default=0.5,
         description="Lambda multiplier for MMR search (0.0 = max diversity, 1.0 = max relevance)",
         ge=0.0,
-        le=1.0
+        le=1.0,
     )
 
 
@@ -79,11 +70,11 @@ class VectorStoreSearchTool(AbstractTool):
         name: Optional[str] = None,
         description: Optional[str] = None,
         additional_columns: Optional[List[str]] = None,
-        content_column: str = 'document',
-        embedding_column: str = 'embedding',
-        metadata_column: str = 'cmetadata',
-        id_column: str = 'id',
-        **kwargs
+        content_column: str = "document",
+        embedding_column: str = "embedding",
+        metadata_column: str = "cmetadata",
+        id_column: str = "id",
+        **kwargs,
     ):
         """
         Initialize the VectorStoreSearchTool.
@@ -112,14 +103,16 @@ class VectorStoreSearchTool(AbstractTool):
         self.id_column = id_column
 
         # Store initialization kwargs for cloning
-        self._init_kwargs.update({
-            'store_config': store_config,
-            'additional_columns': additional_columns,
-            'content_column': content_column,
-            'embedding_column': embedding_column,
-            'metadata_column': metadata_column,
-            'id_column': id_column,
-        })
+        self._init_kwargs.update(
+            {
+                "store_config": store_config,
+                "additional_columns": additional_columns,
+                "content_column": content_column,
+                "embedding_column": embedding_column,
+                "metadata_column": metadata_column,
+                "id_column": id_column,
+            }
+        )
 
     def _create_store(self) -> AbstractStore:
         """
@@ -133,8 +126,7 @@ class VectorStoreSearchTool(AbstractTool):
 
         if not store_cls_name:
             raise ValueError(
-                f"Unsupported vector store: {store_name}. "
-                f"Supported stores: {list(supported_stores.keys())}"
+                f"Unsupported vector store: {store_name}. " f"Supported stores: {list(supported_stores.keys())}"
             )
 
         # Import the store module
@@ -151,18 +143,18 @@ class VectorStoreSearchTool(AbstractTool):
 
         # Prepare store configuration
         store_kwargs = {
-            'embedding_model': self.store_config.embedding_model,
-            'dimension': self.store_config.dimension,
-            'metric_type': self.store_config.metric_type,
-            'index_type': self.store_config.index_type,
+            "embedding_model": self.store_config.embedding_model,
+            "dimension": self.store_config.dimension,
+            "metric_type": self.store_config.metric_type,
+            "index_type": self.store_config.index_type,
         }
 
         if self.store_config.table:
-            store_kwargs['table'] = self.store_config.table
+            store_kwargs["table"] = self.store_config.table
         if self.store_config.schema:
-            store_kwargs['schema'] = self.store_config.schema
+            store_kwargs["schema"] = self.store_config.schema
         if self.store_config.dsn:
-            store_kwargs['dsn'] = self.store_config.dsn
+            store_kwargs["dsn"] = self.store_config.dsn
 
         # Add any extra configuration
         store_kwargs.update(self.store_config.extra)
@@ -189,7 +181,7 @@ class VectorStoreSearchTool(AbstractTool):
         metadata_filters: Optional[Dict[str, Any]] = None,
         use_mmr: bool = False,
         lambda_mult: float = 0.5,
-        **kwargs
+        **kwargs,
     ) -> Union[List[Dict[str, Any]], ToolResult]:
         """
         Execute a similarity search on the vector store.
@@ -209,32 +201,32 @@ class VectorStoreSearchTool(AbstractTool):
             async with self.store as store:
                 # Build search kwargs
                 search_kwargs = {
-                    'query': query,
-                    'table': self.store_config.table,
-                    'schema': self.store_config.schema,
-                    'limit': limit,
-                    'content_column': self.content_column,
-                    'embedding_column': self.embedding_column,
-                    'metadata_column': self.metadata_column,
-                    'id_column': self.id_column,
+                    "query": query,
+                    "table": self.store_config.table,
+                    "schema": self.store_config.schema,
+                    "limit": limit,
+                    "content_column": self.content_column,
+                    "embedding_column": self.embedding_column,
+                    "metadata_column": self.metadata_column,
+                    "id_column": self.id_column,
                 }
 
                 if score_threshold is not None:
-                    search_kwargs['score_threshold'] = score_threshold
+                    search_kwargs["score_threshold"] = score_threshold
 
                 if metadata_filters:
-                    search_kwargs['metadata_filters'] = metadata_filters
+                    search_kwargs["metadata_filters"] = metadata_filters
 
                 if self.additional_columns:
-                    search_kwargs['additional_columns'] = self.additional_columns
+                    search_kwargs["additional_columns"] = self.additional_columns
 
                 if use_mmr:
                     # Use MMR search for diverse results
-                    search_kwargs['k'] = limit
-                    search_kwargs['fetch_k'] = limit * 3
-                    search_kwargs['lambda_mult'] = lambda_mult
+                    search_kwargs["k"] = limit
+                    search_kwargs["fetch_k"] = limit * 3
+                    search_kwargs["lambda_mult"] = lambda_mult
                     # Remove limit since MMR uses 'k'
-                    search_kwargs.pop('limit', None)
+                    search_kwargs.pop("limit", None)
 
                     search_results = await store.mmr_search(**search_kwargs)
                 else:
@@ -243,6 +235,10 @@ class VectorStoreSearchTool(AbstractTool):
 
                 # Format results
                 formatted_results = self._format_results(search_results)
+
+                # One source per distinct chunk — the same conversion the
+                # bot's vector context uses, so both merge without duplicates.
+                source_documents = source_documents_from_results(search_results)
 
                 return ToolResult(
                     success=True,
@@ -254,7 +250,8 @@ class VectorStoreSearchTool(AbstractTool):
                         "search_type": "mmr" if use_mmr else "similarity",
                         "vector_store": self.store_config.vector_store,
                         "table": self.store_config.table,
-                    }
+                        SOURCE_DOCUMENTS_KEY: [doc.to_dict() for doc in source_documents],
+                    },
                 )
 
         except Exception as e:
@@ -267,13 +264,10 @@ class VectorStoreSearchTool(AbstractTool):
                 metadata={
                     "query": query,
                     "vector_store": self.store_config.vector_store,
-                }
+                },
             )
 
-    def _format_results(
-        self,
-        search_results: List[SearchResult]
-    ) -> List[Dict[str, Any]]:
+    def _format_results(self, search_results: List[SearchResult]) -> List[Dict[str, Any]]:
         """
         Format search results into a consistent dictionary format.
 
@@ -342,10 +336,6 @@ class VectorStoreSearchTool(AbstractTool):
             lambda_mult=lambda_mult,
         )
 
-    async def __call__(
-        self,
-        query: str,
-        **kwargs
-    ) -> ToolResult:
+    async def __call__(self, query: str, **kwargs) -> ToolResult:
         """Allow the tool to be called directly as a function."""
         return await self.execute(query=query, **kwargs)

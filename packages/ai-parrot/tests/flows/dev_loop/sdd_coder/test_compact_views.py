@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -183,6 +184,116 @@ async def test_compact_preserves_coder_blocker_in_durable_attempt_evidence(tmp_p
     recovered = await _read_full(ExecutionEvidenceStore(tmp_path), EXECUTION_ID, compact["evidence_ref"]["artifact_id"])
     restored = CoderJobView.model_validate_json(recovered)
     assert restored.tasks[0].attempts[0].development_output == output
+
+
+REPO_ROOT = Path(__file__).resolve().parents[6]
+WORKER_PROMPTS = (".claude/agents/sdd-worker.md", ".agents/agents/sdd-worker/agent.md")
+
+
+def _retry_job(n_tasks: int, *, feedback: str, briefing: str) -> CoderJobView:
+    """A job whose every task came back `retry_native` with its attempt-2 reservation."""
+    view = _job_view_with_heavy_attempts(n_tasks=n_tasks, turns_per_task=1)
+    for task in view.tasks:
+        task.outcome = "retry_native"
+        task.native_retry = NativePrep(
+            task_id=task.task_id,
+            task_file=f"sdd/tasks/active/{task.task_id}.md",
+            branch=f"demo--{task.task_id}-a2",
+            worktree_path=f"/tmp/demo--{task.task_id}-a2",
+            seat_label="native",
+            model="opus",
+            attempt_uid=f"uid-{task.task_id}",
+            coder_feedback=feedback,
+            experience_briefing=briefing,
+            assessment_id=f"asm-{task.task_id}",
+            execution_id=EXECUTION_ID,
+            bg_handle=f"uid-{task.task_id}",
+        )
+    return view
+
+
+async def test_compact_keeps_native_retry_reservation(tmp_path: Path) -> None:
+    """The reservation the orchestrator launches from survives the projection (issue:edea156035e9)."""
+    store = ExecutionEvidenceStore(tmp_path)
+    job = _retry_job(1, feedback="binding lesson: keep the reservation.", briefing="briefing note.")
+
+    compact = await project_response(job, mode="compact", execution_id=EXECUTION_ID, store=store)
+
+    full_retry = job.model_dump(mode="json")["tasks"][0]["native_retry"]
+    assert compact["tasks"][0]["native_retry"] == full_retry
+    assert compact["required_pages_remaining"] == []
+
+
+async def test_compact_omits_native_retry_for_other_outcomes(tmp_path: Path) -> None:
+    """A result without a reservation gains no key."""
+    store = ExecutionEvidenceStore(tmp_path)
+    job = _job_view_with_heavy_attempts(n_tasks=2, turns_per_task=1)
+    assert all(task.outcome == "merged" for task in job.tasks)
+
+    compact = await project_response(job, mode="compact", execution_id=EXECUTION_ID, store=store)
+
+    assert all("native_retry" not in task for task in compact["tasks"])
+
+
+async def test_compact_pages_oversized_native_retry_text(tmp_path: Path) -> None:
+    """Oversized retry text moves to mandatory pages and is never truncated."""
+    store = ExecutionEvidenceStore(tmp_path)
+    feedback = "レッスン: 予約を保持せよ。 " * 400  # non-ASCII, >8 KB of UTF-8 per task
+    briefing = "briefing: read the pages before dispatch."
+    job = _retry_job(3, feedback=feedback, briefing=briefing)
+    full_dump = job.model_dump(mode="json")
+
+    compact = await project_response(job, mode="compact", execution_id=EXECUTION_ID, store=store)
+
+    assert _canonical_bytes(compact) <= COMPACT_VIEW_BUDGET_BYTES
+    assert compact["required_pages_remaining"], "oversized retry text must publish at least one mandatory page"
+    pages_by_field = {page["field"]: page for page in compact["required_pages_remaining"]}
+    for task, full_task in zip(compact["tasks"], full_dump["tasks"], strict=True):
+        retry = task["native_retry"]
+        full_retry = full_task["native_retry"]
+        for name, full_text in full_retry.items():
+            inline = retry[name]
+            if name in ("coder_feedback", "validation_verdict", "experience_briefing"):
+                assert inline == full_text or inline.startswith("[paged:")
+                if inline != full_text:
+                    field = f"tasks.{task['task_id']}.native_retry.{name}"
+                    assert field in inline, "the marker must name its page"
+                    page_text = await _read_full(store, EXECUTION_ID, pages_by_field[field]["artifact_id"])
+                    assert json.loads(page_text)["text"] == full_text
+            else:
+                # Identity fields always stay inline, byte-identical to the full dump.
+                assert inline == full_text
+
+
+async def test_compact_native_retry_over_budget_keeps_identity_and_warns(tmp_path: Path, caplog) -> None:
+    """When only identity fields are large, nothing is truncated, no useless page is made, and a warning is logged."""
+    store = ExecutionEvidenceStore(tmp_path)
+    job = _retry_job(60, feedback="short", briefing="short")
+    full_dump = job.model_dump(mode="json")
+
+    with caplog.at_level("WARNING", logger="parrot.flows.dev_loop.sdd_coder.views"):
+        compact = await project_response(job, mode="compact", execution_id=EXECUTION_ID, store=store)
+
+    assert compact["required_pages_remaining"] == []
+    for task, full_task in zip(compact["tasks"], full_dump["tasks"], strict=True):
+        assert task["native_retry"] == full_task["native_retry"]
+    assert _canonical_bytes(compact) > COMPACT_VIEW_BUDGET_BYTES, "fixture must exceed the budget"
+    assert any("over budget" in r.getMessage() for r in caplog.records)
+
+
+async def test_compact_native_retry_covers_worker_prompt_fields(tmp_path: Path) -> None:
+    """Every `native_retry.<field>` a worker prompt reads exists on the reservation it gets."""
+    store = ExecutionEvidenceStore(tmp_path)
+    job = _retry_job(1, feedback="feedback", briefing="briefing")
+
+    compact = await project_response(job, mode="compact", execution_id=EXECUTION_ID, store=store)
+
+    reservation = compact["tasks"][0]["native_retry"]
+    for prompt_path in WORKER_PROMPTS:
+        prompt = (REPO_ROOT / prompt_path).read_text(encoding="utf-8")
+        fields = set(re.findall(r"native_retry\.(\w+)", prompt))
+        assert fields, f"{prompt_path} must name at least one native_retry field"
+        assert fields <= set(reservation), f"{prompt_path} reads fields missing from the compact reservation"
 
 
 async def test_byte_reduction_and_foreign_artifact(tmp_path: Path) -> None:

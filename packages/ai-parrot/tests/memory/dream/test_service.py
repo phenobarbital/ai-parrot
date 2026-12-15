@@ -397,15 +397,39 @@ async def test_record_lesson_follows_the_request_tenant_through_the_mixin(
         backend = agent._memory_manager.episodic._backend
         stored = await backend.get_recent({"agent_id": "mixin-agent"}, limit=10)
         assert [(ep.tenant_id, ep.user_id, ep.session_id) for ep in stored] == [("test-tenant", None, None)]
-
-        brain_service = agent.brain_service
-        await brain_service.run_now("test-tenant")
-        await brain_service.run_now("other-tenant")
-        assert "Tungsten quasar" in await brain_service.search("tungsten quasar", "test-tenant")
-        assert await brain_service.search("cobalt zephyr", "test-tenant") == ""
-        assert await brain_service.search("cobalt zephyr", "other-tenant") == ""
     finally:
         await agent.cleanup()
+
+
+async def test_forget_derived_reports_undeleted_pages(
+    service: BrainService,
+    fake_episodic_store: EpisodicMemoryStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One failed deletion names its page, does not stop the others, and a second call finishes the work."""
+    for lesson in ("Use the tungsten rollback procedure", "Use the cobalt restart procedure"):
+        await _store_episode(fake_episodic_store, _episode("acme", lesson))
+        await service.run_now("acme")  # one cycle per lesson: in one cycle they would share a page
+    episodes = await fake_episodic_store._backend.get_recent({"tenant_id": "acme", "agent_id": "agent-a"}, limit=10)
+    pages = {episode.metadata["consolidated_into"] for episode in episodes}
+    assert len(pages) == 2
+    stuck = episodes[0].metadata["consolidated_into"]
+    wiki = service.registry.get("acme")._store
+    delete_page = wiki.delete_page
+
+    async def flaky(page_id: str) -> bool:
+        if page_id == stuck:
+            raise OSError("disk I/O error")
+        return await delete_page(page_id)
+
+    monkeypatch.setattr(wiki, "delete_page", flaky)
+    with pytest.raises(RuntimeError, match=stuck):
+        await service.forget_derived("acme", episodes)
+    assert [page["concept_id"] for page in await service.registry.get("acme").list_pages()] == [stuck]
+
+    monkeypatch.setattr(wiki, "delete_page", delete_page)
+    assert set(await service.forget_derived("acme", episodes)) == pages
+    assert await service.registry.get("acme").list_pages() == []
 
 
 class _DistillClient:
@@ -420,7 +444,9 @@ class _DistillClient:
         """Return the prompt's lessons as one page that reports no personal data."""
         self.asked_models.append(kwargs["model"])
         lessons = [line.split("Lesson: ", 1)[1] for line in kwargs["prompt"].splitlines() if "  Lesson: " in line]
-        return DistilledKnowledge(title="Distilled lessons", body="\n".join(lessons), confidence=0.9)
+        return DistilledKnowledge(
+            title="Distilled lessons", body="\n".join(lessons), confidence=0.9, personal_data=False
+        )
 
     async def close(self) -> None:
         """Record that the owner released the client."""
@@ -783,7 +809,7 @@ async def test_drain_retries_a_failed_deletion_and_removes_pages_written_after_t
         tenant_brain = brain.registry.get("test-tenant")
         page = await tenant_brain.remember("Cinder aurora routing suits user-1", title="Cinder aurora routing")
         await store.mark_consolidated([episode.episode_id], page["page_id"])
-        assert "Cinder aurora" in await brain.search("cinder aurora", "test-tenant")
+        assert await brain.search("cinder aurora", "test-tenant") == ""
 
         async def _refuse(_page_id: str) -> bool:
             raise RuntimeError("wiki store unavailable")
@@ -791,7 +817,8 @@ async def test_drain_retries_a_failed_deletion_and_removes_pages_written_after_t
         with monkeypatch.context() as patched:
             patched.setattr(tenant_brain._store, "delete_page", _refuse)
             assert await brain.drain_forgotten() == []
-        assert "Cinder aurora" in await brain.search("cinder aurora", "test-tenant")
+        assert await tenant_brain.get_page(page["page_id"]) is not None
+        assert await brain.search("cinder aurora", "test-tenant") == ""
 
         assert await brain.drain_forgotten() == [page["page_id"]]
         assert await brain.search("cinder aurora", "test-tenant") == ""
@@ -828,7 +855,8 @@ async def test_drain_does_not_let_a_failing_tenant_starve_another(
 
         assert await brain.drain_forgotten(limit=1) == [pages["test-tenant"]]
         assert await brain.search("frost lattice", "test-tenant") == ""
-        assert "Ember lattice" in await brain.search("ember lattice", "acme")
+        assert await brain.registry.get("acme").get_page(pages["acme"]) is not None
+        assert await brain.search("ember lattice", "acme") == ""
     finally:
         await agent.cleanup()
 

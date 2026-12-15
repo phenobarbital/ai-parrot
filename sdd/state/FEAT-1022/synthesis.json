@@ -1,0 +1,461 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1022",
+  "mode": "enrichment",
+  "summary_oneline": "GraphIndex on Postgres: source-dated versions, queryable attributes, working vectors, exhaustive entity crossing, and an email extractor.",
+  "localization": [
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+      "symbol": "_upsert_node",
+      "lines": "309",
+      "role": "writes a node version; where source date and body must enter",
+      "evidence": [
+        "F002",
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+      "symbol": "_node_content_hash",
+      "lines": "174",
+      "role": "decides whether a write creates a version",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+      "symbol": "_upsert_edge",
+      "lines": "388",
+      "role": "writes an edge; drops attributes today",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+      "symbol": "upsert_embeddings",
+      "lines": "1348",
+      "role": "stores vectors; expects pairs instead of the declared dict",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+      "symbol": "hybrid_retrieve hood",
+      "lines": "1584",
+      "role": "graph leg; follows outgoing edges only",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+      "symbol": "hybrid_retrieve knn_leg",
+      "lines": "1605",
+      "role": "vector leg; no model filter",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_postgres.py",
+      "symbol": "load_graph predicate",
+      "lines": "724",
+      "role": "\"current\" predicate that differs from the hybrid one",
+      "evidence": [
+        "F011"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/pg_schema.py",
+      "symbol": "_ddl",
+      "lines": "198",
+      "role": "schema; needs an edge attribute column and an attribute index",
+      "evidence": [
+        "F001",
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/builder.py",
+      "symbol": "GraphIndexBuilder.build",
+      "lines": "252",
+      "role": "hands vectors to the backend and hides the failure",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/protocols.py",
+      "symbol": "EmbeddingPersistence",
+      "lines": "172",
+      "role": "declared vector contract (dict)",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/protocols.py",
+      "symbol": "HybridRetrievalPersistence",
+      "lines": "179",
+      "role": "declared hybrid contract that Postgres does not match",
+      "evidence": [
+        "F015"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/embeddings/graphindex.py",
+      "symbol": "GraphIndexEmbedder.__init__",
+      "lines": "47",
+      "role": "always loads a HuggingFace model",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/embeddings/graphindex.py",
+      "symbol": "_get_embed_text",
+      "lines": "167",
+      "role": "chooses the embedded text; ignores the body",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/factory.py",
+      "symbol": "make_stub_tenant_context",
+      "lines": "69",
+      "role": "already carries a schema name per tenant",
+      "evidence": [
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/graphindex/toolkit.py",
+      "symbol": "graph_hybrid_retrieve",
+      "lines": "1297",
+      "role": "agent tool; vector leg not wired",
+      "evidence": [
+        "F009",
+        "F016"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/graphindex/toolkit.py",
+      "symbol": "GraphIndexToolkit",
+      "lines": "109",
+      "role": "home of the new crossing method",
+      "evidence": [
+        "F016"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py",
+      "symbol": "LoaderExtractor",
+      "lines": "142",
+      "role": "PDF to PageIndex tree, already linked to the graph",
+      "evidence": [
+        "F012"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/persist_sqlite.py",
+      "symbol": "SQLitePersistence",
+      "lines": "139",
+      "role": "second backend; one file per tenant",
+      "evidence": [
+        "F018"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/extractors/loader.py",
+      "symbol": "_make_node_id",
+      "lines": "118",
+      "role": "document id derives from the source URI; the checksum enters here",
+      "evidence": [
+        "F018"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/knowledge/graphindex/schema.py",
+      "symbol": "UniversalNode",
+      "lines": "149",
+      "role": "node model; no source date or body",
+      "evidence": [
+        "F002"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "Protocols are the contract other backends copy.",
+      "evidence": [
+        "F006",
+        "F015"
+      ],
+      "implication": "Fix the vector and hybrid contracts once, before FEAT-1016 implements them, and cover them in the conformance suite."
+    },
+    {
+      "statement": "Domain meaning is expressed with tags on existing kinds.",
+      "evidence": [
+        "F013"
+      ],
+      "implication": "People are concept nodes with an entity type attribute; roles are edge attributes. No new enum members."
+    },
+    {
+      "statement": "One current edge per source, target and kind.",
+      "evidence": [
+        "F005"
+      ],
+      "implication": "Roles must be a list on that edge."
+    },
+    {
+      "statement": "\"Current\" has two definitions.",
+      "evidence": [
+        "F011"
+      ],
+      "implication": "All read paths must share one before source dates are written."
+    },
+    {
+      "statement": "A vector belongs to a version.",
+      "evidence": [
+        "F003",
+        "F007"
+      ],
+      "implication": "Every new version needs its vector, or the node leaves the vector leg."
+    },
+    {
+      "statement": "The query encoder falls back to a placeholder hash.",
+      "evidence": [
+        "F016"
+      ],
+      "implication": "The hybrid tool must drop the vector leg in that case and say so."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Source date and body on UniversalNode and in the Postgres writer",
+        "if_not_built": "a late email would keep overwriting newer content, and no search could reach what an email says"
+      },
+      {
+        "item": "Edge attributes stored in Postgres, plus an index for node attributes",
+        "if_not_built": "\"sent by\" could not be told from \"in cc\", and attributes such as subject or origin could not be filtered"
+      },
+      {
+        "item": "GraphIndexToolkit.find_by_entities and its persistence method",
+        "if_not_built": "\"all emails where Steven talked about Pokemon\" would return the 20 best ranked, not all of them"
+      },
+      {
+        "item": "EmailExtractor (MIME message to nodes and edges)",
+        "if_not_built": "every project would rebuild the mapping of headers, people, threads and attachments"
+      }
+    ],
+    "deferred": [
+      "Vectors on SQLite",
+      "Version history on SQLite and ArangoDB",
+      "supersedes edges between different nodes",
+      "Reading mailboxes (IMAP, Office 365)",
+      "Outlook .msg files"
+    ],
+    "untouched": [
+      "navigator-plugins",
+      "GoogleEmbeddingModel constructor bug",
+      "PostgresWikiStore behaviour"
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "The Postgres schema already has validity ranges, body, tags and vectors.",
+      "evidence": [
+        "F001"
+      ],
+      "confidence": "high",
+      "reasoning": "Read in the DDL."
+    },
+    {
+      "id": "C2",
+      "statement": "Today the last ingested version wins, whatever the date of the source.",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "Read and reproduced (probe E)."
+    },
+    {
+      "id": "C3",
+      "statement": "Vectors never reach Postgres through GraphIndexBuilder.",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "The call was reproduced (probe A); the builder catches the error by reading. A full build was not run."
+    },
+    {
+      "id": "C4",
+      "statement": "The vector leg works with an embedder shipped by ai-parrot.",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "high",
+      "reasoning": "Reproduced with the HuggingFace backend (probe B). Other backends not exercised."
+    },
+    {
+      "id": "C5",
+      "statement": "The graph leg cannot go from a topic or person to the emails.",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "Read and reproduced (probe C)."
+    },
+    {
+      "id": "C6",
+      "statement": "No operation returns the exhaustive intersection of two entities.",
+      "evidence": [
+        "F009"
+      ],
+      "confidence": "high",
+      "reasoning": "Read and reproduced (probe I)."
+    },
+    {
+      "id": "C7",
+      "statement": "Tenants sharing a schema read and overwrite each other.",
+      "evidence": [
+        "F010"
+      ],
+      "confidence": "high",
+      "reasoning": "Reproduced (probes D and K)."
+    },
+    {
+      "id": "C8",
+      "statement": "The node body is not searchable by text or by vector.",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "Text reproduced (probe G); vector side by reading."
+    },
+    {
+      "id": "C9",
+      "statement": "Edge roles are lost in Postgres.",
+      "evidence": [
+        "F005"
+      ],
+      "confidence": "high",
+      "reasoning": "Reproduced (probes H and N)."
+    },
+    {
+      "id": "C10",
+      "statement": "An email extractor can delegate PDFs to LoaderExtractor unchanged.",
+      "evidence": [
+        "F012",
+        "F014"
+      ],
+      "confidence": "medium",
+      "reasoning": "The link exists; the combination was not tried."
+    },
+    {
+      "id": "C11",
+      "statement": "One schema per tenant needs no change to table definitions.",
+      "evidence": [
+        "F001",
+        "F010"
+      ],
+      "confidence": "medium",
+      "reasoning": "The schema name is already a parameter. Pool sharing, name derivation and existing data were not prototyped."
+    },
+    {
+      "id": "C12",
+      "statement": "Inserting a late version between two others is possible under the exclusion constraint.",
+      "evidence": [
+        "F001",
+        "F011"
+      ],
+      "confidence": "medium",
+      "reasoning": "Follows from the constraint; no prototype of the writer."
+    },
+    {
+      "id": "C13",
+      "statement": "SQLite can serve attributes, roles and entity crossing for a single process and small volumes.",
+      "evidence": [
+        "F018"
+      ],
+      "confidence": "medium",
+      "reasoning": "Crossing, date filter and tenant isolation reproduced; volume and concurrency not measured."
+    },
+    {
+      "id": "C14",
+      "statement": "A checksum in the source URI gives equal files one node and one tree.",
+      "evidence": [
+        "F018",
+        "F012"
+      ],
+      "confidence": "high",
+      "reasoning": "Ids reproduced; the tree name uses the same function."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Which date decides \"newest version wins\"?",
+      "blocks_claims": [
+        "C2",
+        "C12"
+      ],
+      "plausible_answers": [],
+      "ask_user": true,
+      "user_answer": "The date of the source. A late load is inserted in its place in the history. On equal dates the last ingestion wins."
+    },
+    {
+      "id": "U2",
+      "question": "How are tenants isolated in Postgres?",
+      "blocks_claims": [
+        "C7",
+        "C11"
+      ],
+      "plausible_answers": [],
+      "ask_user": true,
+      "user_answer": "One schema per tenant."
+    },
+    {
+      "id": "U3",
+      "question": "Is an email extractor part of this feature?",
+      "blocks_claims": [
+        "C10"
+      ],
+      "plausible_answers": [],
+      "ask_user": true,
+      "user_answer": "Yes: a MIME message becomes nodes and edges from its headers, without an LLM. Reading mailboxes is out of scope."
+    },
+    {
+      "id": "U4",
+      "question": "Which goes first, this feature or FEAT-1016?",
+      "blocks_claims": [
+        "C3"
+      ],
+      "plausible_answers": [],
+      "ask_user": true,
+      "user_answer": "This feature first; FEAT-1016 waits at least for the contract fixes."
+    },
+    {
+      "id": "U5",
+      "question": "What makes two attachments the same one?",
+      "blocks_claims": [
+        "C14"
+      ],
+      "plausible_answers": [],
+      "ask_user": true,
+      "user_answer": "Only the checksum. The file name does not identify an attachment."
+    }
+  ],
+  "overall_confidence": "medium",
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "The change sites are located, the owner decided the forks, and the remaining questions are design details."
+  }
+}

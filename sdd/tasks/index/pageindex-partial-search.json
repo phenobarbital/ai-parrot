@@ -1,0 +1,330 @@
+{
+  "feature": "pageindex-partial-search",
+  "feature_id": "FEAT-1028",
+  "spec": "sdd/specs/pageindex-partial-search.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-14T19:22:31.524204+00:00",
+  "completed_at": "2026-12-15T01:32:48+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/pageindex/test_partial_coordinates.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_partial_publication.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_partial_search.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_partial_extraction.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_partial_integration.py",
+          "packages/ai-parrot/tests/knowledge/bookstore/test_partial_search.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_segments.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_read_tools.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_generation_integration.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_hybrid_search.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_embedding_store.py",
+          "packages/ai-parrot/tests/knowledge/pageindex/test_citations.py",
+          "packages/ai-parrot/tests/knowledge/bookstore/test_pageindex_facade.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:b9c86d05fa39a1bbe7db25ec8ddfdcb59b2dc8d189cd836aa1e175c2ad8b9fcc"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6446",
+      "slug": "pageindex-span-parser",
+      "title": "Parser de segmentos con spans de origen",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependencies: extends the existing split_blocks parser and creates its coordinate regression file.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:00:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6446-pageindex-span-parser.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6447",
+      "slug": "pageindex-canonical-manifests",
+      "title": "Modelos canónicos, identidad v2 y manifiestos",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6446"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes split_blocks_with_spans and modifies test_partial_coordinates.py created by TASK-6446.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:09:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6447-pageindex-canonical-manifests.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6448",
+      "slug": "pageindex-partial-contracts",
+      "title": "Contratos de selección, resultados y presupuesto",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6447"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Extends partial.py and uses PartialSearchError created by TASK-6447; creates extraction test file.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:14:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6448-pageindex-partial-contracts.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6449",
+      "slug": "pageindex-fragment-matrices",
+      "title": "Matrices semánticas inmutables de fragmentos",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6447"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes OffsetManifest, FragmentWindow and canonical identity from TASK-6447; owns embedding_store.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:15:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6449-pageindex-fragment-matrices.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6450",
+      "slug": "pageindex-partial-publication",
+      "title": "Publicación atómica y retención de manifiestos",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6449"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes NodeEmbeddingStore.load_fragment_matrix from TASK-6449 to validate publication; OffsetManifest comes transitively from TASK-6447.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:53:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6450-pageindex-partial-publication.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6451",
+      "slug": "pageindex-fragment-ranking",
+      "title": "Ranking léxico y semántico de ventanas elegibles",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6448",
+        "TASK-6449"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes FragmentHit from TASK-6448 and fragment matrix loader plus test_partial_search.py from TASK-6449.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:31:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6451-pageindex-fragment-ranking.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6452",
+      "slug": "pageindex-exact-extraction",
+      "title": "Slices estrictos, citas y continuación por unidad",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6448"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes ExtractSelection/PartialResult and serializes writes to partial.py/test_partial_extraction.py from TASK-6448.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:31:38+00:00",
+      "file": "sdd/tasks/completed/TASK-6452-pageindex-exact-extraction.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6453",
+      "slug": "pageindex-structural-excerpts",
+      "title": "Recortes temáticos múltiples, tablas y presupuesto",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6452"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reuses extraction render/ledger/cursor helpers and serializes partial.py/test_partial_extraction.py from TASK-6452.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T21:48:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6453-pageindex-structural-excerpts.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6454",
+      "slug": "pageindex-partial-imports",
+      "title": "Importación v2, reindexación explícita e invalidación",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6450"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes set_partial/save_partial/load_partial and extends test_partial_publication.py from TASK-6450; fragment build from TASK-6449 is transitive.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-14T23:33:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6454-pageindex-partial-imports.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6455",
+      "slug": "pageindex-partial-api",
+      "title": "API PageIndex: extract y búsqueda parcial opcional",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6451",
+        "TASK-6453",
+        "TASK-6454"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes search_fragments from TASK-6451, extraction/render/global-cursor helpers from TASK-6453, and published manifests/index_partial plus shared toolkit.py from TASK-6454.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-15T00:26:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6455-pageindex-partial-api.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6456",
+      "slug": "bookstore-partial-api",
+      "title": "Extracción y búsqueda parcial en Bookstore",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6455"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes PageIndexToolkit.extract/search and their strict public contract from TASK-6455; owns Bookstore library/toolkit files.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-15T00:57:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6456-bookstore-partial-api.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6457",
+      "slug": "bookstore-partial-facade",
+      "title": "Delegación parcial y permisos de LibraryPageIndexToolkit",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6456"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes Bookstore partial wrappers and extends test_partial_search.py created by TASK-6456; underlying PageIndex methods arrive transitively from TASK-6455.",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-15T01:23:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6457-bookstore-partial-facade.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6458",
+      "slug": "pageindex-partial-documentation",
+      "title": "Documentation — wiki/knowledge/pageindex-partial-search.md",
+      "feature_id": "FEAT-1028",
+      "feature": "pageindex-partial-search",
+      "spec": "sdd/specs/pageindex-partial-search.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6446",
+        "TASK-6447",
+        "TASK-6448",
+        "TASK-6449",
+        "TASK-6450",
+        "TASK-6451",
+        "TASK-6452",
+        "TASK-6453",
+        "TASK-6454",
+        "TASK-6455",
+        "TASK-6456",
+        "TASK-6457"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes documented split_blocks_with_spans from TASK-6446; Consumes documented canonical models/manifests from TASK-6447; Consumes documented selection/result models from TASK-6448; Consumes documented fragment matrix methods from TASK-6449; Consumes documented manifest publication methods from TASK-6450; Consumes documented search_fragments from TASK-6451; Consumes documented extract_range from TASK-6452; Consumes documented select_excerpts from TASK-6453; Consumes documented index_partial/import behavior from TASK-6454; Consumes documented PageIndex public API from TASK-6455; Consumes documented Bookstore public API from TASK-6456; Consumes documented LibraryPageIndexToolkit delegates from TASK-6457",
+      "assigned_to": null,
+      "started_at": "2026-12-14T20:52:28+00:00",
+      "completed_at": "2026-12-15T01:32:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6458-pageindex-partial-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

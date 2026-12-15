@@ -47,6 +47,7 @@ from ..tools.ambient_context import (
 )
 from ..tools import AbstractTool
 from ..tools.manager import ToolManager, ToolDefinition
+from ..tools.sources import source_documents_from_results
 from ..tools.context_bound import ContextBoundAttribute
 from ..memory import (
     ConversationMemory,
@@ -4416,61 +4417,18 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """
         Extract enhanced source information from search results.
 
+        Delegates to :func:`parrot.tools.sources.source_documents_from_results`
+        so retrieval tools (e.g. ``VectorStoreSearchTool``) produce exactly
+        the same sources for the same results. Kept as a method because a
+        subclass may override it.
+
         Args:
             search_results: List of SearchResult objects from vector store
 
         Returns:
             List of SourceDocument objects with full metadata
         """
-        enhanced_sources = []
-        seen_sources = set()  # To avoid duplicates
-
-        for result in search_results:
-            if not hasattr(result, "metadata") or not result.metadata:
-                continue
-
-            metadata = result.metadata
-
-            # Extract primary source identifier
-            source = metadata.get("source")
-            source_name = metadata.get("source_name", source)
-            filename = metadata.get("filename", source_name)
-
-            # Create unique identifier for deduplication
-            # Use filename + chunk_index for chunked documents, or just filename for others
-            chunk_index = metadata.get("chunk_index")
-            unique_id = filename if chunk_index is None else f"{filename}#{chunk_index}"
-
-            if unique_id in seen_sources:
-                continue
-
-            seen_sources.add(unique_id)
-
-            # Extract document_meta if available
-            document_meta = metadata.get("document_meta", {})
-
-            # Build enhanced source document
-            source_doc = SourceDocument(
-                source=source or filename,
-                filename=filename,
-                file_path=document_meta.get("file_path") or metadata.get("source_path"),
-                source_path=metadata.get("source_path") or document_meta.get("file_path"),
-                url=metadata.get("url"),
-                content_type=document_meta.get("content_type") or metadata.get("content_type"),
-                category=metadata.get("category"),
-                source_type=metadata.get("source_type"),
-                source_ext=metadata.get("source_ext"),
-                page_number=metadata.get("page_number"),
-                chunk_id=metadata.get("chunk_id"),
-                parent_document_id=metadata.get("parent_document_id"),
-                chunk_index=chunk_index,
-                score=getattr(result, "score", None),
-                metadata=metadata,
-            )
-
-            enhanced_sources.append(source_doc)
-
-        return enhanced_sources
+        return source_documents_from_results(search_results)
 
     # ── FEAT-111: StoreRouter integration ────────────────────────────────────
 

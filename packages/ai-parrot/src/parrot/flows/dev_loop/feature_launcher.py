@@ -885,10 +885,50 @@ def _isolated_tmux_transport(base_env: Mapping[str, str], extra_env: Mapping[str
 def _tmux_environment(env: Mapping[str, str]) -> list[str]:
     """Build tmux ``-e`` environment assignments for the child server from the launch environment."""
     names = sorted(name for name in env if name.startswith("PARROT_SDD_"))
-    for name in ("PATH", "VIRTUAL_ENV"):
+    for name in ("PATH", "VIRTUAL_ENV", "MCP_TIMEOUT"):
         if name in env and name not in names:
             names.append(name)
     return [f"{name}={env[name]}" for name in names]
+
+
+def _coder_preflight(worktree: Path, env: dict[str, str]) -> str:
+    """Run the host-side parrot-sdd-coder MCP handshake and export its verdict to the worker.
+
+    Fills ``env`` with ``PARROT_SDD_CODER_PREFLIGHT`` (``reachable`` or ``unreachable:<reason>``)
+    and a default ``MCP_TIMEOUT`` for the worker's MCP client; an operator-set ``MCP_TIMEOUT``
+    is kept. A preflight that raises never aborts the launch: the verdict becomes
+    ``unreachable:preflight_error:<ExceptionType>`` and the line says so.
+
+    Args:
+        worktree: The prepared worker worktree (its primary checkout holds the ``.mcp.json``).
+        env: The worker environment being built; mutated in place.
+
+    Returns:
+        The one-line verdict the caller prints on stderr.
+    """
+    # Host-only; imported here because the tmux child runs under python -S.
+    from parrot.sdd.scripts import coder_preflight
+
+    try:
+        result = coder_preflight.run_coder_preflight(worktree, environ=env)
+    except Exception as exc:  # noqa: BLE001 — a broken preflight must not crash the launch
+        env[coder_preflight.PREFLIGHT_ENV] = f"unreachable:preflight_error:{type(exc).__name__}"
+        env.setdefault("MCP_TIMEOUT", "90000")
+        return (
+            f"launch-worker: WARNING parrot-sdd-coder preflight: unreachable "
+            f"(preflight_error:{type(exc).__name__}: {exc}); the worker will run the sequential fallback"
+        )
+    env[coder_preflight.PREFLIGHT_ENV] = result.env_value()
+    env.setdefault("MCP_TIMEOUT", "90000")
+    if result.reachable:
+        return (
+            f"launch-worker: parrot-sdd-coder preflight: reachable "
+            f"({len(result.tools)} tools, {result.elapsed_s:.1f}s)"
+        )
+    return (
+        f"launch-worker: WARNING parrot-sdd-coder preflight: unreachable ({result.reason}); "
+        f"the worker will run the sequential fallback"
+    )
 
 
 def _enable_push_protection(worktree: Path) -> str:
@@ -1016,6 +1056,7 @@ def _launch(
         _require_agy_hooks(worktree)
     else:
         _preflight_sandbox(worktree, effective_domains)
+    print(_coder_preflight(worktree, env), file=sys.stderr)
     if not no_upstream:
         print(prepare_upstream(worktree), file=sys.stderr)
         # Host-only advisory; imported here because the tmux child runs under python -S.

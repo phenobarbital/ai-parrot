@@ -438,6 +438,17 @@ requires `interaction_id`. The "model requires" column is what validation enforc
 | `hitl.notification.sent` | the notice call neither raised nor returned `False` | `recipient` |
 | `hitl.notification.failed` | the notice call raised or was refused; `details.error` | `recipient` |
 
+### Detail keys for comments
+
+The following detail keys are available on response events:
+
+- `details.comment`: the comment text (when present).
+- `details.comment_missing`: `true` when a required comment was not provided.
+- `details.comment_truncated`: `true` when the comment was truncated to 1000 characters.
+
+The `reason` key keeps its meaning for machine causes on `hitl.interaction.*` terminal events.
+
+
 ### Individual answers versus consensus
 
 `hitl.response.*` describes what one person did. `hitl.interaction.*` describes the

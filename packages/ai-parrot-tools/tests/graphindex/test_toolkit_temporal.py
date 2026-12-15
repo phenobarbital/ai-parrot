@@ -10,15 +10,14 @@ Covers:
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import pytest
 
-from parrot.conf import default_dsn
+from parrot.conf import GRAPHINDEX_PG_DSN
 from parrot.knowledge.graphindex.factory import build_graph_memory_toolkit
 
-PG_DSN = os.environ.get("GRAPHINDEX_PG_DSN") or default_dsn
+PG_DSN = GRAPHINDEX_PG_DSN
 
 _TEMPORAL_TOOL_NAMES = {"graph_as_of", "graph_concept_history", "graph_diff", "graph_hybrid_retrieve"}
 
@@ -67,6 +66,24 @@ async def test_temporal_tools_present_on_postgres(tmp_schema):
     try:
         names = set(tk.list_tool_names())
         assert _TEMPORAL_TOOL_NAMES <= names
+    finally:
+        pool = await tk.publisher.persistence._ensure_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(f"DROP SCHEMA IF EXISTS {tmp_schema} CASCADE")
+        await tk.publisher.persistence.close()
+
+
+@pytest.mark.skipif(not PG_DSN, reason="needs live Postgres")
+async def test_hybrid_tool_reports_legs(tmp_schema):
+    tk = await build_graph_memory_toolkit(
+        tenant_id="test_tenant", agent_id="ag", backend="postgres", dsn=PG_DSN, schema=tmp_schema
+    )
+    try:
+        await tk.create_concept("Widget", "a widget summary")
+        result = await tk.graph_hybrid_retrieve(query="widget")
+        assert "error" not in result
+        assert {"graph", "fts", "vectors"} >= set(result["legs"])
+        assert "fts" in result["legs"]
     finally:
         pool = await tk.publisher.persistence._ensure_pool()
         async with pool.acquire() as conn:

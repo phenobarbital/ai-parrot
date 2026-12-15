@@ -342,10 +342,31 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
     "hooks": {
         "install": ("install_hooks", (), "Install the SDD git hooks."),
         "dangerous-actions": ("dangerous_actions", (), "Serve the PreToolUse dangerous-actions guard (--hook)."),
+        "coder-gate": (
+            "coder_fallback_gate",
+            ("gate",),
+            "Serve the PreToolUse parrot-sdd-coder fallback gate (--hook).",
+        ),
+        "coder-mark": (
+            "coder_fallback_gate",
+            ("mark",),
+            "Record the parrot-sdd-coder engine outcome for the fallback gate (PostToolUse --hook).",
+        ),
         "agy-permissions": (
             "agy_permissions",
             (),
             "Serve the Antigravity (agy) PreToolUse permission policy (--hook).",
+        ),
+    },
+    "lint": {
+        "check": ("lint_scope", ("check",), "Report diff-scoped lint without writes."),
+        "apply": ("lint_scope", ("apply",), "Apply and commit only verified owned lint edits."),
+    },
+    "coder": {
+        "preflight": (
+            "coder_preflight",
+            (),
+            "Verify parrot-sdd-coder answers an MCP handshake (initialize + tools/list).",
         ),
     },
 }

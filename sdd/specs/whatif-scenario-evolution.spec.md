@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1021
 **Date**: 2026-12-12
 **Author**: Jesus Lara / Codex
-**Status**: review
+**Status**: approved
 **Target version**: next
 
 ## 1. Motivation & Business Requirements
@@ -46,7 +46,7 @@ Origen: evaluación funcional de esta conversación y `artifacts/whatif_function
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:d094c127121b71f84e5e79acb1f3ce465953e34d2fddb98eba3f37f4e67cb49c evaluation_digest=sha256:c04c188824c3cdbd9ceb6b5426ae6affee9c9bfcd01a401c2d35ad461eb0f645 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:deb766458f3e7d18dfe2e2a054c7b20e75f0b2ea7e7176014c3465a394cd4b93 evaluation_digest=sha256:e6431b79cec128004f160690fc2443f5dd7d8cf0856774ee15033de7c1ca29d5 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -673,6 +673,8 @@ tests:
 - tests/tools/test_breakeven.py
 markers: none
 
+### Validation execution notes
+
 Los archivos nuevos son entregables de módulos anteriores; la descomposición asignará validaciones por tarea sin ejecutar archivos aún no creados. La aceptación funcional se hace con pytest; no se añade un plan `parrot-e2e` ni metadata de gate E2E sin necesidad. Los tests históricos de whatif bajo `tests/tools/` no constituyen contratos válidos para resultados que esta spec cambia intencionalmente (seis vs diez tools, aceptación parcial, nombres fijos); cualquier fallo de suite amplia debe clasificarse y migrarse de forma explícita, nunca ignorarse como fallo del entorno.
 
 ### Test Data / Fixtures
@@ -904,7 +906,7 @@ Las implementaciones de estos módulos llevan un comentario `shortcut:` con este
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:d094c127121b71f84e5e79acb1f3ce465953e34d2fddb98eba3f37f4e67cb49c evaluation_digest=sha256:c04c188824c3cdbd9ceb6b5426ae6affee9c9bfcd01a401c2d35ad461eb0f645 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:deb766458f3e7d18dfe2e2a054c7b20e75f0b2ea7e7176014c3465a394cd4b93 evaluation_digest=sha256:e6431b79cec128004f160690fc2443f5dd7d8cf0856774ee15033de7c1ca29d5 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -960,10 +962,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/whatif-scenario-evolution.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:c04c188824c3cdbd9ceb6b5426ae6affee9c9bfcd01a401c2d35ad461eb0f645",
+  "evaluation_digest": "sha256:e6431b79cec128004f160690fc2443f5dd7d8cf0856774ee15033de7c1ca29d5",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:d094c127121b71f84e5e79acb1f3ce465953e34d2fddb98eba3f37f4e67cb49c",
+  "input_digest": "sha256:deb766458f3e7d18dfe2e2a054c7b20e75f0b2ea7e7176014c3465a394cd4b93",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
