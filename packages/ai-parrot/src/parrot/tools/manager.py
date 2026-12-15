@@ -345,6 +345,7 @@ class ToolManager(MCPToolManagerMixin):
         self._invocation_observer: Optional[Any] = None
         self._registered_agents: Dict[str, RegisteredAgent] = {}
         self._result_hooks: List[Callable[[str, Any, Dict[str, Any]], None]] = []
+        self._registration_hooks: List[Callable[[Any], None]] = []
         self.logger = logger or logging.getLogger(self.__class__.__name__)
         self._debug: bool = debug
         self._tools: Dict[str, Union[ToolDefinition, AbstractTool]] = {}
@@ -929,6 +930,22 @@ class ToolManager(MCPToolManagerMixin):
             else:
                 self.logger.debug("Tool already exists, skipping: %s", tool_name)
 
+    def add_registration_hook(self, hook: Callable[[Any], None]) -> None:
+        """Bind existing and future tools; clones inherit the hook, not a catalog snapshot.
+
+        Hooks must be idempotent and safe for shared tool instances. Repeated registration
+        of the same callable applies it to existing tools without duplicating future calls.
+        """
+        if hook not in self._registration_hooks:
+            self._registration_hooks.append(hook)
+        for tool in self._tools.values():
+            hook(tool)
+
+    def _run_registration_hooks(self, tool: Any) -> None:
+        """Apply the owning agent's bindings before publishing a tool registration."""
+        for hook in self._registration_hooks:
+            hook(tool)
+
     def add_tool(self, tool: Union[ToolDefinition, AbstractTool], name: Optional[str] = None) -> None:
         """
         Add a tool to the manager.
@@ -939,6 +956,7 @@ class ToolManager(MCPToolManagerMixin):
         """
         tool_name = name or getattr(tool, "name", None) or tool.__class__.__name__
         if isinstance(tool, AbstractTool) or isinstance(tool, ToolDefinition):
+            self._run_registration_hooks(tool)
             if isinstance(tool, AbstractTool):
                 if self.enable_redaction:
                     tool.enable_redaction = True
@@ -1002,6 +1020,7 @@ class ToolManager(MCPToolManagerMixin):
             return
         try:
             if isinstance(tool, (ToolDefinition, AbstractTool)):
+                self._run_registration_hooks(tool)
                 if isinstance(tool, AbstractTool):
                     if self.enable_redaction:
                         tool.enable_redaction = True
@@ -3090,6 +3109,10 @@ class ToolManager(MCPToolManagerMixin):
               dispatch, not owned by the clone, so its ``close_executors()``
               leaves the bot's executors open)
 
+        Registration callbacks are copied into an independent ``_registration_hooks``
+        list, so later tools retain the owning agent's lazy bindings without sharing
+        mutable hook collections or capturing session catalogs.
+
         Args:
             include_search_tool: Whether the clone should auto-register the
                 ``search_tools`` meta-tool. Defaults to ``False`` so the
@@ -3112,6 +3135,9 @@ class ToolManager(MCPToolManagerMixin):
             new_tm._broker = self._broker
         new_tm._server_param_source = self._server_param_source
         new_tm._toolkit_param_binding = self._toolkit_param_binding  # PA-9: a clone keeps constructing through the hook
+        # Agent bindings are lazy callbacks, never session data. New registrations on a clone
+        # need the same bindings; keep each manager's hook list independently extensible.
+        new_tm._registration_hooks = list(self._registration_hooks)
         # PA-10: a per-session clone (user toolkit overrides) must keep the bot's TOOL_CALL guardrails: the pipeline is
         # the bot's, shared by reference, so a clone can never be the way around a host guardrail
         new_tm._tool_call_pipeline = self._tool_call_pipeline

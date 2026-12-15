@@ -695,6 +695,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         )
         if self._enable_scenarios:
             integrate_whatif_toolkit(self)
+        self._sync_analysis_tools()
         self.description = "A specialized agent for data analysis using pandas DataFrames"
 
     def _bound_session_dataset_manager(self) -> Optional[DatasetManager]:
@@ -1409,6 +1410,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         # Call parent configure (handles LLM, tools, memory, etc.)
         await super().configure(app=app)
+        self._sync_analysis_tools()
 
         # FEAT-224: optionally activate the pre-LLM output-mode router so the
         # agent auto-selects STRUCTURED_CHART/TABLE/MAP from the user's phrasing
@@ -3951,6 +3953,17 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             )
 
         return missing
+
+    def _sync_analysis_tools(self) -> None:
+        """Bind existing and future analysis tools, including registrations on session clones."""
+        self.tool_manager.add_registration_hook(self._bind_analysis_tool)
+
+    def _bind_analysis_tool(self, tool: Any) -> None:
+        """Provide lazy request-local data without replacing an explicit provider."""
+        from parrot_tools._analysis_data import AnalysisDataTool
+
+        if isinstance(tool, AnalysisDataTool) and tool.context_provider is None:
+            tool.context_provider = self._prophet_context
 
     def _get_prophet_tool(self) -> Optional[ProphetForecastTool]:
         """Get the ProphetForecastTool instance (registered first, then deferred)."""

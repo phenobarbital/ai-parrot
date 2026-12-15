@@ -236,12 +236,19 @@ class ScenarioResult:
 # ===== Pydantic Schemas for Tool Input =====
 
 
-class DerivedMetric(BaseModel):
-    """Calculated/derived metric"""
+class DerivedMetric(MetricDefinition):
+    """Calculated metric with explicit aggregation; additive sum remains the legacy default.
+
+    Rates should use ratio_of_sums with numerator and denominator columns.
+    """
 
     name: str = Field(description="Name of derived metric (e.g., 'revenue_per_visit')")
     formula: str = Field(description="Formula as string (e.g., 'revenue / visits')")
     description: Optional[str] = Field(None, description="Description of what it represents")
+
+    def to_definition(self) -> MetricDefinition:
+        """Preserve aggregation metadata across execution and analysis boundaries."""
+        return MetricDefinition.model_validate(self.model_dump(exclude={"description"}))
 
 
 class WhatIfObjective(BaseModel):
@@ -286,6 +293,22 @@ class WhatIfAction(BaseModel):
     type: str = Field(description="Type: close_region, exclude_values, adjust_metric, set_value, scale_proportional")
     target: str
     parameters: Annotated[Dict, BeforeValidator(validate_dict_or_json)] = Field(default_factory=dict)
+
+    def percentage_parameters(self) -> Dict[str, Any]:
+        """Normalize an explicit multiplier into a fixed percentage without losing selectors."""
+        params = dict(self.parameters)
+        if self.type.lower() not in {"adjust_metric", "scale_entity", "scale_proportional"} or "scale" not in params:
+            return params
+        if {"min_pct", "max_pct"} & params.keys():
+            raise ValueError("INVALID_ACTION: scale cannot be combined with min_pct or max_pct")
+        scale = params.pop("scale")
+        if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale < 0:
+            raise ValueError("INVALID_ACTION: scale must be a finite non-negative number")
+        pct = (scale - 1) * 100
+        if not math.isfinite(pct):
+            raise ValueError("INVALID_ACTION: scale exceeds the supported percentage range")
+        params.update(min_pct=pct, max_pct=pct)
+        return params
 
     def to_scenario_action(self) -> ScenarioAction:
         """Return the canonical action or raise a coded validation error
@@ -854,7 +877,9 @@ class ScenarioOptimizer:
         for col in self.base_with_derived.columns:
             if not pd.api.types.is_numeric_dtype(self.base_with_derived[col]):
                 continue
-            if col in calculator.definitions or col in calculator.formulas:
+            if col in calculator.definitions:
+                self.base_values[col] = calculator.aggregate(self.base_df, col)
+            elif col in calculator.formulas:
                 try:
                     self.base_values[col] = calculator.aggregate(self.base_df, col)
                 except ValueError:
@@ -878,9 +903,11 @@ class ScenarioOptimizer:
         for col in df_with_derived.columns:
             if not pd.api.types.is_numeric_dtype(df_with_derived[col]):
                 continue
-            if col in self.calculator.definitions or col in self.calculator.formulas:
+            if col in self.calculator.definitions:
+                scenario_value: Optional[float] = self.calculator.aggregate(df, col)
+            elif col in self.calculator.formulas:
                 try:
-                    scenario_value: Optional[float] = self.calculator.aggregate(df, col)
+                    scenario_value = self.calculator.aggregate(df, col)
                 except ValueError:
                     scenario_value = float(df_with_derived[col].sum())
             else:
@@ -1546,6 +1573,20 @@ class WhatIfDSL:
             max_pct: Maximum % change
             group_by: Optional column to group by
         """
+        if not affected_columns:
+            raise ValueError("INVALID_ACTION: scale_proportional requires affected_columns")
+        for column in [base_column, *affected_columns]:
+            if column not in self.df.columns or not pd.api.types.is_numeric_dtype(self.df[column]):
+                raise ValueError(f"INVALID_ACTION: proportional column '{column}' must exist and be numeric")
+        if group_by and group_by not in self.df.columns:
+            raise ValueError(f"INVALID_ACTION: group column '{group_by}' not found")
+        for column in affected_columns:
+            relation = f"{column}_per_{base_column}"
+            if relation not in self.calculator.formulas and relation not in self.base_df.columns:
+                raise ValueError(
+                    f"UNKNOWN_METRIC: scale_proportional requires relation '{relation}'; "
+                    f"declare a derived metric with formula '{column} / {base_column}'"
+                )
         if group_by and group_by in self.df.columns:
             groups = self.df[group_by].unique()
             for group in groups:
@@ -2105,47 +2146,21 @@ class WhatIfDSL:
             df[action.column] = df[action.column].astype(float)
             df.loc[mask, action.column] = df.loc[mask, action.column] * scale
 
-        elif action.operation == "scale_proportional":
-            # Scale base column
-            scale = action.value["scale"]
-            df[action.column] = df[action.column].astype(float)
-            df[action.column] = df[action.column] * scale
-
-            # Calculate derived metrics before the change
-            df_with_derived = self.calculator.add_to_dataframe(self.base_df)
-
-            # Adjust affected columns proportionally
-            for affected_col in action.value["affected"]:
-                # Look for related derived metric (e.g., revenue_per_visit)
-                derived_metric = f"{affected_col}_per_{action.column}"
-
-                if derived_metric in self.calculator.formulas:
-                    # Calculate value per base unit
-                    per_unit = df_with_derived[derived_metric].values
-                    # Apply to new base column values
-                    df[affected_col] = df[action.column].values * per_unit
-
-        elif action.operation == "scale_proportional_group":
-            group_col = action.value["group_col"]
-            group_val = action.value["group_val"]
-            scale = action.value["scale"]
-            mask = df[group_col] == group_val
-
-            # Scale base column in group
-            # Convert column to float first to avoid dtype warnings
-            df[action.column] = df[action.column].astype(float)
-            df.loc[mask, action.column] = df.loc[mask, action.column] * scale
-
-            # Calculate derived metrics
-            df_with_derived = self.calculator.add_to_dataframe(self.base_df)
-
-            # Adjust affected columns in group
-            for affected_col in action.value["affected"]:
-                derived_metric = f"{affected_col}_per_{action.column}"
-
-                if derived_metric in self.calculator.formulas:
-                    per_unit = df_with_derived.loc[mask, derived_metric].values
-                    df.loc[mask, affected_col] = df.loc[mask, action.column].values * per_unit
+        elif action.operation in {"scale_proportional", "scale_proportional_group"}:
+            where = []
+            if action.operation == "scale_proportional_group":
+                where = [RowFilter(column=action.value["group_col"], operator="eq", value=action.value["group_val"])]
+            self._apply_scale_proportional(
+                ScenarioAction(
+                    id=action.name,
+                    operation="scale_proportional",
+                    column=action.column,
+                    value=action.value["scale"],
+                    effects={column: f"{column}_per_{action.column}" for column in action.value["affected"]},
+                    where=where,
+                ),
+                df,
+            )
 
         elif action.operation == "set_value":
             df[action.column] = action.value

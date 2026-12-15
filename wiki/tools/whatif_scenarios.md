@@ -37,6 +37,41 @@ Curated Python transforms reuse `TransformerRegistry` and `RegisteredTransformer
 
 ## Configuration & Parameters
 
+### Quick changes and derived rates
+
+`quick_impact` accepts `parameters={"scale": 1.1}` for `adjust_metric`,
+`scale_entity`, and `scale_proportional`: the factor means +10%. The equivalent
+percentage form is `{"min_pct": 10, "max_pct": 10}`. Do not mix the two forms.
+The multi-step `add_actions` workflow accepts the same factor.
+
+For `scale_proportional`, each affected column needs a declared relation named
+`<affected_column>_per_<driver>`, for example `completed_per_visits` with formula
+`completed / visits`. Missing relations now produce an explicit error before
+execution; affected columns are never silently left unchanged. Base ratios stay
+aligned with their original rows after exclusions.
+
+`derived_metrics` accepts the aggregation fields of `MetricDefinition` in both
+`describe_scenario` and `quick_impact`. The legacy default remains `sum`; declare
+rates explicitly to calculate them from totals:
+
+```python
+parameters = {
+    "scale": 1.1,
+    "derived_metrics": [{
+        "name": "visit_score",
+        "formula": "completed / visits",
+        "aggregation": "ratio_of_sums",
+        "numerator": "completed",
+        "denominator": "visits",
+    }],
+}
+```
+
+With 72 completed visits out of 100, the baseline score is `0.72`. Increasing
+visits alone by 10% gives `72 / 110`. Simulation summaries and subsequent
+statistical analyses use the same aggregation. Invalid declared aggregations
+raise an error rather than falling back to summing row values.
+
 ### Execution Modes, Algorithms, and Objective Scoring
 
 `WhatIfDSL.solve(max_actions=5, algorithm="greedy", *, mode="auto", limits=None)` and `WhatIfToolkit.simulate(scenario_id, algorithm="greedy", max_actions=5, *, mode="auto", expected_revision=None, output_format="text")` share one execution contract:

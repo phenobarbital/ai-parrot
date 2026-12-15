@@ -34,6 +34,7 @@ from parrot_tools.whatif import (
     CuratedTransformRegistration,
     DerivedMetric,
     ScenarioResult,
+    WhatIfAction,
     WhatIfConstraint,
     WhatIfDSL,
     WhatIfObjective,
@@ -143,6 +144,8 @@ def _configure_actions(dsl: WhatIfDSL, actions: Sequence[Any]) -> None:
             params = action.parameters if hasattr(action, "parameters") else {}
             target = action.target if hasattr(action, "target") else ""
 
+        params = WhatIfAction(type=action_type, target=target, parameters=params).percentage_parameters()
+
         if action_type == "close_region":
             dsl.can_close_regions(params.get("regions"))
         elif action_type == "exclude_values":
@@ -179,7 +182,8 @@ def _build_dsl(spec: _JobSpec, transforms: Mapping[str, CuratedTransformRegistra
     else:
         dsl = WhatIfDSL(spec.df, name=spec.name, definition=spec.definition, transforms=dict(transforms))
     for metric in spec.derived_metrics:
-        dsl.register_derived_metric(metric.name, metric.formula, metric.description or "")
+        dsl.calculator.register_definition(metric.to_definition())
+        dsl.calculator.descriptions[metric.name] = metric.description or ""
     dsl.initialize_optimizer()
     _apply_goals(dsl, spec.objectives, spec.constraints)
     _configure_actions(dsl, spec.legacy_actions)
