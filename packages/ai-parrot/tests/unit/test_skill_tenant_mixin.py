@@ -1,10 +1,17 @@
 """FEAT-707 — SkillRegistryMixin tenant core (TASK-4499)."""
 
+import asyncio
 import logging
+import threading
 from pathlib import Path
+from time import perf_counter
+from types import SimpleNamespace
 
+import numpy as np
+import psutil
 import pytest
 
+from parrot.embeddings.registry import EmbeddingRegistry
 from parrot.skills.mixin import SkillRegistryMixin
 from parrot.skills.tenancy import bind_skill_tenant, current_skill_tenant, reset_skill_tenant
 from parrot.utils.helpers import RequestContext
@@ -43,6 +50,259 @@ async def test_tenant_based_false_no_scan(agent_tree):
     assert host.known_tenants() == frozenset()
     assert host.current_skill_view() is host._global_view
     assert host._global_view.get("/glob") is not None
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1035 (TASK-6519) — shared encoder across live agents
+# ---------------------------------------------------------------------------
+
+
+class _CountingEncoder:
+    """Deterministic offline encoder with a known dimension and a load counter."""
+
+    loads = 0
+
+    def __init__(self, model_name: str, dimension: int = 8) -> None:
+        type(self).loads += 1
+        self.model_name = model_name
+        self.dimension = dimension
+        self.freed = False
+
+    def get_sentence_embedding_dimension(self) -> int:
+        return self.dimension
+
+    def encode(self, texts, convert_to_numpy: bool = True, normalize_embeddings: bool = True):
+        vectors = []
+        for text in texts:
+            seed = sum(text.encode("utf-8")) or 1
+            vector = np.array(
+                [((seed + 7 * (index + 1)) % 97) + 1 for index in range(self.dimension)],
+                dtype=np.float32,
+            )
+            vectors.append(vector)
+        result = np.stack(vectors)
+        if normalize_embeddings:
+            norms = np.linalg.norm(result, axis=1, keepdims=True)
+            result = result / norms
+        return result
+
+    def free(self) -> None:
+        self.freed = True
+
+
+def _patch_encoder_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patch the trusted factory so every encoder construction is counted offline."""
+    module = SimpleNamespace(SentenceTransformer=lambda name: _CountingEncoder(name))
+    monkeypatch.setattr("parrot._imports.lazy_import", lambda *a, **k: module)
+
+
+@pytest.fixture
+def clean_embedding_registry():
+    """Reset shared raw-encoder state so each test starts from empty slots."""
+    registry = EmbeddingRegistry.instance()
+    with registry._skill_lock:
+        registry._skill_entries = {}
+    yield registry
+    with registry._skill_lock:
+        registry._skill_entries = {}
+
+
+@pytest.mark.asyncio
+async def test_tenant_scope_cleanup(agent_tree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate tenant retrieval and drain all children even on persistence failure."""
+    _patch_encoder_factory(monkeypatch)
+    _CountingEncoder.loads = 0
+    registry = EmbeddingRegistry.instance()
+    with registry._skill_lock:
+        registry._skill_entries = {}
+
+    host = make_host(agent_tree, tenant_based=True)
+    host.enable_skill_registry = True
+    try:
+        await host._configure_skill_registry()
+        parent = host._skill_registry
+        assert parent._encoder_lease is not None
+        assert _CountingEncoder.loads == 1
+        assert set(host._tenant_store_registries) == {"epson", "pokemon"}
+        for child in host._tenant_store_registries.values():
+            # Children borrow the parent pin and never own a lease themselves.
+            assert child._borrowed_encoder_lease is parent._encoder_lease
+            assert child._encoder_lease is None
+            assert child._embedding_model is parent._embedding_model
+
+        # Tenant isolation: a skill stored in one tenant is invisible to the
+        # other tenant and to the global store.
+        pokemon = host._tenant_store_registries["pokemon"]
+        epson = host._tenant_store_registries["epson"]
+        await pokemon.upload_skill(name="poke-only", content="pokemon scoped skill", agent_id="tester")
+        assert [r.skill.metadata.name for r in await pokemon.search_skills("pokemon scoped")] == ["poke-only"]
+        assert await epson.search_skills("pokemon scoped") == []
+        assert await parent.search_skills("pokemon scoped") == []
+
+        # Concurrent tenant inference observes the same four-worker bound and
+        # keeps the shared encoder alive through cancellation.
+        entered = 0
+        entered_lock = threading.Lock()
+        four_running = threading.Event()
+        release = threading.Event()
+        freed = threading.Event()
+        original_free = parent._embedding_model.free
+
+        def blocking_free() -> None:
+            freed.set()
+            original_free()
+
+        def blocking_encode(texts, convert_to_numpy: bool = True, normalize_embeddings: bool = True):
+            nonlocal entered
+            with entered_lock:
+                entered += 1
+                if entered >= 4:
+                    four_running.set()
+            release.wait(timeout=10)
+            return np.ones((len(texts), 8), dtype=np.float32)
+
+        parent._embedding_model.free = blocking_free
+        parent._embedding_model.encode = blocking_encode
+        tasks = [asyncio.create_task(pokemon.embed_text(f"concurrent-{i}")) for i in range(4)]
+        # The fifth call is queued behind the four-worker gate on the same
+        # shared encoder, borrowed through the tenant's pin.
+        fifth = asyncio.create_task(epson.embed_text("concurrent-fifth"))
+        await asyncio.to_thread(four_running.wait, 10)
+        # Cancelling a running worker's awaiter must not unpin the encoder
+        # while its worker (and the queued fifth call) is still protected.
+        tasks[0].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tasks[0]
+        await parent._encoder_lease.release()
+        registry.clear()
+        await asyncio.sleep(0.05)
+        assert not freed.is_set(), "shared encoder freed while gated workers were still running"
+        release.set()
+        await asyncio.gather(*tasks[1:], fifth, return_exceptions=True)
+        for _ in range(200):
+            if freed.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert freed.is_set(), "retired shared encoder was not freed after the workers drained"
+        parent._encoder_lease = None  # released above; keep cleanup idempotent
+
+        # A failing child save still drains every other child and the parent.
+        original_save = epson._save_to_disk
+
+        async def failing_save() -> None:
+            raise OSError("disk full")
+
+        epson._save_to_disk = failing_save
+        with pytest.raises(OSError, match="disk full"):
+            await host._cleanup_skill_registry()
+        assert host._tenant_store_registries == {}
+        assert host._skill_registry is None
+        assert pokemon._borrowed_encoder_lease is None
+        assert parent._encoder_lease is None
+        epson._save_to_disk = original_save
+
+        # A second cleanup is a safe no-op.
+        await host._cleanup_skill_registry()
+
+        # Cancellation during setup unwinds the partially initialized stores.
+        host2 = make_host(agent_tree / "second", tenant_based=True)
+        host2.enable_skill_registry = True
+        blocker = threading.Event()
+
+        from parrot.skills.store import SkillRegistry
+
+        original_configure = SkillRegistry.configure
+
+        async def slow_configure(self, *args, **kwargs):
+            await asyncio.to_thread(blocker.wait, 10)
+            return await original_configure(self, *args, **kwargs)
+
+        monkeypatch.setattr(SkillRegistry, "configure", slow_configure)
+        setup = asyncio.create_task(host2._configure_skill_registry())
+        await asyncio.sleep(0.05)
+        setup.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await setup
+        monkeypatch.setattr(SkillRegistry, "configure", original_configure)
+        blocker.set()
+        assert host2._skill_registry is None
+        assert host2._tenant_store_registries == {}
+        with registry._skill_lock:
+            assert registry._skill_entries == {}
+    finally:
+        await host._cleanup_skill_registry()
+        with registry._skill_lock:
+            registry._skill_entries = {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared", [True, False])
+async def test_two_agents_one_encoder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool,
+) -> None:
+    """Measure startup plus two live bots and verify the construction count."""
+    _patch_encoder_factory(monkeypatch)
+    _CountingEncoder.loads = 0
+    registry = EmbeddingRegistry.instance()
+    with registry._skill_lock:
+        registry._skill_entries = {}
+
+    process = psutil.Process()
+    agents = []
+    try:
+        for i in range(3):
+            host = make_host(tmp_path / str(i))
+            host.enable_skill_registry = True
+            if not shared:
+                host.share_embedding_model = False
+            agents.append(host)
+            start = perf_counter()
+            await host._configure_skill_registry()
+            elapsed = perf_counter() - start
+            rss = process.memory_info().rss
+            print(  # noqa: T201 — AC5 diagnostic, visible with pytest -s
+                f"mode={'shared' if shared else 'private'} session={i} "
+                f"constructions={_CountingEncoder.loads} elapsed={elapsed:.4f}s rss={rss}B"
+            )
+        expected = 1 if shared else 3
+        assert _CountingEncoder.loads == expected
+        models = [host._skill_registry._embedding_model for host in agents]
+        if shared:
+            assert models[0] is models[1] is models[2]
+            assert all(host._skill_registry._encoder_lease is not None for host in agents)
+        else:
+            assert models[0] is not models[1] and models[1] is not models[2] and models[0] is not models[2]
+            assert all(host._skill_registry._encoder_lease is None for host in agents)
+        # Distinct FAISS indexes and persistence trees per agent.
+        indexes = [host._skill_registry._faiss_index for host in agents]
+        assert len({id(index) for index in indexes}) == 3
+        paths = [host._skill_registry.persistence_path for host in agents]
+        assert len(set(paths)) == 3
+
+        # Scoped hits: each agent sees only its own skills.
+        for i, host in enumerate(agents):
+            await host._skill_registry.upload_skill(
+                name=f"skill-{i}", content=f"agent {i} scoped content", agent_id="tester"
+            )
+        for i, host in enumerate(agents):
+            hits = await host._skill_registry.search_skills("scoped content")
+            assert [r.skill.metadata.name for r in hits] == [f"skill-{i}"]
+
+        # Closing one agent leaves the survivors fully usable.
+        middle = agents.pop(1)
+        await middle._cleanup_skill_registry()
+        for i, host in enumerate(agents):
+            hits = await host._skill_registry.search_skills("scoped content")
+            expected_name = f"skill-{i if i == 0 else 2}"
+            assert [r.skill.metadata.name for r in hits] == [expected_name]
+        if shared:
+            assert agents[0]._skill_registry._embedding_model is agents[1]._skill_registry._embedding_model
+    finally:
+        # Reverse shutdown order; every cleanup drains its own owner.
+        for host in reversed(agents):
+            await host._cleanup_skill_registry()
+        with registry._skill_lock:
+            assert registry._skill_entries == {}
 
 
 @pytest.mark.asyncio
