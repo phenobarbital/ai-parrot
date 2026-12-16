@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-16T02:32:53.054602+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-16T17:37:41+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -122,8 +122,8 @@
       "id": "TASK-6525",
       "title": "Documentation — wiki/tools/data-catalog.md",
       "slug": "data-catalog-documentation",
-      "file": "sdd/tasks/active/TASK-6525-data-catalog-documentation.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6525-data-catalog-documentation.md",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -136,7 +136,8 @@
       "parallelism_notes": "Documents TASK-6521 DatasetCachePolicy, TASK-6522 seed_public_snapshot, TASK-6523 DatasetRefreshScheduler constructor and TASK-6524 borrow_catalog_snapshots.",
       "assigned_to": null,
       "started_at": "2026-12-16T02:46:29+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-16T17:37:41+00:00",
+      "verification": "verified"
     }
   ]
 }

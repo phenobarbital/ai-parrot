@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1034 — Shared Catalog Dataset Snapshots
 **Spec**: `sdd/specs/shared-catalog-dataset-snapshots.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6521, TASK-6522, TASK-6523, TASK-6524
@@ -141,4 +141,15 @@ Read the spec and project conventions, check dependencies in `sdd/tasks/index/sh
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6525
+- Feature: shared-catalog-dataset-snapshots
+- Implementation SHA: 56fbc5e88d9dacb7fac924bc192d618e407d99a6
+- Closed at (UTC): 2026-12-16T17:37:41+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: <1m · Tokens: n/a |
