@@ -199,7 +199,9 @@ _MAX_ATTEMPT_NUMBER = 20
 
 
 _CONTRACT_SECTION = "## Files to Create / Modify"
-_CONTRACT_EXAMPLE = "| File | Action | Description |\n|---|---|---|\n| `packages/<dist>/src/<module>.py` | MODIFY | what changes |"
+_CONTRACT_EXAMPLE = (
+    "| File | Action | Description |\n|---|---|---|\n| `packages/<dist>/src/<module>.py` | MODIFY | what changes |"
+)
 _CONTRACT_HEADING = re.compile(r"^## Files to Create ?/ ?Modify\s*$", re.M)
 _CONTRACT_NEXT_HEADING = re.compile(r"^## ", re.M)
 _CONTRACT_TICKS = re.compile(r"`([^`\s]+)`")
@@ -226,7 +228,9 @@ def _contract_problems(task_md: str) -> List[str]:
                 problems.append(f"ambiguous multiple targets in one table row: {line[:80]!r}")
     declared = parse_task_files(task_md)
     if not declared:
-        problems.append("no backticked repo-relative file in any table row or dash bullet (prose is never a declaration)")
+        problems.append(
+            "no backticked repo-relative file in any table row or dash bullet (prose is never a declaration)"
+        )
     for path in declared:
         norm = posixpath.normpath(path)
         if path.startswith("/") or "\\" in path or re.match(r"^[A-Za-z]:", path):
@@ -242,9 +246,7 @@ def _contract_problems(task_md: str) -> List[str]:
     return problems
 
 
-def _require_contract(
-    task_md: str, *, task_file: str = "", task_id: str = ""
-) -> tuple[str, ...]:
+def _require_contract(task_md: str, *, task_file: str = "", task_id: str = "") -> tuple[str, ...]:
     """Validate declared paths before allocation or raise invalid_task_contract without charging a seat.
 
     Args:
@@ -3706,8 +3708,7 @@ class SddCoderEngine:
             ids = [i for exc in invalid for i in exc.details.get("task_ids", [])]
             raise CoderFailure(
                 "invalid_task_contract",
-                "invalid implementation target declaration; "
-                + " | ".join(exc.message for exc in invalid),
+                "invalid implementation target declaration; " + " | ".join(exc.message for exc in invalid),
                 task_file=[exc.details.get("task_file", "") for exc in invalid],
                 section=_CONTRACT_SECTION,
                 task_ids=ids + drifted,
@@ -5235,9 +5236,7 @@ class SddCoderEngine:
             await self._assessment_for(ctx, planned, planned.task_file, execution_id=execution_id)
 
         # Whole-chunk contract admission BEFORE any job/worktree/seat is touched.
-        await self._admit_contract(
-            ctx, [(tid, first[tid].task_file) for tid in task_ids], execution_id=execution_id
-        )
+        await self._admit_contract(ctx, [(tid, first[tid].task_file) for tid in task_ids], execution_id=execution_id)
 
         # FEAT-559: Use execution pool's seats when available
         if pool is not None:
