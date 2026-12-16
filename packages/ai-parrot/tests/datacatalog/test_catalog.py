@@ -1,13 +1,17 @@
 """Focused FEAT-988 acceptance tests; use local fixtures and recording I/O fakes."""
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
+import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from parrot.datacatalog.catalog import CatalogView, DataCatalog, set_default_clearance_resolver
 from parrot.datacatalog.caller import CallerScope
 from parrot.datacatalog.models import CatalogAccessDenied, CatalogEntry, CatalogGrant, Confidentiality
 from parrot.datacatalog.store import InMemoryCatalogStore
+from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
 
 
 def _table_entry(
@@ -108,8 +112,304 @@ async def test_view_grant_tenant_clearance_intersection() -> None:
     assert view.is_catalogued_slug("catalogued_hidden", source_tenant="shared") is True
 
 
+class _RecordingStore(InMemoryCatalogStore):
+    """In-memory store that counts metadata reads separately from authorization decisions."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads = 0
+
+    async def list(self, **kwargs):  # type: ignore[override]
+        self.reads += 1
+        return await super().list(**kwargs)
+
+
+class _FakeClock:
+    """Deterministic monotonic clock shared by caches under test."""
+
+    def __init__(self, start: float = 1_000.0) -> None:
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _public_slug_entry(
+    name: str,
+    slug: str,
+    *,
+    tenant: str | None = None,
+    source_tenant: str | None = None,
+    permanent_filter: dict[str, object] | None = None,
+) -> CatalogEntry:
+    """Build a public query_slug entry; the store assigns its entry ID on save."""
+    payload: dict[str, object] = {"kind": "query_slug", "name": name, "slug": slug}
+    if permanent_filter is not None:
+        payload["permanent_filter"] = permanent_filter
+    return CatalogEntry.model_validate(
+        {
+            "name": name,
+            "tenant": tenant,
+            "category": "sales",
+            "confidentiality": Confidentiality.PUBLIC,
+            "payload": payload,
+            "source_tenant": source_tenant,
+            "is_active": True,
+        }
+    )
+
+
+def _snapshot_manager(catalog: DataCatalog) -> MagicMock:
+    """Build a minimal owner manager exposing only the catalog binding."""
+    manager = MagicMock()
+    manager.data_catalog = catalog
+    return manager
+
+
+def _patch_snapshot_staging(monkeypatch: pytest.MonkeyPatch, frames: dict[str, pd.DataFrame]) -> dict[str, int]:
+    """Route staged replay fetches to synthetic frames and count source fetches per slug."""
+    from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+
+    fetches = dict.fromkeys(frames, 0)
+
+    async def _fake_fetch(self: QuerySlugSource, **params: object) -> pd.DataFrame:
+        fetches[self.slug] += 1
+        return frames[self.slug].copy(deep=True)
+
+    monkeypatch.setattr(QuerySlugSource, "fetch", _fake_fetch)
+    return fetches
+
+
 @pytest.mark.asyncio
-async def test_view_tenant_shadows_global() -> None:
+async def test_coalesced_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Race 20 loads. One query per eligible entry, even with one waiter cancelled. Fence a late obsolete completion."""
+    frames = {
+        "sales": pd.DataFrame({"region": ["east", "west"], "amount": [10, 20]}),
+        "visits": pd.DataFrame({"region": ["east", "west"], "visits": [3, 7]}),
+    }
+    fetches = _patch_snapshot_staging(monkeypatch, frames)
+    store = await _saved_store(
+        _public_slug_entry("sales", "sales"),
+        _public_slug_entry("visits", "visits"),
+    )
+    catalog = DataCatalog(store)
+    cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=True))
+    manager = _snapshot_manager(catalog)
+
+    await cache.refresh(manager)
+    waiters = [asyncio.ensure_future(cache.run_due()) for _ in range(20)]
+    waiters[0].cancel()  # a cancelled waiter leaves the other waiters running
+    results = await asyncio.gather(*waiters, return_exceptions=True)
+
+    assert sum(isinstance(result, asyncio.CancelledError) for result in results) == 1
+    assert fetches == {"sales": 1, "visits": 1}
+    assert len(cache.snapshot_keys()) == 2
+    for key in cache.snapshot_keys():
+        version = cache.snapshot(key)
+        assert version is not None
+        assert version.frame["region"].tolist() == ["east", "west"]
+        assert version.column_metadata["region"]["dtype"] == str(version.frame["region"].dtype)
+
+    # Fence a late obsolete completion: a load that finishes after invalidation never publishes.
+    fenced = CatalogSnapshotCache(DatasetCachePolicy(enabled=True))
+    fenced_manager = _snapshot_manager(DataCatalog(store))
+    await fenced.refresh(fenced_manager)
+    fenced._generation += 1  # an invalidation lands while the loads are in flight
+    await fenced.run_due()
+    assert fetches == {"sales": 2, "visits": 2}  # the in-flight loads ran but never published
+    assert all(fenced.snapshot(key) is None for key in fenced.snapshot_keys())
+    await fenced.close()
+    await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_metadata_partition() -> None:
+    """Vary grant, store, caller clearance and tenant. Invalidate during a read. Confirm bounded TTL, eviction and independent decisions."""
+    sales = _slug_entry("sales", "sales", tenant="epson", category="finance")
+    visits = _slug_entry(
+        "visits", "visits", tenant="hisense", category="finance", confidentiality=Confidentiality.INTERNAL
+    )
+    store = _RecordingStore()
+    await store.save(sales)
+    await store.save(visits)
+    other_store = _RecordingStore()
+    await other_store.save(_slug_entry("sales", "sales", tenant="epson", category="finance"))
+
+    resolver = MagicMock()
+    resolver.clearance = AsyncMock(return_value=Confidentiality.INTERNAL)
+    owner = DataCatalog(store, grant=CatalogGrant(categories=["finance"]), clearance=resolver, ttl=30.0)
+    borrower = DataCatalog(store, grant=CatalogGrant(categories=["finance"]), clearance=resolver, ttl=30.0)
+    mismatched_grant = DataCatalog(store, grant=CatalogGrant(categories=["marketing"]), ttl=30.0)
+    mismatched_ttl = DataCatalog(store, grant=CatalogGrant(categories=["finance"]), ttl=5.0)
+    mismatched_store = DataCatalog(other_store, grant=CatalogGrant(categories=["finance"]), ttl=30.0)
+
+    assert borrower.share_metadata_from(owner) is True
+    assert mismatched_grant.share_metadata_from(owner) is False
+    assert mismatched_ttl.share_metadata_from(owner) is False
+    assert mismatched_store.share_metadata_from(owner) is False
+    assert owner.share_metadata_from(owner) is False
+
+    epson = CallerScope("analyst", frozenset({"epson"}))
+    hisense = CallerScope("analyst", frozenset({"hisense"}))
+    owner_view = await owner.resolve(epson)
+    assert store.reads == 2  # one slug-guard read plus one row read
+    assert [item.exposed_name for item in owner_view.entries] == ["sales"]
+    borrower_view = await borrower.resolve(epson)
+    assert store.reads == 2  # neutral metadata hit: no repeated store reads within TTL
+    assert [item.exposed_name for item in borrower_view.entries] == [
+        item.exposed_name for item in owner_view.entries
+    ]
+
+    # Clearance and tenant shadowing stay inside every resolve: decisions are independent per caller.
+    resolver.clearance = AsyncMock(side_effect=[Confidentiality.PUBLIC, Confidentiality.INTERNAL])
+    public_view = await borrower.resolve(hisense)
+    internal_view = await borrower.resolve(hisense)
+    assert [item.exposed_name for item in public_view.entries] == []
+    assert [item.exposed_name for item in internal_view.entries] == ["visits"]
+    assert store.reads == 3  # one new tenant partition; slug keys still cached
+
+    # Invalidate during a read: the late completion is fenced and the next read reloads.
+    resolver.clearance = AsyncMock(return_value=Confidentiality.INTERNAL)
+    first = asyncio.ensure_future(owner.resolve(CallerScope("analyst", frozenset({"epson", "hisense"}))))
+    await asyncio.sleep(0)
+    owner.invalidate()
+    with pytest.raises(asyncio.CancelledError):
+        await first  # the in-flight read was fenced by the invalidation
+    reads_after_invalidate = store.reads
+    view = await borrower.resolve(CallerScope("analyst", frozenset({"epson", "hisense"})))
+    assert store.reads > reads_after_invalidate
+    assert [item.exposed_name for item in view.entries] == ["epson.sales", "hisense.visits"]
+
+    # Bounded TTL and LRU eviction: entries expire and the cache never exceeds 128 keys.
+    clock = _FakeClock()
+    timed_store = _RecordingStore()
+    await timed_store.save(_slug_entry("sales", "sales", tenant="epson", category="finance"))
+    timed = DataCatalog(timed_store, grant=CatalogGrant(categories=["finance"]), ttl=30.0)
+    timed._neutral.rows[("seed",)] = (clock.now + 30.0, timed._neutral.generation, ())
+    for index in range(200):
+        timed._neutral.rows[(f"key-{index}",)] = (clock.now + 30.0, timed._neutral.generation, ())
+        timed._bound_lru(timed._neutral.rows)
+    assert len(timed._neutral.rows) == 128
+    assert ("seed",) not in timed._neutral.rows  # the oldest key was evicted first
+
+    import parrot.datacatalog.catalog as catalog_module
+
+    original_monotonic = catalog_module.time.monotonic
+    catalog_module.time.monotonic = clock
+    try:
+        caller = CallerScope("analyst", frozenset({"epson"}))
+        await timed.resolve(caller)
+        warm_reads = timed_store.reads
+        await timed.resolve(caller)
+        assert timed_store.reads == warm_reads  # warm within TTL
+        clock.advance(31.0)
+        await timed.resolve(caller)
+    finally:
+        catalog_module.time.monotonic = original_monotonic
+    assert timed_store.reads > warm_reads  # expired entries reload after the TTL
+
+
+@pytest.mark.asyncio
+async def test_policy_and_stale_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject invalid policy, expire stale data, remove changed filters on fetch error and retry after partial success."""
+    with pytest.raises(ValidationError):
+        DatasetCachePolicy(enabled=True, unknown=True)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        DatasetCachePolicy(refresh_interval=-1)
+    with pytest.raises(ValidationError):
+        DatasetCachePolicy(max_stale_seconds=-1)
+    with pytest.raises(ValidationError):
+        DatasetCachePolicy(retry_interval=0)
+    with pytest.raises(ValidationError):
+        DatasetCachePolicy(source_revisions={"visits": "  "})
+
+    revisions = {"visits": "v1"}
+    policy = DatasetCachePolicy(enabled=True, source_revisions=revisions, max_stale_seconds=100, retry_interval=10)
+    revisions["visits"] = "tampered"  # the trusted mapping was snapshotted at validation
+    assert policy.source_revisions == {"visits": "v1"}
+    policy = policy.model_copy(update={"source_revisions": {}})  # omitted entries pass through
+    with pytest.raises(ValidationError):
+        policy.source_revisions = {}  # frozen policy
+
+    frames = {
+        "sales": pd.DataFrame({"region": ["east"], "amount": [10]}),
+        "visits": pd.DataFrame({"region": ["east"], "visits": [3]}),
+    }
+    fetches = _patch_snapshot_staging(monkeypatch, frames)
+    store = InMemoryCatalogStore()
+    await store.save(_public_slug_entry("sales", "sales"))
+    visits_stored = await store.save(_public_slug_entry("visits", "visits"))
+    visits_id = visits_stored.entry_id
+    assert visits_id is not None
+    catalog = DataCatalog(store)
+    clock = _FakeClock()
+    cache = CatalogSnapshotCache(policy)
+    cache._clock = clock
+    manager = _snapshot_manager(catalog)
+
+    await cache.refresh(manager)
+    await cache.run_due()
+    assert fetches == {"sales": 1, "visits": 1}
+    assert len(cache.snapshot_keys()) == 2
+
+    # Transient fetch failure: the identical verified descriptor keeps its stale rows within the limit.
+    from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+
+    failing = {"sales": True}
+
+    async def _flaky_fetch(self: QuerySlugSource, **params: object) -> pd.DataFrame:
+        if failing.get(self.slug):
+            fetches[self.slug] += 1
+            raise RuntimeError("transient backend error")
+        fetches[self.slug] += 1
+        return frames[self.slug].copy(deep=True)
+
+    monkeypatch.setattr(QuerySlugSource, "fetch", _flaky_fetch)
+    for record in cache._records.values():
+        if record.version is not None:
+            record.version = record.version.__class__(
+                frame=record.version.frame,
+                column_metadata=record.version.column_metadata,
+                generation=record.version.generation,
+                loaded_at=record.version.loaded_at,
+                due_at=clock.now,  # every entry is due
+            )
+    await cache.run_due()
+    assert fetches == {"sales": 2, "visits": 2}
+    stale_versions = [record.version for record in cache._records.values() if record.stale_since is not None]
+    assert len(stale_versions) == 1  # only the failed entry went stale; the other republished
+    assert len(cache.snapshot_keys()) == 2
+
+    # Expire stale data: past max_stale_seconds from the due time the copy is dropped.
+    clock.advance(101)
+    await cache.run_due()
+    assert len(cache.snapshot_keys()) == 1
+    remaining = next(iter(cache._records.values()))
+    assert remaining.exposed_name == "visits"
+
+    # Remove changed filters on fetch error: a changed descriptor is never served stale.
+    await store.save(
+        _public_slug_entry("visits", "visits", permanent_filter={"region": "east"}).model_copy(
+            update={"entry_id": visits_id}
+        )
+    )
+    catalog.invalidate()
+    await cache.refresh(manager)
+    assert len(cache.snapshot_keys()) == 2  # the changed key was dropped and restaged empty
+    changed = next(record for record in cache._records.values() if record.exposed_name == "visits")
+    assert changed.version is None
+
+    # Retry after partial success: the failed entry loads once the backend recovers.
+    failing.clear()
+    await cache.refresh(manager)
+    await cache.run_due()
+    assert fetches["sales"] == 3
+    assert len(cache.snapshot_keys()) == 2
+    assert all(cache.snapshot(key) is not None for key in cache.snapshot_keys())
+    await cache.close()
     """A fixed row shadows the global template for its tenant only."""
     global_sales = _slug_entry("sales", "global_sales", tenant_key="program_slug")
     epson_sales = _slug_entry("sales", "epson_sales", tenant="epson")
