@@ -276,8 +276,7 @@ async def test_metadata_partition() -> None:
     first = asyncio.ensure_future(owner.resolve(CallerScope("analyst", frozenset({"epson", "hisense"}))))
     await asyncio.sleep(0)
     owner.invalidate()
-    with pytest.raises(asyncio.CancelledError):
-        await first  # the in-flight read was fenced by the invalidation
+    await first  # the in-flight read completes for its waiter but its result is fenced out of the cache
     reads_after_invalidate = store.reads
     view = await borrower.resolve(CallerScope("analyst", frozenset({"epson", "hisense"})))
     assert store.reads > reads_after_invalidate
@@ -762,3 +761,26 @@ async def test_concurrent_row_reads_coalesce() -> None:
     views = await asyncio.gather(*(catalog.resolve(caller) for _ in range(5)))
     assert store.reads == 2  # one slug-guard read plus one row read for all five callers
     assert all([item.exposed_name for item in view.entries] == ["sales"] for view in views)
+
+
+@pytest.mark.asyncio
+async def test_invalidate_does_not_cancel_concurrent_waiters() -> None:
+    """invalidate() during an in-flight shared read must not raise CancelledError in waiters."""
+    gate = asyncio.Event()
+
+    class _SlowStore(_RecordingStore):
+        async def list(self, **kwargs):  # type: ignore[override]
+            await gate.wait()
+            return await super().list(**kwargs)
+
+    store = _SlowStore()
+    await store.save(_slug_entry("sales", "sales", tenant="epson", category="finance"))
+    catalog = DataCatalog(store, grant=CatalogGrant(categories=["finance"]), ttl=30.0)
+    caller = CallerScope("analyst", frozenset({"epson"}))
+    task = asyncio.ensure_future(catalog.resolve(caller))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    catalog.invalidate()
+    gate.set()
+    view = await task
+    assert [item.exposed_name for item in view.entries] == ["sales"]

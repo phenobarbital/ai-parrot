@@ -492,8 +492,8 @@ class DataCatalog:
         caches.generation += 1
         caches.rows.clear()
         caches.slug_keys = None
-        for _, task in caches.inflight.values():
-            task.cancel()
+        # In-flight loads are not cancelled: waiters shield them, so a cancel would raise
+        # CancelledError in unrelated requests. The generation check drops their results.
         caches.inflight.clear()
 
 
