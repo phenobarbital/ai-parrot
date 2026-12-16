@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1034 — Shared Catalog Dataset Snapshots
 **Spec**: `sdd/specs/shared-catalog-dataset-snapshots.spec.md`
-**Status**: in-progress
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6522, TASK-6524
@@ -113,7 +113,8 @@ PYTHONPATH=packages/ai-parrot-server/src:packages/ai-parrot/src pytest -q \
 | Test | Description |
 |---|---|
 | `test_catalog_session_slugs_adopt_public_snapshots` | Enabled policy: handler-built session holds lazy unprotected confined slugs; adoption serves the published frames with no fetch. |
-| `test_catalog_session_slugs_stay_protected_without_trust` | No/disabled policy and a mismatched entry id keep protected entries that never adopt. |
+| `test_catalog_session_slugs_stay_protected_without_trust` | No or disabled policy keeps protected entries that never adopt. |
+| `test_catalog_session_slugs_ignore_mismatched_entry_ids` | A descriptor whose `catalog_entry_id` differs from the trusted mapping stays protected. |
 
 ## Agent Instructions
 
@@ -122,4 +123,23 @@ Implement in a tree at the FEAT-1034 tip; touch only the two files above; land b
 
 ## Completion Note
 
-_Pending._
+**Completed by**: agent:sdd-fix:b17ac4d9 (/sdd-fix, folded into FEAT-1034 at the user's request) · **Date**: 2026-12-16 ·
+**Implementation commit**: `e33d379cf6` · **Resolves**: `issue:150cda84cb23`
+
+- `UserObjectsHandler._trusted_catalog_slugs` builds `{exposed_name: entry_id}` from `view.entries` (query_slug
+  entries with an id) only when the agent manager's explicit `DatasetCachePolicy` (else the agent default) is enabled.
+- `_configure_catalog_dataset_manager` → `_sync_catalog_datasources(trusted_slugs=)` → `_register_context_datasources(trusted_slugs=)`:
+  a query slug whose name and `catalog_entry_id` match registers through `DatasetManager._replay_datasources([d], trusted_slugs=)`
+  (lazy, unprotected, `catalog_confined` via `bind_catalog_source`); everything else keeps protected `add_query`. A failed
+  trusted registration goes to `failed` and is retried like any other descriptor.
+- Tests (`test_dataset_refresh_sessions.py::TestCatalogSessionSnapshotAdoption`): 4 cases pass. The adoption test sets
+  `session.dataset_cache_policy` itself, standing in for `PandasAgent._adopt_catalog_snapshots`.
+- Mutation check: with the pre-fix handler swapped in, the adoption test fails at `assert not entry.protected` (the mismatch
+  test fails because the keyword did not exist).
+- Validation Commands + feature test contract: 161 passed, 1 failed. The failure,
+  `test_datacatalog_handler.py::test_session_catalog_from_data_catalog` (`DataCatalog._row_cache` no longer exists after
+  TASK-6521), fails identically with the pre-fix handler; it is outside this task and the feature's test contract and is
+  filed as `issue:786ad002860e`.
+- Lint: `parrot sdd lint check` clean; `parrot sdd lint apply` changed nothing.
+- Not done here (out of scope): the sessionless `ask_stream` mirror noted at the end of the issue is item (b) of
+  `issue:cd697c4c8cb5`.

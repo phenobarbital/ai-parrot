@@ -146,8 +146,8 @@
       "id": "TASK-6547",
       "title": "Register server-resolved catalog query slugs for snapshot adoption",
       "slug": "catalog-session-trusted-slugs",
-      "file": "sdd/tasks/active/TASK-6547-catalog-session-trusted-slugs.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6547-catalog-session-trusted-slugs.md",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -158,7 +158,8 @@
       "parallelism_notes": "Review follow-up for issue:150cda84cb23; touches only handlers/user_objects.py and its session test.",
       "assigned_to": "agent:sdd-fix:b17ac4d9",
       "started_at": "2026-12-16T21:32:08+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-16T21:36:19+00:00",
+      "verification": "verified"
     }
   ]
 }
