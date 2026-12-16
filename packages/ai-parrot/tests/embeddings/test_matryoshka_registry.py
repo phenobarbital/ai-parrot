@@ -20,7 +20,7 @@ def fresh_registry():
 
 
 class TestMatryoshkaCacheKey:
-    """Tests that the 3-tuple cache key correctly isolates truncation dims."""
+    """Tests that the cache key correctly isolates truncation dims."""
 
     def test_different_dims_separate_instances(self, monkeypatch):
         """Two calls with the same model but different dims return distinct objects."""
@@ -110,8 +110,9 @@ class TestMatryoshkaCacheKey:
         assert a is not b
         assert counter["n"] == 2
 
-    def test_loaded_models_reports_3tuple_keys(self, monkeypatch):
-        """loaded_models() returns the 3-tuple keys."""
+    def test_loaded_models_reports_full_key(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The key includes the truncation dimension, backend and file name in order."""
+
         def stub_build(self, model_name, model_type, **kwargs):
             return MagicMock()
 
@@ -122,10 +123,12 @@ class TestMatryoshkaCacheKey:
             "nomic-ai/nomic-embed-text-v1.5",
             "huggingface",
             matryoshka={"enabled": True, "dimension": 512},
+            backend="onnx",
+            file_name="model.onnx",
         )
         keys = reg.loaded_models()
         assert len(keys) == 1
-        assert keys[0] == ("nomic-ai/nomic-embed-text-v1.5", "huggingface", 512)
+        assert keys[0] == ("nomic-ai/nomic-embed-text-v1.5", "huggingface", 512, "onnx", "model.onnx")
 
 
 class TestExtractMatryoshkaDim:

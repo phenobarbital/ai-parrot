@@ -130,8 +130,7 @@ class SkillEncoderLease:
 class EmbeddingRegistry:
     """Process-wide singleton for embedding model caching with LRU eviction.
 
-    Caches instances by ``(model_name, model_type)`` key.  Multiple
-    bots/stores/KBs sharing the same model name reuse a single instance.
+    Bots, stores and KBs reuse a wrapper when all five cache key fields match.
 
     Eviction is LRU (Least Recently Used) and triggers when the cache
     exceeds ``max_models``.  Eviction calls ``model.free()`` and logs a
@@ -548,10 +547,8 @@ class EmbeddingRegistry:
     async def unload(self, model_name: str, model_type: str = "huggingface") -> bool:
         """Remove a model from the cache and free its resources.
 
-        FEAT-150: removes ALL Matryoshka variants of the model (i.e. all
-        3-tuple keys whose first two elements match ``model_name`` and
-        ``model_type``).  This matches operator intent — "forget this model"
-        means all cached truncation-dim variants should be evicted.
+        Remove all entries matching the model name and type, regardless of
+        truncation dimension, backend or file name.
 
         Args:
             model_name: Model identifier.
@@ -651,7 +648,7 @@ class EmbeddingRegistry:
     # ------------------------------------------------------------------
 
     def loaded_models(self) -> List[CacheKey]:
-        """Return the list of currently cached ``(model_name, model_type)`` keys.
+        """Return cached wrapper keys as ``(model_name, model_type, matryoshka_dim, backend, file_name)``.
 
         Returns:
             List of tuples ordered from LRU (oldest) to MRU (newest).

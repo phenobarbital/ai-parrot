@@ -164,7 +164,7 @@ class TestLRUEviction:
 
         # model-0 should have been evicted
         loaded = registry.loaded_models()
-        assert ("model-0", "huggingface") not in loaded
+        assert ("model-0", "huggingface", None, None, None) not in loaded
         assert len(loaded) == max_m
 
     @pytest.mark.asyncio
@@ -226,10 +226,8 @@ class TestLRUEviction:
             await registry.get_or_create("model-2", "huggingface")
 
         loaded = registry.loaded_models()
-        # FEAT-150: cache keys are now 3-tuples (model_name, model_type, matryoshka_dim).
-        # Calls without matryoshka use None as the third element.
-        assert ("model-1", "huggingface", None) not in loaded
-        assert ("model-0", "huggingface", None) in loaded
+        assert ("model-1", "huggingface", None, None, None) not in loaded
+        assert ("model-0", "huggingface", None, None, None) in loaded
 
 
 # ---------------------------------------------------------------------------
@@ -253,9 +251,8 @@ class TestPreloadUnload:
             ])
 
         loaded = registry.loaded_models()
-        # FEAT-150: cache keys are now 3-tuples.
-        assert ("model-a", "huggingface", None) in loaded
-        assert ("model-b", "huggingface", None) in loaded
+        assert ("model-a", "huggingface", None, None, None) in loaded
+        assert ("model-b", "huggingface", None, None, None) in loaded
 
     @pytest.mark.asyncio
     async def test_unload_removes_and_calls_free(self):
@@ -270,7 +267,7 @@ class TestPreloadUnload:
         result = await registry.unload("model-x", "huggingface")
 
         assert result is True
-        assert ("model-x", "huggingface") not in registry.loaded_models()
+        assert registry.loaded_models() == []
         mock_model.free.assert_called_once()
 
     @pytest.mark.asyncio
