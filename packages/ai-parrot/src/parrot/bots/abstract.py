@@ -2186,7 +2186,12 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     ) -> Optional[ToolLoopGuard]:
         """Build a request guard carrying the efficiency state, or ``None`` when it does not apply."""
         policy = self._tool_efficiency_policy()
-        if policy is None or not use_tools or not self.has_tools():
+        if policy is None or not use_tools:
+            return None
+        # Router-enabled PandasAgent holds its data tools out of the persistent ToolManager and injects them
+        # per request (FEAT-931), so tool_count() is 0 even though the request runs a tool loop.
+        _deferred = getattr(self, "_deferred_data_tools", None)
+        if not self.has_tools() and not _deferred:
             return None
         if not hasattr(client, "bind_tool_loop_guard") or not hasattr(client, "reset_tool_loop_guard"):
             return None
