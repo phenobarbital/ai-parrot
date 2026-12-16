@@ -39,8 +39,8 @@
       "id": "TASK-6521",
       "title": "Publish public snapshots and share neutral metadata",
       "slug": "catalog-snapshot-owner",
-      "file": "sdd/tasks/active/TASK-6521-catalog-snapshot-owner.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6521-catalog-snapshot-owner.md",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -48,7 +48,8 @@
       "parallelism_notes": "Only catalog.py, the new owner and local catalog tests change.",
       "assigned_to": null,
       "started_at": "2026-12-16T02:46:29+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-16T03:03:32+00:00",
+      "verification": "verified"
     },
     {
       "feature": "shared-catalog-dataset-snapshots",
