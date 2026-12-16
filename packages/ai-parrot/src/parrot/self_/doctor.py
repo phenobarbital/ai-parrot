@@ -408,6 +408,47 @@ def _check_sdd(root: Path) -> list[DoctorCheck]:
     checks.append(_check_ledger_hooks(root))
     checks.append(_check_guard_hook(status))
     checks.append(_check_worktree_tests(root))
+    checks.extend(_check_deny_rules(root))
+    return checks
+
+
+def _native_sandbox_expected(root: Path) -> bool:
+    """True when the repository's SDD sandbox mode launches sessions in Claude Code's native sandbox."""
+    try:
+        from parrot.sdd.scripts.native_claude_sandbox import resolve_sandbox_mode  # lazy on purpose
+
+        return resolve_sandbox_mode(root) in ("required", "preferred")
+    except Exception:  # noqa: BLE001 — a malformed mode is reported elsewhere; here it only lowers severity
+        return False
+
+
+def _check_deny_rules(root: Path) -> list[DoctorCheck]:
+    """``Read(...)`` deny rules that hide tracked files or installed modules from a sandboxed session.
+
+    The native sandbox turns each rule into a read block, so ``Read(**/credentials*)`` also hides
+    ``redis/credentials.py``. A rule hiding code fails only where the native sandbox is the configured
+    mode; elsewhere (legacy Bubblewrap, sandbox off) the rule blocks nothing and the check is informational.
+    """
+    name = "sdd: deny rules"
+    try:
+        from parrot.sdd.deny_rules import scan_deny_rules  # lazy on purpose
+
+        findings = scan_deny_rules(root)
+    except Exception as exc:  # noqa: BLE001 — a diagnostic must never break doctor
+        return [DoctorCheck(name=name, ok=True, informational=True, detail=f"could not scan deny rules: {exc}")]
+    if not findings:
+        return [DoctorCheck(name=name, ok=True, detail="no Read deny rule hides tracked files or installed modules")]
+    native = _native_sandbox_expected(root)
+    checks: list[DoctorCheck] = []
+    for finding in findings:
+        fix = finding.remedy()
+        if finding.replacement and finding.settings.is_relative_to(root):
+            fix += " (parrot sdd install --fix-deny-rules)"
+        checks.append(DoctorCheck(
+            name=name, ok=False, informational=not (native and finding.hides_code),
+            detail=finding.describe() + ("" if native else "; blocks reads only under Claude Code's native sandbox"),
+            fix=fix,
+        ))
     return checks
 
 

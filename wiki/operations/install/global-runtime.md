@@ -270,6 +270,23 @@ parrot sdd uninstall --stalled --dry-run    # stale files + stale MCP entries, c
 - `sdd/CONVENTIONS.md` is a seed with `## Repository layout` and `## Project areas`; created once, never
   overwritten. `/sdd-insight` is not installed.
 
+### Claude Code: `Read(...)` deny rules that hide code
+
+<!-- verify: flag=sdd install:--fix-deny-rules -->
+Claude Code's native sandbox applies each `permissions.deny` `Read(<pattern>)` rule as a read block, so a rule
+written for secrets can hide ordinary files of the same name: `Read(**/credentials*)` hides
+`redis/credentials.py` in the venv (`import redis` fails) and the repository's own `credentials.py` modules
+(`git status` then shows them as modified). `parrot self doctor` reports every such rule in
+`.claude/settings.json`, `.claude/settings.local.json` and `~/.claude/settings.json` as `sdd: deny rules`, with
+the tracked files and installed modules it hides. It fails only when the rule hides code and the SDD sandbox
+mode is `required` or `preferred`; elsewhere it is informational.
+
+`parrot sdd install` prints the same warning and, for a `name*` rule, offers a strictly narrower replacement
+(`name.json`, `name.y*ml`, `name.toml`, …, keeping only the forms that hide nothing). It rewrites the rule only
+with consent: a `y` at the prompt on a terminal, or `--fix-deny-rules`; `--no-fix-deny-rules` only warns. It
+never edits `~/.claude/settings.json`, and a dotfile family such as `Read(**/.env*)` is reported but left for
+you to narrow by hand.
+
 ### Antigravity (agy): permission hook and rules
 
 <!-- verify: flag=sdd install:--no-agy-permissions -->
