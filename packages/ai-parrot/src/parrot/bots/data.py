@@ -2725,7 +2725,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                         if isinstance(_output_type, type) and issubclass(_output_type, BaseModel):
                             _candidate = response.output.strip()
                             if _candidate.startswith("```"):
-                                _candidate = _candidate.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+                                _candidate = (
+                                    _candidate.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+                                )
                             if len(_candidate) <= 32768 and _candidate.startswith("{"):
                                 try:
                                     _parsed = _output_type.model_validate_json(_candidate)
