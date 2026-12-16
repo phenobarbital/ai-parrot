@@ -35,6 +35,7 @@ keyed reads only, no in-memory row mapping).
 | `packages/ai-parrot/src/parrot/bots/data.py` | MODIFY | Await `seed_public_snapshot` in `_adopt_catalog_snapshots`. |
 | `packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py` | MODIFY | Await adoption calls; add `test_session_provenance_keyed_only_store`. |
 | `packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py` | MODIFY | Await adoption calls. |
+| `packages/ai-parrot-server/tests/handlers/test_dataset_refresh_sessions.py` | MODIFY | Await `seed_public_snapshot` in the TASK-6547 catalog-session adoption tests (landed on the branch after this task was filed). |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -83,6 +84,7 @@ comes from the store protocol.
 
 - `pytest packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py -q`
 - `pytest packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py -q`
+- `pytest packages/ai-parrot-server/tests/handlers/test_dataset_refresh_sessions.py -q`
 
 ## Test Specification
 
