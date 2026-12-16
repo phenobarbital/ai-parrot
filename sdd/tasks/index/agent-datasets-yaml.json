@@ -76,7 +76,7 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -86,8 +86,9 @@
       "parallelism_notes": "TASK-6499 consumes _agent_datasets_dir and publishes _agent_datasets_contributed and the effective revision.",
       "assigned_to": null,
       "started_at": "2026-12-16T00:36:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6500-studio-agent-datasets.md"
+      "completed_at": "2026-12-16T02:21:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6500-studio-agent-datasets.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6501",

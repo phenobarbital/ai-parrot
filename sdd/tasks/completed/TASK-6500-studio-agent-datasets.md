@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1033 - Per-Agent `datasets.yaml`
 **Spec**: `sdd/specs/agent-datasets-yaml.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6499
@@ -207,4 +207,16 @@ When you pick up this task:
 
 ## Completion Note
 
-Record the implementing agent, date, verification results and deviations at completion.
+
+- Task: TASK-6500
+- Feature: agent-datasets-yaml
+- Implementation SHA: 2d05c87bb329ef123f5a1430e7839827fe2b486d
+- Closed at (UTC): 2026-12-16T02:21:03+00:00
+- Fix commits: 2d05c87bb329ef123f5a1430e7839827fe2b486d
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fix | Merge-tier outcome=failed; compared with base by swapping changed src files: one regression (test_tooling_identity, unconditional _resolve_spec_class) fixed in 2d05c87; remaining reds also fail at base. Feedback id coder-feedback:a063b06fa31fff6ac2cdf0e2 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 323.1s · Tokens: 3388076 in/10338 out |
