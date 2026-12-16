@@ -1,0 +1,138 @@
+{
+  "feature": "shared-catalog-dataset-snapshots",
+  "feature_id": "FEAT-1034",
+  "spec": "sdd/specs/shared-catalog-dataset-snapshots.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-16T02:32:53.054602+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/datacatalog/test_catalog.py",
+          "packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py",
+          "packages/ai-parrot-server/tests/handlers/test_dataset_refresh_sessions.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:20d13abc13ac106f8b5000790ea39f7ef1431d392f931a857f9638adca553479"
+  },
+  "tasks": [
+    {
+      "feature": "shared-catalog-dataset-snapshots",
+      "feature_id": "FEAT-1034",
+      "spec": "sdd/specs/shared-catalog-dataset-snapshots.spec.md",
+      "id": "TASK-6521",
+      "title": "Publish public snapshots and share neutral metadata",
+      "slug": "catalog-snapshot-owner",
+      "file": "sdd/tasks/active/TASK-6521-catalog-snapshot-owner.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Only catalog.py, the new owner and local catalog tests change.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "shared-catalog-dataset-snapshots",
+      "feature_id": "FEAT-1034",
+      "spec": "sdd/specs/shared-catalog-dataset-snapshots.spec.md",
+      "id": "TASK-6522",
+      "title": "Adopt authorized snapshots in private managers",
+      "slug": "private-snapshot-adoption",
+      "file": "sdd/tasks/active/TASK-6522-private-snapshot-adoption.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6521"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses TASK-6521 CatalogSnapshotCache and DatasetCachePolicy in tool.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "shared-catalog-dataset-snapshots",
+      "feature_id": "FEAT-1034",
+      "spec": "sdd/specs/shared-catalog-dataset-snapshots.spec.md",
+      "id": "TASK-6523",
+      "title": "Poll and drain the owner through DatasetRefreshScheduler",
+      "slug": "catalog-owner-polling",
+      "file": "sdd/tasks/active/TASK-6523-catalog-owner-polling.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6521"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Types the polling service with TASK-6521 CatalogSnapshotCache in dataset_refresh.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "shared-catalog-dataset-snapshots",
+      "feature_id": "FEAT-1034",
+      "spec": "sdd/specs/shared-catalog-dataset-snapshots.spec.md",
+      "id": "TASK-6524",
+      "title": "Bind scoped agents and pin direct and streamed operations",
+      "slug": "scoped-snapshot-lifecycle",
+      "file": "sdd/tasks/active/TASK-6524-scoped-snapshot-lifecycle.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6521",
+        "TASK-6522"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses TASK-6521 CatalogSnapshotCache.refresh and TASK-6522 DatasetManager.seed_public_snapshot in data.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "shared-catalog-dataset-snapshots",
+      "feature_id": "FEAT-1034",
+      "spec": "sdd/specs/shared-catalog-dataset-snapshots.spec.md",
+      "id": "TASK-6525",
+      "title": "Documentation — wiki/tools/data-catalog.md",
+      "slug": "data-catalog-documentation",
+      "file": "sdd/tasks/active/TASK-6525-data-catalog-documentation.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6521",
+        "TASK-6522",
+        "TASK-6523",
+        "TASK-6524"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents TASK-6521 DatasetCachePolicy, TASK-6522 seed_public_snapshot, TASK-6523 DatasetRefreshScheduler constructor and TASK-6524 borrow_catalog_snapshots.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    }
+  ]
+}
