@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1033 - Per-Agent `datasets.yaml`
 **Spec**: `sdd/specs/agent-datasets-yaml.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -152,4 +152,15 @@ When you pick up this task:
 
 ## Completion Note
 
-Record the implementing agent, date, verification results and deviations at completion.
+
+- Task: TASK-6498
+- Feature: agent-datasets-yaml
+- Implementation SHA: 28b40e1df1142da33b441ad80984c0862ec86e64
+- Closed at (UTC): 2026-12-16T00:47:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
