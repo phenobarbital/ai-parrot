@@ -2533,6 +2533,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 user_context=user_context,
                 memory_context=_routed_skill_context or None,
                 tools_enabled=use_tools,
+                **self._tool_efficiency_prompt_kwargs(use_tools, kwargs),
                 **kwargs,
             )
             if routed.prompt_addition:
@@ -2692,8 +2693,57 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 if routed.request_tools is not None:
                     llm_kwargs["tools"] = routed.request_tools
 
-                # Call the LLM
-                response: AIMessage = await client.ask(**llm_kwargs)
+                # Call the LLM. FEAT-1036: PandasAgent bypasses BaseBot.ask, so the
+                # request's tool-efficiency scope is bound here; the ceiling is the
+                # minimum of the policy target and the forwarded max_iterations.
+                _eff_guard = self._build_efficiency_guard(
+                    client,
+                    question,
+                    use_tools=use_tools,
+                    caller_max_rounds=llm_kwargs.get("max_iterations", self._max_iterations),
+                )
+                _eff_token = client.bind_tool_loop_guard(_eff_guard) if _eff_guard is not None else None
+                try:
+                    response: AIMessage = await client.ask(**llm_kwargs)
+                finally:
+                    self._reset_tool_efficiency(client, _eff_token)
+                # FEAT-1036 (spec §2 para 4, resolved decision "Host serializes"): with the
+                # policy on, a confirmed complete round and a structured-output request, the
+                # host serializes a short, schema-valid payload locally instead of relying on
+                # a `to_json` round. A failed parse keeps the existing repair path — a
+                # successful answer is never fabricated.
+                if (
+                    _eff_guard is not None
+                    and getattr(_eff_guard, "_efficiency", None) is not None
+                    and llm_kwargs.get("structured_output") is not None
+                    and isinstance(response.output, str)
+                    and not any(getattr(tc, "name", None) == "to_json" for tc in (response.tool_calls or []))
+                ):
+                    _complete, _pending = _eff_guard._close_efficiency_round()
+                    if _complete and not _pending:
+                        _output_type = getattr(llm_kwargs["structured_output"], "output_type", None)
+                        if isinstance(_output_type, type) and issubclass(_output_type, BaseModel):
+                            _candidate = response.output.strip()
+                            if _candidate.startswith("```"):
+                                _candidate = (
+                                    _candidate.removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+                                )
+                            if len(_candidate) <= 32768 and _candidate.startswith("{"):
+                                try:
+                                    _parsed = _output_type.model_validate_json(_candidate)
+                                except Exception as _parse_exc:
+                                    self.logger.debug(
+                                        "Tool-efficiency host serialization skipped; keeping the existing "
+                                        "repair path: %s",
+                                        _parse_exc,
+                                    )
+                                else:
+                                    response.output = _parsed
+                                    response.structured_output = _parsed
+                                    self.logger.info(
+                                        "Tool-efficiency: serialized a confirmed complete result on the host "
+                                        "(skipped the to_json round)."
+                                    )
 
                 # Enhance response with conversation context metadata
                 response.set_conversation_context_info(

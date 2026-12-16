@@ -15,7 +15,7 @@ from parrot.bots.base import BaseBot, RequestToolPreparation
 from parrot.bots.prompts.builder import PromptBuilder
 from parrot.exceptions import ConfigError
 from parrot.tools.abstract import AbstractTool
-from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent
+from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent, PandasAgentResponse
 from parrot.bots.guardrails.base import (
     Guardrail,
     GuardrailAction,
@@ -26,7 +26,7 @@ from parrot.bots.guardrails.base import (
 from parrot.clients.base import AbstractClient
 from parrot.clients.google.client import GoogleGenAIClient
 from parrot.memory import InMemoryConversation
-from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig
+from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolResult
 from parrot.models.outputs import OutputMode
 
 
@@ -561,3 +561,137 @@ async def test_stream_scope_binds_per_step() -> None:
     seen.clear()
     await _drain(bot.ask_stream("question two", user_id="u", session_id="s2", use_vector_context=False))
     assert all(g is not guards[0] for g in seen if g is not None)
+
+
+class _AskRecordingClient(_RecordingClient):
+    """Recording client whose ask() captures the bound guard and the forwarded kwargs."""
+
+    supports_enforced_request_tools = True
+
+    def __init__(self, output: Any = "") -> None:
+        super().__init__()
+        self.ask_calls: List[Dict[str, Any]] = []
+        self.guards_seen: List[Any] = []
+        self._output = output
+
+    async def ask(
+        self,
+        prompt: str,
+        max_iterations: Optional[int] = None,
+        stop_tools: Optional[set] = None,
+        **kwargs: Any,
+    ) -> AIMessage:
+        """Record the bound guard and kwargs, then return a deterministic message."""
+        self.guards_seen.append(self._current_tool_loop_guard())
+        self.ask_calls.append({"prompt": prompt, "max_iterations": max_iterations, "stop_tools": stop_tools, **kwargs})
+        return AIMessage(
+            input=prompt,
+            output=self._output,
+            response=self._output if isinstance(self._output, str) else None,
+            model="stub",
+            provider="recording",
+            usage=CompletionUsage(),
+        )
+
+    async def invoke(self, prompt: str, **kwargs: Any) -> Any:
+        """Return a deterministic data-analysis router decision."""
+        return SimpleNamespace(output=DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="test"))
+
+
+def _efficiency_agent(client: AbstractClient, **settings: Any) -> PandasAgent:
+    """Build an offline PandasAgent with tool-efficiency settings and a recording client."""
+    agent = PandasAgent(
+        name="RouterStreamAgent",
+        df=pd.DataFrame({"month": ["2026-11"], "sales": [125000]}),
+        generate_eda=False,
+        dataset_router=True,
+        injection_detection=False,
+        **settings,
+    )
+    agent._llm = client
+    agent.sync_tools(client)
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_off_keeps_to_json_and_kwargs() -> None:
+    """Without the policy, llm_kwargs (max_iterations, stop_tools) and prompt match the baseline."""
+    client = _AskRecordingClient()
+    agent = _efficiency_agent(client)
+
+    await agent.ask("total sales by month", use_conversation_history=False)
+
+    call = client.ask_calls[-1]
+    assert call["max_iterations"] == agent._max_iterations == PandasAgent.DEFAULT_MAX_ITERATIONS
+    assert call["stop_tools"] == {"to_json"}
+    assert "tool_efficiency" not in " ".join(map(str, call))
+    # The per-call ToolLoopGuard exists (FEAT-1013) but carries no efficiency state when the policy is off.
+    assert getattr(client.guards_seen[-1], "_efficiency", None) is None
+    assert client._current_tool_loop_guard() is None
+    assert "<tool_efficiency>" not in call["system_prompt"]
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_ceiling_is_min_of_limits() -> None:
+    """max_tool_rounds=3 with max_iterations=10 -> guard ceiling 3; max_tool_rounds=None, fast, max_iterations=1 -> 1."""
+    client = _AskRecordingClient()
+    agent = _efficiency_agent(client, tool_efficiency=True, max_tool_rounds=3)
+
+    await agent.ask("total sales by month", use_conversation_history=False)
+
+    guard = client.guards_seen[-1]
+    assert guard is not None
+    assert guard._efficiency is not None
+    assert guard._efficiency.max_rounds == 3
+    assert client.ask_calls[-1]["max_iterations"] == 10
+    assert client._current_tool_loop_guard() is None
+
+    fast_client = _AskRecordingClient()
+    fast_agent = _efficiency_agent(fast_client, tool_efficiency=True, tool_efficiency_mode="fast")
+
+    await fast_agent.ask("total sales by month", use_conversation_history=False, max_iterations=1)
+
+    fast_guard = fast_client.guards_seen[-1]
+    assert fast_guard is not None
+    assert fast_guard._efficiency is not None
+    assert fast_guard._efficiency.max_rounds == 1
+    assert fast_client.ask_calls[-1]["max_iterations"] == 1
+    assert fast_client._current_tool_loop_guard() is None
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_host_serializes_confirmed_complete() -> None:
+    """A confirmed complete round with a short schema-valid payload is serialized on the host."""
+    payload = '{"explanation": "Sales total 125000 for 2026-11.", "data_variable": null}'
+    client = _AskRecordingClient(output=payload)
+    agent = _efficiency_agent(client, tool_efficiency=True)
+    agent.tool_result_covers_request = lambda question, records: True  # type: ignore[method-assign]
+
+    response = await agent.ask("total sales by month", use_conversation_history=False)
+
+    # The recording client runs no tools, so the round has no records: seed one trusted, sufficient
+    # dispatch so the bound guard closes the round as confirmed complete (spec §2 para 4).
+    guard = client.guards_seen[-1]
+    assert guard is not None and guard._efficiency is not None
+    sufficient = next(
+        tool for tool in agent._collect_deferred_data_tools() if getattr(tool, "result_sufficient_for_answer", False)
+    )
+    guard._record_round_result(sufficient, ToolResult(status="success", result={"sales": 125000}))
+    response = await agent.ask("total sales by month", use_conversation_history=False)
+
+    assert isinstance(response.output, PandasAgentResponse)
+    assert response.output.explanation == "Sales total 125000 for 2026-11."
+    assert response.is_structured is True
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_failed_parse_keeps_existing_path() -> None:
+    """A failed parse never fabricates a successful structured answer; the raw text is kept."""
+    client = _AskRecordingClient(output="not json at all")
+    agent = _efficiency_agent(client, tool_efficiency=True)
+    agent.tool_result_covers_request = lambda question, records: True  # type: ignore[method-assign]
+
+    response = await agent.ask("total sales by month", use_conversation_history=False)
+
+    assert response.output == "not json at all"
+    assert response.is_structured is False
