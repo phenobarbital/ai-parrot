@@ -3,6 +3,10 @@
 Scopes: "runtime-only" (bootstrap: uv, Python, entry points, PATH, parrot_tools.wiki — offline, repo-free),
 "full" (runtime + host configs + toolkits + SDD readiness iff <root>/sdd exists),
 "sdd" (full with SDD readiness forced). Every parrot.sdd.* import is lazy and absence-tolerant.
+
+Repo-only installs: when no managed runtime exists under ``parrot_home()`` and the doctor itself runs from
+another venv (ai-parrot installed in a project ``.venv``), the runtime block checks THAT venv instead of
+reporting the absent ``~/.parrot`` layout as broken (see ``project_runtime``).
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from parrot.launcher import InstallRoot, MANAGED_PYTHON, parrot_home, script_path  # TASK-4071, TASK-5184
+from parrot.launcher import InstallRoot, MANAGED_PYTHON, is_managed, parrot_home, script_path  # TASK-4071, TASK-5184
 from parrot.self_.components import managed_venv  # TASK-4079
 from parrot.self_.uv import UV_MAX_VERSION, UV_MIN_VERSION, legacy_uv_files, resolve_uv
 
@@ -145,10 +149,15 @@ def _check_entrypoints() -> DoctorCheck:
     )
 
 
-def _check_tools_wiki() -> DoctorCheck:
-    """Rev 0.5 C20: ``parrot_tools.wiki`` imports in the managed venv (ai-parrot-tools is base runtime)."""
-    python = script_path(managed_venv(), "python")
-    fix = "parrot self update"
+def _check_tools_wiki(venv: Path | None = None) -> DoctorCheck:
+    """Rev 0.5 C20: ``parrot_tools.wiki`` imports in the managed venv (ai-parrot-tools is base runtime).
+
+    Args:
+        venv: A project venv to probe instead of the managed one (repo-only installs).
+    """
+    python = script_path(venv or managed_venv(), "python")
+    label = "project venv" if venv is not None else "managed venv"
+    fix = f"install ai-parrot-tools into {venv} (uv pip install ai-parrot-tools)" if venv is not None else "parrot self update"
     if not python.exists():
         return DoctorCheck(name="parrot_tools.wiki", ok=False, detail=f"no interpreter at {python}", fix=fix)
     try:
@@ -158,7 +167,7 @@ def _check_tools_wiki() -> DoctorCheck:
     if result.returncode != 0:
         lines = result.stderr.strip().splitlines()
         return DoctorCheck(name="parrot_tools.wiki", ok=False, detail=lines[-1] if lines else "import failed", fix=fix)
-    return DoctorCheck(name="parrot_tools.wiki", ok=True, detail="importable in the managed venv")
+    return DoctorCheck(name="parrot_tools.wiki", ok=True, detail=f"importable in the {label}")
 
 
 _LOCKSTEP_PROBE = (
@@ -171,10 +180,14 @@ _LOCKSTEP_PROBE = (
 )
 
 
-def _check_runtime_lockstep() -> DoctorCheck:
-    """C20 / TASK-5117: ai-parrot and ai-parrot-tools are at the same version in the managed venv."""
+def _check_runtime_lockstep(venv: Path | None = None) -> DoctorCheck:
+    """C20 / TASK-5117: ai-parrot and ai-parrot-tools are at the same version in the managed venv.
+
+    Args:
+        venv: A project venv to probe instead of the managed one (repo-only installs).
+    """
     name = "runtime lockstep"
-    python = script_path(managed_venv(), "python")
+    python = script_path(venv or managed_venv(), "python")
     if not python.exists():
         return DoctorCheck(name=name, ok=True, informational=True, detail=f"no interpreter at {python}")
     try:
@@ -191,8 +204,75 @@ def _check_runtime_lockstep() -> DoctorCheck:
     from parrot.self_.components import version_sort_key
 
     lower = min(core, tools, key=version_sort_key)
-    return DoctorCheck(name=name, ok=False, detail=f"ai-parrot {core} but ai-parrot-tools {tools}",
-                       fix=f"parrot self update --version {lower}")
+    if venv is not None:
+        fix = f"install matching versions into {venv} (uv pip install ai-parrot=={lower} ai-parrot-tools=={lower})"
+    else:
+        fix = f"parrot self update --version {lower}"
+    return DoctorCheck(name=name, ok=False, detail=f"ai-parrot {core} but ai-parrot-tools {tools}", fix=fix)
+
+
+# --- Repo-only installs: no managed runtime, ai-parrot lives in a project venv ---
+
+
+def project_runtime() -> Path | None:
+    """Return the venv the doctor runs from when the install is repo-only, else None.
+
+    Repo-only means both: nothing of the managed runtime exists (neither ``parrot_home()/venv`` nor the
+    ``parrot`` shim under ``parrot_home()/bin``), and this interpreter is a venv other than the managed one.
+    A partially installed managed runtime is NOT repo-only: it stays under the managed checks so the
+    breakage is reported.
+    """
+    if sys.prefix == sys.base_prefix or is_managed():
+        return None
+    shim = parrot_home() / "bin" / ("parrot.exe" if os.name == "nt" else "parrot")
+    try:
+        if managed_venv().exists() or shim.exists():
+            return None
+    except OSError:
+        return None
+    return Path(sys.prefix)
+
+
+def _check_project_python(venv: Path) -> DoctorCheck:
+    """Report the project venv that stands in for the managed runtime (informational: any supported Python is fine)."""
+    version = ".".join(str(part) for part in sys.version_info[:3])
+    return DoctorCheck(
+        name="python", ok=True, informational=True,
+        detail=f"project venv {venv} (Python {version}); no managed runtime at {parrot_home()} — repo-only install",
+    )
+
+
+def _check_project_entrypoints(venv: Path) -> DoctorCheck:
+    """The three console scripts exist in the project venv (no ``~/.parrot/bin`` shims in a repo-only install)."""
+    missing = [n for n in RUNTIME_ENTRYPOINTS if not script_path(venv, n).exists()]
+    return DoctorCheck(
+        name="runtime entry points", ok=not missing,
+        detail=f"all present in {venv}" if not missing else f"missing in {venv}: {', '.join(missing)}",
+        fix="" if not missing else f"reinstall ai-parrot and ai-parrot-tools into {venv}",
+    )
+
+
+def _project_runtime_checks(venv: Path) -> list[DoctorCheck]:
+    """Runtime block of a repo-only install: the same questions, asked of the project venv.
+
+    The ``uv layout`` and ``PATH`` checks are dropped: both are about ``~/.parrot/bin``, which a repo-only
+    install does not have.
+    """
+    uv = _check_uv()
+    if not uv.ok:
+        # The pinned uv range only serves `parrot self add --here`; the project venv itself runs without it.
+        uv = uv.model_copy(update={
+            "informational": True,
+            "detail": uv.detail.replace(" — re-run install-parrot --global", "") + " (only `parrot self add --here` needs it)",
+            "fix": f"put a uv >={UV_MIN_VERSION},<{UV_MAX_VERSION} on your PATH",
+        })
+    return [
+        uv,
+        _check_project_python(venv),
+        _check_project_entrypoints(venv),
+        _check_tools_wiki(venv),
+        _check_runtime_lockstep(venv),
+    ]
 
 
 # --- C15: SDD readiness (lazy, absence-tolerant; run only in "full" with <root>/sdd present, or "sdd") ---
@@ -774,16 +854,23 @@ def run_doctor(
     "runtime-only" (C14 bootstrap) touches neither ``root`` nor the network and includes parrot_tools.wiki
     and the ai-parrot / ai-parrot-tools version lockstep (rev 0.5 C20, TASK-5117); "full" adds host configs, toolkits and — iff ``root/sdd`` exists — the C15 SDD readiness checks;
     "sdd" forces the latter.
+
+    In a repo-only install (``project_runtime()``) the runtime block checks the project venv the doctor runs
+    from, in every scope, instead of the managed runtime that was never installed.
     """
-    checks = [
-        _check_uv(),
-        _check_uv_layout(),
-        _check_python(),
-        _check_entrypoints(),
-        _check_path(),
-        _check_tools_wiki(),
-        _check_runtime_lockstep(),
-    ]
+    project_venv = project_runtime()
+    if project_venv is not None:
+        checks = _project_runtime_checks(project_venv)
+    else:
+        checks = [
+            _check_uv(),
+            _check_uv_layout(),
+            _check_python(),
+            _check_entrypoints(),
+            _check_path(),
+            _check_tools_wiki(),
+            _check_runtime_lockstep(),
+        ]
     if scope == "runtime-only":
         return checks
     if install_root is not None:

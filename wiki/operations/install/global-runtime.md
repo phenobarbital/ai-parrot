@@ -129,7 +129,10 @@ parrot self uninstall --yes
 - `self env` prints the venv the launcher resolves, the rule that picked it, and versions. `--init` creates the
   navconfig files instead (see above).
 - `self doctor` diagnoses the runtime, host configs and toolkit requirements; it exits 1 only when a
-  non-informational check in the selected scope fails. `--sdd` forces the repository-readiness checks (origin
+  non-informational check in the selected scope fails. In a repo-only install (nothing of the managed runtime
+  under `~/.parrot`, and the doctor running from another venv such as the project `.venv`) the runtime checks
+  target that venv: entry points, `parrot_tools.wiki` and the version lockstep are probed there, and the
+  `~/.parrot/bin` checks (`uv layout`, `PATH`) are dropped. `--sdd` forces the repository-readiness checks (origin
   remote, base branch, committed ledger, worktrees ignore, `.gitattributes` block, ledger git hooks, `gh` auth,
   `jq` and `python3` while the installed commands use them, SDD files current; host CLIs informational). `--runtime-only` is the bootstrap's scope (managed uv,
   Python, entry points, PATH) and is mutually exclusive with `--sdd`.

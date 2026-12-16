@@ -61,7 +61,8 @@ def update(version: str | None) -> None:
 def doctor(sdd_scope: bool, runtime_only: bool) -> None:
     """Diagnose the managed runtime, host configs, toolkit requirements and SDD readiness.
 
-    Exit 1 only when a non-informational check in the selected scope fails.
+    Exit 1 only when a non-informational check in the selected scope fails. In a repo-only install (no
+    managed runtime under ~/.parrot, ai-parrot in the project venv) the runtime checks target that venv.
     """
     from parrot.launcher import explicit_project_pin, install_root
     from parrot.self_.doctor import failed, run_doctor
