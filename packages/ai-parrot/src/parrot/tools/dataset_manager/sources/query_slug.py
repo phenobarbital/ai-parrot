@@ -198,16 +198,16 @@ class QuerySlugSource(DataSource):
             finally:
                 try:
                     await qy.close()
-                except Exception as exc:  # noqa: BLE001 — close must never mask the query outcome
-                    self.logger.debug("QS close failed for slug '%s': %s", self.slug, exc)
+                except Exception:  # noqa: BLE001 — close must never mask the query outcome
+                    self.logger.debug("Query datasource close failed")
 
             if error or not isinstance(df, pd.DataFrame) or df.empty:
                 return {}
 
             return {col: str(dtype) for col, dtype in df.dtypes.items()}
 
-        except Exception as e:
-            self.logger.debug("prefetch_schema failed for slug '%s': %s", self.slug, e)
+        except Exception:
+            self.logger.debug("Query datasource schema prefetch failed")
             return {}
 
     #: Set for datasets registered from the data catalog (FEAT-988).
@@ -243,7 +243,7 @@ class QuerySlugSource(DataSource):
             params["refresh"] = True
         # Merge: permanent filter overwrites runtime params
         merged = {**params, **self._permanent_filter}
-        self.logger.info("EXECUTING QUERY SOURCE: %s", self.slug)
+        self.logger.info("Executing query datasource")
         if self.is_multiquery:
             qs_cls = _get_multiqs()
         else:
@@ -263,8 +263,8 @@ class QuerySlugSource(DataSource):
         finally:
             try:
                 await qy.close()
-            except Exception as exc:  # noqa: BLE001 — close must never mask the query outcome
-                self.logger.debug("QS close failed for slug '%s': %s", self.slug, exc)
+            except Exception:  # noqa: BLE001 — close must never mask the query outcome
+                self.logger.debug("Query datasource close failed")
 
         if error:
             if isinstance(error, BaseException):
@@ -379,8 +379,8 @@ class MultiQuerySlugSource(DataSource):
 
                 schema.update({col: str(dtype) for col, dtype in df.dtypes.items()})
 
-            except Exception as e:
-                self.logger.debug("prefetch_schema failed for slug '%s': %s", slug, e)
+            except Exception:
+                self.logger.debug("Query datasource schema prefetch failed")
 
         return schema
 
@@ -407,7 +407,7 @@ class MultiQuerySlugSource(DataSource):
         frames: List[pd.DataFrame] = []
 
         for slug in self.slugs:
-            self.logger.info("EXECUTING QUERY SOURCE: %s", slug)
+            self.logger.info("Executing query datasource")
             try:
                 qs_cls = _get_qs()
                 if qs_cls is None:
@@ -419,17 +419,17 @@ class MultiQuerySlugSource(DataSource):
                 df, error = await qy.query(output_format="pandas")
 
                 if error:
-                    self.logger.error("QuerySource slug '%s' failed: %s", slug, error)
+                    self.logger.error("Query datasource failed")
                     continue
 
                 if not isinstance(df, pd.DataFrame):
-                    self.logger.error("QuerySource slug '%s' did not return a DataFrame", slug)
+                    self.logger.error("Query datasource did not return a DataFrame")
                     continue
 
                 frames.append(df)
 
-            except Exception as e:
-                self.logger.error("Failed to load query slug '%s': %s", slug, e)
+            except Exception:
+                self.logger.error("Failed to load query datasource")
 
         if not frames:
             raise RuntimeError(f"MultiQuerySlugSource: no slug returned data for slugs: {self.slugs}")

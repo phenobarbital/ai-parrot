@@ -203,7 +203,7 @@ class SQLQuerySource(DataSource):
         escaped_params = {k: self._escape_value(v) for k, v in params.items() if k in required}
         final_sql = self.sql.format(**escaped_params)
 
-        self.logger.info("Executing SQL via %s: %s...", self.driver, final_sql[:100])
+        self.logger.info("Executing SQL datasource")
 
         try:
             credentials, dsn = self._get_connection_args()
