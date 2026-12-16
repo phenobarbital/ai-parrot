@@ -3963,9 +3963,11 @@ class SddCoderEngine:
         context: Dict[str, Any] = {
             "task_id": task_id,
             "original_diagnostic": meta.get("diagnostic", ""),
-            "available_checks": sorted(self._review_checks.get(attempt_uid, ("", set()))[1])
-            if attempt_uid in self._review_checks
-            else [],
+            "available_checks": (
+                sorted(self._review_checks.get(attempt_uid, ("", set()))[1])
+                if attempt_uid in self._review_checks
+                else []
+            ),
         }
         return ctx, classify, context
 

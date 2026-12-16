@@ -687,9 +687,7 @@ class RecoveryStore:
                 for item in _patch_sections(blob.layer, (directory / blob.blob).read_bytes()):
                     items.append(item)
             elif blob.kind == "symlink":
-                items.append(
-                    {"layer": blob.layer, "path": blob.path, "excerpt": "", "unavailable_reason": "symlink"}
-                )
+                items.append({"layer": blob.layer, "path": blob.path, "excerpt": "", "unavailable_reason": "symlink"})
             else:
                 text, reason = _excerpt((directory / blob.blob).read_bytes()[: EXCERPT_CHARS * 4])
                 items.append({"layer": blob.layer, "path": blob.path, "excerpt": text, "unavailable_reason": reason})
@@ -728,7 +726,9 @@ class RecoveryStore:
                 ``recovery_stale`` (cursor or snapshot revision no longer current, or an unissued page).
         """
         async with self.lock_for(attempt_uid):
-            return await asyncio.to_thread(self._report_sync, attempt_uid, execution_id, cursor, classify, context or {})
+            return await asyncio.to_thread(
+                self._report_sync, attempt_uid, execution_id, cursor, classify, context or {}
+            )
 
     def _report_sync(
         self,
@@ -769,8 +769,13 @@ class RecoveryStore:
         if int(review["next_index"]) >= total:
             report_ref = hashlib.sha256(
                 _canonical(
-                    {"attempt": attempt_uid, "digest": snapshot.digest, "revision": revision, "owner": tag,
-                     "items": [list(_item_key(i)) for i in items]}
+                    {
+                        "attempt": attempt_uid,
+                        "digest": snapshot.digest,
+                        "revision": revision,
+                        "owner": tag,
+                        "items": [list(_item_key(i)) for i in items],
+                    }
                 )
             ).hexdigest()
             review["report_ref"] = report_ref
@@ -847,7 +852,8 @@ class RecoveryStore:
             or (review.get("digest"), review.get("revision"), review.get("owner")) != (snapshot.digest, revision, tag)
         ):
             raise RecoveryReviewError(
-                "recovery_review_required", "retrieve every page of the report before resolving; report_ref is not current"
+                "recovery_review_required",
+                "retrieve every page of the report before resolving; report_ref is not current",
             )
         items = self._build_items(snapshot, directory, classify)
         expected = {_item_key(i) for i in items}

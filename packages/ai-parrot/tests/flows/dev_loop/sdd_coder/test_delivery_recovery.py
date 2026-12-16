@@ -458,8 +458,7 @@ def _resolution(items, last, **over) -> RecoveryResolution:
         reason="the work is sound",
         review_evidence="read every page",
         paths=[
-            RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="reuse", reason="keep it")
-            for i in items
+            RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="reuse", reason="keep it") for i in items
         ],
     )
     base.update(over)
@@ -511,7 +510,9 @@ async def test_review_binding_rejects_foreign_stale_skipped_and_partial(tmp_path
     assert raised.value.code == "recovery_review_required"
     ghost = RecoveryPathDisposition(path="ghost.py", layer="untracked", action="exclude", reason="not there")
     with pytest.raises(RecoveryReviewError) as raised:
-        await store.resolve(UID, OWNER, _resolution(items, last, paths=_resolution(items, last).paths + [ghost]), classify=_classify)
+        await store.resolve(
+            UID, OWNER, _resolution(items, last, paths=_resolution(items, last).paths + [ghost]), classify=_classify
+        )
     assert raised.value.code == "recovery_scope_mismatch"
     assert UID in await store.pending_attempts() and store.is_held(UID)
 
@@ -537,7 +538,9 @@ async def test_review_resolution_replay_conflict_and_concurrency(tmp_path: Path)
     assert all(e.code == "recovery_conflict" for e in errors)
     # Non-discard choices stay held and pending transfer.
     assert winner.state == "pending_transfer" and store.is_held(UID) and UID in await store.pending_attempts()
-    again, is_new = await store.resolve(UID, OWNER, reuse if winner.request_id == reuse.request_id else other, classify=_classify)
+    again, is_new = await store.resolve(
+        UID, OWNER, reuse if winner.request_id == reuse.request_id else other, classify=_classify
+    )
     assert again == winner and not is_new
     conflicting = other if winner.request_id == reuse.request_id else reuse
     with pytest.raises(RecoveryReviewError) as raised:
@@ -545,7 +548,9 @@ async def test_review_resolution_replay_conflict_and_concurrency(tmp_path: Path)
     assert raised.value.code == "recovery_conflict"
     # Same request id with a different payload is a conflict too.
     with pytest.raises(RecoveryReviewError):
-        await store.resolve(UID, OWNER, _resolution(items, last, request_id=winner.request_id, reason="changed"), classify=_classify)
+        await store.resolve(
+            UID, OWNER, _resolution(items, last, request_id=winner.request_id, reason="changed"), classify=_classify
+        )
 
 
 async def test_discard_needs_consistent_complete_dispositions_and_releases(tmp_path: Path) -> None:
