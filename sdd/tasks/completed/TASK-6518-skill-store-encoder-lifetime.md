@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1035 — Shared Embedding Model Registry for Skills
 **Spec**: `sdd/specs/shared-embedding-model-registry.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6517
@@ -234,4 +234,15 @@ async def test_ranking_equivalence(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6518
+- Feature: shared-embedding-model-registry
+- Implementation SHA: 9f35b26f4bf780e7fd834fbff5cd7eb215ecfa66
+- Closed at (UTC): 2026-12-16T02:55:02+00:00
+- Fix commits: 9f35b26f4bf780e7fd834fbff5cd7eb215ecfa66
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 498s · Tokens: 4400727 in / 24011 out. Feedback: coder-feedback:4839862b24b1a53819e34dbc (flag-set-after-work-guard) |

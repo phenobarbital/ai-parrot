@@ -57,7 +57,7 @@
       "feature": "shared-embedding-model-registry",
       "feature_id": "FEAT-1035",
       "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -67,8 +67,9 @@
       "parallelism_notes": "Uses SkillEncoderLease.use, release and EmbeddingRegistry.acquire_skill_encoder from TASK-6517 in registry.py.",
       "assigned_to": null,
       "started_at": "2026-12-16T02:31:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6518-skill-store-encoder-lifetime.md"
+      "completed_at": "2026-12-16T02:55:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6518-skill-store-encoder-lifetime.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6519",
