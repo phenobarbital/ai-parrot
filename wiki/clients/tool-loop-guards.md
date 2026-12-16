@@ -1,6 +1,6 @@
 ---
 title: "Tool Loop Guards: Duplicate Failure Blocking and Spiral Halts"
-summary: "Per-request ToolLoopGuard bound by AbstractClient: refuses repeats of failed tool calls, exhausts tools after consecutive failures, and lets GoogleGenAIClient stop a tool spiral."
+summary: "Per-request ToolLoopGuard bound by AbstractClient: refuses repeats of failed tool calls, exhausts tools after consecutive failures, and lets GoogleGenAIClient stop a tool spiral. Tool efficiency (FEAT-1036) adds profiles, limits, trusted completion, and reuse exclusions."
 ---
 
 # Tool-Loop Guards: Duplicate-Failure Blocking and Spiral Halts
@@ -284,6 +284,44 @@ OpenAI, Anthropic or Bedrock `ask()` loops: this feature adds none.
   `_has_pandas_repl_tool()`), or when you set `extra_loop_hint`. Both
   `build_loop_note()` and `build_forced_synthesis_prompt()` are domain-neutral
   by default.
+
+## Tool efficiency (FEAT-1036)
+
+The tool-efficiency layer adds profiles, limits, trusted completion, and reuse exclusions to the existing guard. It is designed to reduce unnecessary tool calls and improve response times by leveraging trusted tool results and enforcing round limits.
+
+### Profiles and Limits
+
+The tool-efficiency policy supports three profiles:
+
+- **fast**: Targets 2 tool rounds.
+- **balanced**: Targets 5 tool rounds (default).
+- **thorough**: Targets 10 tool rounds.
+
+A configured `max_tool_rounds` (1–50) overrides the profile default. The effective ceiling is the minimum of the requested limit, any existing `max_iterations`, stricter caller limit, and client hard ceiling. Reserve one synthesis generation where the provider permits it.
+
+### Supported Clients
+
+- **Google chat and stream**: Enforce the limits and support trusted completion.
+- **Other clients**: Receive portable agent instructions and their existing guard behavior.
+
+### Trusted Completion
+
+A tool can declare `result_sufficient_for_answer` as a hint. A trusted agent hook must confirm that this successful round covers all outstanding intents. The default declines early termination. For a confirmed complete result, disable further tools for one synthesis using the current output contract.
+
+### Reuse Exclusions
+
+Reuse is disabled for:
+
+- Writes
+- Files
+- Volatile tools
+- Sensitive data
+- Resolver or output guards present
+- Oversized results
+
+### Synthetic Two-Call Example
+
+A synthetic complete cluster result with trusted coverage causes one tool dispatch and one synthesis. No skill lookup, exploratory Python, or `to_json` round is needed. Validate dates, rates, samples, and all matched clusters in normal and streamed replies.
 
 ## Related
 
