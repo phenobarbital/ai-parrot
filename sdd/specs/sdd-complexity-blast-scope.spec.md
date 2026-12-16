@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-1040
 **Date**: 2026-12-17
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ---
