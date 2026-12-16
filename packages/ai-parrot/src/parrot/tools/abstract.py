@@ -439,6 +439,10 @@ class AbstractTool(EventEmitterMixin, ABC):
     description: str = None
     args_schema: Type[BaseModel] = AbstractToolArgsSchema
     return_direct: bool = False
+    # FEAT-1036: server-side trust declarations. Independent opt-ins; the model can never assert them.
+    read_only: bool = False
+    deterministic: bool = False
+    result_sufficient_for_answer: bool = False
     routing_meta: Dict = None  # Set per-instance in __init__ to avoid mutable default
     # FEAT-264: optional credential provider ID.  When set, the tool-loop
     # seam resolves a per-user credential via CredentialBroker before calling
@@ -506,6 +510,13 @@ class AbstractTool(EventEmitterMixin, ABC):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         gates.validate_tool_subclass(cls)
+
+    def evidence_scope(self) -> Optional[str]:
+        """Return a trusted, stable dataset/version identity for result reuse, or ``None`` to bypass reuse.
+
+        Must exclude credentials and user data. The default ``None`` disables reuse for this tool.
+        """
+        return None
 
     @property
     def _current_pctx(self) -> Optional[Any]:

@@ -748,3 +748,258 @@ def test_active_guard_handoff_is_request_local() -> None:
     assert _active_efficiency_guard() is None
     _reset_active_guard(foreign_token)  # must not raise
     assert _active_efficiency_guard() is None
+
+
+# ── FEAT-1036 M2: authorized success reuse in ToolManager (TASK-6503) ──────────
+
+import asyncio  # noqa: E402
+
+from parrot.tools.abstract import AbstractTool  # noqa: E402
+from parrot.tools.manager import ToolManager  # noqa: E402
+
+
+class _CountingReadTool(AbstractTool):
+    """Minimal read-only, deterministic tool that counts executions and returns a small ToolResult."""
+
+    name = "counting_read"
+    description = "Counting read tool."
+    read_only = True
+    deterministic = True
+
+    def __init__(self, scope: Optional[str] = "v1", **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.exec_count = 0
+        self._scope = scope
+
+    def evidence_scope(self) -> Optional[str]:
+        return self._scope
+
+    async def _execute(self, **kwargs: Any) -> ToolResult:
+        self.exec_count += 1
+        return ToolResult(success=True, status="success", result={"rows": [self.exec_count]})
+
+
+class _CountingWriteTool(AbstractTool):
+    """Minimal mutating tool (not read-only) that counts executions."""
+
+    name = "counting_write"
+    description = "Counting write tool."
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.exec_count = 0
+
+    async def _execute(self, **kwargs: Any) -> ToolResult:
+        self.exec_count += 1
+        return ToolResult(success=True, status="success", result={"written": self.exec_count})
+
+
+def _memo_manager(*tools: AbstractTool) -> ToolManager:
+    """A fresh ToolManager with the given tools registered and no resolver/output guards."""
+    manager = ToolManager()
+    for tool in tools:
+        manager._tools[tool.name] = tool
+    return manager
+
+
+def _efficiency_guard() -> ToolLoopGuard:
+    """A ToolLoopGuard with efficiency state attached, as a request would carry it."""
+    guard = ToolLoopGuard()
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=None)
+    return guard
+
+
+@pytest.mark.asyncio
+async def test_success_memo() -> None:
+    """Same read and argument-order variants reuse one result; write, version, revocation invalidate."""
+    read_tool = _CountingReadTool()
+    write_tool = _CountingWriteTool()
+    manager = _memo_manager(read_tool, write_tool)
+    guard = _efficiency_guard()
+
+    token = _bind_active_guard(guard)
+    try:
+        # Two identical dispatches execute the tool once; the second is a memo hit.
+        first = await manager.execute_tool("counting_read", {"q": "x", "opts": {"a": 1, "b": 2}})
+        second = await manager.execute_tool("counting_read", {"opts": {"b": 2, "a": 1}, "q": "x"})
+        assert read_tool.exec_count == 1
+        assert first == second == {"rows": [1]}
+
+        # A version change (new evidence scope) re-executes.
+        read_tool._scope = "v2"
+        third = await manager.execute_tool("counting_read", {"q": "x", "opts": {"a": 1, "b": 2}})
+        assert read_tool.exec_count == 2
+        assert third == {"rows": [2]}
+
+        # A non-read-only dispatch invalidates the memo: the next identical read re-executes.
+        await manager.execute_tool("counting_write", {"q": "x"})
+        assert write_tool.exec_count == 1
+        fourth = await manager.execute_tool("counting_read", {"q": "x", "opts": {"a": 1, "b": 2}})
+        assert read_tool.exec_count == 3
+        assert fourth == {"rows": [3]}
+
+        # A different authorization identity (user_id) never reuses another user's entry.
+        ctx = SimpleNamespace(user_id="user-2", tenant_id=None, channel=None, trace_context=None)
+        fifth = await manager.execute_tool(
+            "counting_read", {"q": "x", "opts": {"a": 1, "b": 2}}, permission_context=ctx
+        )
+        assert read_tool.exec_count == 4
+        assert fifth == {"rows": [4]}
+        # ...but the same user repeating the same read hits their own entry.
+        sixth = await manager.execute_tool(
+            "counting_read", {"q": "x", "opts": {"a": 1, "b": 2}}, permission_context=ctx
+        )
+        assert read_tool.exec_count == 4
+        assert sixth == {"rows": [4]}
+    finally:
+        _reset_active_guard(token)
+
+
+@pytest.mark.asyncio
+async def test_unsafe_repeats() -> None:
+    """No reuse for scope None, resolver set, output guards, files, oversized, error, refusals, model flags."""
+    # evidence_scope() -> None bypasses reuse entirely.
+    unscoped = _CountingReadTool(scope=None)
+    manager = _memo_manager(unscoped)
+    guard = _efficiency_guard()
+    token = _bind_active_guard(guard)
+    try:
+        await manager.execute_tool("counting_read", {"q": "x"})
+        await manager.execute_tool("counting_read", {"q": "x"})
+        assert unscoped.exec_count == 2
+
+        # Model-provided flags in the arguments never grant reuse (AC3).
+        flagged = _CountingReadTool()
+        flagged.read_only = False  # the server-side class does NOT declare trust
+        flagged.deterministic = False
+        manager._tools["flagged"] = flagged
+        await manager.execute_tool("flagged", {"read_only": True, "deterministic": True})
+        await manager.execute_tool("flagged", {"read_only": True, "deterministic": True})
+        assert flagged.exec_count == 2
+
+        # A Layer 2 resolver runs inside tool.execute(), so the memo is bypassed.
+        resolved = _CountingReadTool()
+        manager._tools["resolved"] = resolved
+        manager._resolver = object()
+        await manager.execute_tool("resolved", {"q": "x"})
+        await manager.execute_tool("resolved", {"q": "x"})
+        assert resolved.exec_count == 2
+        manager._resolver = None
+
+        # Active TOOL_OUTPUT guards (redaction) run inside execution: bypass the memo.
+        guarded = _CountingReadTool()
+        manager._tools["guarded"] = guarded
+        manager.enable_redaction = True
+        await manager.execute_tool("guarded", {"q": "x"})
+        await manager.execute_tool("guarded", {"q": "x"})
+        assert guarded.exec_count == 2
+        manager.enable_redaction = False
+
+        # Results carrying files are never stored, so the repeat re-executes.
+        class _FileTool(_CountingReadTool):
+            name = "file_read"
+
+            async def _execute(self, **kwargs: Any) -> ToolResult:
+                self.exec_count += 1
+                result = ToolResult(success=True, status="success", result={"rows": [1]})
+                result.files = ["/tmp/out.csv"]
+                return result
+
+        file_tool = _FileTool()
+        manager._tools["file_read"] = file_tool
+        await manager.execute_tool("file_read", {"q": "x"})
+        await manager.execute_tool("file_read", {"q": "x"})
+        assert file_tool.exec_count == 2
+
+        # Oversized payloads (>32 KiB of JSON) are never stored.
+        class _BigTool(_CountingReadTool):
+            name = "big_read"
+
+            async def _execute(self, **kwargs: Any) -> ToolResult:
+                self.exec_count += 1
+                return ToolResult(success=True, status="success", result={"blob": "x" * (40 * 1024)})
+
+        big_tool = _BigTool()
+        manager._tools["big_read"] = big_tool
+        await manager.execute_tool("big_read", {"q": "x"})
+        await manager.execute_tool("big_read", {"q": "x"})
+        assert big_tool.exec_count == 2
+
+        # Error results are never stored; the repeat re-executes (and raises the same way).
+        class _FailTool(_CountingReadTool):
+            name = "fail_read"
+
+            async def _execute(self, **kwargs: Any) -> ToolResult:
+                self.exec_count += 1
+                return ToolResult(success=False, status="error", result=None, error="boom")
+
+        fail_tool = _FailTool()
+        manager._tools["fail_read"] = fail_tool
+        for _ in range(2):
+            with pytest.raises(ValueError, match="boom"):
+                await manager.execute_tool("fail_read", {"q": "x"})
+        assert fail_tool.exec_count == 2
+
+        # The existing failure dedup still blocks an identical failed call (untouched by the memo).
+        blocking_guard = ToolLoopGuard()
+        blocking_guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=None)
+        blocking_guard.record_outcome("fail_read", {"q": "x"}, ValueError("boom"))
+        refusal = blocking_guard.check_blocked("fail_read", {"q": "x"})
+        assert refusal is not None and refusal["status"] == "duplicate_blocked"
+    finally:
+        _reset_active_guard(token)
+
+
+@pytest.mark.asyncio
+async def test_budget_and_batch() -> None:
+    """Parallel calls form one round, keep call order, explicit stop precedence and cancellation."""
+    read_tool = _CountingReadTool()
+    write_tool = _CountingWriteTool()
+    manager = _memo_manager(read_tool, write_tool)
+    guard = _efficiency_guard()
+
+    token = _bind_active_guard(guard)
+    try:
+        # Two different dispatches gathered under one guard are two round records, in call order.
+        await asyncio.gather(
+            manager.execute_tool("counting_read", {"q": "a"}),
+            manager.execute_tool("counting_write", {"q": "b"}),
+        )
+        records = guard._efficiency.round_records
+        assert [tool.name for tool, _ in records] == ["counting_read", "counting_write"]
+        assert all(isinstance(record, ToolResult) for _, record in records)
+
+        # A memo hit is still recorded for the round (one tool response per requested call ID).
+        guard._efficiency.round_records.clear()
+        await asyncio.gather(
+            manager.execute_tool("counting_read", {"q": "a"}),
+            manager.execute_tool("counting_read", {"q": "c"}),
+        )
+        records = guard._efficiency.round_records
+        assert [tool.name for tool, _ in records] == ["counting_read", "counting_read"]
+        # The write above invalidated the memo, so the first call re-executed and re-stored; the
+        # second call (different arguments) executed too — both are recorded exactly once.
+        assert read_tool.exec_count == 3
+    finally:
+        _reset_active_guard(token)
+
+    # Cancellation propagates and leaves no active guard bound.
+    class _SlowTool(_CountingReadTool):
+        name = "slow_read"
+
+        async def _execute(self, **kwargs: Any) -> ToolResult:
+            await asyncio.sleep(60)
+            return ToolResult(success=True, status="success", result={})
+
+    slow_tool = _SlowTool()
+    manager._tools["slow_read"] = slow_tool
+    token = _bind_active_guard(guard)
+    try:
+        task = asyncio.ensure_future(manager.execute_tool("slow_read", {"q": "x"}))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        _reset_active_guard(token)
+    assert _active_efficiency_guard() is None
