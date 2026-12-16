@@ -146,6 +146,9 @@ def build_verdict(
 
     for runner in sorted(runners_without_baseline):
         verdict_notes.append(f"no baseline for {runner}")
+    # An ``unknown`` baseline fails the gate; say WHY (sandbox denial, unresolvable ref, timeout).
+    for detail in sorted({item.detail for item in baseline if item.status == "unknown" and item.detail}):
+        verdict_notes.append(f"baseline unknown: {detail}")
 
     if any(report.status == "timed_out" for report in reports):
         status = "timed_out"

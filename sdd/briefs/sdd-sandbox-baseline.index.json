@@ -1,0 +1,35 @@
+{
+  "feature": "sdd-sandbox-baseline",
+  "feature_id": "BRIEF-sdd-sandbox-baseline",
+  "spec": "sdd/briefs/sdd-sandbox-baseline.brief.md",
+  "type": "brief",
+  "base_branch": "main",
+  "created_at": "2026-12-16",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-sdd-sandbox-baseline-1",
+      "slug": "baseline-integration",
+      "title": "Make sandboxed baseline comparisons reliable",
+      "feature_id": "BRIEF-sdd-sandbox-baseline",
+      "feature": "sdd-sandbox-baseline",
+      "spec": "sdd/briefs/sdd-sandbox-baseline.brief.md",
+      "status": "done-with-issues",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Exclusive: baseline lifecycle and sandbox policies share Git administration resources.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T11:28:39+00:00",
+      "completed_at": "2026-12-16T11:39:17+00:00",
+      "file": "sdd/briefs/sdd-sandbox-baseline/tasks/HOTFIX-sdd-sandbox-baseline-1-baseline-integration.md",
+      "verification": "partial"
+    }
+  ]
+}
