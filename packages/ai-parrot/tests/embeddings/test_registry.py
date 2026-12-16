@@ -1,5 +1,6 @@
 """Unit tests for EmbeddingRegistry (TASK-374)."""
 import asyncio
+import threading
 import pytest
 from unittest.mock import MagicMock, patch, call
 
@@ -439,3 +440,291 @@ class TestSyncAccess:
             registry.get_or_create_sync("sync-model", "huggingface")
 
         assert call_count == 1
+
+
+# ---------------------------------------------------------------------------
+# Shared raw skill-encoder leases (FEAT-1035 / TASK-6517)
+# ---------------------------------------------------------------------------
+
+
+class _FakeEncoder:
+    """Offline fake raw encoder with a counting free()."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.free_count = 0
+
+    def free(self) -> None:
+        self.free_count += 1
+
+
+class _CountingLoader:
+    """Blocking counting loader: waits on a barrier event inside the worker thread."""
+
+    def __init__(self) -> None:
+        self.calls: list = []
+        self.models: list = []
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.block = False
+
+    def __call__(self, name: str) -> _FakeEncoder:
+        self.calls.append(name)
+        if self.block:
+            self.started.set()
+            if not self.release.wait(timeout=10):
+                raise RuntimeError("test loader barrier timed out")
+        model = _FakeEncoder(name)
+        self.models.append(model)
+        return model
+
+
+@pytest.mark.asyncio
+async def test_one_cold_load() -> None:
+    """Race 32 acquisitions across two keys, including one cancelled waiter."""
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.instance(max_models=10)
+    loaders = {"model-a": _CountingLoader(), "model-b": _CountingLoader()}
+    for loader in loaders.values():
+        loader.block = True
+
+    async def acquire(name: str):
+        return await registry.acquire_skill_encoder(name, loader=loaders[name])
+
+    # 16 acquisitions per key; the loaders block until every task waits.
+    tasks_a = [asyncio.ensure_future(acquire("model-a")) for _ in range(16)]
+    tasks_b = [asyncio.ensure_future(acquire("model-b")) for _ in range(16)]
+
+    # Both cold loads start independently (different keys make progress).
+    assert await asyncio.wait_for(asyncio.to_thread(loaders["model-a"].started.wait, 5), 5)
+    assert await asyncio.wait_for(asyncio.to_thread(loaders["model-b"].started.wait, 5), 5)
+
+    # Cancel one joiner per key; the initiator and other joiners stay intact.
+    # tasks[0] is the cold initiator (reused=False); cancelling it would
+    # strand the initiator's owner reference, so cancel joiners instead.
+    tasks_a[1].cancel()
+    tasks_b[1].cancel()
+    for t in (tasks_a[1], tasks_b[1]):
+        with pytest.raises(asyncio.CancelledError):
+            await t
+
+    # The loop stays responsive while the workers remain blocked.
+    await asyncio.sleep(0.01)
+
+    loaders["model-a"].release.set()
+    loaders["model-b"].release.set()
+    leases_a = await asyncio.gather(tasks_a[0], *tasks_a[2:])
+    leases_b = await asyncio.gather(tasks_b[0], *tasks_b[2:])
+
+    # Exactly one construction per key.
+    assert loaders["model-a"].calls == ["model-a"]
+    assert loaders["model-b"].calls == ["model-b"]
+
+    # Object identity per key; the cold initiator sees reused=False.
+    model_a = loaders["model-a"].models[0]
+    model_b = loaders["model-b"].models[0]
+    assert all(lease.model is model_a for lease in leases_a)
+    assert all(lease.model is model_b for lease in leases_b)
+    assert model_a is not model_b
+    assert leases_a[0].reused is False
+    assert leases_b[0].reused is False
+    assert all(lease.reused for lease in leases_a[1:])
+    assert all(lease.reused for lease in leases_b[1:])
+
+    # The cancelled waiters left no stranded state behind.
+    assert len(registry._skill_entries) == 2
+
+    for lease in leases_a + leases_b:
+        await lease.release()
+    assert len(registry._skill_entries) == 0
+    assert model_a.free_count == 1
+    assert model_b.free_count == 1
+
+
+@pytest.mark.asyncio
+async def test_retry_and_retire() -> None:
+    """Exercise failed and abandoned cold loads, capacity, clear, fork reset and double release."""
+    import os
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.instance(max_models=10)
+
+    # -- Invalid input ------------------------------------------------------
+    with pytest.raises(ValueError):
+        await registry.acquire_skill_encoder("", loader=lambda name: None)
+    with pytest.raises(ValueError):
+        await registry.acquire_skill_encoder("   ", loader=lambda name: None)
+
+    # -- Failure fan-out, no retained traceback, working retry --------------
+    attempts = {"count": 0}
+    first_load_started = threading.Event()
+    first_load_release = threading.Event()
+
+    def flaky_loader(name: str) -> _FakeEncoder:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            # Block so both acquisitions join the same in-flight load
+            # before it fails; otherwise a late acquisition could become a
+            # fresh initiator after the failed entry is forgotten.
+            first_load_started.set()
+            if not first_load_release.wait(timeout=10):
+                raise RuntimeError("test loader barrier timed out")
+            raise RuntimeError("boom")
+        return _FakeEncoder(name)
+
+    waiter_1 = asyncio.ensure_future(registry.acquire_skill_encoder("flaky", loader=flaky_loader))
+    assert await asyncio.wait_for(asyncio.to_thread(first_load_started.wait, 5), 5)
+    waiter_2 = asyncio.ensure_future(registry.acquire_skill_encoder("flaky", loader=flaky_loader))
+    await asyncio.sleep(0)  # let the joiner attach to the pending load
+    first_load_release.set()
+    results = await asyncio.gather(waiter_1, waiter_2, return_exceptions=True)
+    assert len(results) == 2
+    # All waiters of the same load receive the same failure.
+    assert all(isinstance(r, RuntimeError) and str(r) == "boom" for r in results), results
+    # The failed entry is forgotten: nothing retained, retry reloads.
+    assert len(registry._skill_entries) == 0
+
+    lease = await registry.acquire_skill_encoder("flaky", loader=flaky_loader)
+    assert attempts["count"] == 2
+    assert lease.reused is False
+    await lease.release()
+    assert len(registry._skill_entries) == 0
+
+    # -- All waiters cancelling: the orphan load drains without stranding ---
+    orphan_loader = _CountingLoader()
+    orphan_loader.block = True
+    waiters = [asyncio.ensure_future(registry.acquire_skill_encoder("orphan", loader=orphan_loader)) for _ in range(3)]
+    assert await asyncio.wait_for(asyncio.to_thread(orphan_loader.started.wait, 5), 5)
+    for task in waiters:
+        task.cancel()
+    for task in waiters:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    orphan_loader.release.set()
+    # Wait until the worker completes and drains the unreferenced entry.
+    for _ in range(200):
+        if not registry._skill_entries:
+            break
+        await asyncio.sleep(0.01)
+    assert len(registry._skill_entries) == 0
+    # The abandoned model was disposed, not retained.
+    assert orphan_loader.models[0].free_count == 1
+
+    # -- Capacity: raw count is independent of the wrapper cache ------------
+    # Reset the singleton so max_models=1 is honored on first creation.
+    EmbeddingRegistry._instance = None
+    small = EmbeddingRegistry.instance(max_models=1)
+    first = await small.acquire_skill_encoder("only-slot", loader=lambda name: _FakeEncoder(name))
+    # A compatible existing key remains available at capacity.
+    second = await small.acquire_skill_encoder("only-slot", loader=lambda name: _FakeEncoder(name))
+    assert second.reused is True
+    assert second.model is first.model
+    # A new key signals busy capacity.
+    with pytest.raises(RuntimeError, match="^skill_encoder_busy$"):
+        await small.acquire_skill_encoder("other", loader=lambda name: _FakeEncoder(name))
+    # The wrapper cache has its own limit and still works.
+    with patch.object(small, "_build_model", return_value=_make_mock_model()):
+        wrapper = await small.get_or_create("wrapper-model", "huggingface")
+    assert wrapper is not None
+
+    # -- clear() retires the active key; owners may finish ------------------
+    small.clear()
+    with pytest.raises(RuntimeError, match="^skill_encoder_busy$"):
+        await small.acquire_skill_encoder("only-slot", loader=lambda name: _FakeEncoder(name))
+    # Existing owners can still use the model after clear.
+    with first.use() as model:
+        assert model is first.model
+    # Releases are idempotent.
+    await first.release()
+    await first.release()
+    await second.release()
+    assert len(small._skill_entries) == 0
+    assert first.model.free_count == 1
+    # A released lease refuses new use.
+    with pytest.raises(RuntimeError):
+        first.use()
+
+    # -- Fork reset: the child starts with fresh raw state ------------------
+    EmbeddingRegistry._instance = None
+    parent = EmbeddingRegistry.instance(max_models=4)
+    parent_lease = await parent.acquire_skill_encoder("shared", loader=lambda name: _FakeEncoder(name))
+    if hasattr(os, "fork"):
+        rfd, wfd = os.pipe()
+        pid = os.fork()
+        if pid == 0:  # child
+            try:
+                os.close(rfd)
+                ok = len(parent._skill_entries) == 0 and parent._skill_lock.acquire(blocking=False)
+                os.write(wfd, b"1" if ok else b"0")
+            finally:
+                os._exit(0)
+        os.close(wfd)
+        assert os.read(rfd, 1) == b"1"
+        os.close(rfd)
+        os.waitpid(pid, 0)
+    # The parent is unaffected by the child reset.
+    assert len(parent._skill_entries) == 1
+    await parent_lease.release()
+    assert len(parent._skill_entries) == 0
+
+
+@pytest.mark.asyncio
+async def test_inference_survives_cleanup() -> None:
+    """Cancel the awaiter while the worker remains blocked and retire every owner."""
+    from parrot.embeddings.registry import EmbeddingRegistry
+
+    registry = EmbeddingRegistry.instance(max_models=10)
+    loader = _CountingLoader()  # fast loader: construction completes at once
+    lease = await registry.acquire_skill_encoder("busy-model", loader=loader)
+    assert lease.reused is False
+
+    # Start an inference whose worker blocks inside the pinned use.
+    encode_started = threading.Event()
+    encode_release = threading.Event()
+
+    def _encode() -> str:
+        with lease.use() as model:
+            encode_started.set()
+            if not encode_release.wait(timeout=10):
+                raise RuntimeError("encode barrier timed out")
+            return model.name
+
+    worker = asyncio.ensure_future(asyncio.to_thread(_encode))
+    assert await asyncio.wait_for(asyncio.to_thread(encode_started.wait, 5), 5)
+
+    # Administrative cleanup retires the entry while inference runs.
+    registry.clear()
+    with pytest.raises(RuntimeError, match="^skill_encoder_busy$"):
+        await registry.acquire_skill_encoder("busy-model", loader=lambda name: _FakeEncoder(name))
+    # The slot stays occupied and the model is not freed mid-inference.
+    assert len(registry._skill_entries) == 1
+    assert lease.model.free_count == 0
+
+    # Cancel the awaiter: the worker thread keeps the pin regardless.
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await worker
+    assert len(registry._skill_entries) == 1
+    assert lease.model.free_count == 0
+
+    # Release every owner: still pinned by the running worker.
+    await lease.release()
+    await lease.release()  # idempotent
+    assert len(registry._skill_entries) == 1
+    assert lease.model.free_count == 0
+
+    # The final use exit disposes the model and frees the slot.
+    encode_release.set()
+    for _ in range(200):
+        if not registry._skill_entries:
+            break
+        await asyncio.sleep(0.01)
+    assert len(registry._skill_entries) == 0
+    assert lease.model.free_count == 1
+
+    # The key is available again after draining.
+    fresh = await registry.acquire_skill_encoder("busy-model", loader=lambda name: _FakeEncoder(name))
+    assert fresh.reused is False
+    await fresh.release()
+    assert len(registry._skill_entries) == 0

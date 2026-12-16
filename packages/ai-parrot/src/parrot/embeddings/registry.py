@@ -20,11 +20,14 @@ Usage:
 """
 from __future__ import annotations
 import asyncio
+import os
 import threading
 import importlib
 from collections import OrderedDict
+from concurrent.futures import Future
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Callable, ContextManager, Dict, Iterator, List, Optional, Tuple, Any
 
 from navconfig.logging import logging
 from parrot._imports import lazy_import  # noqa: F401 — used by subclasses for lazy sentence-transformers
@@ -50,6 +53,78 @@ class RegistryStats:
     cache_misses: int = 0
     evictions: int = 0
     gpu_memory_mb: Optional[float] = None
+
+
+class _SkillEncoderEntry:
+    """Private per-key bookkeeping for one shared raw skill encoder.
+
+    Tracks the thread-safe load completion, the owner (lease) count, the
+    number of pinned in-flight uses and the retirement flag.  All fields
+    are mutated only while holding the registry's raw-state lock.
+    """
+
+    __slots__ = ("future", "owners", "pins", "retiring")
+
+    def __init__(self, future: Future) -> None:
+        self.future: Future = future
+        self.owners: int = 0
+        self.pins: int = 0
+        self.retiring: bool = False
+
+
+class SkillEncoderLease:
+    """Hold a borrowed encoder. # shortcut: local encoders only, revisit for a second compatible provider."""
+
+    def __init__(
+        self,
+        registry: "EmbeddingRegistry",
+        key: str,
+        entry: _SkillEncoderEntry,
+        model: Any,
+        reused: bool,
+    ) -> None:
+        self._registry = registry
+        self._key = key
+        self._entry = entry
+        self.model: Any = model
+        self.reused: bool = reused
+        self._released: bool = False
+
+    def use(self) -> ContextManager[Any]:
+        """Reserve a use before scheduling and keep it through worker exit. Reject work after release.
+
+        Returns:
+            A synchronous context manager yielding the shared encoder.  The
+            pin is claimed atomically on entry and released exactly once on
+            exit, so an active inference keeps the model alive even across
+            an administrative ``clear()``.
+
+        Raises:
+            RuntimeError: If the lease was already released.
+        """
+        registry = self._registry
+        with registry._skill_lock:
+            if self._released:
+                raise RuntimeError("SkillEncoderLease.use() called after release()")
+            self._entry.pins += 1
+
+        @contextmanager
+        def _pinned() -> Iterator[Any]:
+            try:
+                yield self.model
+            finally:
+                registry._skill_unpin(self._key, self._entry)
+
+        return _pinned()
+
+    async def release(self) -> None:
+        """Relinquish one owner once, allowing queued and running work to drain."""
+        registry = self._registry
+        with registry._skill_lock:
+            if self._released:
+                return
+            self._released = True
+        registry._skill_release_owner(self._key, self._entry)
 
 
 class EmbeddingRegistry:
@@ -95,6 +170,31 @@ class EmbeddingRegistry:
             "evictions": 0,
         }
         self.logger = logging.getLogger("parrot.EmbeddingRegistry")
+        # FEAT-1035: separate state for shared raw skill encoders.  Kept
+        # fully independent from the wrapper LRU above so wrapper eviction
+        # can never free a model with active owners or in-flight inference.
+        self._skill_lock: threading.Lock = threading.Lock()
+        self._skill_entries: Dict[str, _SkillEncoderEntry] = {}
+        self._register_skill_fork_reset()
+
+    def _register_skill_fork_reset(self) -> None:
+        """Reset inherited raw-encoder locks and entries in a forked child.
+
+        After ``fork()`` the child inherits locks in whatever state the
+        parent held them and futures whose worker threads do not exist in
+        the child; both must be discarded before the child uses them.
+        """
+        if not hasattr(os, "register_at_fork"):
+            return  # pragma: no cover — non-POSIX platforms
+        pid = os.getpid()
+
+        def _reset_in_child() -> None:
+            if os.getpid() == pid:
+                return
+            self._skill_lock = threading.Lock()
+            self._skill_entries = {}
+
+        os.register_at_fork(after_in_child=_reset_in_child)
 
     # ------------------------------------------------------------------
     # Singleton
@@ -289,6 +389,144 @@ class EmbeddingRegistry:
 
         return model
 
+    # ------------------------------------------------------------------
+    # Shared raw skill encoders (FEAT-1035)
+    # ------------------------------------------------------------------
+
+    async def acquire_skill_encoder(
+        self,
+        model_name: str,
+        *,
+        loader: Callable[[str], Any],
+    ) -> SkillEncoderLease:
+        """Join or own one off-loop load. Raise ValueError for invalid names and signal busy capacity.
+
+        The first compatible acquisition reserves a slot and constructs the
+        encoder off the event loop; concurrent acquisitions for the same
+        name join the same load through a thread-safe ``Future`` and a
+        shielded loop-local wait, so cancelling one waiter never aborts the
+        others.  Raw entries are counted separately from the wrapper LRU
+        and capped by the same ``_max_models`` limit.
+
+        Args:
+            model_name: Canonical model identifier from trusted settings.
+            loader: Trusted factory called once, off-loop, with the name.
+
+        Returns:
+            A ``SkillEncoderLease`` owning one reference to the shared
+            encoder.  ``lease.reused`` is ``False`` for the cold initiator
+            and ``True`` for joiners.
+
+        Raises:
+            ValueError: If ``model_name`` is empty or not a string.
+            RuntimeError: ``"skill_encoder_busy"`` when every raw slot is
+                occupied or the key is being retired.
+            Exception: Whatever the loader raised, fanned out to every
+                waiter; the failed entry is forgotten so a retry reloads.
+        """
+        if not isinstance(model_name, str) or not model_name.strip():
+            raise ValueError("acquire_skill_encoder requires a non-empty model name")
+        key = model_name.strip()
+
+        with self._skill_lock:
+            entry = self._skill_entries.get(key)
+            if entry is not None and entry.retiring:
+                raise RuntimeError("skill_encoder_busy")
+            if entry is None:
+                if len(self._skill_entries) >= self._max_models:
+                    raise RuntimeError("skill_encoder_busy")
+                future: Future = Future()
+                entry = _SkillEncoderEntry(future)
+                self._skill_entries[key] = entry
+                reused = False
+                thread = threading.Thread(
+                    target=self._run_skill_loader,
+                    args=(key, entry, loader),
+                    name=f"skill-encoder-load-{key}",
+                    daemon=True,
+                )
+                thread.start()
+            else:
+                reused = True
+            entry.owners += 1
+            future = entry.future
+
+        try:
+            model = await asyncio.shield(asyncio.wrap_future(future))
+        except BaseException:
+            # Detach only this waiter: cancellation must not abort the
+            # shared load, and a failure fans out without being retained.
+            with self._skill_lock:
+                entry.owners -= 1
+                self._skill_maybe_drain_locked(key, entry)
+            raise
+
+        return SkillEncoderLease(self, key, entry, model, reused)
+
+    def _run_skill_loader(
+        self,
+        key: str,
+        entry: _SkillEncoderEntry,
+        loader: Callable[[str], Any],
+    ) -> None:
+        """Construct the encoder off-loop and complete the shared future.
+
+        Runs on a dedicated daemon thread so the result is delivered even
+        if every initiating loop stops waiting.  A failed result is
+        forgotten immediately — the registry never retains the exception
+        or its traceback — so a later acquisition retries the load.
+        """
+        try:
+            model = loader(key)
+        except BaseException as exc:
+            with self._skill_lock:
+                # Fence late completions by entry identity: only forget the
+                # entry this load actually belongs to.
+                if self._skill_entries.get(key) is entry:
+                    del self._skill_entries[key]
+            entry.future.set_exception(exc)
+            return
+        entry.future.set_result(model)
+        with self._skill_lock:
+            # Drain a completed load whose waiters all vanished so a
+            # cancellation cannot strand capacity.
+            self._skill_maybe_drain_locked(key, entry)
+
+    def _skill_maybe_drain_locked(self, key: str, entry: _SkillEncoderEntry) -> None:
+        """Drop an entry with no owners and no pins.  Caller holds the lock."""
+        if entry.owners > 0 or entry.pins > 0:
+            return
+        if not entry.future.done():
+            # Load still in flight; the worker drains it on completion.
+            return
+        if self._skill_entries.get(key) is entry:
+            del self._skill_entries[key]
+        exc = entry.future.exception()
+        if exc is None:
+            self._dispose_skill_model(entry.future.result())
+
+    def _skill_release_owner(self, key: str, entry: _SkillEncoderEntry) -> None:
+        """Drop one owner reference and drain the entry when it reaches zero."""
+        with self._skill_lock:
+            entry.owners -= 1
+            self._skill_maybe_drain_locked(key, entry)
+
+    def _skill_unpin(self, key: str, entry: _SkillEncoderEntry) -> None:
+        """Release one in-flight use; the final exit disposes a retired model."""
+        with self._skill_lock:
+            entry.pins -= 1
+            self._skill_maybe_drain_locked(key, entry)
+
+    def _dispose_skill_model(self, model: Any) -> None:
+        """Best-effort disposal of a raw encoder; never raises, never logs content."""
+        free = getattr(model, "free", None)
+        if not callable(free):
+            return
+        try:
+            free()
+        except Exception:  # pragma: no cover
+            pass
+
     async def preload(self, models: List[Dict[str, str]]) -> None:
         """Eagerly load a list of models into the registry cache.
 
@@ -448,6 +686,10 @@ class EmbeddingRegistry:
         """Remove all cached models and free their GPU resources.
 
         Intended for test isolation.  Calls ``free()`` on every cached model.
+        Additionally retires every raw skill-encoder entry: existing owners
+        and in-flight uses keep the model alive until the final use exits,
+        while new acquisitions of a retiring key are rejected with
+        ``RuntimeError("skill_encoder_busy")``.
         """
         for key, model in list(self._cache.items()):
             try:
@@ -457,4 +699,10 @@ class EmbeddingRegistry:
         self._cache.clear()
         self._async_locks.clear()
         self._stats = {"hits": 0, "misses": 0, "evictions": 0}
+        with self._skill_lock:
+            entries = list(self._skill_entries.items())
+            for _key, entry in entries:
+                entry.retiring = True
+            for key, entry in entries:
+                self._skill_maybe_drain_locked(key, entry)
         self.logger.debug("EmbeddingRegistry cache cleared")
