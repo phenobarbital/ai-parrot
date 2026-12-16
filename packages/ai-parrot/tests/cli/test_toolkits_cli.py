@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -25,6 +27,14 @@ def _linked_worktree(tmp_path: Path) -> tuple[Path, Path]:
     return primary, linked
 
 
+@contextlib.contextmanager
+def _repository(tmp_path: Path) -> Iterator[str]:
+    """Enter an isolated directory that is a git repository: implicit installs refuse anything else."""
+    with CliRunner().isolated_filesystem(temp_dir=tmp_path) as cwd:
+        (Path(cwd) / ".git").mkdir()
+        yield cwd
+
+
 def _snapshot_files(root: Path) -> dict[str, bytes]:
     """Return a byte-exact snapshot of every file below ``root``."""
     return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
@@ -38,7 +48,7 @@ def test_toolkits_is_registered():
 
 
 def test_list_on_empty_repo(tmp_path):
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path):
+    with _repository(tmp_path):
         result = CliRunner().invoke(cli, ["toolkits", "list"])
         assert result.exit_code == 0
         assert "querysource" in result.output
@@ -48,7 +58,7 @@ def test_list_on_empty_repo(tmp_path):
 def test_no_tty_without_names_exits_2(tmp_path, monkeypatch):
     """AC2 — CI must fail (exit 2) with instructions, never hang on a picker."""
     monkeypatch.setattr("sys.stdin.isatty", lambda: False)
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path):
+    with _repository(tmp_path):
         result = CliRunner().invoke(cli, ["toolkits", "install"])
         assert result.exit_code == 2
         assert "non-interactive" in result.output.lower()
@@ -56,7 +66,7 @@ def test_no_tty_without_names_exits_2(tmp_path, monkeypatch):
 
 def test_install_unknown_name_reports_cleanly(tmp_path):
     """An unknown name exits 1 with the name in the message and writes nothing (AC8)."""
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path) as cwd:
+    with _repository(tmp_path) as cwd:
         result = CliRunner().invoke(cli, ["toolkits", "install", "not-a-template", "--yes"])
         assert result.exit_code == 1
         assert "not-a-template" in result.output
@@ -66,7 +76,7 @@ def test_install_unknown_name_reports_cleanly(tmp_path):
 def test_google_host_warns_user_global(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Spec §8 Q1 — installing into `google` prints a user-global blast-radius warning."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path):
+    with _repository(tmp_path):
         result = CliRunner().invoke(cli, ["toolkits", "install", "memory", "--host", "google", "--yes"])
         assert result.exit_code == 0
         assert "user-global" in result.output.lower()
@@ -77,7 +87,7 @@ def test_google_host_warns_user_global(tmp_path: Path, monkeypatch: pytest.Monke
 def test_status_with_only_claude_config_reports_claude_present_others_absent(tmp_path, monkeypatch):
     """`status` with no `--host` reports on every host kind, not only detected ones."""
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path) as cwd:
+    with _repository(tmp_path) as cwd:
         (Path(cwd) / ".mcp.json").write_text('{"mcpServers": {}}', encoding="utf-8")
         result = CliRunner().invoke(cli, ["toolkits", "status"])
         assert result.exit_code == 0
@@ -103,7 +113,7 @@ def test_status_with_only_claude_config_reports_claude_present_others_absent(tmp
 def test_toolkits_install_offers_self_add(tmp_path, monkeypatch):
     """Spec §4 — a missing distribution prints the `parrot self add <name>` hint after install."""
     monkeypatch.setattr("parrot.mcp.toolkit_install.dist_available", lambda _dists: False)
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path):
+    with _repository(tmp_path):
         result = CliRunner().invoke(cli, ["toolkits", "install", "scraping", "--yes"])
         assert result.exit_code == 0, result.output
         assert "parrot self add scraping" in result.output
@@ -111,7 +121,7 @@ def test_toolkits_install_offers_self_add(tmp_path, monkeypatch):
 
 def test_list_hints_self_add_for_missing_dist(tmp_path, monkeypatch):
     monkeypatch.setattr("parrot.mcp.toolkit_install.dist_available", lambda _dists: False)
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path):
+    with _repository(tmp_path):
         result = CliRunner().invoke(cli, ["toolkits", "list"])
         assert result.exit_code == 0, result.output
         assert "querysource: missing distribution" in result.output
@@ -120,7 +130,7 @@ def test_list_hints_self_add_for_missing_dist(tmp_path, monkeypatch):
 
 def test_no_hint_when_dist_available(tmp_path, monkeypatch):
     monkeypatch.setattr("parrot.mcp.toolkit_install.dist_available", lambda _dists: True)
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path):
+    with _repository(tmp_path):
         result = CliRunner().invoke(cli, ["toolkits", "install", "memory", "--yes"])
         assert result.exit_code == 0, result.output
         assert "parrot self add" not in result.output
@@ -192,7 +202,7 @@ def test_toolkits_cli_portable_flag(
     service = Mock(wraps=original)
     monkeypatch.setattr(toolkit_install, service_name, service)
 
-    with CliRunner().isolated_filesystem(temp_dir=tmp_path):
+    with _repository(tmp_path):
         result = CliRunner().invoke(
             cli,
             ["toolkits", verb, "memory", "--host", "claude", "--yes", *flags],
@@ -220,3 +230,27 @@ def test_toolkits_cli_resolves_repo_root(tmp_path: Path, monkeypatch: pytest.Mon
     assert (repo / ".parrot" / "mcp-toolkits.yaml").is_file()
     assert (repo / ".mcp.json").is_file()
     assert not (subdirectory / ".parrot").exists()
+
+
+def test_implicit_install_outside_a_repository_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without --path, $HOME and a directory with no .git are refused before anything is written."""
+    home = tmp_path / "home"
+    plain = home / "plain"
+    plain.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    args = ["toolkits", "install", "memory", "--host", "claude", "--yes"]
+
+    monkeypatch.chdir(home)
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1
+    assert "home directory" in result.output
+
+    monkeypatch.chdir(plain)
+    result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 1
+    assert "not a git repository" in result.output
+    assert _snapshot_files(home) == {}
+
+    result = CliRunner().invoke(cli, [*args, "--path", str(plain)])
+    assert result.exit_code == 0, result.output
+    assert (plain / ".mcp.json").is_file()

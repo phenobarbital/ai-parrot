@@ -135,6 +135,41 @@ def test_install_root_malformed_metadata_never_raises(tmp_path: Path) -> None:
     assert launcher.install_root(checkout) == launcher.InstallRoot(checkout.resolve(), checkout.resolve(), False, False)
 
 
+def test_require_primary_checkout_refuses_implicit_home_and_non_repository(tmp_path: Path, monkeypatch) -> None:
+    """An implicit target that is $HOME or has no .git is refused; an explicit one never is."""
+    home = tmp_path / "home"
+    plain = home / "plain"
+    repo = home / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "pkg").mkdir()
+    plain.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    # a checkout found by walking up is fine
+    assert launcher.require_primary_checkout(launcher.install_root(repo / "pkg")).root == repo.resolve()
+
+    # no .git anywhere: the cwd itself becomes the target and is refused
+    with pytest.raises(launcher.UnsafeInstallTargetError, match="not a git repository"):
+        launcher.require_primary_checkout(launcher.install_root(plain))
+    # $HOME without .git is reported as the home directory, not as a missing repository
+    with pytest.raises(launcher.UnsafeInstallTargetError, match="home directory"):
+        launcher.require_primary_checkout(launcher.install_root(home))
+
+    # $HOME that is itself a repository (dotfiles) is still refused, also when reached by walk-up
+    (home / ".git").mkdir()
+    with pytest.raises(launcher.UnsafeInstallTargetError, match="home directory"):
+        launcher.require_primary_checkout(launcher.install_root(plain))
+
+    # explicit targets are deliberate overrides
+    for target in (home, plain):
+        resolved = launcher.install_root(repo, explicit=target)
+        assert launcher.require_primary_checkout(resolved) is resolved
+
+    # both refusals share the base class the CLIs catch
+    assert issubclass(launcher.UnsafeInstallTargetError, launcher.InstallTargetError)
+    assert issubclass(launcher.LinkedWorktreeError, launcher.InstallTargetError)
+
+
 def test_explicit_project_pin_provenance(tmp_path: Path) -> None:
     """Automatic discovery never becomes an explicit pin."""
     cli, project, claude, repository = (tmp_path / name for name in ("cli", "project", "claude", "repository"))
