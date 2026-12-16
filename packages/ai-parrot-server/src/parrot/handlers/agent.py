@@ -1745,7 +1745,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             bot_policy = getattr(agent.tool_manager, "execution_policy", None)
             defaults = {spec.slug: spec for spec in (getattr(agent, "_pending_toolkit_specs", None) or [])}
             file_backed = bool(getattr(agent, "_agent_datasets_contributed", False))
-            dataset_cls = agent._resolve_spec_class("dataset_manager")
+            dataset_cls = agent._resolve_spec_class("dataset_manager") if file_backed else None
             session_dm = getattr(agent, "_dataset_manager", None)
             for override in overrides:
                 default_spec = defaults.get(override.slug)
