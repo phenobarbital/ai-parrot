@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1034
 **Date**: 2026-12-16
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next feature release
 
 ## 1. Motivation & Business Requirements
@@ -34,13 +34,15 @@ Cross-worker data distribution and caching private query results are outside thi
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:af92e663b18944f05eb1c98c7fb785b09b9db3f07537c0ee3db313f2d5636ad5 evaluation_digest=sha256:c2bf6309263fb5e89707655a5e55ca6a82bf8dbc739d51b85fcde11638fe2296 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0cbc8bfbc0359d23a742645a411dcfdd42fe018bdc87cfda6f548e3d3006bbe4 evaluation_digest=sha256:13e667843533d50491d60b9fcac293556316b795d243944dc5edf2536867d627 rules_version=1 status=pass -->
+
+No eligible decisions govern subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 
 ## 2. Architectural Design
 
 ### Overview
 
-The startup agent owns one cache per application worker and trusted catalog configuration. A scoped build borrows the cache before configuration. Direct calls and session calls continue to own their individual managers and REPLs. A worker restart creates a cold cache.
+The startup agent owns one cache per application worker and trusted catalog configuration. A scoped build borrows the cache right after construction, before `BotManager` calls `configure(app)`. A borrow on an instance that its registry factory already configured is equally valid, because a borrower reads the cache only at turn entry. Direct calls and session calls continue to own their individual managers and REPLs. A worker restart creates a cold cache.
 
 1. With an enabled policy, resolve an explicit anonymous view using a clean caller context. Materialize only allowlisted public `query_slug` entries via the existing catalog replay path in a private staging manager. Require a trusted stable source revision and a principal-independent, fixed row and column contract. Bypass unknown or dynamic sources. Never cast away a guard.
 2. Share only neutral metadata between compatible catalog configurations. Partition by store identity, grant fingerprint, TTL and effective tenant set. Keep the existing per-call clearance and tenant-shadowing logic. An explicit invalidation fences active loads and expires dependent versions. A concurrent cold read joins one load per key. A cancelled waiter leaves other waiters running.
@@ -75,7 +77,7 @@ Use a canonical fingerprint over application namespace, grant, entry ID, exposed
 
 ### New Public Interfaces
 
-Set `PandasAgent.dataset_cache_policy` or assign `DatasetManager.dataset_cache_policy` before configuration. An explicit manager setting wins. Absent or disabled policy preserves existing behavior. For example, `DatasetCachePolicy(enabled=True, source_revisions={"visits": "v1"})` opts in the trusted visits entry. Host operators change the revision when the underlying query changes. Migrate Verizon by removing its custom reload loop, local seeding and cache-specific clone logic once equivalence is proven.
+Set `PandasAgent.dataset_cache_policy` or assign `DatasetManager.dataset_cache_policy` before configuration. An explicit manager setting wins. Absent or disabled policy preserves existing behavior. For example, `DatasetCachePolicy(enabled=True, source_revisions={"visits": "v1"})` opts in the trusted visits entry. Host operators change the revision when the underlying query changes. The Verizon agent lives in its host application, outside this repository. Its migration (removing the custom reload loop, local seeding and cache-specific clone logic once equivalence is proven) is a host follow-up after this feature merges and is not gated by §5.
 
 ## 3. Module Breakdown
 
@@ -352,7 +354,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:af92e663b18944f05eb1c98c7fb785b09b9db3f07537c0ee3db313f2d5636ad5 evaluation_digest=sha256:c2bf6309263fb5e89707655a5e55ca6a82bf8dbc739d51b85fcde11638fe2296 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0cbc8bfbc0359d23a742645a411dcfdd42fe018bdc87cfda6f548e3d3006bbe4 evaluation_digest=sha256:13e667843533d50491d60b9fcac293556316b795d243944dc5edf2536867d627 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -402,24 +404,14 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:c2bf6309263fb5e89707655a5e55ca6a82bf8dbc739d51b85fcde11638fe2296",
+  "evaluation_digest": "sha256:13e667843533d50491d60b9fcac293556316b795d243944dc5edf2536867d627",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:af92e663b18944f05eb1c98c7fb785b09b9db3f07537c0ee3db313f2d5636ad5",
+  "input_digest": "sha256:0cbc8bfbc0359d23a742645a411dcfdd42fe018bdc87cfda6f548e3d3006bbe4",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
-    "inventory": {
-      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
-      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
-      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
-      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
-      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
-      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
-      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
-      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
-      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
-    },
+    "inventory": {},
     "rules_version": 1,
     "structural_revision": "sha256:8fbe641709a97168495ca75f696ed7c523183fa559048098b7f201eb676c0039",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
@@ -431,6 +423,11 @@ Coverage:
 ## 8. Open Questions
 
 - [x] How should authorized frames be reused? Each caller retains a private manager and adopts only eligible public data.
+- [x] Where does a scoped build borrow the cache when its registry factory already configured the instance? `BotMetadata.get_instance(fresh=True)` runs `configure()` for an `at_startup=False` agent (`packages/ai-parrot/src/parrot/registry/registry.py:221`) before `_build_scoped_bot` receives it. Resolved: borrow in `_build_scoped_bot` between construction (`packages/ai-parrot-server/src/parrot/manager/manager.py:1432`) and `configure(self.app)` (`packages/ai-parrot-server/src/parrot/manager/manager.py:1441`). `borrow_catalog_snapshots` accepts a configured instance, since adoption happens per turn. `registry.py` stays out of the edit scope.
+- [x] Which caller does the owner use to build public versions? Resolved: `CallerScope.anonymous_caller`, with the pinned tenant of the catalog grant as its only membership when the grant sets one, and no membership otherwise. It never takes a tenant from a request. An anonymous caller resolves at `PUBLIC` clearance (`packages/ai-parrot/src/parrot/datacatalog/catalog.py:313`), so only entries classified public are shared. A tenant row under a grant without a pinned tenant is absent from the owner view (`packages/ai-parrot/src/parrot/datacatalog/caller.py:64`), which makes it a miss served by the existing lazy fetch.
+- [x] Who wires the polling job? No module in this repository instantiates `DatasetRefreshScheduler`. The host application does. Resolved: the host passes the cache to the same adapter, which needs only `run_due()` (`packages/ai-parrot-server/src/parrot/scheduler/dataset_refresh.py:93`) and `close()` (`packages/ai-parrot-server/src/parrot/scheduler/dataset_refresh.py:113`). A host that wires nothing gets the due check on entry described in §2.
+- [x] Is the Verizon migration part of this feature? Resolved: no. That agent is outside this repository, so the migration is a host follow-up and no acceptance criterion depends on it.
+- [x] Which feature lands first on the shared scoped-lifecycle tests? Resolved: FEAT-1034. FEAT-1037 already requires FEAT-1034 merged before its M4 integration and rebases its edits to `test_scoped_bot_lifecycle.py`.
 
 ## 9. Design Research Cross-Check
 
@@ -458,3 +455,4 @@ Status: skipped (direct feature notes from the accepted discussion, with no acce
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-16 | Jesus Lara / Codex | Initial draft from the Verizon performance investigation. |
+| 0.2 | 2026-12-16 | Jesus Lara / Claude | Resolved the open questions in §8 (borrow point, owner caller, polling wiring, Verizon scope, ordering with FEAT-1037). Status set to approved. |
