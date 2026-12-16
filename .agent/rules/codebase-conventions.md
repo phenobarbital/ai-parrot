@@ -34,6 +34,12 @@ report — never pick one silently.
 | Settings, environment and configuration | `navconfig` |
 | Authentication, authorization and sessions | `navigator-auth` |
 | Events and pub/sub between components | `navigator-eventbus` |
+| HTTP service integrations | `HTTPService` (`parrot/interfaces/http.py`) |
+| LLM and model calls | `AbstractClient` (`parrot/clients/base.py`) |
+| Simple function tools | `@tool` (`parrot/tools/decorators.py`) |
+| Custom single tools | `AbstractTool` (`parrot/tools/abstract.py`) |
+| Collections of related async tools | `AbstractToolkit` (`parrot/tools/toolkit.py`) |
+| Multi-agent orchestration | `AgentCrew` (`parrot/bots/flows/crew/crew.py`) |
 
 Then the repository's own helpers, the standard library and any other declared dependency. A new
 package is added only when none of these covers the need and the code it replaces is substantial.
