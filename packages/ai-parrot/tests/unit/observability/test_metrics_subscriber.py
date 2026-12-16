@@ -273,11 +273,13 @@ async def test_turn_performance_metrics(metrics_setup) -> None:
         catalog_resolution_ms=4600.0,
         llm_duration_ms=800.0,
     )
-    await reg.emit(TurnPerformanceEvent(
-        trace_context=TraceContext.new_root(),
-        agent_name="a",
-        performance=summary.model_dump(),
-    ))
+    await reg.emit(
+        TurnPerformanceEvent(
+            trace_context=TraceContext.new_root(),
+            agent_name="a",
+            performance=summary.model_dump(),
+        )
+    )
 
     points = _all_data_points(reader)
     turn_points = [(n, a) for n, a in points if n == "parrot.agent.turn.duration"]
@@ -314,7 +316,11 @@ async def test_turn_performance_metrics(metrics_setup) -> None:
     for _, attrs in points:
         for key in attrs:
             assert key not in {
-                "user_id", "session_id", "tenant", "question", "response",
+                "user_id",
+                "session_id",
+                "tenant",
+                "question",
+                "response",
             }, f"identity/content key {key!r} found in turn metric labels"
 
 

@@ -371,8 +371,14 @@ class MetricsSubscriber:
         )
 
     _TURN_PHASES = (
-        "scoped_setup_ms", "catalog_resolution_ms", "dataset_fetch_ms", "snapshot_wait_ms",
-        "embedding_acquisition_ms", "llm_duration_ms", "tool_duration_ms", "first_chunk_ms",
+        "scoped_setup_ms",
+        "catalog_resolution_ms",
+        "dataset_fetch_ms",
+        "snapshot_wait_ms",
+        "embedding_acquisition_ms",
+        "llm_duration_ms",
+        "tool_duration_ms",
+        "first_chunk_ms",
     )
 
     async def _on_turn_performance(self, event: TurnPerformanceEvent) -> None:
