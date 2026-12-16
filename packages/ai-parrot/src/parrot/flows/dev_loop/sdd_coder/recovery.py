@@ -1,0 +1,521 @@
+"""Private, immutable recovery content for execution-owned deliveries (FEAT-1039).
+
+A rejected attempt used to leave nothing reusable when the seat delivered its files without committing them
+(``.git`` is read-only to a sandboxed seat). This module captures every Git layer of such an attempt into a
+private, content-addressed snapshot kept OUTSIDE Git and outside any worker-controlled path:
+
+* ``committed``  -- fork point to ``HEAD`` (one binary-safe patch, renames and deletions included)
+* ``staged``     -- ``HEAD`` to the index (separate patch, so two versions of one file stay distinct)
+* ``unstaged``   -- index to the working tree (separate patch)
+* ``untracked``  -- every untracked file, byte for byte, with its mode
+* ``ignored``    -- ignored files the task DECLARED as deliverables (never other ignored files)
+
+Capture is fail-closed: anything it cannot store (too large, unreadable, a symlink target outside the root,
+credential-like names, an inventory that changed while reading) is listed explicitly and marks the snapshot
+incomplete, and the original work is never touched. Holds record ownership before work starts so an interrupted
+run stays identifiable; a missing hold or snapshot is never permission to delete.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import stat
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+from parrot.flows.dev_loop.procs import git_env
+from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
+from parrot.flows.dev_loop.sdd_coder.models import (
+    RecoveryBlob,
+    RecoveryExcluded,
+    RecoveryLayer,
+    RecoverySnapshot,
+)
+
+RECOVERY_DIRNAME = "recovery"
+MAX_BLOB_BYTES = 32 * 1024 * 1024
+MAX_TOTAL_BYTES = 256 * 1024 * 1024
+GIT_CAPTURE_TIMEOUT_S = 120.0
+_CHUNK = 1024 * 1024
+_ATTEMPT_UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_EXECUTION_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_CREDENTIAL_RE = re.compile(
+    r"(^|/)(\.env(\..*)?|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|credentials(\..*)?|"
+    r".*\.(pem|key|p12|pfx|keystore|jks))$",
+    re.IGNORECASE,
+)
+
+
+class RecoveryCaptureError(Exception):
+    """The snapshot could not be stored or verified; the original attempt must be retained."""
+
+
+class _TooLarge(Exception):
+    """A streamed object exceeded its byte cap."""
+
+
+def _canonical(model: Any) -> bytes:
+    return json.dumps(model, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _snapshot_digest(snapshot: RecoverySnapshot) -> str:
+    payload = snapshot.model_dump(mode="json")
+    payload["digest"] = ""
+    return hashlib.sha256(_canonical(payload)).hexdigest()
+
+
+def _private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    """Write *data* to *path* atomically with owner-only permissions."""
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+async def _git_bytes(args: Sequence[str], cwd: str, *, cap: int = MAX_BLOB_BYTES) -> bytes:
+    """Run git and return stdout bytes, bounded in time and size."""
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        *args,
+        cwd=cwd,
+        env=git_env(),
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), GIT_CAPTURE_TIMEOUT_S)
+    except BaseException:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        raise
+    if proc.returncode != 0:
+        raise RecoveryCaptureError(f"git {' '.join(args[:2])} failed rc={proc.returncode}: {err.decode(errors='replace')[:300]}")
+    if len(out) > cap:
+        raise _TooLarge(f"git {' '.join(args[:2])} output exceeds {cap} bytes")
+    return out
+
+
+def _split_nul(raw: bytes) -> List[str]:
+    return [p.decode("utf-8", errors="surrogateescape") for p in raw.split(b"\0") if p]
+
+
+def _safe_relpath(rel: str) -> bool:
+    if not rel or rel.startswith("/") or "\0" in rel:
+        return False
+    return all(part not in ("", ".", "..") for part in rel.split("/"))
+
+
+async def _inventory(path: str, declared: Sequence[str]) -> str:
+    """Digest of HEAD, the index and the stat of every changed/untracked/declared-ignored path."""
+    try:
+        head = (await _git_bytes(["rev-parse", "--verify", "HEAD"], path)).strip()
+    except RecoveryCaptureError:
+        head = b""
+    index = await _git_bytes(["ls-files", "-s", "-z"], path)
+    names = set(_split_nul(await _git_bytes(["ls-files", "-z", "--modified", "--others", "--exclude-standard"], path)))
+    if declared:
+        names.update(
+            _split_nul(
+                await _git_bytes(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path)
+            )
+        )
+    h = hashlib.sha256()
+    h.update(head + b"\0" + hashlib.sha256(index).digest())
+    for name in sorted(names):
+        try:
+            st = os.lstat(os.path.join(path, name))
+            h.update(f"\0{name}\0{st.st_mode}\0{st.st_size}\0{st.st_mtime_ns}".encode("utf-8", "surrogateescape"))
+        except OSError:
+            h.update(f"\0{name}\0missing".encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
+class RecoveryStore:
+    """Holds and immutable snapshots for rejected attempts, rooted under a private durable directory.
+
+    Args:
+        root: Durable directory outside every worktree (``None`` keeps holds in memory and makes any non-empty
+            capture fail closed, since nothing could be stored).
+        evidence: Optional ``ExecutionEvidenceStore``; when given with an execution UUID, snapshot METADATA
+            (never raw bytes) is also persisted there.
+    """
+
+    def __init__(self, root: Optional[Path], evidence: Optional[ExecutionEvidenceStore] = None) -> None:
+        self.logger = logging.getLogger(__name__)
+        self.root: Optional[Path] = Path(root) / RECOVERY_DIRNAME if root is not None else None
+        self._evidence = evidence
+        self._locks: Dict[str, asyncio.Lock] = {}
+        self._held: Dict[str, Dict[str, Any]] = {}
+
+    # -- paths ---------------------------------------------------------------
+
+    def _attempt_dir(self, attempt_uid: str) -> Path:
+        if not _ATTEMPT_UID_RE.match(attempt_uid or ""):
+            raise RecoveryCaptureError(f"unsafe attempt uid {attempt_uid!r}")
+        assert self.root is not None
+        return self.root / attempt_uid
+
+    def lock_for(self, attempt_uid: str) -> asyncio.Lock:
+        """Per-attempt lock serializing hold, capture and release of one attempt."""
+        return self._locks.setdefault(attempt_uid, asyncio.Lock())
+
+    # -- holds ---------------------------------------------------------------
+
+    async def hold(self, attempt_uid: str, *, task_id: str, branch: str, path: str, execution_id: str = "") -> None:
+        """Persist the ownership hold BEFORE the attempt does any work.
+
+        Raises:
+            RecoveryCaptureError: the hold could not be made durable.
+        """
+        record = {
+            "state": "held",
+            "attempt_uid": attempt_uid,
+            "task_id": task_id,
+            "branch": branch,
+            "path": path,
+            "execution_id": execution_id,
+            "snapshot_digest": "",
+            "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        async with self.lock_for(attempt_uid):
+            if self.root is not None:
+                try:
+                    await asyncio.to_thread(self._write_hold_sync, attempt_uid, record)
+                except OSError as exc:
+                    raise RecoveryCaptureError(f"cannot persist hold for {attempt_uid}: {exc}") from exc
+            self._held[attempt_uid] = record
+
+    def _write_hold_sync(self, attempt_uid: str, record: Dict[str, Any]) -> None:
+        directory = self._attempt_dir(attempt_uid)
+        _private_dir(self.root)  # type: ignore[arg-type]
+        _private_dir(directory)
+        _atomic_write(directory / "hold.json", _canonical(record))
+
+    async def release(self, attempt_uid: str) -> None:
+        """Mark an attempt settled (merged or verified empty). A persistence error keeps the hold."""
+        async with self.lock_for(attempt_uid):
+            record = self._held.get(attempt_uid)
+            if record is None and self.root is None:
+                return
+            released = dict(record or {"attempt_uid": attempt_uid})
+            released["state"] = "released"
+            if self.root is not None and (self._attempt_dir(attempt_uid) / "hold.json").exists():
+                try:
+                    await asyncio.to_thread(self._write_hold_sync, attempt_uid, released)
+                except OSError:
+                    self.logger.warning("could not release hold of %s; it stays held", attempt_uid, exc_info=True)
+                    return
+            self._held.pop(attempt_uid, None)
+
+    async def held_branches(self) -> Set[str]:
+        """Branches of every unreleased hold (in memory and persisted by earlier runs)."""
+        branches = {str(rec.get("branch", "")) for rec in self._held.values()}
+        if self.root is not None:
+            branches |= await asyncio.to_thread(self._scan_held_sync)
+        branches.discard("")
+        return branches
+
+    def _scan_held_sync(self) -> Set[str]:
+        found: Set[str] = set()
+        assert self.root is not None
+        if not self.root.is_dir():
+            return found
+        for child in self.root.iterdir():
+            hold = child / "hold.json"
+            try:
+                data = json.loads(hold.read_text("utf-8"))
+            except (OSError, ValueError):
+                if hold.exists():
+                    # An unreadable hold is never permission to delete: treat the whole directory as unknown.
+                    self.logger.warning("unreadable recovery hold %s", hold)
+                continue
+            if isinstance(data, dict) and data.get("state") == "held":
+                found.add(str(data.get("branch", "")))
+        return found
+
+    def is_held(self, attempt_uid: str) -> bool:
+        """True while *attempt_uid* has an unreleased hold in this process."""
+        return attempt_uid in self._held
+
+    # -- capture -------------------------------------------------------------
+
+    async def capture(
+        self,
+        *,
+        attempt_uid: str,
+        task_id: str,
+        branch: str,
+        path: str,
+        base_ref: str,
+        declared: Sequence[str],
+        execution_id: str = "",
+    ) -> RecoverySnapshot:
+        """Capture every layer of the attempt in *path*; never modifies the attempt.
+
+        Args:
+            attempt_uid: Attempt being captured.
+            task_id: Owning task id.
+            branch: Attempt branch.
+            path: Attempt sub-worktree (the idle, owned tree).
+            base_ref: Fork point the committed layer is measured from.
+            declared: Repo-relative files the task declares; ignored ones among them are captured.
+            execution_id: Execution UUID used to persist snapshot metadata, when available.
+
+        Returns:
+            The published, digest-verified snapshot (``empty`` when there was nothing to lose).
+
+        Raises:
+            RecoveryCaptureError: any step could not be completed or verified; the work stays untouched.
+        """
+        async with self.lock_for(attempt_uid):
+            try:
+                return await self._capture_locked(
+                    attempt_uid=attempt_uid,
+                    task_id=task_id,
+                    branch=branch,
+                    path=path,
+                    base_ref=base_ref,
+                    declared=[d for d in declared if _safe_relpath(d)],
+                    execution_id=execution_id,
+                )
+            except RecoveryCaptureError:
+                raise
+            except (OSError, _TooLarge, asyncio.TimeoutError, ValueError) as exc:
+                raise RecoveryCaptureError(f"{type(exc).__name__}: {exc}") from exc
+
+    async def _capture_locked(
+        self,
+        *,
+        attempt_uid: str,
+        task_id: str,
+        branch: str,
+        path: str,
+        base_ref: str,
+        declared: List[str],
+        execution_id: str,
+    ) -> RecoverySnapshot:
+        before = await _inventory(path, declared)
+        head = (await _git_bytes(["rev-parse", "--verify", "HEAD"], path)).decode().strip()
+        root_real = os.path.realpath(path)
+
+        blobs: List[RecoveryBlob] = []
+        excluded: List[RecoveryExcluded] = []
+        counter = 0
+        pending: List[Tuple[RecoveryBlob, bytes]] = []
+
+        patches: List[Tuple[RecoveryLayer, List[str]]] = [
+            ("committed", ["diff", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv", base_ref, "HEAD"]),
+            ("staged", ["diff", "--cached", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv"]),
+            ("unstaged", ["diff", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv"]),
+        ]
+        patch_data: List[Tuple[RecoveryLayer, bytes]] = []
+        for layer, args in patches:
+            try:
+                data = await _git_bytes(args, path)
+            except _TooLarge:
+                excluded.append(RecoveryExcluded(layer=layer, path="", reason="too_large"))
+                continue
+            if data:
+                patch_data.append((layer, data))
+
+        untracked = _split_nul(await _git_bytes(["ls-files", "-z", "--others", "--exclude-standard"], path))
+        ignored: List[str] = []
+        if declared:
+            ignored = _split_nul(
+                await _git_bytes(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path)
+            )
+        declared_set = set(declared)
+        wanted: List[Tuple[RecoveryLayer, str]] = [("untracked", n) for n in untracked] + [
+            ("ignored", n) for n in ignored if n in declared_set
+        ]
+
+        file_items: List[Tuple[RecoveryLayer, str, bytes, int, str]] = []
+        for layer, rel in wanted:
+            if not _safe_relpath(rel):
+                excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="unsafe_path"))
+                continue
+            if _CREDENTIAL_RE.search(rel):
+                excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="credential_like"))
+                continue
+            full = os.path.join(path, rel)
+            parent_real = os.path.realpath(os.path.dirname(full))
+            if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
+                excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="outside_root"))
+                continue
+            try:
+                st = os.lstat(full)
+            except OSError:
+                excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="unreadable"))
+                continue
+            if stat.S_ISLNK(st.st_mode):
+                target = os.readlink(full)
+                blobs.append(
+                    RecoveryBlob(layer=layer, kind="symlink", path=rel, mode=st.st_mode, link_target=target)
+                )
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="not_regular_file"))
+                continue
+            if st.st_size > MAX_BLOB_BYTES:
+                excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="too_large"))
+                continue
+            try:
+                data = await asyncio.to_thread(self._read_regular, full, st)
+            except (OSError, _TooLarge):
+                excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="unreadable"))
+                continue
+            file_items.append((layer, rel, data, st.st_mode, hashlib.sha256(data).hexdigest()))
+
+        is_empty = not patch_data and not file_items and not blobs and not excluded
+        after = await _inventory(path, declared)
+        if after != before:
+            raise RecoveryCaptureError("inventory changed while the attempt was being read; retry once it is idle")
+        if is_empty:
+            snapshot = RecoverySnapshot(
+                attempt_uid=attempt_uid,
+                task_id=task_id,
+                branch=branch,
+                base_ref=base_ref,
+                head=head,
+                complete=True,
+                empty=True,
+            )
+            return snapshot.model_copy(update={"digest": _snapshot_digest(snapshot)})
+        if self.root is None:
+            raise RecoveryCaptureError("no durable recovery root is configured; the attempt is retained")
+
+        for layer, data in patch_data:
+            counter += 1
+            name = f"{layer}.patch"
+            blobs.append(
+                RecoveryBlob(
+                    layer=layer,
+                    kind="patch",
+                    blob=name,
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    size=len(data),
+                )
+            )
+            pending.append((blobs[-1], data))
+        for layer, rel, data, mode, digest in file_items:
+            counter += 1
+            blobs.append(
+                RecoveryBlob(
+                    layer=layer, kind="file", path=rel, blob=f"{layer}-{counter:05d}.bin", sha256=digest, size=len(data), mode=mode
+                )
+            )
+            pending.append((blobs[-1], data))
+        total = sum(len(d) for _b, d in pending)
+        if total > MAX_TOTAL_BYTES:
+            raise RecoveryCaptureError(f"snapshot of {total} bytes exceeds the {MAX_TOTAL_BYTES} byte cap")
+
+        complete = not excluded
+        snapshot = RecoverySnapshot(
+            attempt_uid=attempt_uid,
+            task_id=task_id,
+            branch=branch,
+            base_ref=base_ref,
+            head=head,
+            complete=complete,
+            empty=False,
+            blobs=blobs,
+            excluded=excluded,
+        )
+        snapshot = snapshot.model_copy(update={"digest": _snapshot_digest(snapshot)})
+        await asyncio.to_thread(self._publish_sync, attempt_uid, snapshot, pending)
+        if self._evidence is not None and _EXECUTION_UUID_RE.match(execution_id or ""):
+            try:
+                await self._evidence.put_artifact(execution_id, snapshot)
+            except Exception as exc:  # noqa: BLE001 - metadata persistence failure keeps the original work
+                raise RecoveryCaptureError(f"snapshot metadata not persisted: {exc}") from exc
+        return snapshot
+
+    @staticmethod
+    def _read_regular(full: str, expected: os.stat_result) -> bytes:
+        """Read a regular file without following a symlink, bounded, verifying it did not change underfoot."""
+        fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_dev) != (expected.st_ino, expected.st_dev):
+                raise OSError("file changed type or identity while reading")
+            chunks: List[bytes] = []
+            size = 0
+            while True:
+                chunk = os.read(fd, _CHUNK)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_BLOB_BYTES:
+                    raise _TooLarge(full)
+                chunks.append(chunk)
+            return b"".join(chunks)
+        finally:
+            os.close(fd)
+
+    def _publish_sync(self, attempt_uid: str, snapshot: RecoverySnapshot, pending: List[Tuple[RecoveryBlob, bytes]]) -> None:
+        """Write blobs + manifest to a private temp dir, verify digests, then publish atomically."""
+        attempt_dir = self._attempt_dir(attempt_uid)
+        snapshots = attempt_dir / "snapshots"
+        _private_dir(self.root)  # type: ignore[arg-type]
+        _private_dir(attempt_dir)
+        _private_dir(snapshots)
+        final = snapshots / snapshot.digest
+        if final.is_dir():
+            self._verify_sync(final, snapshot)
+            return
+        tmp = snapshots / f".tmp-{uuid.uuid4().hex}"
+        _private_dir(tmp)
+        try:
+            for blob, data in pending:
+                _atomic_write(tmp / blob.blob, data)
+            _atomic_write(tmp / "manifest.json", snapshot.model_dump_json().encode("utf-8"))
+            self._verify_sync(tmp, snapshot)
+            os.replace(tmp, final)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+
+    @staticmethod
+    def _verify_sync(directory: Path, snapshot: RecoverySnapshot) -> None:
+        for blob in snapshot.blobs:
+            if not blob.blob:
+                continue
+            target = directory / blob.blob
+            digest = hashlib.sha256()
+            with open(target, "rb") as handle:
+                for chunk in iter(lambda: handle.read(_CHUNK), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != blob.sha256:
+                raise RecoveryCaptureError(f"stored blob {blob.blob} failed digest verification")
+
+    # -- reading back (used by tests and by a human/owner recovering the work) --
+
+    def snapshot_dir(self, attempt_uid: str, digest: str) -> Path:
+        """Directory of a published snapshot (``manifest.json`` plus its blobs)."""
+        return self._attempt_dir(attempt_uid) / "snapshots" / digest
