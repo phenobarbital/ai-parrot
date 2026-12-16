@@ -58,8 +58,8 @@
       "id": "TASK-6522",
       "title": "Adopt authorized snapshots in private managers",
       "slug": "private-snapshot-adoption",
-      "file": "sdd/tasks/active/TASK-6522-private-snapshot-adoption.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6522-private-snapshot-adoption.md",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -69,7 +69,8 @@
       "parallelism_notes": "Uses TASK-6521 CatalogSnapshotCache and DatasetCachePolicy in tool.py.",
       "assigned_to": null,
       "started_at": "2026-12-16T02:46:29+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-16T03:14:52+00:00",
+      "verification": "verified"
     },
     {
       "feature": "shared-catalog-dataset-snapshots",
