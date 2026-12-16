@@ -325,7 +325,9 @@ class DataCatalog:
         grant = value.model_copy(deep=True) if isinstance(value, CatalogGrant) else CatalogGrant.model_validate(value)
         return cls(PgCatalogStore(), grant=grant)
 
-    async def _load_slug_keys(self) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
+    async def _load_slug_keys(
+        self,
+    ) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
         """Read slug identities and shared table/slug keys from the store."""
         rows = await self.store.list(tenants=None, grant=None, include_inactive=True, guards_only=True)
         keys = frozenset((row.source_tenant, row.payload.slug) for row in rows if row.payload.kind == "query_slug")

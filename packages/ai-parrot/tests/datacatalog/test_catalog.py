@@ -173,7 +173,7 @@ def _patch_snapshot_staging(monkeypatch: pytest.MonkeyPatch, frames: dict[str, p
     """Route staged replay fetches to synthetic frames and count source fetches per slug."""
     from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
 
-    fetches = {slug: 0 for slug in frames}
+    fetches = dict.fromkeys(frames, 0)
 
     async def _fake_fetch(self: QuerySlugSource, **params: object) -> pd.DataFrame:
         fetches[self.slug] += 1
