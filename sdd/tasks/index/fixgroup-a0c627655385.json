@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-15T02:03:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-15T02:18:52+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,16 +39,17 @@
       "feature_id": "FEAT-1032",
       "feature": "fixgroup-a0c627655385",
       "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no incoming edge: first Module 1 task; creates _live_comment / _send_comment_prompt / comment_reply_ttl in telegram.py that TASK-6478 and TASK-6480 build on",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6477-pending-reason-entry-lifecycle.md"
+      "started_at": "2026-12-15T02:03:54+00:00",
+      "completed_at": "2026-12-15T02:11:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6477-pending-reason-entry-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6478",
@@ -57,7 +58,7 @@
       "feature_id": "FEAT-1032",
       "feature": "fixgroup-a0c627655385",
       "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -66,9 +67,10 @@
       "parallel": true,
       "parallelism_notes": "needs _live_comment from TASK-6477 (telegram.py) and modifies the same files (telegram.py, test_telegram_hitl_comments.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6478-release-pending-reason-entry.md"
+      "started_at": "2026-12-15T02:03:54+00:00",
+      "completed_at": "2026-12-15T02:17:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6478-release-pending-reason-entry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6479",
@@ -77,16 +79,17 @@
       "feature_id": "FEAT-1032",
       "feature": "fixgroup-a0c627655385",
       "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "independent: only packages/ai-parrot/tests/human/test_hitl_audit_channels.py, uses no symbol another task creates",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6479-provenance-test-helper-comment-attrs.md"
+      "started_at": "2026-12-15T02:03:54+00:00",
+      "completed_at": "2026-12-15T02:11:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6479-provenance-test-helper-comment-attrs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6480",
@@ -95,7 +98,7 @@
       "feature_id": "FEAT-1032",
       "feature": "fixgroup-a0c627655385",
       "spec": "sdd/specs/fixgroup-a0c627655385.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -105,9 +108,10 @@
       "parallel": true,
       "parallelism_notes": "documents comment_reply_ttl from TASK-6477 and the /cancel + resolution release from TASK-6478 (telegram.py) in wiki/integrations/hitl-decision-comments.md",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6480-telegram-reason-flow-docs.md"
+      "started_at": "2026-12-15T02:03:54+00:00",
+      "completed_at": "2026-12-15T02:18:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6480-telegram-reason-flow-docs.md",
+      "verification": "verified"
     }
   ]
 }
