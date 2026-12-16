@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1035 — Shared Embedding Model Registry for Skills
 **Spec**: `sdd/specs/shared-embedding-model-registry.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6517, TASK-6518, TASK-6519
@@ -167,4 +167,15 @@ Standalone `SkillRegistry.configure` defaults to `share_embedding_model=False`.
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6520
+- Feature: shared-embedding-model-registry
+- Implementation SHA: 20302157cbcbeb77507a013145a59fc9dfa13b29
+- Closed at (UTC): 2026-12-16T03:08:04+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
