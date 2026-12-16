@@ -38,7 +38,7 @@
       "feature": "shared-embedding-model-registry",
       "feature_id": "FEAT-1035",
       "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -46,8 +46,9 @@
       "parallelism_notes": "Owns EmbeddingRegistry and test_registry.py. The independent raw-key counter uses only existing configuration.",
       "assigned_to": null,
       "started_at": "2026-12-16T02:31:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6517-skill-encoder-leases.md"
+      "completed_at": "2026-12-16T02:41:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6517-skill-encoder-leases.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6518",
