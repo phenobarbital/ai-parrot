@@ -102,6 +102,7 @@ def _materialize_commit(worktree: Path, sha: str, target: Path, scratch: Path) -
     ``git worktree add`` must create ``<common-git-dir>/worktrees/<name>``, which a worker sandbox
     rightly denies (sibling worktree metadata is protected). A private index file plus
     ``checkout-index --prefix`` only *reads* the object database and writes the scratch directory.
+    Unlike ``git worktree add`` it does not populate submodules.
     """
     index_dir = Path(tempfile.mkdtemp(prefix=".baseline-index-", dir=scratch))
     env = dict(os.environ)
@@ -142,8 +143,9 @@ def prepare_baseline_checkout(*, worktree: Path, base_ref: str, scratch: Path) -
         raise BaselineUnavailable(_git_failure_detail("creating the baseline scratch directory", str(exc))) from exc
 
     try:
-        _materialize_commit(worktree, sha, target, Path(scratch))
+        # Marker first: a partial or interrupted materialization is then still recognised (and removed).
         (target / BASELINE_MARKER).write_text(sha + "\n", encoding="utf-8")
+        _materialize_commit(worktree, sha, target, Path(scratch))
         native_artifacts = _native_artifacts()
         main_root = native_artifacts.main_checkout_root(worktree)
         if main_root is not None:

@@ -415,3 +415,21 @@ def test_manual_cli_create_and_remove_roundtrip(hermetic_repo, tmp_path, monkeyp
     assert info["commit"] == base and Path(info["path"]).is_dir()
     assert cli.main(["remove", info["path"], "--worktree", str(repo)]) == 0
     assert not Path(info["path"]).exists()
+
+
+def test_failed_materialization_leaves_no_partial_checkout(hermetic_repo, tmp_path, monkeypatch):
+    _no_native(monkeypatch)
+    repo, base = hermetic_repo
+    scratch = tmp_path / "s p"
+    real_run = subprocess.run
+
+    def fail_checkout_index(argv, *a, **kw):
+        if list(argv[:2]) == ["git", "checkout-index"]:
+            (Path(argv[-1].split("=", 1)[1]) / "partial.txt").write_text("half")
+            return subprocess.CompletedProcess(argv, 1, "", "fatal: Permission denied")
+        return real_run(argv, *a, **kw)
+
+    monkeypatch.setattr(baseline.subprocess, "run", fail_checkout_index)
+    with pytest.raises(baseline.BaselineUnavailable, match="denied by the sandbox"):
+        baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=scratch)
+    assert list(scratch.iterdir()) == []
