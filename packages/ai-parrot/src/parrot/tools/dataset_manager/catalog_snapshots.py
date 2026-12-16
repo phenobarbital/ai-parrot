@@ -169,6 +169,7 @@ class CatalogSnapshotCache:
                     "source_tenant": entry.source_tenant,
                     "slug": payload.slug,
                     "revision": revision,
+                    "version": entry.version,
                     "permanent_filter": descriptor["permanent_filter"],
                     "allowed_columns": None,
                     "computation": "replay",
@@ -304,6 +305,11 @@ class CatalogSnapshotCache:
                 continue
             if now >= record.version.due_at:
                 self._start_load(key)
+        # Coalesce: wait for the in-flight loads this pass started (or joined). The shield
+        # keeps a cancelled waiter from cancelling the shared load itself.
+        pending = [task for task in self._inflight.values() if not task.done()]
+        if pending:
+            await asyncio.gather(*(asyncio.shield(task) for task in pending), return_exceptions=True)
 
     def snapshot(self, key: str) -> _SnapshotVersion | None:
         """Return the current published version of ``key``, if one exists."""

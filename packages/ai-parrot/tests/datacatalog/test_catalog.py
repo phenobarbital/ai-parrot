@@ -219,7 +219,7 @@ async def test_coalesced_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     await fenced.refresh(fenced_manager)
     fenced._generation += 1  # an invalidation lands while the loads are in flight
     await fenced.run_due()
-    assert fetches == {"sales": 1, "visits": 1}  # the fenced generation never published
+    assert fetches == {"sales": 2, "visits": 2}  # the in-flight loads ran but never published
     assert all(fenced.snapshot(key) is None for key in fenced.snapshot_keys())
     await fenced.close()
     await cache.close()
@@ -398,8 +398,8 @@ async def test_policy_and_stale_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     catalog.invalidate()
     await cache.refresh(manager)
-    assert len(cache.snapshot_keys()) == 1  # the changed key was dropped and restaged empty
-    changed = next(iter(cache._records.values()))
+    assert len(cache.snapshot_keys()) == 2  # the changed key was dropped and restaged empty
+    changed = next(record for record in cache._records.values() if record.exposed_name == "visits")
     assert changed.version is None
 
     # Retry after partial success: the failed entry loads once the backend recovers.
