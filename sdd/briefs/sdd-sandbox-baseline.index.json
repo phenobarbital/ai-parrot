@@ -28,7 +28,8 @@
       "assigned_to": null,
       "started_at": "2026-12-16T11:28:39+00:00",
       "completed_at": "2026-12-16T11:39:17+00:00",
-      "file": "sdd/briefs/sdd-sandbox-baseline/tasks/HOTFIX-sdd-sandbox-baseline-1-baseline-integration.md"
+      "file": "sdd/briefs/sdd-sandbox-baseline/tasks/HOTFIX-sdd-sandbox-baseline-1-baseline-integration.md",
+      "verification": "partial"
     }
   ]
 }
