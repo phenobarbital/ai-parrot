@@ -3,6 +3,7 @@
 One bounded recorder per logical turn, bound through a ContextVar. Records only numeric,
 bounded fields — never prompts, payloads, identities or dataset names.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -17,18 +18,42 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 logger = logging.getLogger(__name__)
 
-_DURATION_FIELDS = frozenset({
-    "scoped_setup_ms", "catalog_resolution_ms", "dataset_fetch_ms", "snapshot_wait_ms",
-    "embedding_acquisition_ms", "llm_duration_ms", "tool_duration_ms", "first_chunk_ms",
-})
-_COUNTER_FIELDS = frozenset({
-    "llm_rounds", "tool_rounds", "provider_attempts", "retries", "auxiliary_calls", "repair_calls",
-    "tool_dispatches", "tool_calls", "tool_failures", "dataset_cache_hits", "dataset_cache_misses",
-})
+_DURATION_FIELDS = frozenset(
+    {
+        "scoped_setup_ms",
+        "catalog_resolution_ms",
+        "dataset_fetch_ms",
+        "snapshot_wait_ms",
+        "embedding_acquisition_ms",
+        "llm_duration_ms",
+        "tool_duration_ms",
+        "first_chunk_ms",
+    }
+)
+_COUNTER_FIELDS = frozenset(
+    {
+        "llm_rounds",
+        "tool_rounds",
+        "provider_attempts",
+        "retries",
+        "auxiliary_calls",
+        "repair_calls",
+        "tool_dispatches",
+        "tool_calls",
+        "tool_failures",
+        "dataset_cache_hits",
+        "dataset_cache_misses",
+    }
+)
 _SERVER_TIMING_NAMES = {
-    "scoped_setup_ms": "setup", "catalog_resolution_ms": "catalog", "dataset_fetch_ms": "fetch",
-    "snapshot_wait_ms": "wait", "embedding_acquisition_ms": "encoder", "llm_duration_ms": "llm",
-    "tool_duration_ms": "tool", "first_chunk_ms": "first",
+    "scoped_setup_ms": "setup",
+    "catalog_resolution_ms": "catalog",
+    "dataset_fetch_ms": "fetch",
+    "snapshot_wait_ms": "wait",
+    "embedding_acquisition_ms": "encoder",
+    "llm_duration_ms": "llm",
+    "tool_duration_ms": "tool",
+    "first_chunk_ms": "first",
 }
 
 _current_recorder: ContextVar[Optional["TurnPerformanceRecorder"]] = ContextVar(
@@ -196,9 +221,7 @@ def current_turn_recorder() -> TurnPerformanceRecorder | None:
 
 
 @contextlib.contextmanager
-def capture_turn_performance(
-    *, boundary: str = "direct", streaming: bool = False
-) -> Iterator[TurnPerformanceRecorder]:
+def capture_turn_performance(*, boundary: str = "direct", streaming: bool = False) -> Iterator[TurnPerformanceRecorder]:
     """Own or borrow the current measurement. Restore context on every exit and preserve the original error."""
     active = current_turn_recorder()
     if active is not None:
