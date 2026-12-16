@@ -98,8 +98,16 @@ class InstallRoot:
     explicit: bool
 
 
-class LinkedWorktreeError(RuntimeError):
+class InstallTargetError(RuntimeError):
+    """An implicit installation target must not be written to."""
+
+
+class LinkedWorktreeError(InstallTargetError):
     """An implicit installation target is a linked worktree."""
+
+
+class UnsafeInstallTargetError(InstallTargetError):
+    """An implicit installation target is the home directory or is not a git repository."""
 
 
 def managed_launcher_on_path(env: Mapping[str, str] | None = None) -> bool:
@@ -168,13 +176,52 @@ def shared_state_root(root: Path) -> Path:
     return install_root(root, explicit=root).shared_root
 
 
+def _is_home_directory(root: Path) -> bool:
+    """True when ``root`` is the user's home directory; never raises."""
+    try:
+        return root.resolve() == Path.home().resolve()
+    except (OSError, RuntimeError):
+        return False
+
+
 def require_primary_checkout(resolved: InstallRoot) -> InstallRoot:
-    """Refuse implicit linked-worktree writes; retain deliberate explicit overrides."""
-    if resolved.linked and not resolved.explicit:
+    """Refuse implicit writes to a linked worktree, the home directory or a non-repository.
+
+    An explicit target (``--path`` or a project pin) is a deliberate override and is never refused.
+
+    Args:
+        resolved: The target ``install_root`` resolved.
+
+    Returns:
+        ``resolved``, unchanged, when it may be written to.
+
+    Raises:
+        LinkedWorktreeError: The implicit target is a linked worktree.
+        UnsafeInstallTargetError: The implicit target is the home directory, or has no ``.git``.
+    """
+    if resolved.explicit:
+        return resolved
+    if resolved.linked:
         raise LinkedWorktreeError(
             f"{resolved.root} is a linked worktree of {resolved.shared_root}; installers "
             f"write to the checkout you run them in — run this from {resolved.shared_root}, "
             f"or pass --path {resolved.root} to install into the worktree on purpose"
+        )
+    if _is_home_directory(resolved.root):
+        raise UnsafeInstallTargetError(
+            f"{resolved.root} is your home directory; installers write project files (.claude/, sdd/, "
+            f"hooks) into the directory they resolve, and here those would become user-wide settings — "
+            f"run this from a project checkout, or pass --path {resolved.root} to install here on purpose"
+        )
+    try:
+        is_repository = (resolved.root / ".git").exists()
+    except OSError:
+        is_repository = False
+    if not is_repository:
+        raise UnsafeInstallTargetError(
+            f"{resolved.root} is not a git repository (no .git here or in any parent directory); "
+            f"run this from a project checkout, run 'git init' first, or pass --path {resolved.root} "
+            f"to install here on purpose"
         )
     return resolved
 

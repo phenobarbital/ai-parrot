@@ -10,7 +10,7 @@ from pathlib import Path
 
 import click
 
-from parrot.launcher import LinkedWorktreeError, install_root, require_primary_checkout
+from parrot.launcher import InstallTargetError, install_root, require_primary_checkout
 from parrot.sdd.installer import (
     SUPPORTED_HOSTS,
     install_sdd_integration,
@@ -54,7 +54,7 @@ def _root(path_: Path | None, *, write: bool = True) -> Path:
     resolved = install_root(Path.cwd(), explicit=path_)
     try:
         return (require_primary_checkout(resolved) if write else resolved).root
-    except LinkedWorktreeError as exc:
+    except InstallTargetError as exc:
         raise click.ClickException(str(exc)) from exc
 
 

@@ -18,7 +18,7 @@ from typing import Optional
 
 import click
 
-from parrot.launcher import LinkedWorktreeError, install_root, require_primary_checkout, shared_state_root
+from parrot.launcher import InstallTargetError, install_root, require_primary_checkout, shared_state_root
 from parrot.knowledge.wiki.claude_code.installer import (
     install_claude_integration,
     integration_status,
@@ -43,7 +43,7 @@ def _resolve_root(path: Optional[str], *, write: bool = True) -> Path:
         resolved = install_root(Path.cwd(), explicit=Path(path) if path else None)
         if write:
             require_primary_checkout(resolved)
-    except LinkedWorktreeError as exc:
+    except InstallTargetError as exc:
         raise click.ClickException(str(exc)) from exc
     return resolved.root
 

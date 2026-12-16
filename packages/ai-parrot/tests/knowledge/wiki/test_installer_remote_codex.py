@@ -11,6 +11,7 @@ _FLAGS = ["--no-bookstore", "--no-build", "--no-gitignore"]
 
 def _setup(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()  # implicit installs refuse a directory that is not a repository
     (tmp_path / ".parrot").mkdir()
     save_project_config(tmp_path, WikiProjectConfig(wiki_name="w"))
 
