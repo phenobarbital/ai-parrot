@@ -631,9 +631,7 @@ def test_close_round_fails_closed() -> None:
     assert guard._close_efficiency_round() == (False, False)
 
     # A failed ToolResult is untrusted: never complete.
-    guard._record_round_result(
-        _sufficient_tool(), ToolResult(success=False, status="error", result=None, error="nope")
-    )
+    guard._record_round_result(_sufficient_tool(), ToolResult(success=False, status="error", result=None, error="nope"))
     assert guard._close_efficiency_round() == (False, False)
 
     # No tool flagged result_sufficient_for_answer: never complete.
@@ -647,9 +645,7 @@ def test_close_round_fails_closed() -> None:
     )
     assert guard._close_efficiency_round() == (False, True)
 
-    guard._record_round_result(
-        _sufficient_tool(), ToolResult(success=False, status="pending", result=None)
-    )
+    guard._record_round_result(_sufficient_tool(), ToolResult(success=False, status="pending", result=None))
     assert guard._close_efficiency_round() == (False, True)
 
 
