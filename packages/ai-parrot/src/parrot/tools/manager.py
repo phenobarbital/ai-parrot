@@ -1990,9 +1990,7 @@ class ToolManager(MCPToolManagerMixin):
             self.logger.warning("tool memory capture failed: %s", type(exc).__name__)
         return result
 
-    def _success_key(
-        self, tool: AbstractTool, arguments: Mapping[str, Any], scope: Optional[str]
-    ) -> Optional[str]:
+    def _success_key(self, tool: AbstractTool, arguments: Mapping[str, Any], scope: Optional[str]) -> Optional[str]:
         """After permission checks, return an opaque key or ``None`` for any uncertain or unsafe read.
 
         The key binds the registered tool identity (class + name), the canonical validated inputs and the
@@ -2435,10 +2433,7 @@ class ToolManager(MCPToolManagerMixin):
                 # redaction is on or a pipeline with real guardrails is bound for this dispatch.
                 _output_guards_active = bool(output_guards) and (
                     output_guards.enable_redaction
-                    or (
-                        output_guards.pipeline is not None
-                        and getattr(output_guards.pipeline, "has_guardrails", False)
-                    )
+                    or (output_guards.pipeline is not None and getattr(output_guards.pipeline, "has_guardrails", False))
                 )
                 if _eff_guard is not None and self._resolver is None and not _output_guards_active:
                     try:
