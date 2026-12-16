@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1037
 **Date**: 2026-12-16
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next feature release
 
 ## 1. Motivation & Business Requirements
@@ -78,7 +78,9 @@ Optional integer counters are `llm_rounds` (logical primary generations, includi
 
 ### New Public Interfaces
 
-Set `AbstractBot.collect_turn_performance=True` to emit a structured local log under `performance` and invoke the overridable `on_turn_performance` hook. Default is off. Direct callers may use `capture_turn_performance()` and read the completed summary from its handle. Use the existing logging and observability integrations. Preserve normal responses, SSE frames, error codes, billing and conversation history.
+Set `AbstractBot.collect_turn_performance=True` to emit, once per turn, a structured local log under `performance`, the overridable `on_turn_performance` hook and a `TurnPerformanceEvent` lifecycle event. Default is off. `TurnPerformanceEvent` carries `agent_name` and the frozen summary only, with no user, session, tenant or content fields. `MetricsSubscriber` subscribes to it and records a turn-duration histogram and phase histograms labelled only by `agent_name`, `boundary`, `streaming`, `status` and `coverage`. Direct callers may use `capture_turn_performance()` and read the completed summary from its handle.
+
+When collection is on, AgentTalk adds a `Server-Timing` header to non-streaming responses, e.g. `Server-Timing: app;dur=5680.2, setup;dur=12.0, catalog;dur=4600.5, llm;dur=830.1, tool;dur=210.4`. It lists only measured, non-null durations and no identifiers. Streaming responses send headers before the turn ends and carry no header. A response the gateway replaces, such as a 504, never reaches the client, so the log and metric remain the source for timeouts. Otherwise preserve normal response bodies, SSE frames, error codes, billing and conversation history.
 
 ## 3. Module Breakdown
 
@@ -86,14 +88,14 @@ Set `AbstractBot.collect_turn_performance=True` to emit a structured local log u
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 | --- | --- | --- | --- | --- | --- |
-| M1 Turn recorder and summary | R7 | Lifecycle round schema verified: packages/ai-parrot/src/parrot/core/events/lifecycle/events/client.py:227 and existing metrics verified: packages/ai-parrot/src/parrot/observability/subscribers/metrics.py:56. Does NOT Exist `TurnPerformanceMetrics` (query `rg -n TurnPerformanceMetrics packages/*/src -g "*.py"`) | G1–2, AC1–2 | Immutable schema, recorder and scope | 130 |
-| M2 Bot and HTTP lifecycle | R7 | HTTP lease verified: packages/ai-parrot-server/src/parrot/handlers/agent.py:2422 and streamed operation verified: packages/ai-parrot/src/parrot/bots/data.py:1926. Does NOT Exist `collect_turn_performance` (query `rg -n collect_turn_performance packages/*/src -g "*.py"`) | G1, AC1–3 | Opt-in owner, streaming scope and local emission | 105 |
+| M1 Turn recorder and summary | R7 | Lifecycle round schema verified: packages/ai-parrot/src/parrot/core/events/lifecycle/events/client.py:227, invoke events verified: packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py:34 and existing metrics verified: packages/ai-parrot/src/parrot/observability/subscribers/metrics.py:56. Does NOT Exist `TurnPerformanceMetrics` (query `rg -n TurnPerformanceMetrics packages/*/src -g "*.py"`) | G1–2, AC1–2 | Immutable schema, recorder, scope, lifecycle event and metric subscription | 170 |
+| M2 Bot and HTTP lifecycle | R7 | HTTP lease verified: packages/ai-parrot-server/src/parrot/handlers/agent.py:2422, terminal emission verified: packages/ai-parrot/src/parrot/bots/base.py:180 and streamed operation verified: packages/ai-parrot/src/parrot/bots/data.py:1926. Does NOT Exist `collect_turn_performance` (query `rg -n collect_turn_performance packages/*/src -g "*.py"`) | G1, AC1–3 | Opt-in owner, streaming scope, log, hook, event emission and Server-Timing | 125 |
 | M3 Model attempts and tool bodies | R7 | Round emission verified: packages/ai-parrot/src/parrot/clients/base.py:782 and tool observer verified: packages/ai-parrot/src/parrot/tools/manager.py:1993. Does NOT Exist `_record_provider_attempt` (query `rg -n _record_provider_attempt packages/*/src -g "*.py"`) | G2, AC2–4 | Phase attribution and measured provider sends | 125 |
 | M4 Catalog and encoder attribution | R7 | Caller resolution verified: packages/ai-parrot-server/src/parrot/handlers/user_objects.py:698 and model initialization verified: packages/ai-parrot/src/parrot/skills/store.py:275. Does NOT Exist `_record_catalog_adoption` (query `rg -n _record_catalog_adoption packages/*/src -g "*.py"`) | G1–2, AC4–5 | Acquisition timing and reuse indicators | 55 |
 
-Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 0 · est. new LOC 415
+Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 0 · est. new LOC 475
 
-Existing subscribers observe individual asynchronous events. A timer or ContextVar handles one piece, while accounting for missing generations, overlapping streams, actual dispatch and reuse requires additional joins at the four boundaries. Extend the existing components without a new exporter.
+Existing subscribers observe individual asynchronous events. A timer or ContextVar handles one piece, while accounting for missing generations, overlapping streams, actual dispatch and reuse requires additional joins at the four boundaries. Extend the existing components and the existing metrics subscriber without a new exporter.
 
 #### Delegation-eligible modules
 
@@ -106,8 +108,8 @@ Existing subscribers observe individual asynchronous events. A timer or ContextV
 
 ### Module 1: Turn recorder and summary
 
-- **Path**: `packages/ai-parrot/src/parrot/observability/turn.py`, `packages/ai-parrot/tests/unit/observability/test_metrics_subscriber.py`
-- **Responsibility**: Expose a capture context, reject unsupported labels and discard late updates. Provide the narrow internal counter API used below.
+- **Path**: `packages/ai-parrot/src/parrot/observability/turn.py`, `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py`, `packages/ai-parrot/src/parrot/core/events/lifecycle/events/__init__.py`, `packages/ai-parrot/src/parrot/observability/subscribers/metrics.py`, `packages/ai-parrot/tests/unit/observability/test_metrics_subscriber.py`
+- **Responsibility**: Expose a capture context, reject unsupported labels and discard late updates. Provide the narrow internal counter API used below. Define `TurnPerformanceEvent` and subscribe `MetricsSubscriber` to it with bounded labels only.
 - **Depends on**: Existing components only
 - **Interface Skeleton**
 
@@ -152,12 +154,26 @@ class TurnPerformanceRecorder:
 
 def capture_turn_performance(*, boundary: str = "direct", streaming: bool = False) -> ContextManager[TurnPerformanceRecorder]:
     """Own or borrow the current measurement. Restore context on every exit and preserve the original error."""
+
+def server_timing_header(performance: TurnPerformanceMetrics) -> str:
+    """Render measured, non-null durations as a Server-Timing value. Never include identifiers."""
+
+# parrot/core/events/lifecycle/events/invoke.py — next to AfterInvokeEvent (verified :34)
+@dataclass(frozen=True)
+class TurnPerformanceEvent(LifecycleEvent):
+    """Emitted once per completed turn when collection is enabled. No user, session, tenant or content fields."""
+    agent_name: str = ""
+    performance: TurnPerformanceMetrics | None = None
+
+# MetricsSubscriber — verified: packages/ai-parrot/src/parrot/observability/subscribers/metrics.py:56
+async def _on_turn_performance(self, event: TurnPerformanceEvent) -> None:
+    """Record turn and phase durations. Labels: agent_name, boundary, streaming, status, coverage."""
 ```
 
 ### Module 2: Bot and HTTP lifecycle
 
 - **Path**: `packages/ai-parrot/src/parrot/bots/abstract.py`, `packages/ai-parrot/src/parrot/bots/base.py`, `packages/ai-parrot/src/parrot/bots/data.py`, `packages/ai-parrot-server/src/parrot/handlers/agent.py`, `packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py`
-- **Responsibility**: Bind around direct and scoped calls. Preserve terminal semantics when lease construction fails, a consumer closes or a callback raises.
+- **Responsibility**: Bind around direct and scoped calls. Emit the log, hook and `TurnPerformanceEvent` through the existing terminal emission path. Set `Server-Timing` on non-streaming AgentTalk responses when enabled. Preserve terminal semantics when lease construction fails, a consumer closes or a callback raises.
 - **Depends on**: M1
 - **Interface Skeleton**
 
@@ -189,7 +205,7 @@ def _record_tool_execution(self, *, elapsed_ms: float, failed: bool) -> None:
 
 - **Path**: `packages/ai-parrot-server/src/parrot/handlers/user_objects.py`, `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py`, `packages/ai-parrot/src/parrot/skills/store.py`, `packages/ai-parrot-server/tests/handlers/test_dataset_refresh_sessions.py`
 - **Responsibility**: Time data lookup, wait, actual replay and skill setup. Read adoption and acquisition outcomes directly from their owners. Bind to FEAT-1034 and FEAT-1035 after merge. Preserve their opt-out behavior.
-- **Depends on**: M1
+- **Depends on**: M1, plus FEAT-1034 and FEAT-1035 merged into `dev` (blocking)
 - **Interface Skeleton**
 
 ```python
@@ -209,7 +225,8 @@ def _record_encoder_acquisition(self, *, reused: bool | None, elapsed_ms: float)
 | Test | Module | Description |
 | --- | --- | --- |
 | `test_summary_clock` | M1 | Fake clock, overlapping intervals, nonfinite values, unknown labels, one-shot finish, null versus zero and late activity. |
-| `test_turn_scope` | M2 | Two users on one bot, cross-task stream close, forgotten callback, thrown sink, early lease failure and nested ask. |
+| `test_turn_performance_metrics` | M1 | `TurnPerformanceEvent` updates the turn and phase histograms with only the five bounded labels; null phases record nothing; the event has no identity or content fields. Server-Timing rendering omits null durations. |
+| `test_turn_scope` | M2 | Two users on one bot, cross-task stream close, forgotten callback, thrown sink, early lease failure and nested ask. Exactly one lifecycle event per turn; none when disabled. Non-streaming AgentTalk carries `Server-Timing` when enabled and never when disabled or streaming. |
 | `test_provider_roles` | M3 | One generation with no tools, retries, two parallel tools, blocked attempt, repair, auxiliary work and missing provider coverage. Preserve token totals. |
 | `test_data_phase_counts` | M4 | Verify cold, hit, wait and bypass, unknown encoder, fresh and reused encoder, and no caller information in serialized output. |
 
@@ -237,8 +254,8 @@ Use deterministic time, recorded synthetic event ordering, a stub provider and l
 
 ## 5. Acceptance Criteria
 
-- [ ] AC1. Disabled collection adds no per-turn recorder or emissions. Enabled direct, AgentTalk and stream paths emit once on success, error or cancellation.
-- [ ] AC2. Repeated close and detached tasks do not mutate a finished turn. Parallel intervals obey elapsed clock time. No session, tenant, prompt, parameters, dataset names, raw exceptions or tokens appear in labels.
+- [ ] AC1. Disabled collection adds no per-turn recorder, log, lifecycle event, metric or header. Enabled direct, AgentTalk and stream paths emit the log, hook and `TurnPerformanceEvent` exactly once on success, error or cancellation, and non-streaming AgentTalk responses carry a `Server-Timing` header.
+- [ ] AC2. Repeated close and detached tasks do not mutate a finished turn. Parallel intervals obey elapsed clock time. No session, tenant, prompt, parameters, dataset names, raw exceptions or tokens appear in labels, the lifecycle event or the `Server-Timing` header. Metric labels are limited to `agent_name`, `boundary`, `streaming`, `status` and `coverage`.
 - [ ] AC3. A no-tool chat counts one primary generation. The three-call and two-call fixtures count correctly even with auxiliary work, tool batches and hundreds of streamed chunks.
 - [ ] AC4. Retries, schema repairs, tool refusals and actual execution are distinct. Provider usage and downstream responses remain unchanged. Missing instrumentation produces null with partial coverage.
 - [ ] AC5. Cache, setup, catalog and encoder fields reproduce the synthetic cold and warm traces. A callback failure preserves the original application outcome.
@@ -322,6 +339,8 @@ class SkillRegistry:  # verified: packages/ai-parrot/src/parrot/skills/store.py:
 - `TurnPerformanceMetrics` — There is no typed summary spanning setup, data and provider work. Search `rg -n TurnPerformanceMetrics packages/*/src -g "*.py"` returned no matches.
 - `collect_turn_performance` — No AbstractBot option controls turn-wide performance reporting. Search `rg -n collect_turn_performance packages/*/src -g "*.py"` returned no matches.
 - `_record_provider_attempt` — Existing round events do not count every SDK attempt. Search `rg -n _record_provider_attempt packages/*/src -g "*.py"` returned no matches.
+- `TurnPerformanceEvent` — No lifecycle event carries a per-turn performance summary. Search `rg -n TurnPerformanceEvent packages/*/src -g "*.py"` returned no matches.
+- `Server-Timing` — No handler sets this header. Search `rg -n Server-Timing packages/*/src` returned no matches.
 - `_record_catalog_adoption` — The current counters do not distinguish authorized adoption, bypass or a load wait. Search `rg -n _record_catalog_adoption packages/*/src -g "*.py"` returned no matches.
 
 ### Edit Sites (Blueprint Anchors)
@@ -331,6 +350,9 @@ Verified against: `0fad04d490570e1659d2b788ceb4d284d1ce1c0e`. Counts use fixed-s
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 | --- | --- | --- | --- | --- |
 | `packages/ai-parrot/src/parrot/observability/turn.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py` | MODIFY | `class AfterInvokeEvent(LifecycleEvent):` | `packages/ai-parrot/src/parrot/core/events/lifecycle/events/invoke.py:34` | 1 |
+| `packages/ai-parrot/src/parrot/core/events/lifecycle/events/__init__.py` | MODIFY | `from parrot.core.events.lifecycle.events.invoke import (` | `packages/ai-parrot/src/parrot/core/events/lifecycle/events/__init__.py:19` | 1 |
+| `packages/ai-parrot/src/parrot/observability/subscribers/metrics.py` | MODIFY | `    def register(self, registry: "EventRegistry") -> None:` | `packages/ai-parrot/src/parrot/observability/subscribers/metrics.py:181` | 1 |
 | `packages/ai-parrot/tests/unit/observability/test_metrics_subscriber.py` | MODIFY | `async def test_full_cycle_records_request_and_tokens(metrics_setup) -> None:` | `packages/ai-parrot/tests/unit/observability/test_metrics_subscriber.py:46` | 1 |
 | `packages/ai-parrot/src/parrot/bots/abstract.py` | MODIFY | `class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin, ToolInterface, VectorInterface, ABC):` | `packages/ai-parrot/src/parrot/bots/abstract.py:325` | 1 |
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | `    async def ask(` | `packages/ai-parrot/src/parrot/bots/base.py:1440` | 1 |
@@ -465,6 +487,10 @@ Coverage:
 ## 8. Open Questions
 
 - [x] How should auxiliary work affect the round count? Report it separately and retain its cost in measured work.
+- [x] Default for `collect_turn_performance`? Off (`False`); agents opt in. Disabled adds no recorder, log, event, metric or header.
+- [x] Where is the summary sent besides the log and hook? Also as a `TurnPerformanceEvent` lifecycle event, which the existing `MetricsSubscriber` exports as histograms with bounded labels. No new exporter.
+- [x] Is the summary exposed to the AgentTalk HTTP client? Yes, as a `Server-Timing` header on non-streaming responses when enabled; durations only, no identifiers. Streaming responses do not carry it, and a gateway-replaced response (504) never does.
+- [x] How is M4 handled while FEAT-1034 and FEAT-1035 are unmerged? M4 tasks depend on both merging into `dev`; M1–M3 proceed now.
 
 ## 9. Design Research Cross-Check
 
@@ -476,7 +502,7 @@ Status: skipped (direct feature notes from the accepted discussion, with no acce
 ## 10. Documentation
 
 - **Policy**: required
-- **Pages**: `wiki/architecture/10-observability.md` — update. Define units, exact boundaries, null semantics, privacy, sample sanitized summaries and how to correlate app time with gateway observations.
+- **Pages**: `wiki/architecture/10-observability.md` — update. Define units, exact boundaries, null semantics, privacy, sample sanitized summaries, the `TurnPerformanceEvent` metrics and their labels, the `Server-Timing` header and its limits, and how to correlate app time with gateway observations.
 - **API modules**: `parrot.observability.turn`, `parrot.bots.abstract`, `parrot.handlers.agent`
 
 ## Worktree Strategy
@@ -485,10 +511,11 @@ Status: skipped (direct feature notes from the accepted discussion, with no acce
 - **Module graph**: M2 → M1 for the scope. M3 → M1 and M4 → M1 for recording. Independent modules can run concurrently.
 - **Shared files**: None between modules. Recheck anchors in files also touched by FEAT-1034 through FEAT-1036.
 - **Exclusive resources**: none. Tests use local fakes.
-- **Cross-feature dependencies**: Merge FEAT-1034 and FEAT-1035 before the M4 integration so actual adoption and lease outcomes exist. FEAT-1036 is optional. Rebase shared edits to the client and bot entry points.
+- **Cross-feature dependencies**: M4 is blocked until FEAT-1034 and FEAT-1035 are merged into `dev`, so actual adoption and lease outcomes exist; its tasks must record that dependency and must not ship a null-only placeholder. M1–M3 do not wait. FEAT-1036 is optional. Rebase shared edits to the client and bot entry points.
 
 ## Revision History
 
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-16 | Jesus Lara / Codex | Initial draft from the Verizon performance investigation. |
+| 0.2 | 2026-12-15 | Jesus Lara / Claude | Resolved open questions (default off, lifecycle event + metrics subscriber, Server-Timing on non-streaming AgentTalk, M4 blocked on FEAT-1034/1035); status approved. |
