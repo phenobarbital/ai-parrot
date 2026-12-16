@@ -238,7 +238,9 @@ async def test_tenant_scope_cleanup(agent_tree: Path, monkeypatch: pytest.Monkey
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shared", [True, False])
 async def test_two_agents_one_encoder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shared: bool,
 ) -> None:
     """Measure startup plus two live bots and verify the construction count."""
     _patch_encoder_factory(monkeypatch)

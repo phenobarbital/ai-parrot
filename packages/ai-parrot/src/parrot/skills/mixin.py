@@ -490,9 +490,7 @@ class SkillRegistryMixin:
         # store makes a single acquisition decision (FEAT-1035).
         share_embedding_model = self.share_embedding_model
         if not isinstance(share_embedding_model, bool):
-            raise ValueError(
-                f"share_embedding_model must be a bool, got {share_embedding_model!r}"
-            )
+            raise ValueError(f"share_embedding_model must be a bool, got {share_embedding_model!r}")
 
         agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
         org_id = getattr(self, "org_id", "default")
