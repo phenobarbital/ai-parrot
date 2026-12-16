@@ -597,6 +597,22 @@ failure.
 6. SDD state is never delegated: the index and task files are edited only by you,
    in step (g).
 
+### b1) Reuse preflight (MANDATORY — before the first write)
+After the Codebase Contract check and before ANY edit, run `/sdd-reuse-first <task>` (read
+`.claude/commands/sdd-reuse-first.md`): direct start, brief, hotfix, legacy and fallback paths included.
+- **Editing seat.** The seat that writes runs the preflight itself, inspect-only, with bounded reads.
+- **Coordinator mode.** Delegate the inspection to a seat with source access; coordinators need no extra
+  source permissions. Send a targeted writer only a prechecked blueprint.
+  Preserve locks and bounded reads.
+- **Verify returned evidence against the diff** before accepting it; request missing evidence. Carry the
+  `Reuse Assessment` / `Decision` lines into the Completion Note narrative and the terminal report, and end
+  the human-facing summary with the `Close` line (omissions, unchecked work, residual risk) before finalize.
+  State ownership is unchanged: workers never gain new index or ledger authority.
+- **Stale path vs. scope conflict.** The stale-reference correction above covers equivalent references
+  only. A redundant mandatory CREATE or a changed rung is NOT a stale reference: do not correct it
+  silently or close it as successful. Block the task and route it to the owner with the preflight
+  evidence (§2 of the procedure), as `/sdd-reuse-first` step 4 states.
+
 ### c) Implement — EXACTLY as specified (in worktree)
 - Before the first edit, note the task base SHA (`git rev-parse HEAD`): step (e) passes it as `--base`.
 - Create/modify ONLY the files listed in the task.
