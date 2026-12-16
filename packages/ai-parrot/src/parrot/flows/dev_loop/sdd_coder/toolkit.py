@@ -30,12 +30,15 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     CoderRecordFeedbackArgs,
     CoderRecordNativeObservationArgs,
     CoderRecordReviewArgs,
+    CoderRecoveryReportArgs,
+    CoderResolveRecoveryArgs,
     CoderResult,
     CoderRunChunkArgs,
     CoderRunValidationArgs,
     CoderStatusArgs,
     CoderTaskContextArgs,
     CoderWaitArgs,
+    RecoveryResolution,
     RosterConfig,
     SuspendModelArgs,
 )
@@ -101,6 +104,9 @@ class SddCoderToolkit(AbstractToolkit):
         # FEAT-584 M1b/R1b: purposeful, side-effect-free reads (same shape as prepare_native).
         "coder_task_context": CoderTaskContextArgs,
         "coder_delivery_report": CoderDeliveryReportArgs,
+        # FEAT-1039: complete, owner-bound review of a rejected attempt's private snapshot.
+        "coder_recovery_report": CoderRecoveryReportArgs,
+        "coder_resolve_recovery": CoderResolveRecoveryArgs,
         # FEAT-559: split from CoderPlanArgs -- the repository-wide feedback report
         # is read-only and never starts or requires an execution (CoderPlanArgs
         # itself now REQUIRES execution_id, so reusing it here would be a bug).
@@ -456,6 +462,44 @@ class SddCoderToolkit(AbstractToolkit):
         """
         return await self._run(
             "coder_delivery_report", self._engine.delivery_report(feature, worktree, task_id, execution_id)
+        )
+
+    async def coder_recovery_report(
+        self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str, cursor: str | None = None
+    ) -> CoderResult:
+        """Inspect one authorized recovery snapshot page without executing or applying its content.
+
+        Returns changed paths with tracked layer, scope classification, the original diagnostic, available
+        checks and bounded, redacted excerpts (an explicit reason when an item cannot be previewed), plus a
+        cursor. Only the last page carries the `report_ref` that `coder_resolve_recovery` requires. Foreign or
+        stale cursors are rejected. Read-only.
+        """
+        return await self._run(
+            "coder_recovery_report",
+            self._engine.recovery_report(feature, worktree, task_id, execution_id, attempt_uid, cursor),
+        )
+
+    async def coder_resolve_recovery(
+        self,
+        feature: str,
+        worktree: str,
+        task_id: str,
+        execution_id: str,
+        attempt_uid: str,
+        resolution: Union[Dict[str, Any], BaseModel],
+    ) -> CoderResult:
+        """Record a complete review decision for a rejected attempt's snapshot.
+
+        Needs the final-page `report_ref`, the snapshot digest and revision, and a disposition (reuse or
+        exclude, with a reason) for every path and layer. Identical retries return the same receipt. Never
+        merges and never erases on error; only a discard releases the hold, other choices stay pending transfer.
+        """
+        return await self._run(
+            "coder_resolve_recovery",
+            self._engine.resolve_recovery(
+                feature, worktree, task_id, execution_id, attempt_uid, RecoveryResolution.model_validate(resolution)
+            ),
+            exclusive=True,
         )
 
     async def coder_feedback_report(self, feature: str, worktree: str) -> CoderResult:

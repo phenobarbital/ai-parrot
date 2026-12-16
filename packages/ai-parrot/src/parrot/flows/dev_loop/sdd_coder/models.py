@@ -109,6 +109,11 @@ ERROR_CODES: frozenset[str] = frozenset(
         # whose private snapshot could not be stored keeps its original work (never deleted).
         "invalid_task_contract",
         "recovery_capture_failed",
+        # FEAT-1039: private recovery review (`coder_recovery_report` / `coder_resolve_recovery`).
+        "recovery_conflict",
+        "recovery_stale",
+        "recovery_scope_mismatch",
+        "recovery_review_required",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -435,6 +440,8 @@ class CoderPlan(BaseModel):
     pool_generation: int = Field(default=0, ge=0)
     """Execution pool generation this plan was computed against; `run_chunk`
     rejects a stale plan (`plan_stale`) once the generation has moved on."""
+    recovery_pending: List[str] = Field(default_factory=list)
+    """FEAT-1039: attempt uids holding a captured snapshot that still awaits a recorded review decision."""
     suspension_summary: str = ""
     """FEAT-599 (FEAT-559 AC-12): same text as `ExecutionPoolView.suspension_summary` for this plan's
     execution pool; empty on the legacy (no execution) path."""
@@ -541,6 +548,51 @@ class RecoverySnapshot(BaseModel):
     excluded: List[RecoveryExcluded] = Field(default_factory=list)
     digest: str = ""
     """sha256 over the canonical blobs/excluded/head/base_ref, set by the capture."""
+
+
+class RecoveryPathDisposition(BaseModel):
+    """One reviewer decision for one captured (or excluded) path of a recovery snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(..., min_length=1, max_length=1024)
+    layer: RecoveryLayer
+    action: Literal["reuse", "exclude"]
+    reason: str = Field(..., min_length=3, max_length=2000)
+
+
+class RecoveryResolution(BaseModel):
+    """Complete review evidence for one recovery snapshot (FEAT-1039); bound to the retrieved report."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    report_ref: str = Field(..., min_length=8, max_length=128)
+    snapshot_digest: str = Field(..., min_length=8, max_length=128)
+    revision: int = Field(..., ge=1)
+    request_id: str = Field(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    decision: Literal["discard", "reuse"]
+    reason: str = Field(..., min_length=3, max_length=2000)
+    review_evidence: str = Field(..., min_length=3, max_length=4000)
+    paths: List[RecoveryPathDisposition] = Field(..., min_length=1, max_length=2000)
+
+
+class RecoveryReceipt(BaseModel):
+    """Durable proof that a complete report was retrieved and a decision recorded (not proof of attention)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_uid: str
+    request_id: str
+    decision: Literal["discard", "reuse"]
+    state: Literal["resolved", "pending_transfer"]
+    """``resolved`` only for a discard; every other choice stays held and pending transfer."""
+    snapshot_digest: str
+    revision: int
+    report_ref: str
+    reviewer_execution_id: str
+    payload_digest: str
+    path_count: int
+    decided_at: str
 
 
 class TaskResult(BaseModel):
@@ -687,6 +739,8 @@ class ExecutionPoolView(BaseModel):
     persistence_degraded: bool = False
     roster_warnings: List[str] = Field(default_factory=list)
     """FEAT-588 advisory notes about unavailable complex-task retry capacity."""
+    recovery_pending: List[str] = Field(default_factory=list)
+    """FEAT-1039: attempt uids holding a captured snapshot that still awaits a recorded review decision."""
     suspension_summary: str = ""
     """FEAT-599 (FEAT-559 AC-12): bounded `render_suspension_history()` text over every suspension this
     pool knows about (inherited from durable history + its own). Display only -- the pool's exclusion
@@ -850,6 +904,20 @@ class CoderTaskContextArgs(CoderPrepareNativeArgs):
 
 class CoderDeliveryReportArgs(CoderPrepareNativeArgs):
     """Same shape as prepare_native (FEAT-584 M1b/R1b) -- read-only, never merges/validates/approves."""
+
+
+class CoderRecoveryReportArgs(CoderPrepareNativeArgs):
+    """`coder_recovery_report`: one page of the authorized snapshot of ``attempt_uid`` (read-only)."""
+
+    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    cursor: Optional[str] = Field(default=None, max_length=256)
+
+
+class CoderResolveRecoveryArgs(CoderPrepareNativeArgs):
+    """`coder_resolve_recovery`: record a reviewed decision for ``attempt_uid``."""
+
+    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    resolution: RecoveryResolution
 
 
 class CoderRecordFeedbackArgs(CoderPlanArgs):

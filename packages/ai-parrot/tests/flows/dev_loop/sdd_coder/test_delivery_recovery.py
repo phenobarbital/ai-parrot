@@ -17,12 +17,14 @@ from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import (
     ERROR_CODES,
     PlannedTask,
+    RecoveryPathDisposition,
+    RecoveryResolution,
     RecoverySnapshot,
     RosterConfig,
     RosterSeat,
     TaskResult,
 )
-from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryStore
+from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryReviewError, RecoveryStore
 
 # --------------------------------------------------------------------------- helpers
 
@@ -404,3 +406,176 @@ async def test_capture_failure_never_retries_or_deletes(git_sandbox_feature, noo
     with pytest.raises(CoderFailure) as raised:
         await engine.capture_attempt("0" * 32)
     assert raised.value.code == "recovery_capture_failed"
+
+
+# --------------------------------------------------------------------------- review binding (TASK-6535)
+
+OWNER = "11111111-1111-4111-8111-111111111111"
+FOREIGN = "22222222-2222-4222-8222-222222222222"
+UID = "r" * 32
+
+
+def _classify(path: str) -> str:
+    return "declared"
+
+
+async def _captured(tmp_path: Path, *, count: int = 11, secret: bool = True) -> RecoveryStore:
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "seed.txt").write_text("seed\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    for i in range(count):
+        (repo / f"f{i:02d}.txt").write_text(f"print({i})\n")
+    if secret:
+        (repo / "conf.txt").write_text("api_key = hunter2hunter2\n")
+    (repo / "blob.bin").write_bytes(b"\x00\x01binary")
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    return store
+
+
+async def _read_all(store: RecoveryStore, owner: str = OWNER):
+    items, cursor, last = [], None, {}
+    while True:
+        last = await store.report(UID, owner, cursor, classify=_classify)
+        items += last["items"]
+        cursor = last["cursor"]
+        if cursor is None:
+            return items, last
+
+
+def _resolution(items, last, **over) -> RecoveryResolution:
+    base = dict(
+        report_ref=last["report_ref"],
+        snapshot_digest=last["snapshot_digest"],
+        revision=last["revision"],
+        request_id="req-00000001",
+        decision="reuse",
+        reason="the work is sound",
+        review_evidence="read every page",
+        paths=[
+            RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="reuse", reason="keep it")
+            for i in items
+        ],
+    )
+    base.update(over)
+    return RecoveryResolution(**base)
+
+
+async def test_review_pages_are_bounded_redacted_and_explain_unavailable(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    first = await store.report(UID, OWNER, None, classify=_classify)
+    assert len(first["items"]) == 8 and first["cursor"] and first["report_ref"] == ""
+    items, last = await _read_all(store)
+    assert len(items) == 13 and last["report_ref"]
+    by_path = {i["path"]: i for i in items}
+    assert "hunter2" not in by_path["conf.txt"]["excerpt"] and "[REDACTED]" in by_path["conf.txt"]["excerpt"]
+    assert by_path["blob.bin"]["unavailable_reason"] == "binary" and not by_path["blob.bin"]["previewable"]
+
+
+async def test_review_binding_rejects_foreign_stale_skipped_and_partial(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    first = await store.report(UID, OWNER, None, classify=_classify)
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.report(UID, FOREIGN, None, classify=_classify)
+    assert raised.value.code == "recovery_scope_mismatch"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.report(UID, OWNER, first["cursor"].rsplit(".", 1)[0] + ".000000000000", classify=_classify)
+    assert raised.value.code == "recovery_scope_mismatch"
+    digest, rev, _idx, tag = first["cursor"].split(".")
+    with pytest.raises(RecoveryReviewError) as raised:  # skipping ahead of the pages actually retrieved
+        await store.report(UID, OWNER, f"{digest}.{rev}.12.{tag}", classify=_classify)
+    assert raised.value.code == "recovery_stale"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.report(UID, OWNER, f"{'0' * 16}.{rev}.8.{tag}", classify=_classify)
+    assert raised.value.code == "recovery_stale"
+
+    # Only the first page was read: there is no report_ref, so nothing can be resolved.
+    items, last = await _read_all(store)
+    partial = _resolution(items, last, report_ref="0" * 64)
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, partial, classify=_classify)
+    assert raised.value.code == "recovery_review_required"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, FOREIGN, _resolution(items, last), classify=_classify)
+    assert raised.value.code == "recovery_scope_mismatch"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, _resolution(items, last, revision=last["revision"] + 1), classify=_classify)
+    assert raised.value.code == "recovery_stale"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, _resolution(items[:-1], last), classify=_classify)
+    assert raised.value.code == "recovery_review_required"
+    ghost = RecoveryPathDisposition(path="ghost.py", layer="untracked", action="exclude", reason="not there")
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, _resolution(items, last, paths=_resolution(items, last).paths + [ghost]), classify=_classify)
+    assert raised.value.code == "recovery_scope_mismatch"
+    assert UID in await store.pending_attempts() and store.is_held(UID)
+
+
+async def test_review_resolution_replay_conflict_and_concurrency(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    reuse = _resolution(items, last)
+    other = _resolution(items, last, request_id="req-00000002", reason="a different story")
+
+    results = await asyncio.gather(
+        store.resolve(UID, OWNER, reuse, classify=_classify),
+        store.resolve(UID, OWNER, other, classify=_classify),
+        store.resolve(UID, OWNER, reuse, classify=_classify),
+        return_exceptions=True,
+    )
+    receipts = [r for r in results if not isinstance(r, BaseException)]
+    errors = [r for r in results if isinstance(r, RecoveryReviewError)]
+    assert len(receipts) + len(errors) == 3 and len(errors) <= 1
+    winner = receipts[0][0]
+    assert all(r[0].payload_digest == winner.payload_digest for r in receipts), "exactly one decision is recorded"
+    assert sum(1 for _r, new in receipts if new) == 1
+    assert all(e.code == "recovery_conflict" for e in errors)
+    # Non-discard choices stay held and pending transfer.
+    assert winner.state == "pending_transfer" and store.is_held(UID) and UID in await store.pending_attempts()
+    again, is_new = await store.resolve(UID, OWNER, reuse if winner.request_id == reuse.request_id else other, classify=_classify)
+    assert again == winner and not is_new
+    conflicting = other if winner.request_id == reuse.request_id else reuse
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, conflicting, classify=_classify)
+    assert raised.value.code == "recovery_conflict"
+    # Same request id with a different payload is a conflict too.
+    with pytest.raises(RecoveryReviewError):
+        await store.resolve(UID, OWNER, _resolution(items, last, request_id=winner.request_id, reason="changed"), classify=_classify)
+
+
+async def test_discard_needs_consistent_complete_dispositions_and_releases(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    with pytest.raises(RecoveryReviewError) as raised:  # discard cannot carry reuse paths
+        await store.resolve(UID, OWNER, _resolution(items, last, decision="discard"), classify=_classify)
+    assert raised.value.code == "recovery_review_required"
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    receipt, is_new = await store.resolve(
+        UID, OWNER, _resolution(items, last, decision="discard", paths=excluded), classify=_classify
+    )
+    assert is_new and receipt.state == "resolved"
+    assert not store.is_held(UID) and UID not in await store.pending_attempts()
+    assert await RecoveryStore(tmp_path / "durable").held_branches() == set()
+
+
+async def test_pending_review_blocks_replacement_and_is_surfaced(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    assert task.attempt_uid in await engine._recovery.pending_attempts()
+
+    with pytest.raises(CoderFailure) as raised:
+        await engine._require_no_pending_recovery(task.task_id)
+    assert raised.value.code == "recovery_review_required"
+    await engine._require_no_pending_recovery("TASK-0002")  # a different task is unaffected
+    assert (await engine.plan("demo", str(worktree))).recovery_pending == [task.attempt_uid]
