@@ -99,7 +99,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -109,8 +109,9 @@
       "parallelism_notes": "calls AbstractBot._bind_tool_efficiency/_reset_tool_efficiency from TASK-6504 (bots/abstract.py); appends to tests/bots/test_pandasagent_dataset_router_stream.py after TASK-6504",
       "assigned_to": null,
       "started_at": "2026-12-16T02:29:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6505-pandasagent-efficiency-integration.md"
+      "completed_at": "2026-12-16T03:03:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6505-pandasagent-efficiency-integration.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6506",
