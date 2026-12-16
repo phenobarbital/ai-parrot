@@ -439,8 +439,11 @@ async def test_run_attempt_turns_banned_import_into_attempt_error(git_sandbox_fe
 
     task = result.tasks[0]
     assert task.attempts[0].error.startswith("BannedImport:")
-    assert task.attempts[1].seat_label == "b"
-    assert task.outcome == "merged"
+    # FEAT-1039: the rejected attempt committed work, so it is held for review and NOT retried on seat b.
+    assert len(task.attempts) == 1
+    assert task.outcome == "failed"
+    assert task.recovery_state == "captured"
+    assert task.snapshot_digest
 
 
 async def test_telemetry_collector_captures_usage():
