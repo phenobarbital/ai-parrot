@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from parrot.bots.prompts.identity import IDENTITY_FILES
+from parrot.conf import AGENTS_DIR
 from parrot.models.basic import ToolConfig
 from parrot.registry.registry import BotConfig
 from parrot.tools.spec import AgentMCPServerSpec, ToolkitSpec
@@ -178,6 +179,8 @@ class StudioAgentBuilder:
         bot._studio_key = rec.key
         bot._studio_version = rec.version
         bot._studio_agent_id = rec.agent_id
+        # FEAT-1033: the durable per-agent datasets directory (operator-provisioned, survives runtime cleanup)
+        bot._agent_datasets_dir = Path(AGENTS_DIR) / str(rec.agent_id)
         bot._tooling_ref = rec.tooling_ref
         bot._studio_visibility = rec.visibility   # carried into ``studio_scope.agent`` (C16)
         bot.bind_tooling_policy(

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1033 - Per-Agent `datasets.yaml`
 **Spec**: `sdd/specs/agent-datasets-yaml.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6497, TASK-6498
@@ -276,4 +276,16 @@ When you pick up this task:
 
 ## Completion Note
 
-Record the implementing agent, date, verification results and deviations at completion.
+
+- Task: TASK-6499
+- Feature: agent-datasets-yaml
+- Implementation SHA: 2eb11f05cecc7447e60f121b44a6d7e3bef9bb93
+- Closed at (UTC): 2026-12-16T02:06:31+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| merge_tier_note | Merge-tier outcome=failed: remaining reds are MockRequest.method fixture errors in untouched handler tests and read-only FS errors in repl_worker tests; none touch changed files. Baseline tree not buildable in sandbox, so not proven pre-existing. Task validation commands: 31 passed. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (kimi-k3 x2 salvaged/validation_failed, then codex) · Duration: 663.6s final attempt · Tokens: n/a |

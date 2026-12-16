@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1033 - Per-Agent `datasets.yaml`
 **Spec**: `sdd/specs/agent-datasets-yaml.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -193,4 +193,15 @@ When you pick up this task:
 
 ## Completion Note
 
-Record the implementing agent, date, verification results and deviations at completion.
+
+- Task: TASK-6497
+- Feature: agent-datasets-yaml
+- Implementation SHA: 28b40e1df1142da33b441ad80984c0862ec86e64
+- Closed at (UTC): 2026-12-16T00:47:50+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 362.6s · Tokens: 2259421 in/13421 out |

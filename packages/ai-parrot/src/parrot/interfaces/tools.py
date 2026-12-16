@@ -5,11 +5,23 @@ This interface provides methods for initializing, managing, and using tools
 in bot implementations.
 """
 
+import asyncio
 import inspect
+from pathlib import Path
 from typing import List, Union, Dict, Any, Callable
 
+from pydantic import TypeAdapter, ValidationError
+
+from parrot.datacatalog.catalog import DataCatalog
 from parrot.mcp import MCPServerConfig
+from parrot.tools.dataset_manager.agent_file import (
+    AgentDatasetsFileError,
+    load_agent_datasets_file,
+    merge_agent_datasets,
+)
+from parrot.tools.dataset_manager.config import DatasourceSpec
 from parrot.tools.dataset_manager.tool import DatasetManager
+from parrot.tools.manager import get_toolkit_owner
 from parrot.tools.resolver import get_toolkit_resolver
 from parrot.tools.server_params import constructor_server_params
 from parrot.tools.spec import AgentMCPServerSpec, ToolkitSpec, hydrate_mcp, hydrate_params, tooling_revision
@@ -19,6 +31,16 @@ from ..tools import AbstractTool
 from ..tools.manager import ToolDefinition
 from ..clients.base import AbstractClient
 from ..clients.factory import SUPPORTED_CLIENTS
+
+
+_DATASETS_FILE_FAILURE = "dataset_manager:datasets.yaml"
+_DATASET_FILE_REGISTRATION_ERROR = "datasets.yaml configuration could not be applied"
+_DATASET_FILE_INCOMPATIBLE_ERROR = "file configuration is incompatible with the inline definition"
+_DATASET_SCALAR_PARAMS = ("df_prefix", "generate_guide", "include_summary_stats", "auto_detect_types", "usage_rules")
+
+
+class _AgentDatasetsFileRejected(ValueError):
+    """Signal that staged file settings cannot be applied without changing live ownership."""
 
 
 class ToolInterface:
@@ -219,35 +241,71 @@ class ToolInterface:
         tooling_subject: "ToolingSubject | None" = None,
         tooling_owner: str | None = None,
     ) -> list[str]:
-        """Hydrate and register pending toolkit / MCP specs once (FEAT-593). Never raises."""
+        """Hydrate and register pending toolkit / MCP specs once (FEAT-593). Never raises.
+
+        The first caller installs the initialization task before yielding. Concurrent
+        callers shield and join that task, so cancelling a waiter never cancels or
+        restarts discovery and registration. Calls made after settlement are no-ops.
+        """
+        task = getattr(self, "_tooling_initialization_task", None)
+        if task is not None:
+            if task.done():
+                return []
+            return await asyncio.shield(task)
+
         policy, subject = self._resolve_tooling_binding(tooling_policy, tooling_subject)
         owner = tooling_owner if tooling_owner is not None else getattr(self, "_tooling_owner", None)
+        self._tooling_applied = True
+        task = asyncio.create_task(self._apply_tooling_specs_once(policy, subject, owner))
+        self._tooling_initialization_task = task
+        return await asyncio.shield(task)
+
+    async def _apply_tooling_specs_once(
+        self,
+        policy: "TenantToolingPolicy | None",
+        subject: "ToolingSubject | None",
+        owner: str | None,
+    ) -> list[str]:
+        """Own file discovery, revision calculation and registration for one build."""
+        await self._merge_agent_datasets_file()
         toolkits: list[ToolkitSpec] = list(getattr(self, "_pending_toolkit_specs", None) or [])
         mcp_specs: list[AgentMCPServerSpec] = list(getattr(self, "_pending_mcp_specs", None) or [])
         self._tooling_revision = tooling_revision(toolkits, mcp_specs)
-        if getattr(self, "_tooling_applied", False):
-            return []
-        self._tooling_applied = True
 
         registered: list[str] = []
         for spec in toolkits:
+            file_state = getattr(self, "_agent_datasets_file_state", None)
+            is_file_spec = file_state is not None and file_state["effective_spec"] is spec
             try:
                 registered.extend(await self._register_toolkit_spec(spec, policy, subject, owner))
+                if is_file_spec:
+                    self._agent_datasets_contributed = True
             except ToolParamRefused as exc:  # the host hook refused the params: the toolkit is NOT built (fail closed)
-                self._record_tooling_failure(
-                    spec.slug, f"params refused by the host hook: {', '.join(exc.params) or '-'}"
-                )
-                self.logger.error(
-                    "Toolkit spec '%s' refused by the host param hook (params: %s); the toolkit is not registered",
-                    exc.item or spec.slug,
-                    ", ".join(exc.params) or "-",
-                )
+                if is_file_spec:
+                    registered.extend(await self._reject_file_and_apply_inline(file_state, policy, subject, owner))
+                else:
+                    self._record_tooling_failure(
+                        spec.slug, f"params refused by the host hook: {', '.join(exc.params) or '-'}"
+                    )
+                    self.logger.error(
+                        "Toolkit spec '%s' refused by the host param hook (params: %s); the toolkit is not registered",
+                        exc.item or spec.slug,
+                        ", ".join(exc.params) or "-",
+                    )
             except TenantToolingRefused as exc:
-                self._record_tooling_failure(spec.slug, f"refused by tenant policy: {exc.reason}")
-                self.logger.error("Tooling spec '%s' refused by tenant policy: %s", exc.item, exc.reason)
+                if is_file_spec:
+                    registered.extend(await self._reject_file_and_apply_inline(file_state, policy, subject, owner))
+                else:
+                    self._record_tooling_failure(spec.slug, f"refused by tenant policy: {exc.reason}")
+                    self.logger.error("Tooling spec '%s' refused by tenant policy: %s", exc.item, exc.reason)
             except Exception as exc:  # noqa: BLE001 — a bad spec must never fail the agent boot
-                self._record_tooling_failure(spec.slug, f"{type(exc).__name__}: {exc}")
-                self.logger.error("Toolkit spec '%s' could not be applied and is NOT registered: %s", spec.slug, exc)
+                if is_file_spec:
+                    registered.extend(await self._reject_file_and_apply_inline(file_state, policy, subject, owner))
+                else:
+                    self._record_tooling_failure(spec.slug, f"{type(exc).__name__}: {exc}")
+                    self.logger.error(
+                        "Toolkit spec '%s' could not be applied and is NOT registered: %s", spec.slug, exc
+                    )
 
         for mspec in mcp_specs:
             try:
@@ -260,6 +318,140 @@ class ToolInterface:
         if registered and hasattr(self, "enable_tools"):
             self.enable_tools = True
         return registered
+
+    async def _reject_file_and_apply_inline(
+        self,
+        file_state: dict[str, Any],
+        policy: "TenantToolingPolicy | None",
+        subject: "ToolingSubject | None",
+        owner: str | None,
+    ) -> list[str]:
+        """Reject staged file state safely, then preserve the original inline path."""
+        self._record_agent_datasets_failure(_DATASET_FILE_REGISTRATION_ERROR)
+        self.logger.error("datasets.yaml configuration could not be applied (%s)", "registration refused")
+        self._agent_datasets_contributed = False
+        original_toolkits = file_state["original_toolkits"]
+        mcp_specs = list(getattr(self, "_pending_mcp_specs", None) or [])
+        self._tooling_revision = tooling_revision(original_toolkits, mcp_specs)
+        original_spec = file_state["original_spec"]
+        if original_spec is None:
+            return []
+        try:
+            return await self._register_toolkit_spec(original_spec, policy, subject, owner)
+        except ToolParamRefused as exc:
+            self._record_tooling_failure(
+                original_spec.slug, f"params refused by the host hook: {', '.join(exc.params) or '-'}"
+            )
+        except TenantToolingRefused as exc:
+            self._record_tooling_failure(original_spec.slug, f"refused by tenant policy: {exc.reason}")
+        except Exception as exc:  # noqa: BLE001 - inline fallback retains the established failure contract
+            self._record_tooling_failure(original_spec.slug, f"{type(exc).__name__}: {exc}")
+        return []
+
+    def _record_agent_datasets_failure(self, error: str) -> None:
+        """Record at most one sanitized file rejection for this build."""
+        if any(failure.get("slug") == _DATASETS_FILE_FAILURE for failure in self.tooling_failures):
+            return
+        self._record_tooling_failure(_DATASETS_FILE_FAILURE, error)
+
+    def _live_dataset_manager(self) -> DatasetManager | None:
+        """Return the unique live manager from the bot reference and published tools."""
+        owners: dict[int, DatasetManager] = {}
+        direct = getattr(self, "_dataset_manager", None)
+        if isinstance(direct, DatasetManager):
+            owners[id(direct)] = direct
+        for tool in self.tool_manager.get_tools():
+            owner = get_toolkit_owner(tool)
+            if isinstance(owner, DatasetManager):
+                owners[id(owner)] = owner
+        if len(owners) > 1:
+            raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+        return next(iter(owners.values()), None)
+
+    async def _merge_agent_datasets_file(self) -> None:
+        """Stage a validated file merge before publishing or mutating live state.
+
+        Discovery runs off the event loop. Compatibility with current owners and
+        live dataset/context precedence is resolved here, while hydrated settings,
+        host-hook output, catalog rules and admin-tool state are rechecked during
+        registration before the reused manager is changed.
+        """
+        configured_dir = getattr(self, "_agent_datasets_dir", None)
+        assets_dir = configured_dir if configured_dir is not None else getattr(self, "assets_dir", None)
+        if assets_dir is None:
+            return
+        try:
+            file_config = await asyncio.to_thread(load_agent_datasets_file, Path(assets_dir))
+            if file_config is None:
+                return
+            live_manager = self._live_dataset_manager()
+        except AgentDatasetsFileError as exc:
+            self._record_agent_datasets_failure(str(exc))
+            self.logger.warning("datasets.yaml rejected: %s", str(exc))
+            return
+        except _AgentDatasetsFileRejected:
+            self._record_agent_datasets_failure(_DATASET_FILE_INCOMPATIBLE_ERROR)
+            self.logger.warning("datasets.yaml rejected: incompatible active dataset managers")
+            return
+
+        original_toolkits: list[ToolkitSpec] = list(getattr(self, "_pending_toolkit_specs", None) or [])
+        dataset_indexes = [
+            index for index, spec in enumerate(original_toolkits) if spec.slug.lower() == "dataset_manager"
+        ]
+        original_spec = original_toolkits[dataset_indexes[0]] if dataset_indexes else None
+        inline_params = dict(original_spec.params) if original_spec is not None else {}
+        inline_names = {
+            item.get("name")
+            for item in inline_params.get("datasources", [])
+            if isinstance(item, dict) and isinstance(item.get("name"), str)
+        }
+        live_names = set(getattr(live_manager, "_datasets", {})) if live_manager is not None else set()
+        live_contexts = dict(getattr(live_manager, "contexts", {})) if live_manager is not None else {}
+        file_dump = file_config.model_dump(exclude_unset=True, mode="python")
+        file_sources = [source for source in file_config.datasources if source.name not in live_names]
+        file_contexts = {
+            name: sources
+            for name, sources in file_config.contexts.items()
+            if name not in live_contexts and name not in (inline_params.get("contexts") or {})
+        }
+        staged_config = file_config.model_copy(update={"datasources": file_sources, "contexts": file_contexts})
+        effective_spec, shadowed = merge_agent_datasets(original_spec, staged_config)
+        contributed_source_names = {source.name for source in file_sources if source.name not in inline_names}
+        scalar_keys = {key for key in _DATASET_SCALAR_PARAMS if key in file_dump and key not in inline_params}
+        catalog_contributed = "data_catalog" in file_dump and "data_catalog" not in inline_params
+        catalog_effective = catalog_contributed and (
+            file_dump.get("data_catalog") is not None
+            or (live_manager is not None and live_manager.data_catalog is not None)
+        )
+        has_contribution = bool(contributed_source_names or file_contexts or scalar_keys or catalog_effective)
+        for name in sorted(set(shadowed)):
+            self.logger.info("datasets.yaml datasource %r is shadowed", self._safe_datasource_identifier(name))
+        live_shadowed = sorted(source.name for source in file_config.datasources if source.name in live_names)
+        for name in live_shadowed:
+            self.logger.info("datasets.yaml datasource %r is shadowed", self._safe_datasource_identifier(name))
+        if not has_contribution:
+            return
+        if effective_spec is original_spec:
+            self._record_agent_datasets_failure(_DATASET_FILE_INCOMPATIBLE_ERROR)
+            self.logger.warning("datasets.yaml rejected: incompatible merged configuration")
+            return
+
+        effective_toolkits = list(original_toolkits)
+        if dataset_indexes:
+            effective_toolkits[dataset_indexes[0]] = effective_spec
+        else:
+            effective_toolkits.append(effective_spec)
+        self._pending_toolkit_specs = effective_toolkits
+        self._agent_datasets_file_state = {
+            "effective_spec": effective_spec,
+            "original_spec": original_spec,
+            "original_toolkits": original_toolkits,
+            "live_manager": live_manager,
+            "scalar_keys": scalar_keys,
+            "catalog_contributed": catalog_contributed,
+            "inline_contexts": dict(inline_params.get("contexts") or {}),
+            "file_contexts": file_contexts,
+        }
 
     @property
     def tooling_failures(self) -> list[dict[str, str]]:
@@ -337,20 +529,108 @@ class ToolInterface:
         datasources = params.pop("datasources", [])
         has_contexts = "contexts" in params
         contexts = params.pop("contexts", None) or {}
-        existing = getattr(self, "_dataset_manager", None)
-        if isinstance(existing, DatasetManager):
+        file_state = getattr(self, "_agent_datasets_file_state", None)
+        is_file_spec = file_state is not None and file_state["effective_spec"] is spec
+        existing = file_state["live_manager"] if is_file_spec else getattr(self, "_dataset_manager", None)
+        reused = isinstance(existing, DatasetManager)
+        if reused:
             dataset_manager = existing
+            if is_file_spec:
+                final_params, final_contexts, final_catalog = self._validate_reused_dataset_manager(
+                    spec, dataset_manager, params, contexts if has_contexts else None, file_state
+                )
+                for key in file_state["scalar_keys"]:
+                    setattr(dataset_manager, "_usage_rules" if key == "usage_rules" else key, final_params[key])
+                if has_contexts:
+                    dataset_manager.contexts = final_contexts
+                if file_state["catalog_contributed"]:
+                    dataset_manager.data_catalog = final_catalog
+                self._dataset_manager = dataset_manager
         else:
-            filtered = self._filter_ctor_params(spec.slug, DatasetManager.__init__, params)
+            constructor_params = {**params, **({"contexts": contexts} if has_contexts else {})}
+            filtered = self._filter_ctor_params(spec.slug, DatasetManager.__init__, constructor_params)
             dataset_manager = self.tool_manager.build_toolkit(DatasetManager, spec.slug, filtered)
             tools = self.tool_manager.register_toolkit(dataset_manager)
             self._capture_knowledge_toolkit(dataset_manager)
             self._dataset_manager = dataset_manager
             registered.extend(tool.name for tool in tools)
-        if has_contexts:
+        if has_contexts and (not is_file_spec or not reused):
             dataset_manager.contexts = dict(contexts)  # FEAT-949: activated per user session, not replayed here
-        await dataset_manager.replay_datasources(datasources)
+        replayed = await dataset_manager.replay_datasources(datasources)
+        replayed_names = set(replayed)
+        for identifier, name in self._requested_datasources(datasources):
+            if name not in replayed_names:
+                self._record_tooling_failure(f"dataset_manager:{identifier}", "datasource not registered")
         return registered
+
+    def _validate_reused_dataset_manager(
+        self,
+        spec: ToolkitSpec,
+        dataset_manager: DatasetManager,
+        params: dict[str, Any],
+        contexts: dict[str, Any] | None,
+        file_state: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any], DataCatalog | None]:
+        """Validate effective file settings before changing a reused manager."""
+        constructor_params = {**params, **({"contexts": contexts} if contexts is not None else {})}
+        filtered = self._filter_ctor_params(spec.slug, DatasetManager.__init__, constructor_params)
+        final_params, excluded = self.tool_manager.hooked_toolkit_params(spec.slug, filtered)
+        current_excluded = set(getattr(dataset_manager, "exclude_tools", ()) or ())
+        if set(excluded) - current_excluded:
+            raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+
+        for key in _DATASET_SCALAR_PARAMS:
+            if key not in final_params or key in file_state["scalar_keys"]:
+                continue
+            attribute = "_usage_rules" if key == "usage_rules" else key
+            if final_params[key] != filtered.get(key) and getattr(dataset_manager, attribute) != final_params[key]:
+                raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+        if (
+            "expose_admin_tools" in final_params
+            and final_params["expose_admin_tools"] != filtered.get("expose_admin_tools")
+            and dataset_manager.expose_admin_tools != final_params["expose_admin_tools"]
+        ):
+            raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+        if final_params.get("contexts") != filtered.get("contexts"):
+            raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+
+        inline_contexts = file_state["inline_contexts"]
+        file_contexts = file_state["file_contexts"]
+        final_contexts = {**file_contexts, **dict(dataset_manager.contexts), **inline_contexts}
+        installed_catalog = dataset_manager.data_catalog
+        requested_catalog = final_params.get("data_catalog")
+        if file_state["catalog_contributed"]:
+            if installed_catalog is not None:
+                raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+            final_catalog = DataCatalog.from_config(requested_catalog)
+        else:
+            if requested_catalog != filtered.get("data_catalog"):
+                raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+            final_catalog = installed_catalog
+        effective_admin = final_params.get("expose_admin_tools", dataset_manager.expose_admin_tools)
+        if final_catalog is not None and (final_contexts or effective_admin):
+            raise _AgentDatasetsFileRejected(_DATASET_FILE_INCOMPATIBLE_ERROR)
+        return final_params, final_contexts, final_catalog
+
+    @staticmethod
+    def _safe_datasource_identifier(name: str) -> str:
+        """Escape a validated datasource identifier as single-line text."""
+        return name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
+
+    @classmethod
+    def _requested_datasources(cls, datasources: list[Any]) -> list[tuple[str, str | None]]:
+        """Return safe failure identifiers and validated names for replay comparison."""
+        adapter = TypeAdapter(DatasourceSpec)
+        requested: list[tuple[str, str | None]] = []
+        for index, raw in enumerate(datasources):
+            try:
+                descriptor = adapter.validate_python(raw)
+            except ValidationError:
+                requested.append((f"datasources.{index}", None))
+                continue
+            name = cls._safe_datasource_identifier(descriptor.name)
+            requested.append((name, descriptor.name))
+        return requested
 
     async def _register_mcp_spec(
         self,
