@@ -84,6 +84,137 @@ async def test_replace_not_duplicate(agent, talk, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_file_backed_agent_skips_dataset_manager_override(agent, talk, monkeypatch):
+    """FEAT-1033: a file-backed build never hydrates a generic DatasetManager override."""
+    from parrot.tools.dataset_manager.tool import DatasetManager
+
+    agent._agent_datasets_contributed = True
+    agent._pending_toolkit_specs.append(
+        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
+    )
+    agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
+    agent._dataset_manager = DatasetManager()
+    service = _service([
+        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+        UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"}),
+    ])
+    monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
+
+    tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), None)
+
+    assert tool_manager is not agent.tool_manager
+    assert _kit_owner(tool_manager).prefix == "user"
+    # The DatasetManager override was skipped: the authorized manager's tools are restored, not replaced.
+    owners = {get_toolkit_owner(tool_manager.get_tool(name)) for name in tool_manager.list_tools()}
+    assert agent._dataset_manager in owners
+    assert sum(isinstance(owner, DatasetManager) for owner in owners) == 1
+
+
+@pytest.mark.asyncio
+async def test_file_backed_agent_removes_stale_dataset_override_and_restores_session(agent, talk, monkeypatch):
+    """FEAT-1033: a changed revision drops the stale generic owner and restores the session manager."""
+    from parrot.tools.dataset_manager.tool import DatasetManager
+
+    agent._agent_datasets_contributed = True
+    agent._pending_toolkit_specs.append(
+        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
+    )
+    agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
+    session_dm = DatasetManager()
+    agent._dataset_manager = session_dm
+    stale_dm = DatasetManager()
+    existing = agent.tool_manager.clone()
+    existing.register_toolkit(stale_dm)
+    session = _Session({"a1_toolkit_overrides_rev": "r1:old"})
+    service = _service([
+        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+    ], revision="t2")
+    monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
+
+    tool_manager = await talk._apply_user_toolkit_overrides(agent, session, existing)
+
+    assert tool_manager is existing
+    owners = {get_toolkit_owner(tool_manager.get_tool(name)) for name in tool_manager.list_tools()}
+    assert stale_dm not in owners
+    assert session_dm in owners
+    assert session["a1_toolkit_overrides_rev"] == "r1:t2"
+
+
+@pytest.mark.asyncio
+async def test_file_backed_agent_without_session_manager_restores_bot_manager(agent, talk, monkeypatch):
+    """FEAT-1033: without a session catalog the bot's own DatasetManager is restored."""
+    from parrot.tools.dataset_manager.tool import DatasetManager
+
+    agent._agent_datasets_contributed = True
+    agent._pending_toolkit_specs.append(
+        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
+    )
+    agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
+    bot_dm = DatasetManager()
+    agent.tool_manager._dataset_manager = bot_dm
+    agent._dataset_manager = None
+    stale_dm = DatasetManager()
+    existing = agent.tool_manager.clone()
+    existing.register_toolkit(stale_dm)
+    session = _Session({"a1_toolkit_overrides_rev": "r1:old"})
+    service = _service([
+        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+    ], revision="t2")
+    monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
+
+    tool_manager = await talk._apply_user_toolkit_overrides(agent, session, existing)
+
+    assert tool_manager is existing
+    owners = {get_toolkit_owner(tool_manager.get_tool(name)) for name in tool_manager.list_tools()}
+    assert stale_dm not in owners
+    assert bot_dm in owners
+
+
+@pytest.mark.asyncio
+async def test_file_backed_agent_keeps_unrelated_overrides(agent, talk, monkeypatch):
+    """FEAT-1033: unrelated toolkit overrides still apply on a file-backed build."""
+    from parrot.tools.dataset_manager.tool import DatasetManager
+
+    agent._agent_datasets_contributed = True
+    agent._pending_toolkit_specs.append(
+        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
+    )
+    agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
+    agent._dataset_manager = DatasetManager()
+    service = _service([
+        UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"}),
+    ])
+    monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
+
+    tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), None)
+
+    assert _kit_owner(tool_manager).prefix == "user"
+
+
+@pytest.mark.asyncio
+async def test_no_file_contribution_leaves_dataset_override_path_unchanged(agent, talk, monkeypatch):
+    """FEAT-1033: without a file contribution the existing override behavior is preserved."""
+    from parrot.tools.dataset_manager.tool import DatasetManager
+
+    agent._agent_datasets_contributed = False
+    agent._pending_toolkit_specs.append(
+        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
+    )
+    agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
+    agent._dataset_manager = DatasetManager()
+    service = _service([
+        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+    ])
+    monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
+
+    tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), None)
+
+    # The generic override path still runs: a new DatasetManager is built and registered.
+    owners = {get_toolkit_owner(tool_manager.get_tool(name)) for name in tool_manager.list_tools()}
+    assert any(isinstance(owner, DatasetManager) for owner in owners)
+
+
+@pytest.mark.asyncio
 async def test_stale_override_key_is_ignored(agent, talk, monkeypatch):
     """A saved override key revoked from user_overridable does not affect the toolkit."""
     service = _service([UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"unknown": "user"})])
