@@ -228,17 +228,20 @@ def test_baseline_pythonpath_lists_every_checkout_src(tmp_path):
     ]
 
 
-def test_remove_baseline_checkout_never_prunes(monkeypatch, tmp_path):
-    """Cleanup removes only its own worktree; it never runs a repository-global prune (FEAT-830)."""
+def test_remove_legacy_registered_checkout_never_prunes(monkeypatch, tmp_path):
+    """A legacy registered checkout is removed alone; no repository-global prune is ever run (FEAT-830)."""
     calls = []
 
     def fake_git(cwd, *args):
         calls.append(args)
         return subprocess.CompletedProcess(args, 1, "", "boom")
 
+    legacy = tmp_path / "baseline-x"
+    legacy.mkdir()
+    (legacy / ".git").write_text("gitdir: /elsewhere\n")
     monkeypatch.setattr(baseline, "_git", fake_git)
-    baseline.remove_baseline_checkout(tmp_path, tmp_path / "baseline-x")
-    assert calls == [("worktree", "remove", "--force", str(tmp_path / "baseline-x"))]
+    baseline.remove_baseline_checkout(tmp_path, legacy)
+    assert calls == [("worktree", "remove", "--force", str(legacy))]
 
 
 def test_baseline_pythonpath_flat_and_src_layouts(tmp_path):
@@ -255,3 +258,160 @@ def test_baseline_pythonpath_flat_and_src_layouts(tmp_path):
     (src / "src" / "spkg").mkdir(parents=True)
     (src / "src" / "spkg" / "__init__.py").touch()
     assert baseline._baseline_pythonpath(src, "ai-parrot").split(os.pathsep) == [str(src / "src")]
+
+
+# --- BRIEF-sdd-sandbox-baseline: baseline must not write Git administration data -------------------
+
+
+def _no_native(monkeypatch):
+    _patch_native_artifacts(
+        monkeypatch, lambda **kw: SimpleNamespace(missing=()), main_root=Path("/main")
+    )
+
+
+def _tree_fingerprint(root: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def test_checkout_is_exact_commit_without_git_admin_writes(hermetic_repo, tmp_path, monkeypatch):
+    """The checkout holds the resolved commit and registers nothing under ``.git``."""
+    _no_native(monkeypatch)
+    repo, base = hermetic_repo
+    git_dir = repo / ".git"
+    before = _tree_fingerprint(git_dir)
+    target = baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=tmp_path / "sc ratch")
+    try:
+        assert (target / baseline.BASELINE_MARKER).read_text().strip() == base
+        assert (target / "tests" / "test_a.py").read_text() == PASS  # base content, not the branch's
+        assert not (target / "tests" / "test_c.py").exists()
+        assert " " not in target.name and "sc ratch" in str(target)  # path with spaces handled
+        assert not (git_dir / "worktrees").exists()
+        assert _worktrees(repo) == []
+        assert _tree_fingerprint(git_dir) == before
+    finally:
+        baseline.remove_baseline_checkout(repo, target)
+    assert not target.exists()
+
+
+def test_checkout_works_when_git_worktrees_dir_is_read_only(hermetic_repo, tmp_path, monkeypatch):
+    """Sibling worktree metadata (HEAD/config/hooks) and shared config/hooks stay byte-identical, and a
+    read-only ``.git/worktrees`` -- the worker sandbox boundary -- does not block the baseline."""
+    _no_native(monkeypatch)
+    repo, base = hermetic_repo
+    sibling = tmp_path / "sibling"
+    _git(repo, "worktree", "add", "--detach", str(sibling), base)
+    admin = repo / ".git" / "worktrees"
+    (admin / "sibling" / "hooks").mkdir(exist_ok=True)
+    before = _tree_fingerprint(repo / ".git")
+    admin.chmod(0o500)
+    try:
+        # the sandbox's denial, reproduced: a new worktree entry cannot be created ...
+        denied = subprocess.run(
+            ["git", "worktree", "add", "--detach", str(tmp_path / "denied"), base],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if denied.returncode == 0:
+            pytest.skip("filesystem permissions are not enforced (running as root?)")
+        # ... yet the baseline lifecycle succeeds and leaves every protected path untouched.
+        target = baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=tmp_path / "s")
+        baseline.remove_baseline_checkout(repo, target)
+        assert _tree_fingerprint(repo / ".git") == before
+    finally:
+        admin.chmod(0o700)
+
+
+def test_concurrent_checkouts_are_independent(hermetic_repo, tmp_path, monkeypatch):
+    _no_native(monkeypatch)
+    repo, base = hermetic_repo
+    scratch = tmp_path / "s"
+    first = baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=scratch)
+    second = baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=scratch)
+    assert first != second
+    baseline.remove_baseline_checkout(repo, first)
+    assert not first.exists()
+    assert (second / "tests" / "test_a.py").is_file()
+    baseline.remove_baseline_checkout(repo, second)
+    assert not second.exists()
+
+
+def test_failed_native_sync_leaves_no_checkout(hermetic_repo, tmp_path, monkeypatch):
+    repo, base = hermetic_repo
+    scratch = tmp_path / "s"
+
+    def boom(**kwargs):
+        raise KeyboardInterrupt
+
+    _patch_native_artifacts(monkeypatch, boom)
+    with pytest.raises(KeyboardInterrupt):
+        baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=scratch)
+    assert [p.name for p in scratch.iterdir()] == []
+
+
+def test_native_artifacts_are_synced_into_the_checkout(hermetic_repo, tmp_path, monkeypatch):
+    repo, base = hermetic_repo
+    seen = {}
+
+    def fake_sync(*, main_root, target, autobuild):
+        seen.update(main_root=main_root, target=target, autobuild=autobuild)
+        (target / "ext.so").write_bytes(b"\x7fELF")
+        return SimpleNamespace(missing=())
+
+    _patch_native_artifacts(monkeypatch, fake_sync)
+    target = baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=tmp_path / "s")
+    try:
+        assert seen["target"] == target and seen["autobuild"] is False
+        assert (target / "ext.so").is_file()
+    finally:
+        baseline.remove_baseline_checkout(repo, target)
+
+
+def test_remove_refuses_unmarked_directory(tmp_path):
+    victim = tmp_path / "baseline-looks-real"
+    victim.mkdir()
+    (victim / "precious.txt").write_text("keep")
+    baseline.remove_baseline_checkout(tmp_path, victim)
+    assert (victim / "precious.txt").read_text() == "keep"
+
+
+def test_unwritable_scratch_is_unknown_with_actionable_cause(hermetic_repo, tmp_path):
+    repo, _base = hermetic_repo
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory")
+    out = classify_failures(
+        worktree=repo,
+        base_ref="HEAD",
+        failed_nodeids=["tests/test_b.py::test_x"],
+        timeout_s=5,
+        scratch=blocker / "inner",
+    )
+    assert [v.status for v in out] == ["unknown"]
+    assert "baseline scratch directory" in out[0].detail
+    assert gate_failed(out)
+
+
+def test_unknown_cause_is_exposed_in_regular_verdict(hermetic_repo):
+    from parrot.flows.dev_loop.test_scope.datatypes import BaselineVerdict
+    from parrot.flows.dev_loop.test_scope.verdict import build_verdict
+
+    verdict = build_verdict(
+        tier="merge", reports=[], baseline=[BaselineVerdict("tests/t.py::x", "unknown", "git read-tree denied by the sandbox")]
+    )
+    assert any("baseline unknown: git read-tree denied by the sandbox" in note for note in verdict.notes)
+
+
+def test_manual_cli_create_and_remove_roundtrip(hermetic_repo, tmp_path, monkeypatch, capsys):
+    import json
+
+    from parrot.sdd.scripts import worktree_baseline as cli
+
+    _no_native(monkeypatch)
+    repo, base = hermetic_repo
+    monkeypatch.setattr(cli, "_load_baseline", lambda: baseline)
+    assert cli.main(["create", "--base", base, "--worktree", str(repo), "--scratch", str(tmp_path / "s"), "--json"]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["commit"] == base and Path(info["path"]).is_dir()
+    assert cli.main(["remove", info["path"], "--worktree", str(repo)]) == 0
+    assert not Path(info["path"]).exists()

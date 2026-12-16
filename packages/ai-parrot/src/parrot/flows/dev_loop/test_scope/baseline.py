@@ -1,6 +1,6 @@
 """Baseline-aware verdict: classify branch failures against origin/<base_branch> (FEAT-699, spec §3 M5).
 
-Only failed node ids are re-run, inside a temporary detached checkout of the base ref with the compiled
+Only failed node ids are re-run, inside a temporary private checkout of the base ref (no Git metadata written) with the compiled
 extensions copied from the main checkout. Anything that cannot be proven is ``unknown`` — a failure.
 """
 
@@ -77,8 +77,57 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False)
 
 
+#: Marker written into every baseline checkout: the exact commit it holds. ``remove_baseline_checkout``
+#: refuses a directory without it, so cleanup can never ``rmtree`` something it did not create.
+BASELINE_MARKER = ".baseline-commit"
+
+_DENIAL_MARKERS = ("permission denied", "operation not permitted", "read-only file system", "solo lectura")
+
+
+def _git_failure_detail(step: str, stderr: str) -> str:
+    """Actionable ``BaselineUnavailable`` text for a failed git step, naming a sandbox denial when seen."""
+    detail = stderr.strip() or "no git output"
+    if any(marker in detail.lower() for marker in _DENIAL_MARKERS):
+        return (
+            f"{step} denied by the sandbox: {detail}. The baseline checkout writes only under its scratch "
+            "directory and never into the Git metadata; make sure the scratch directory is writable for this "
+            "session (default: the worktree root). Report the denied path to the operator; never retry unsandboxed."
+        )
+    return f"{step} failed: {detail}"
+
+
+def _materialize_commit(worktree: Path, sha: str, target: Path, scratch: Path) -> None:
+    """Write the tree of ``sha`` into ``target`` WITHOUT writing anything inside the Git directory.
+
+    ``git worktree add`` must create ``<common-git-dir>/worktrees/<name>``, which a worker sandbox
+    rightly denies (sibling worktree metadata is protected). A private index file plus
+    ``checkout-index --prefix`` only *reads* the object database and writes the scratch directory.
+    """
+    index_dir = Path(tempfile.mkdtemp(prefix=".baseline-index-", dir=scratch))
+    env = dict(os.environ)
+    env["GIT_INDEX_FILE"] = str(index_dir / "index")
+    try:
+        for step, argv in (
+            ("git read-tree", ["read-tree", sha]),
+            ("git checkout-index", ["checkout-index", "--all", "--force", f"--prefix={target}{os.sep}"]),
+        ):
+            proc = subprocess.run(
+                ["git", *argv], cwd=str(worktree), env=env, capture_output=True, text=True, check=False
+            )
+            if proc.returncode != 0:
+                raise BaselineUnavailable(_git_failure_detail(step, proc.stderr))
+    finally:
+        shutil.rmtree(index_dir, ignore_errors=True)
+
+
 def prepare_baseline_checkout(*, worktree: Path, base_ref: str, scratch: Path) -> Path:
-    """Detached ``git worktree add`` of ``base_ref`` + compiled ``.so`` copies. Raises BaselineUnavailable."""
+    """Runnable copy of ``base_ref`` + compiled ``.so`` copies. Raises BaselineUnavailable.
+
+    The directory is unique per call (``baseline-<sha12>-<random>``), so concurrent runs never share or
+    delete each other's checkout, and it records the resolved commit in ``BASELINE_MARKER``. No Git
+    administration data is written (see ``_materialize_commit``), so it works under both the native and
+    the legacy sandbox, and an interrupted run leaves no registration behind to prune.
+    """
     try:
         sha_proc = _git(worktree, "rev-parse", "--verify", f"{base_ref}^{{commit}}")
     except OSError as exc:
@@ -86,12 +135,15 @@ def prepare_baseline_checkout(*, worktree: Path, base_ref: str, scratch: Path) -
     if sha_proc.returncode != 0:
         raise BaselineUnavailable(f"cannot resolve base ref {base_ref!r}: {sha_proc.stderr.strip()}")
     sha = sha_proc.stdout.strip()
-    target = Path(scratch) / f"baseline-{sha[:12]}"
-    add = _git(worktree, "worktree", "add", "--detach", str(target), sha)
-    if add.returncode != 0:
-        raise BaselineUnavailable(f"git worktree add failed: {add.stderr.strip()}")
+    try:
+        Path(scratch).mkdir(parents=True, exist_ok=True)
+        target = Path(tempfile.mkdtemp(prefix=f"baseline-{sha[:12]}-", dir=scratch)).resolve()
+    except OSError as exc:
+        raise BaselineUnavailable(_git_failure_detail("creating the baseline scratch directory", str(exc))) from exc
 
     try:
+        _materialize_commit(worktree, sha, target, Path(scratch))
+        (target / BASELINE_MARKER).write_text(sha + "\n", encoding="utf-8")
         native_artifacts = _native_artifacts()
         main_root = native_artifacts.main_checkout_root(worktree)
         if main_root is not None:
@@ -119,16 +171,32 @@ def prepare_baseline_checkout(*, worktree: Path, base_ref: str, scratch: Path) -
         raise
     except OSError as exc:
         remove_baseline_checkout(worktree, target)
-        raise BaselineUnavailable(f"copying compiled artifacts failed: {exc}") from exc
+        raise BaselineUnavailable(f"preparing the baseline checkout failed: {exc}") from exc
+    except BaseException:  # noqa: BLE001 - interruption must not leak the scratch tree
+        remove_baseline_checkout(worktree, target)
+        raise
     return target
 
 
 def remove_baseline_checkout(worktree: Path, path: Path) -> None:
-    """Best-effort removal of a checkout created by ``prepare_baseline_checkout``; never raises."""
+    """Best-effort removal of a checkout created by ``prepare_baseline_checkout``; never raises.
+
+    Only a directory carrying ``BASELINE_MARKER`` (or a legacy registered ``baseline-*`` worktree) is
+    removed, so a wrong path can never delete unrelated data.
+    """
     try:
-        proc = _git(worktree, "worktree", "remove", "--force", str(path))
-        if proc.returncode != 0:
-            logger.warning("could not remove baseline checkout %s: %s", path, proc.stderr.strip())
+        target = Path(path)
+        if (target / BASELINE_MARKER).is_file():
+            shutil.rmtree(target, ignore_errors=True)
+            if target.exists():
+                logger.warning("could not fully remove baseline checkout %s", target)
+            return
+        if target.name.startswith("baseline-") and (target / ".git").is_file():
+            proc = _git(worktree, "worktree", "remove", "--force", str(target))
+            if proc.returncode != 0:
+                logger.warning("could not remove baseline checkout %s: %s", target, proc.stderr.strip())
+            return
+        logger.warning("refusing to remove %s: not a baseline checkout", target)
     except Exception:  # noqa: BLE001 - cleanup must never raise
         logger.warning("baseline checkout cleanup failed for %s", path, exc_info=True)
 

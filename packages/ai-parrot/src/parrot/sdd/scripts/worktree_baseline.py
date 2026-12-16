@@ -5,8 +5,9 @@ improvise a baseline (``git archive``, ``git worktree add --detach``, ``git show
 Such a tree carries no gitignored ``.so`` files, so ``import parrot`` fails on
 ``parrot.utils.types`` and the agent ends up hand-copying artifacts — possibly
 built for another interpreter. This command is the one sanctioned way to get a
-baseline tree: it wraps the FEAT-699 ``prepare_baseline_checkout`` (detached
-worktree + ``sync_native_artifacts``) and its cleanup.
+baseline tree: it wraps the FEAT-699 ``prepare_baseline_checkout`` (a private
+copy of the commit, written without touching Git metadata so it works inside a
+worker sandbox, + ``sync_native_artifacts``) and its cleanup.
 
 Usage::
 
@@ -57,10 +58,18 @@ def _default_scratch(worktree: Path, baseline_mod: ModuleType) -> Path:
     the SDD sandbox and persistent.
 
     ``/tmp`` is private per command under Bubblewrap, so a baseline created there
-    would vanish while its git worktree registration stayed behind.
+    would vanish between commands.
     """
     main_root = baseline_mod._native_artifacts().main_checkout_root(worktree) or worktree
     return worktree_root(main_root)
+
+
+def _recorded_commit(baseline_mod: ModuleType, path: Path) -> str:
+    """The commit a baseline checkout records in its marker file (empty when unreadable)."""
+    try:
+        return (path / baseline_mod.BASELINE_MARKER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def _create(args: argparse.Namespace) -> int:
@@ -74,7 +83,7 @@ def _create(args: argparse.Namespace) -> int:
         print(f"error: baseline unavailable: {exc}", file=sys.stderr)
         return 1
     if args.json:
-        print(json.dumps({"path": str(path), "base": args.base}))
+        print(json.dumps({"path": str(path), "base": args.base, "commit": _recorded_commit(baseline_mod, path)}))
     else:
         print(path)
     return 0
@@ -85,7 +94,7 @@ def _remove(args: argparse.Namespace) -> int:
     worktree = _repo_root(Path(args.worktree).resolve())
     path = Path(args.path).resolve()
     if not path.name.startswith("baseline-"):
-        print(f"error: {path} is not a baseline checkout (expected a 'baseline-<sha>' directory)", file=sys.stderr)
+        print(f"error: {path} is not a baseline checkout (expected a 'baseline-<sha>-<id>' directory)", file=sys.stderr)
         return 2
     baseline_mod.remove_baseline_checkout(worktree, path)
     return 0
