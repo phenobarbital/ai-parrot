@@ -271,6 +271,14 @@
       ]
     },
     {
+      "source": "agents/skills/sdd-reuse-first/SKILL.md",
+      "target": ".agents/skills/sdd-reuse-first/SKILL.md",
+      "hosts": [
+        "codex",
+        "google"
+      ]
+    },
+    {
       "source": "agents/skills/sdd-spec/SKILL.md",
       "target": ".agents/skills/sdd-spec/SKILL.md",
       "hosts": [
@@ -464,6 +472,15 @@
     {
       "source": "claude/commands/sdd-proposal.md",
       "target": ".claude/commands/sdd-proposal.md",
+      "hosts": [
+        "claude",
+        "codex",
+        "google"
+      ]
+    },
+    {
+      "source": "claude/commands/sdd-reuse-first.md",
+      "target": ".claude/commands/sdd-reuse-first.md",
       "hosts": [
         "claude",
         "codex",
