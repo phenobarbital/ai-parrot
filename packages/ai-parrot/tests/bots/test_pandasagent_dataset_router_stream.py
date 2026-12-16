@@ -26,7 +26,7 @@ from parrot.bots.guardrails.base import (
 from parrot.clients.base import AbstractClient
 from parrot.clients.google.client import GoogleGenAIClient
 from parrot.memory import InMemoryConversation
-from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig
+from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolResult
 from parrot.models.outputs import OutputMode
 
 
@@ -582,6 +582,7 @@ class _AskRecordingClient(_RecordingClient):
         **kwargs: Any,
     ) -> AIMessage:
         """Record the bound guard and kwargs, then return a deterministic message."""
+        self.guards_seen.append(self._current_tool_loop_guard())
         self.ask_calls.append({"prompt": prompt, "max_iterations": max_iterations, "stop_tools": stop_tools, **kwargs})
         return AIMessage(
             input=prompt,
@@ -624,7 +625,8 @@ async def test_pandasagent_policy_off_keeps_to_json_and_kwargs() -> None:
     assert call["max_iterations"] == agent._max_iterations == PandasAgent.DEFAULT_MAX_ITERATIONS
     assert call["stop_tools"] == {"to_json"}
     assert "tool_efficiency" not in " ".join(map(str, call))
-    assert client.guards_seen[-1] is None
+    # The per-call ToolLoopGuard exists (FEAT-1013) but carries no efficiency state when the policy is off.
+    assert getattr(client.guards_seen[-1], "_efficiency", None) is None
     assert client._current_tool_loop_guard() is None
     assert "<tool_efficiency>" not in call["system_prompt"]
 
@@ -665,6 +667,16 @@ async def test_pandasagent_policy_host_serializes_confirmed_complete() -> None:
     agent = _efficiency_agent(client, tool_efficiency=True)
     agent.tool_result_covers_request = lambda question, records: True  # type: ignore[method-assign]
 
+    response = await agent.ask("total sales by month", use_conversation_history=False)
+
+    # The recording client runs no tools, so the round has no records: seed one trusted, sufficient
+    # dispatch so the bound guard closes the round as confirmed complete (spec §2 para 4).
+    guard = client.guards_seen[-1]
+    assert guard is not None and guard._efficiency is not None
+    sufficient = next(
+        tool for tool in agent._collect_deferred_data_tools() if getattr(tool, "result_sufficient_for_answer", False)
+    )
+    guard._record_round_result(sufficient, ToolResult(status="success", result={"sales": 125000}))
     response = await agent.ask("total sales by month", use_conversation_history=False)
 
     assert isinstance(response.output, PandasAgentResponse)
