@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -68,6 +70,34 @@ def _grant_key(grant: CatalogGrant | None) -> tuple[object, ...]:
         tuple(sorted(grant.names)) if grant.names is not None else None,
         grant.tenant,
     )
+
+
+#: FEAT-1034 — bound on shared neutral metadata keys per owner (LRU eviction).
+_SHARED_CACHE_MAX_KEYS = 128
+
+
+class _NeutralCaches:
+    """Caller-neutral row and slug-key caches shared between compatible catalogs.
+
+    Keys partition by store identity, grant fingerprint, TTL and effective tenants.
+    Values carry the owner's generation so an invalidation fences late loads.
+    """
+
+    def __init__(self) -> None:
+        """Start empty at generation zero with no in-flight loads."""
+        self.generation = 0
+        self.rows: OrderedDict[tuple[object, ...], tuple[float, int, tuple[CatalogEntry, ...]]] = OrderedDict()
+        self.slug_keys: tuple[float, int, frozenset, frozenset] | None = None
+        self.inflight: dict[str, tuple[int, asyncio.Task[object]]] = {}
+
+
+def _neutral_cache_key(parts: tuple[object, ...]) -> tuple[object, ...] | None:
+    """Return a hashable neutral key, or ``None`` when any part is unrepresentable."""
+    try:
+        hash(parts)
+    except TypeError:
+        return None
+    return parts
 
 
 def _safe_template_query(sql: str, table: str) -> bool:
@@ -257,9 +287,35 @@ class DataCatalog:
                 self.authenticated_clearance = Confidentiality[str(configured).strip().upper()]
             except KeyError as exc:
                 raise ValueError("DATA_CATALOG_DEFAULT_CLEARANCE is not a valid confidentiality level") from exc
-        self._row_cache: dict[tuple[object, ...], tuple[float, tuple[CatalogEntry, ...]]] = {}
-        self._slug_key_cache: tuple[float, frozenset, frozenset] | None = None
+        self._neutral = _NeutralCaches()
+        self._shared_neutral: _NeutralCaches | None = None
         self.logger = logging.getLogger(__name__)
+
+    def share_metadata_from(self, owner: DataCatalog) -> bool:
+        """Borrow compatible neutral caches only. On mismatch keep isolated caches and resolve normally."""
+        shared = owner._neutral
+        if (
+            shared is self._neutral
+            or owner.store is not self.store
+            or _grant_key(owner.grant) != _grant_key(self.grant)
+            or owner.ttl != self.ttl
+        ):
+            return False
+        self._shared_neutral = shared
+        return True
+
+    def _caches(self) -> _NeutralCaches:
+        """Return the borrowed neutral caches when compatible, else the isolated ones."""
+        shared = self._shared_neutral
+        if shared is not None and shared is not self._neutral:
+            return shared
+        return self._neutral
+
+    @staticmethod
+    def _bound_lru(cache: OrderedDict[tuple[object, ...], tuple[float, int, tuple[CatalogEntry, ...]]]) -> None:
+        """Evict the least-recently-used neutral rows beyond the shared bound."""
+        while len(cache) > _SHARED_CACHE_MAX_KEYS:
+            cache.popitem(last=False)
 
     @classmethod
     def from_config(cls, value: DataCatalog | CatalogGrant | dict | None) -> DataCatalog | None:
@@ -269,13 +325,8 @@ class DataCatalog:
         grant = value.model_copy(deep=True) if isinstance(value, CatalogGrant) else CatalogGrant.model_validate(value)
         return cls(PgCatalogStore(), grant=grant)
 
-    async def _catalogued_slug_keys(
-        self, now: float
-    ) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
-        """Return cached slug identities and shared table/slug keys without retaining their rows."""
-        if self._slug_key_cache is not None and self._slug_key_cache[0] > now:
-            return self._slug_key_cache[1], self._slug_key_cache[2]
-
+    async def _load_slug_keys(self) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
+        """Read slug identities and shared table/slug keys from the store."""
         rows = await self.store.list(tenants=None, grant=None, include_inactive=True, guards_only=True)
         keys = frozenset((row.source_tenant, row.payload.slug) for row in rows if row.payload.kind == "query_slug")
         shared = frozenset(
@@ -288,8 +339,37 @@ class DataCatalog:
             for row in rows
             if row.payload.kind == "query_slug" and row.tenant is None and row.tenant_key is not None
         )
-        self._slug_key_cache = (now + self.ttl, keys, shared)
         return keys, shared
+
+    async def _catalogued_slug_keys(
+        self, now: float
+    ) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
+        """Return cached slug identities and shared table/slug keys without retaining their rows."""
+        caches = self._caches()
+        cached = caches.slug_keys
+        if cached is not None and cached[0] > now and cached[1] == caches.generation:
+            return cached[2], cached[3]
+
+        inflight = caches.inflight.get("slug_keys")
+        if inflight is not None and inflight[0] == caches.generation:
+            return await asyncio.shield(inflight[1])  # a cancelled waiter leaves other waiters running
+
+        generation = caches.generation
+        task = asyncio.ensure_future(self._load_slug_keys())
+        caches.inflight["slug_keys"] = (generation, task)
+        try:
+            keys, shared = await asyncio.shield(task)
+        finally:
+            if caches.inflight.get("slug_keys", (None, None))[1] is task:
+                caches.inflight.pop("slug_keys", None)
+        if generation == caches.generation:
+            caches.slug_keys = (now + self.ttl, generation, keys, shared)
+        return keys, shared
+
+    async def _load_rows(self, effective_tenants: frozenset[str]) -> tuple[CatalogEntry, ...]:
+        """Read active, grant-filtered rows for one tenant-set key from the store."""
+        rows = await self.store.list(tenants=effective_tenants, grant=self.grant, include_inactive=False)
+        return tuple(row.model_copy(deep=True) for row in rows)
 
     async def _rows(
         self,
@@ -297,14 +377,32 @@ class DataCatalog:
         now: float,
     ) -> tuple[CatalogEntry, ...]:
         """Load or reuse active, grant-filtered rows for one tenant-set key."""
-        cache_key = (effective_tenants, *_grant_key(self.grant))
-        cached = self._row_cache.get(cache_key)
-        if cached is not None and cached[0] > now:
-            return cached[1]
+        caches = self._caches()
+        cache_key = _neutral_cache_key((effective_tenants, *_grant_key(self.grant)))
+        if cache_key is None:
+            return await self._load_rows(effective_tenants)  # unrepresentable keys bypass sharing
+        cached = caches.rows.get(cache_key)
+        if cached is not None and cached[0] > now and cached[1] == caches.generation:
+            caches.rows.move_to_end(cache_key)
+            return cached[2]
 
-        rows = await self.store.list(tenants=effective_tenants, grant=self.grant, include_inactive=False)
-        cached_rows = tuple(row.model_copy(deep=True) for row in rows)
-        self._row_cache[cache_key] = (now + self.ttl, cached_rows)
+        inflight_key = f"rows:{id(cache_key)}"
+        inflight = caches.inflight.get(inflight_key)
+        if inflight is not None and inflight[0] == caches.generation:
+            return await asyncio.shield(inflight[1])
+
+        generation = caches.generation
+        task = asyncio.ensure_future(self._load_rows(effective_tenants))
+        caches.inflight[inflight_key] = (generation, task)
+        try:
+            cached_rows = await asyncio.shield(task)
+        finally:
+            if caches.inflight.get(inflight_key, (None, None))[1] is task:
+                caches.inflight.pop(inflight_key, None)
+        if generation == caches.generation:
+            caches.rows[cache_key] = (now + self.ttl, generation, cached_rows)
+            caches.rows.move_to_end(cache_key)
+            self._bound_lru(caches.rows)
         return cached_rows
 
     async def _caller_clearance(self, caller: CallerScope) -> Confidentiality:
@@ -378,9 +476,15 @@ class DataCatalog:
         return CatalogView(tuple(resolved), catalogued_slugs, shared_tables)
 
     def invalidate(self) -> None:
-        """Drop row caches after a local mutation."""
-        self._row_cache.clear()
-        self._slug_key_cache = None
+        """Drop row caches after a local mutation, fencing shared and dependent generations."""
+        caches = self._caches()
+        # Invalidate shared and dependent generations before cancelling reads to fence late writes.
+        caches.generation += 1
+        caches.rows.clear()
+        caches.slug_keys = None
+        for _, task in caches.inflight.values():
+            task.cancel()
+        caches.inflight.clear()
 
 
 @dataclass(frozen=True)
