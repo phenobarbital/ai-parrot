@@ -24,6 +24,8 @@ Uses TASK-6521 CatalogSnapshotCache.refresh and TASK-6522 DatasetManager.seed_pu
 
 | File | Action | Description |
 |---|---|---|
+| `packages/ai-parrot/src/parrot/datacatalog/catalog.py` | MODIFY | Use one exact compatibility check for metadata and snapshot handoff. |
+| `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py` | MODIFY | Register eligible server-resolved query slugs lazily before snapshot adoption. |
 | `packages/ai-parrot/src/parrot/bots/data.py` | MODIFY | Use operation-local state to prevent cross-request REPL leaks. |
 | `packages/ai-parrot-server/src/parrot/manager/manager.py` | MODIFY | Handoff before app configuration covers both factory paths. |
 | `packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py` | MODIFY | Compare scoped and direct analysis under overlapping operations. |
@@ -81,6 +83,14 @@ At base revision before dependencies land:
   "schema_version": 1,
   "targets": [
     {
+      "path": "packages/ai-parrot/src/parrot/datacatalog/catalog.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py",
+      "action": "MODIFY"
+    },
+    {
       "path": "packages/ai-parrot/src/parrot/bots/data.py",
       "action": "MODIFY"
     },
@@ -116,6 +126,35 @@ Scoped bots may already be configured by the registry. Bind snapshots at turn en
 2. Borrow after construction and name validation before configure(app), including preconfigured instances. Check grant and configuration compatibility before sharing neutral metadata. Keep tools, grants and REPLs private and leave unrelated bot types unchanged.
 3. Preserve resolve → descriptor sync → PBAC → session scope. Adopt inside that scope before private context rendering. Keep synchronous scope entry free of I/O. Await cold loads at async operation entry and synchronize the private REPL before analysis. Preserve errors on missing views.
 4. Use a private direct-call mirror with fresh authorization. Pin one version across ask and stream through completion, cancellation or error. Release in finally so next turn observes refresh or revocation. Never publish forced caller fetches.
+
+### `packages/ai-parrot/src/parrot/datacatalog/catalog.py` (MODIFY)
+
+Anchor at `packages/ai-parrot/src/parrot/datacatalog/catalog.py:294` (occurrences: 1, grep -Fc)
+
+```text
+    def share_metadata_from(self, owner: DataCatalog) -> bool:
+```
+
+Use the existing store identity, TTL and exact `_grant_key` comparison for both handoffs.
+Check policy compatibility before attaching either cache. Reject even a strict subset grant
+or a changed tenant pin. Keep per-call resolution and tenant partitioning intact (§2).
+Do not introduce a second grant comparison in PandasAgent.
+
+### `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py` (MODIFY)
+
+Anchor at `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:3109` (occurrences: 1, grep -Fc)
+
+```text
+    async def replay_datasources(self, datasources: Sequence[Any]) -> list[str]:
+```
+
+During snapshot-enabled replay of a trusted catalog view, register eligible query slugs
+as unloaded entries with the guarded QuerySlugSource. Preserve source tenant, permanent
+filters, filterability, protected names and session replacements. Carry provenance from
+the resolved view. Neither a configured catalog nor descriptor metadata proves origin.
+After PBAC, seed only exact matches. On a miss use normal lazy materialization. Keep
+ordinary add_dataset calls, untrusted replay and disabled-policy behavior unchanged.
+Never create an empty frame as a substitute for an unloaded entry.
 
 ### `packages/ai-parrot/src/parrot/bots/data.py` (MODIFY)
 
@@ -189,6 +228,8 @@ async def test_stream_refresh_boundary() -> None:
 
 ### FILL IN checklist
 
+- [ ] Apply the same exact compatibility gate to metadata and snapshots.
+- [ ] Preserve lazy source identity through trusted catalog replay and PBAC.
 - [ ] Use operation-local state to prevent cross-request REPL leaks.
 - [ ] Handoff before app configuration covers both factory paths.
 - [ ] Compare scoped and direct analysis under overlapping operations.
@@ -200,16 +241,21 @@ async def test_stream_refresh_boundary() -> None:
 - [ ] Borrow after construction and name validation before configure(app), including preconfigured instances. Check grant and configuration compatibility before sharing neutral metadata. Keep tools, grants and REPLs private and leave unrelated bot types unchanged.
 - [ ] Preserve resolve → descriptor sync → PBAC → session scope. Adopt inside that scope before private context rendering. Keep synchronous scope entry free of I/O. Await cold loads at async operation entry and synchronize the private REPL before analysis. Preserve errors on missing views.
 - [ ] Use a private direct-call mirror with fresh authorization. Pin one version across ask and stream through completion, cancellation or error. Release in finally so next turn observes refresh or revocation. Never publish forced caller fetches.
+- [ ] Reject mismatched grants for both caches. Within one compatible grant, enforce each caller's permissions independently.
+- [ ] A warm eligible replay performs no query fetch. A miss fetches on first use with all source restrictions intact. Ordinary slug registration retains its fetched data.
 - [ ] All cases below pass offline and changes stay within the declared files.
 
 ## Validation Commands
 
+- `pytest packages/ai-parrot/tests/datacatalog/test_catalog.py packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py -q`
 - `pytest packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py -q`
 
 ## Test Specification
 
 - `test_owner_lifecycle` — Cold start, borrower cleanup, zero interval, concurrent due checks, repeated configuration, disabled policy and final drain.
-- `test_two_scoped_chats` — Create two scoped agents with disjoint permissions and two synthetic public queries. Resolve each caller twice, verify PBAC denial, one load per source, matching authorized output and no borrower jobs.
+- `test_snapshot_grant_mismatch` — Reject narrower, broader, disjoint and differently tenant-pinned grants, including a pinned borrower with an unrestricted owner. Assert isolation of both caches.
+- `test_catalog_slug_replay` — Exercise trusted replay, PBAC and turn entry without manually seeding. Count warm hits and cold fetches. Check disabled policy, spoofed metadata and direct eager registration with conditions.
+- `test_two_scoped_chats` — Create two scoped agents with the same grant and disjoint caller permissions enforced by PBAC and two synthetic public queries. Resolve each caller twice, verify PBAC denial, one load per source, matching authorized output and no borrower jobs.
 - `test_stream_refresh_boundary` — Pause a stream, publish a version, then start a direct ask. Assert stable stream values and an updated direct REPL. Revoke before the next turn.
 
 Use a recording store, synthetic sales and visits, two tenants, fake time and barriers. Compare with uncached aggregates. Count source fetches and metadata reads separately. Race twenty sessions and assert one fetch per approved source per generation and zero redundant warm fetches. Cover already-configured clones and land before FEAT-1037 M4.
