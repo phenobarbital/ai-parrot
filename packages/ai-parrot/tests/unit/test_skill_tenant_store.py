@@ -546,3 +546,52 @@ async def test_cancelled_awaiter_keeps_lease_pin_until_worker_exits(
             break
         await asyncio.sleep(0.01)
     assert freed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_shared_path_missing_dependency_warns_and_continues(
+    tmp_path: Path,
+    clean_embedding_registry: EmbeddingRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A missing sentence-transformers must not crash configure() on the shared path."""
+
+    def _missing(_name: str):
+        raise ImportError("sentence-transformers missing")
+
+    monkeypatch.setattr("parrot.skills.store._load_skill_encoder", _missing)
+    store = SkillRegistry(namespace="t/missing", persistence_path=tmp_path / "missing")
+    await store.configure(share_embedding_model=True)
+    assert store._embedding_model is None
+    assert store._encoder_lease is None
+    assert clean_embedding_registry._skill_entries == {}
+
+
+@pytest.mark.asyncio
+async def test_cleanup_reclaims_inference_gate_after_owners_drain(
+    tmp_path: Path,
+    clean_embedding_registry: EmbeddingRegistry,
+) -> None:
+    """After the last owner releases, no inference-gate entry remains for the model."""
+    from parrot.skills import store as _store_module
+
+    class Enc:
+        def encode(self, texts, convert_to_numpy: bool = True, normalize_embeddings: bool = True):
+            return np.ones(4, dtype=np.float32)
+
+        def get_sentence_embedding_dimension(self) -> int:
+            return 4
+
+    lease = await clean_embedding_registry.acquire_skill_encoder("gate-model", loader=lambda _n: Enc())
+    store = SkillRegistry(namespace="t/gate", persistence_path=tmp_path / "gate", dimension=4)
+    store._embedding_model = lease.model
+    store._encoder_lease = lease
+    model_id = id(lease.model)
+    del lease
+    await store.embed_text("x")
+    with _store_module._SYNC_EMBEDDING_GATES_LOCK:
+        assert model_id in _store_module._SYNC_EMBEDDING_GATES
+    await store.cleanup()
+    with _store_module._SYNC_EMBEDDING_GATES_LOCK:
+        assert model_id not in _store_module._SYNC_EMBEDDING_GATES
+    assert clean_embedding_registry._skill_entries == {}

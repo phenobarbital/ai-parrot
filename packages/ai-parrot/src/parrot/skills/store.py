@@ -356,6 +356,11 @@ class SkillRegistry:
                             model_name,
                             loader=_load_skill_encoder,
                         )
+                    except ImportError:
+                        # Same contract as the private path: a missing
+                        # optional dependency leaves the store without a model.
+                        self.logger.warning("sentence-transformers not available")
+                        model_name = None
                     except RuntimeError as exc:
                         if str(exc) != "skill_encoder_busy":
                             raise
@@ -363,7 +368,7 @@ class SkillRegistry:
                     else:
                         self._encoder_lease = lease
                         self._embedding_model = lease.model
-                if self._embedding_model is None:
+                if self._embedding_model is None and model_name is not None:
                     try:
                         self._embedding_model = await asyncio.to_thread(_load_skill_encoder, model_name)
                     except ImportError:
@@ -1211,6 +1216,10 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
                     await lease.release()
                 except Exception:
                     self.logger.warning("Failed to release shared skill encoder lease", exc_info=True)
+            # Drop our references, then reclaim gate entries whose model has
+            # fully drained so the gate map never outlives the last owner.
+            lease = None
+            _reclaim_sync_embedding_gates()
 
 
 def create_skill_registry(
