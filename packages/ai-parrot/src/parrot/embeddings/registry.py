@@ -105,9 +105,7 @@ class SkillEncoderLease:
         registry = self._registry
         with registry._skill_lock:
             if self._released:
-                raise RuntimeError(
-                    "SkillEncoderLease.use() called after release()"
-                )
+                raise RuntimeError("SkillEncoderLease.use() called after release()")
             self._entry.pins += 1
 
         @contextmanager
@@ -427,9 +425,7 @@ class EmbeddingRegistry:
                 waiter; the failed entry is forgotten so a retry reloads.
         """
         if not isinstance(model_name, str) or not model_name.strip():
-            raise ValueError(
-                "acquire_skill_encoder requires a non-empty model name"
-            )
+            raise ValueError("acquire_skill_encoder requires a non-empty model name")
         key = model_name.strip()
 
         with self._skill_lock:
@@ -456,9 +452,7 @@ class EmbeddingRegistry:
             future = entry.future
 
         try:
-            model = await asyncio.shield(
-                asyncio.wrap_future(future)
-            )
+            model = await asyncio.shield(asyncio.wrap_future(future))
         except BaseException:
             # Detach only this waiter: cancellation must not abort the
             # shared load, and a failure fans out without being retained.

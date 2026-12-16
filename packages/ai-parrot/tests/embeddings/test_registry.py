@@ -490,21 +490,15 @@ async def test_one_cold_load() -> None:
         loader.block = True
 
     async def acquire(name: str):
-        return await registry.acquire_skill_encoder(
-            name, loader=loaders[name]
-        )
+        return await registry.acquire_skill_encoder(name, loader=loaders[name])
 
     # 16 acquisitions per key; the loaders block until every task waits.
     tasks_a = [asyncio.ensure_future(acquire("model-a")) for _ in range(16)]
     tasks_b = [asyncio.ensure_future(acquire("model-b")) for _ in range(16)]
 
     # Both cold loads start independently (different keys make progress).
-    assert await asyncio.wait_for(
-        asyncio.to_thread(loaders["model-a"].started.wait, 5), 5
-    )
-    assert await asyncio.wait_for(
-        asyncio.to_thread(loaders["model-b"].started.wait, 5), 5
-    )
+    assert await asyncio.wait_for(asyncio.to_thread(loaders["model-a"].started.wait, 5), 5)
+    assert await asyncio.wait_for(asyncio.to_thread(loaders["model-b"].started.wait, 5), 5)
 
     # Cancel one joiner per key; the initiator and other joiners stay intact.
     # tasks[0] is the cold initiator (reused=False); cancelling it would
@@ -579,15 +573,9 @@ async def test_retry_and_retire() -> None:
             raise RuntimeError("boom")
         return _FakeEncoder(name)
 
-    waiter_1 = asyncio.ensure_future(
-        registry.acquire_skill_encoder("flaky", loader=flaky_loader)
-    )
-    assert await asyncio.wait_for(
-        asyncio.to_thread(first_load_started.wait, 5), 5
-    )
-    waiter_2 = asyncio.ensure_future(
-        registry.acquire_skill_encoder("flaky", loader=flaky_loader)
-    )
+    waiter_1 = asyncio.ensure_future(registry.acquire_skill_encoder("flaky", loader=flaky_loader))
+    assert await asyncio.wait_for(asyncio.to_thread(first_load_started.wait, 5), 5)
+    waiter_2 = asyncio.ensure_future(registry.acquire_skill_encoder("flaky", loader=flaky_loader))
     await asyncio.sleep(0)  # let the joiner attach to the pending load
     first_load_release.set()
     results = await asyncio.gather(waiter_1, waiter_2, return_exceptions=True)
@@ -606,15 +594,8 @@ async def test_retry_and_retire() -> None:
     # -- All waiters cancelling: the orphan load drains without stranding ---
     orphan_loader = _CountingLoader()
     orphan_loader.block = True
-    waiters = [
-        asyncio.ensure_future(
-            registry.acquire_skill_encoder("orphan", loader=orphan_loader)
-        )
-        for _ in range(3)
-    ]
-    assert await asyncio.wait_for(
-        asyncio.to_thread(orphan_loader.started.wait, 5), 5
-    )
+    waiters = [asyncio.ensure_future(registry.acquire_skill_encoder("orphan", loader=orphan_loader)) for _ in range(3)]
+    assert await asyncio.wait_for(asyncio.to_thread(orphan_loader.started.wait, 5), 5)
     for task in waiters:
         task.cancel()
     for task in waiters:
@@ -634,20 +615,14 @@ async def test_retry_and_retire() -> None:
     # Reset the singleton so max_models=1 is honored on first creation.
     EmbeddingRegistry._instance = None
     small = EmbeddingRegistry.instance(max_models=1)
-    first = await small.acquire_skill_encoder(
-        "only-slot", loader=lambda name: _FakeEncoder(name)
-    )
+    first = await small.acquire_skill_encoder("only-slot", loader=lambda name: _FakeEncoder(name))
     # A compatible existing key remains available at capacity.
-    second = await small.acquire_skill_encoder(
-        "only-slot", loader=lambda name: _FakeEncoder(name)
-    )
+    second = await small.acquire_skill_encoder("only-slot", loader=lambda name: _FakeEncoder(name))
     assert second.reused is True
     assert second.model is first.model
     # A new key signals busy capacity.
     with pytest.raises(RuntimeError, match="^skill_encoder_busy$"):
-        await small.acquire_skill_encoder(
-            "other", loader=lambda name: _FakeEncoder(name)
-        )
+        await small.acquire_skill_encoder("other", loader=lambda name: _FakeEncoder(name))
     # The wrapper cache has its own limit and still works.
     with patch.object(small, "_build_model", return_value=_make_mock_model()):
         wrapper = await small.get_or_create("wrapper-model", "huggingface")
@@ -656,9 +631,7 @@ async def test_retry_and_retire() -> None:
     # -- clear() retires the active key; owners may finish ------------------
     small.clear()
     with pytest.raises(RuntimeError, match="^skill_encoder_busy$"):
-        await small.acquire_skill_encoder(
-            "only-slot", loader=lambda name: _FakeEncoder(name)
-        )
+        await small.acquire_skill_encoder("only-slot", loader=lambda name: _FakeEncoder(name))
     # Existing owners can still use the model after clear.
     with first.use() as model:
         assert model is first.model
@@ -675,19 +648,14 @@ async def test_retry_and_retire() -> None:
     # -- Fork reset: the child starts with fresh raw state ------------------
     EmbeddingRegistry._instance = None
     parent = EmbeddingRegistry.instance(max_models=4)
-    parent_lease = await parent.acquire_skill_encoder(
-        "shared", loader=lambda name: _FakeEncoder(name)
-    )
+    parent_lease = await parent.acquire_skill_encoder("shared", loader=lambda name: _FakeEncoder(name))
     if hasattr(os, "fork"):
         rfd, wfd = os.pipe()
         pid = os.fork()
         if pid == 0:  # child
             try:
                 os.close(rfd)
-                ok = (
-                    len(parent._skill_entries) == 0
-                    and parent._skill_lock.acquire(blocking=False)
-                )
+                ok = len(parent._skill_entries) == 0 and parent._skill_lock.acquire(blocking=False)
                 os.write(wfd, b"1" if ok else b"0")
             finally:
                 os._exit(0)
@@ -723,16 +691,12 @@ async def test_inference_survives_cleanup() -> None:
             return model.name
 
     worker = asyncio.ensure_future(asyncio.to_thread(_encode))
-    assert await asyncio.wait_for(
-        asyncio.to_thread(encode_started.wait, 5), 5
-    )
+    assert await asyncio.wait_for(asyncio.to_thread(encode_started.wait, 5), 5)
 
     # Administrative cleanup retires the entry while inference runs.
     registry.clear()
     with pytest.raises(RuntimeError, match="^skill_encoder_busy$"):
-        await registry.acquire_skill_encoder(
-            "busy-model", loader=lambda name: _FakeEncoder(name)
-        )
+        await registry.acquire_skill_encoder("busy-model", loader=lambda name: _FakeEncoder(name))
     # The slot stays occupied and the model is not freed mid-inference.
     assert len(registry._skill_entries) == 1
     assert lease.model.free_count == 0
@@ -760,9 +724,7 @@ async def test_inference_survives_cleanup() -> None:
     assert lease.model.free_count == 1
 
     # The key is available again after draining.
-    fresh = await registry.acquire_skill_encoder(
-        "busy-model", loader=lambda name: _FakeEncoder(name)
-    )
+    fresh = await registry.acquire_skill_encoder("busy-model", loader=lambda name: _FakeEncoder(name))
     assert fresh.reused is False
     await fresh.release()
     assert len(registry._skill_entries) == 0
