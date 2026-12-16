@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-16T00:17:59+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-16T02:24:20+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "tasks": [
@@ -97,7 +97,7 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -109,8 +109,9 @@
       "parallelism_notes": "TASK-6497 defines the linked agent_file API. TASK-6499 supplies tooling_failures and replay behavior. TASK-6500 supplies Studio path and override semantics.",
       "assigned_to": null,
       "started_at": "2026-12-16T00:36:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6501-agent-datasets-docs.md"
+      "completed_at": "2026-12-16T02:24:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6501-agent-datasets-docs.md",
+      "verification": "verified"
     }
   ]
 }
