@@ -101,6 +101,12 @@ def _check_literal_names(value: Any) -> None:
         for key, item in value.items():
             if key == "name" and isinstance(item, str) and _ENV_VAR_RE.search(item):
                 raise _reject("name_interpolation")
+            if key == "contexts" and isinstance(item, dict):
+                for members in item.values():
+                    if isinstance(members, list) and any(
+                        isinstance(member, str) and _ENV_VAR_RE.search(member) for member in members
+                    ):
+                        raise _reject("name_interpolation")
             _check_literal_names(item)
     elif isinstance(value, list):
         for item in value:
@@ -164,24 +170,29 @@ def load_agent_datasets_file(assets_dir: Path) -> DatasetManagerConfig | None:
         return None
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeError):
         raise _reject("unreadable") from None
     if not text.strip():
         return None
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError:
+    except (yaml.YAMLError, RecursionError):
         raise _reject("invalid_yaml") from None
     if data is None:
         return None
     if not isinstance(data, dict):
         raise _reject("not_a_mapping")
-    _check_cycles(data)
-    _check_literal_names(data)
-    _check_unset_variables(data)
-    expanded = _expand_env_vars(data)
+    try:
+        _check_cycles(data)
+        _check_literal_names(data)
+        _check_unset_variables(data)
+        expanded = _expand_env_vars(data)
+    except RecursionError:
+        raise _reject("invalid_yaml") from None
     try:
         return DatasetManagerConfig.model_validate(expanded)
+    except RecursionError:
+        raise _reject("invalid_yaml") from None
     except ValidationError as exc:
         first = exc.errors()[0] if exc.errors() else {}
         raise _reject("invalid_config", location=_sanitize_location(tuple(first.get("loc", ())))) from None

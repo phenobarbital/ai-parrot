@@ -218,3 +218,25 @@ def test_merge(tmp_path: Path) -> None:
     effective, _ = merge_agent_datasets(plain_spec, catalog_file)
     assert effective is not None
     assert effective.params["data_catalog"] == {"categories": ["sales"]}
+
+
+def test_undecodable_deep_and_context_interpolation_inputs(tmp_path: Path) -> None:
+    """Reject undecodable bytes, runaway nesting and interpolated context members safely."""
+    (tmp_path / "datasets.yaml").write_bytes(b"\xff\xfe " + SENTINEL.encode())
+    with pytest.raises(AgentDatasetsFileError) as unreadable:
+        load_agent_datasets_file(tmp_path)
+    assert SENTINEL not in str(unreadable.value)
+
+    _write(tmp_path, "datasources: " + "[" * 3000 + "\n")
+    with pytest.raises(AgentDatasetsFileError):
+        load_agent_datasets_file(tmp_path)
+
+    _write(
+        tmp_path,
+        "datasources:\n"
+        "  - {kind: sql, name: orders, driver: pg, dsn: 'postgres://x/y', sql: 'SELECT 1'}\n"
+        "contexts:\n"
+        "  sales: ['${CTX_MEMBER:-orders}']\n",
+    )
+    with pytest.raises(AgentDatasetsFileError, match="must be literal"):
+        load_agent_datasets_file(tmp_path)
