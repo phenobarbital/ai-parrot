@@ -499,3 +499,50 @@ async def test_flag_off_no_tenant_stores(tmp_path: Path, monkeypatch: pytest.Mon
     await instance._configure_skill_registry()
     assert instance._tenant_store_registries == {}
     assert factory.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_awaiter_keeps_lease_pin_until_worker_exits(
+    tmp_path: Path,
+    clean_embedding_registry: EmbeddingRegistry,
+) -> None:
+    """Cancelling the awaiter mid-inference must not unpin a leased encoder."""
+    started = threading.Event()
+    release_worker = threading.Event()
+    freed = threading.Event()
+
+    class LeasedEncoder:
+        def encode(self, texts, convert_to_numpy: bool = True, normalize_embeddings: bool = True):
+            started.set()
+            release_worker.wait(timeout=10)
+            return np.ones(4, dtype=np.float32)
+
+        def get_sentence_embedding_dimension(self) -> int:
+            return 4
+
+        def free(self) -> None:
+            freed.set()
+
+    lease = await clean_embedding_registry.acquire_skill_encoder("leased-model", loader=lambda _name: LeasedEncoder())
+    store = SkillRegistry(namespace="t/leased", persistence_path=tmp_path / "leased", dimension=4)
+    store._embedding_model = lease.model
+    store._encoder_lease = lease
+
+    task = asyncio.create_task(store.embed_text("slow"))
+    await asyncio.to_thread(started.wait, 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Owner leaves and admin cleanup retires the key while inference still runs.
+    await lease.release()
+    clean_embedding_registry.clear()
+    await asyncio.sleep(0.05)
+    assert not freed.is_set(), "encoder freed while a worker was still running"
+
+    release_worker.set()
+    for _ in range(200):
+        if freed.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert freed.is_set()

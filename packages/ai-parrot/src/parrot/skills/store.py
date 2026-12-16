@@ -493,11 +493,11 @@ class SkillRegistry:
     @staticmethod
     def _run_pinned_sync(pin: Any, model: Any, function: Any, args: tuple, kwargs: dict) -> Any:
         """Worker body: hold the lease pin for the whole gated call."""
+        # Mark ownership BEFORE running: from here on the worker holds the pin
+        # and a cancelled awaiter must never release it mid-inference.
+        pin._skill_worker_started = True
         with pin:
-            try:
-                return _run_sync_embedding(model, function, *args, **kwargs)
-            finally:
-                pin._skill_worker_started = True
+            return _run_sync_embedding(model, function, *args, **kwargs)
 
     @staticmethod
     def _release_pin_if_idle(pin: Any) -> None:
