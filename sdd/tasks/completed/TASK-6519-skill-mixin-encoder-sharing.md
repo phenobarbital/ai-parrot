@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1035 — Shared Embedding Model Registry for Skills
 **Spec**: `sdd/specs/shared-embedding-model-registry.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6518
@@ -238,4 +238,15 @@ async def test_two_agents_one_encoder(
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6519
+- Feature: shared-embedding-model-registry
+- Implementation SHA: 97223e4a38697fd6b4be5c7ca4ac2071e33ba332
+- Closed at (UTC): 2026-12-16T03:04:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 395s · Tokens: 2242865 in / 17302 out |
