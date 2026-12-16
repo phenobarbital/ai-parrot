@@ -2917,7 +2917,9 @@ class DatasetManager(AbstractToolkit):
         except Exception:  # noqa: BLE001 - an uncopyable frame is never adopted
             return None
 
-    def _snapshot_binding_fingerprint(self, name: str, entry: DatasetEntry, cache: CatalogSnapshotCache) -> Optional[str]:
+    def _snapshot_binding_fingerprint(
+        self, name: str, entry: DatasetEntry, cache: CatalogSnapshotCache
+    ) -> Optional[str]:
         """Recompute the canonical §2 fingerprint of the server-created binding under ``name``.
 
         The identity is derived from the bound source and the catalog entry id recorded at
