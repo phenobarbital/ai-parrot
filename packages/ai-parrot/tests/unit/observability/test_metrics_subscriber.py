@@ -254,3 +254,80 @@ class TestSummaryClock:
         assert len(parts) == 3
         for forbidden in ("catalog", "fetch", "wait", "encoder", "first", "setup", "rounds"):
             assert forbidden not in header
+
+
+from parrot.core.events.lifecycle.events import TurnPerformanceEvent  # noqa: E402
+from parrot.observability.turn import TurnPerformanceMetrics  # noqa: E402
+
+
+@pytest.mark.asyncio
+async def test_turn_performance_metrics(metrics_setup) -> None:
+    """FEAT-1037: one event -> turn histogram + phase points with only bounded labels."""
+    reg, reader = metrics_setup
+    summary = TurnPerformanceMetrics(
+        boundary="agent_talk",
+        streaming=False,
+        status="success",
+        coverage="complete",
+        total_ms=5680.0,
+        catalog_resolution_ms=4600.0,
+        llm_duration_ms=800.0,
+    )
+    await reg.emit(
+        TurnPerformanceEvent(
+            trace_context=TraceContext.new_root(),
+            agent_name="a",
+            performance=summary.model_dump(),
+        )
+    )
+
+    points = _all_data_points(reader)
+    turn_points = [(n, a) for n, a in points if n == "parrot.agent.turn.duration"]
+    assert len(turn_points) == 1
+    assert set(turn_points[0][1]) == {
+        "parrot.agent.name",
+        "parrot.turn.boundary",
+        "parrot.turn.streaming",
+        "parrot.turn.status",
+        "parrot.turn.coverage",
+    }
+    assert turn_points[0][1]["parrot.agent.name"] == "a"
+    assert turn_points[0][1]["parrot.turn.boundary"] == "agent_talk"
+    assert turn_points[0][1]["parrot.turn.streaming"] is False
+    assert turn_points[0][1]["parrot.turn.status"] == "success"
+    assert turn_points[0][1]["parrot.turn.coverage"] == "complete"
+
+    phase_points = [(n, a) for n, a in points if n == "parrot.agent.turn.phase.duration"]
+    # Only the two non-null phases record a point; null phases record nothing.
+    assert len(phase_points) == 2
+    phases = {a["parrot.turn.phase"] for _, a in phase_points}
+    assert phases == {"catalog_resolution", "llm_duration"}
+    for _, attrs in phase_points:
+        assert set(attrs) == {
+            "parrot.agent.name",
+            "parrot.turn.boundary",
+            "parrot.turn.streaming",
+            "parrot.turn.status",
+            "parrot.turn.coverage",
+            "parrot.turn.phase",
+        }
+
+    # No identity or content keys anywhere in the emitted labels.
+    for _, attrs in points:
+        for key in attrs:
+            assert key not in {
+                "user_id",
+                "session_id",
+                "tenant",
+                "question",
+                "response",
+            }, f"identity/content key {key!r} found in turn metric labels"
+
+
+def test_turn_event_has_no_identity_fields() -> None:
+    """FEAT-1037: the event schema itself carries no user/session/tenant/content fields."""
+    import dataclasses
+
+    names = {f.name for f in dataclasses.fields(TurnPerformanceEvent)}
+    for forbidden in ("user_id", "session_id", "tenant", "question", "response"):
+        assert forbidden not in names
