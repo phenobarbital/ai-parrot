@@ -382,12 +382,15 @@ async def test_policy_and_stale_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(stale_versions) == 1  # only the failed entry went stale; the other republished
     assert len(cache.snapshot_keys()) == 2
 
-    # Expire stale data: past max_stale_seconds from the due time the copy is dropped.
+    # Expire stale data: past max_stale_seconds from the due time the copy is never adopted, even before the
+    # next poll, and the poll withdraws it while the record keeps retrying.
+    sales_key = next(key for key, record in cache._records.items() if record.exposed_name == "sales")
     clock.advance(101)
+    assert cache.snapshot(sales_key) is None
     await cache.run_due()
-    assert len(cache.snapshot_keys()) == 1
-    remaining = next(iter(cache._records.values()))
-    assert remaining.exposed_name == "visits"
+    assert cache._records[sales_key].version is None
+    assert fetches["sales"] == 3  # the retry was due (retry_interval=10 elapsed) and failed again
+    assert len(cache.snapshot_keys()) == 2
 
     # Remove changed filters on fetch error: a changed descriptor is never served stale.
     await store.save(
@@ -401,14 +404,103 @@ async def test_policy_and_stale_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     changed = next(record for record in cache._records.values() if record.exposed_name == "visits")
     assert changed.version is None
 
-    # Retry after partial success: the failed entry loads once the backend recovers.
+    # Retry backoff: a failed entry is not fetched again before retry_interval, on a poll or a refresh.
     failing.clear()
-    await cache.refresh(manager)
     await cache.run_due()
+    await cache.refresh(manager)
     assert fetches["sales"] == 3
+    # Retry after partial success: the failed entry loads once the backoff elapses and the backend recovers.
+    clock.advance(10)
+    await cache.run_due()
+    assert fetches["sales"] == 4
     assert len(cache.snapshot_keys()) == 2
     assert all(cache.snapshot(key) is not None for key in cache.snapshot_keys())
     await cache.close()
+
+
+@pytest.mark.asyncio
+async def test_periodic_resolution_and_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Re-resolve on the interval and after invalidation, back off a failed resolution, enforce due-based expiry."""
+    import math
+
+    frames = {
+        "sales": pd.DataFrame({"region": ["east"], "amount": [10]}),
+        "visits": pd.DataFrame({"region": ["east"], "visits": [3]}),
+    }
+    fetches = _patch_snapshot_staging(monkeypatch, frames)
+    store = InMemoryCatalogStore()
+    await store.save(_public_slug_entry("sales", "sales"))
+    catalog = DataCatalog(store, ttl=0.0)  # no row cache: every resolution reads the store
+    clock = _FakeClock()
+    cache = CatalogSnapshotCache(
+        DatasetCachePolicy(enabled=True, refresh_interval=60, retry_interval=10, max_stale_seconds=100)
+    )
+    cache._clock = clock
+    manager = _snapshot_manager(catalog)
+    await cache.refresh(manager)
+    await cache.run_due()
+    assert fetches == {"sales": 1, "visits": 0}
+
+    # 1. A new public entry is picked up by polling alone once the refresh interval elapses.
+    visits = await store.save(_public_slug_entry("visits", "visits"))
+    await cache.run_due()
+    assert len(cache.snapshot_keys()) == 1  # not due yet: no re-resolution
+    clock.advance(61)
+    await cache.run_due()
+    assert len(cache.snapshot_keys()) == 2
+    assert fetches == {"sales": 2, "visits": 1}  # the new entry loaded and the due sales version reloaded
+    assert all(cache.snapshot(key) is not None for key in cache.snapshot_keys())
+
+    # 2. An invalidation of the owner's catalog re-resolves on the next poll, before the interval.
+    await store.delete(visits.entry_id)
+    catalog.invalidate()
+    await cache.run_due()
+    assert [record.exposed_name for record in cache._records.values()] == ["sales"]
+
+    # 3. A failed resolution keeps the current records and waits retry_interval before resolving again.
+    resolves = {"count": 0}
+
+    async def _failing_resolve(caller: CallerScope) -> CatalogView:
+        resolves["count"] += 1
+        raise RuntimeError("catalog database unavailable")
+
+    catalog.resolve = _failing_resolve  # type: ignore[method-assign]
+    catalog.invalidate()
+    await cache.run_due()
+    assert resolves["count"] == 1
+    assert len(cache.snapshot_keys()) == 1  # the published sales version is retained
+    await cache.run_due()
+    assert resolves["count"] == 1  # backoff: no new resolution before retry_interval
+    del catalog.resolve  # the class method resolves again
+    clock.advance(10)
+    await cache.run_due()
+    assert cache._resolve_retry_at is None  # the retried resolution succeeded
+    await cache.close()
+
+    # 4. Without stale_if_error a version expires at its due time; a zero interval never expires or polls.
+    strict = CatalogSnapshotCache(DatasetCachePolicy(enabled=True, refresh_interval=60, stale_if_error=False))
+    strict._clock = clock
+    await strict.refresh(_snapshot_manager(DataCatalog(store, ttl=0.0)))
+    await strict.run_due()
+    strict_key = next(iter(strict.snapshot_keys()))
+    clock.advance(59)
+    assert strict.snapshot(strict_key) is not None
+    clock.advance(1)
+    assert strict.snapshot(strict_key) is None
+    await strict.close()
+
+    unpolled = CatalogSnapshotCache(DatasetCachePolicy(enabled=True, refresh_interval=0))
+    unpolled._clock = clock
+    await unpolled.refresh(_snapshot_manager(DataCatalog(store, ttl=0.0)))
+    await unpolled.run_due()
+    unpolled_key = next(iter(unpolled.snapshot_keys()))
+    assert unpolled.snapshot(unpolled_key).due_at == math.inf
+    loads = dict(fetches)
+    clock.advance(1_000_000)
+    await unpolled.run_due()
+    assert unpolled.snapshot(unpolled_key) is not None
+    assert fetches == loads  # nothing is ever due
+    await unpolled.close()
     """A fixed row shadows the global template for its tenant only."""
     global_sales = _slug_entry("sales", "global_sales", tenant_key="program_slug")
     epson_sales = _slug_entry("sales", "epson_sales", tenant="epson")

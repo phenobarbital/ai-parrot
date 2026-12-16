@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
@@ -113,6 +114,10 @@ class CatalogSnapshotCache:
         self._generation = 0
         self._closed = False
         self._clock = time.monotonic
+        self._resolving: asyncio.Task[frozenset[str]] | None = None
+        self._resolved_at: float | None = None
+        self._resolved_generation: Any = None
+        self._resolve_retry_at: float | None = None
 
     def _owner_catalog(self, manager: DatasetManager) -> Any:
         """Return the bound owner's catalog, rejecting mismatched publishers."""
@@ -225,12 +230,13 @@ class CatalogSnapshotCache:
         if current is None:
             return
         now = self._clock()
+        interval = self.policy.refresh_interval
         current.version = _SnapshotVersion(
             frame=frame,
             column_metadata=column_metadata,
             generation=generation,
             loaded_at=now,
-            due_at=now + self.policy.refresh_interval,
+            due_at=now + interval if interval > 0 else math.inf,  # a zero interval disables polling
         )
         current.stale_since = None
         current.retry_at = None
@@ -248,17 +254,75 @@ class CatalogSnapshotCache:
         self._jobs.add(task)
         task.add_done_callback(self._jobs.discard)
 
+    def _expired(self, version: _SnapshotVersion, now: float) -> bool:
+        """Return True once ``version`` is past its declared stale limit. Stale age starts at the due time."""
+        stale_age = now - version.due_at
+        if stale_age < 0:
+            return False
+        return not (self.policy.stale_if_error and stale_age < self.policy.max_stale_seconds)
+
+    def _schedule_load(self, key: str, record: _SnapshotRecord, now: float) -> None:
+        """Withdraw a version past its stale limit, then start a due load unless a retry is still pending."""
+        if record.version is not None and self._expired(record.version, now):
+            record.version = None  # the stale copy expired at the declared limit
+        if record.retry_at is not None and now < record.retry_at:
+            return  # a failed load waits retry_interval instead of hitting the source on every pass
+        if record.version is None or now >= record.version.due_at:
+            self._start_load(key)
+
+    def _resolution_due(self, now: float) -> bool:
+        """Return True when the owner's public view must be resolved again.
+
+        A failed resolution retries after ``retry_interval``. An invalidation of the owner's catalog
+        re-resolves on the next pass. Otherwise the view is re-resolved every ``refresh_interval``;
+        zero disables polling.
+        """
+        if self._resolve_retry_at is not None:
+            return now >= self._resolve_retry_at
+        if self._resolved_at is None:
+            return False  # the owner's first refresh has not resolved yet
+        catalog = getattr(self._owner, "data_catalog", None)
+        if catalog is not None and getattr(catalog, "generation", None) != self._resolved_generation:
+            return True
+        if self.policy.refresh_interval == 0:
+            return False
+        return now >= self._resolved_at + self.policy.refresh_interval
+
+    async def _resolve_due(self) -> None:
+        """Run (or join) one re-resolution of the owner's public view when it is due."""
+        task = self._resolving
+        if task is None or task.done():
+            owner = self._owner
+            if owner is None or not self._resolution_due(self._clock()):
+                return
+            task = asyncio.ensure_future(self.refresh(owner))
+            self._resolving = task
+            self._jobs.add(task)
+            task.add_done_callback(self._jobs.discard)
+        (outcome,) = await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+        if isinstance(outcome, Exception):
+            self.logger.warning("Catalog snapshot re-resolution failed: %s", type(outcome).__name__)
+            self._resolve_retry_at = self._clock() + self.policy.retry_interval
+
     async def refresh(self, manager: DatasetManager) -> frozenset[str]:
-        """Publish verified public entries only. Retain eligible stale rows on fetch failure and fence revocations."""
+        """Publish verified public entries only. Retain eligible stale rows within their limit and fence revocations.
+
+        A failed resolution keeps the current records and retries after ``retry_interval``.
+        """
         catalog = self._owner_catalog(manager)
+        generation = getattr(catalog, "generation", None)  # read first: an invalidation mid-resolve re-resolves
         try:
             view = await self._resolve_public_view(catalog)
         except Exception as exc:  # noqa: BLE001 - block adoption on resolution failure
             self.logger.warning("Catalog snapshot resolution failed: %s", type(exc).__name__)
+            self._resolve_retry_at = self._clock() + self.policy.retry_interval
             return frozenset(self._records)
 
-        eligible = self._eligible_descriptors(view, getattr(catalog, "grant", None))
         now = self._clock()
+        self._resolved_at = now
+        self._resolved_generation = generation
+        self._resolve_retry_at = None
+        eligible = self._eligible_descriptors(view, getattr(catalog, "grant", None))
         for key in list(self._records):
             if key not in eligible:
                 # Drop withdrawn or changed keys immediately.
@@ -278,33 +342,22 @@ class CatalogSnapshotCache:
                 record.exposed_name = str(descriptor["name"])
                 record.entry_id = entry_id
                 record.revision = revision
-            if record.version is None:
-                self._start_load(key)
-            elif record.stale_since is not None:
-                age = now - record.stale_since
-                if not (self.policy.stale_if_error and age < self.policy.max_stale_seconds):
-                    del self._records[key]  # the stale copy expired at the declared limit
+            self._schedule_load(key, record, now)
         return frozenset(self._records)
 
     async def run_due(self) -> None:
-        """Coalesce due loads. Report failures without exposing descriptors or caller data."""
+        """Re-resolve the public view when due, then coalesce due loads.
+
+        Failures are reported without exposing descriptors or caller data.
+        """
+        if self._closed:
+            return
+        await self._resolve_due()
         if self._closed:
             return
         now = self._clock()
         for key, record in list(self._records.items()):
-            if record.version is None:
-                self._start_load(key)
-                continue
-            if record.stale_since is not None:
-                age = now - record.stale_since
-                if not (self.policy.stale_if_error and age < self.policy.max_stale_seconds):
-                    del self._records[key]
-                    continue
-                if record.retry_at is not None and now >= record.retry_at:
-                    self._start_load(key)  # retry failed entries separately
-                continue
-            if now >= record.version.due_at:
-                self._start_load(key)
+            self._schedule_load(key, record, now)
         # Coalesce: wait for the in-flight loads this pass started (or joined). The shield
         # keeps a cancelled waiter from cancelling the shared load itself.
         pending = [task for task in self._inflight.values() if not task.done()]
@@ -312,9 +365,13 @@ class CatalogSnapshotCache:
             await asyncio.gather(*(asyncio.shield(task) for task in pending), return_exceptions=True)
 
     def snapshot(self, key: str) -> _SnapshotVersion | None:
-        """Return the current published version of ``key``, if one exists."""
+        """Return the current published version of ``key`` while it is within its stale limit, else None."""
         record = self._records.get(key)
-        return record.version if record is not None else None
+        if record is None or record.version is None:
+            return None
+        if self._expired(record.version, self._clock()):
+            return None  # never adopt a copy past its limit, even before the next poll withdraws it
+        return record.version
 
     def snapshot_keys(self) -> frozenset[str]:
         """Return the fingerprints of every published entry."""
@@ -333,4 +390,5 @@ class CatalogSnapshotCache:
             await asyncio.gather(*jobs, return_exceptions=True)
         self._inflight.clear()
         self._records.clear()
+        self._resolving = None
         self._owner = None

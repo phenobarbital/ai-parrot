@@ -485,6 +485,15 @@ class DataCatalog:
         resolved.sort(key=lambda item: item.exposed_name)
         return CatalogView(tuple(resolved), catalogued_slugs, shared_tables)
 
+    @property
+    def generation(self) -> int:
+        """Invalidation generation of the neutral caches this catalog reads (the owner's when borrowed).
+
+        :meth:`invalidate` increments it, so a holder of state derived from a resolved view can tell
+        that the view must be resolved again.
+        """
+        return self._caches().generation
+
     def invalidate(self) -> None:
         """Drop row caches after a local mutation, fencing shared and dependent generations."""
         caches = self._caches()

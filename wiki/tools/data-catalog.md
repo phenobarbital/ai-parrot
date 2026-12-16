@@ -95,12 +95,16 @@ tenant-agnostic `query_slug` entries without `tenant_key` or `connection_env` ar
 tenant-bound, file and table entries stay on the per-session lazy path. Adoption is by exact match: a session takes a
 frame only when the binding the server created for that entry recomputes to the published fingerprint.
 
-**Stale limits.** On a failed refresh the last good frame is kept while `stale_if_error` is true and its age is below
-`max_stale_seconds`; after that, or when the entry is withdrawn or its revision rotated, the frame is evicted and
-sessions fall back to loading it themselves.
+**Stale limits.** A published frame becomes stale at its due time (`refresh_interval` after it loaded). While
+`stale_if_error` is true it is still served for up to `max_stale_seconds` past that time; without it, or past that
+limit, `snapshot()` refuses it at once (before the next poll) and sessions fall back to loading it themselves. A
+withdrawn entry or a rotated revision is evicted at the next resolution. A failed load is retried only after
+`retry_interval`, never on every poll or turn. A zero `refresh_interval` disables polling: frames never become due.
 
-**Per-turn checks and private edits.** Every turn re-checks the caller's current view and re-runs
-`seed_public_snapshot`: a revoked, changed or expired binding evicts an unchanged seeded frame. A frame the session
+**Per-turn checks and private edits.** Every turn re-checks the caller's current view and awaits
+`seed_public_snapshot`, which reads each binding's stored row through the async `CatalogStore.get` (Postgres and
+in-memory stores alike; a failed read fails closed): a revoked, changed or expired binding evicts an unchanged seeded
+frame. A frame the session
 replaced or edited is private and is preserved, never overwritten by a later publication. A superseded version is
 adopted at the next turn.
 
@@ -112,7 +116,10 @@ metadata via `DataCatalog.share_metadata_from`. A borrower never schedules or dr
 
 **Host scheduling.** The cache has no timer of its own. The host hands `PandasAgent.catalog_snapshot_cache` to a
 `DatasetRefreshScheduler(cache, scheduler, name="<unique>")`, calls `install(app)` after `scheduler.setup(app)`, and
-the adapter polls `run_due()` every 5 seconds in its own job; `stop()` closes the cache. The cache is per worker:
+the adapter polls `run_due()` every 5 seconds in its own job; `stop()` closes the cache. Each `run_due()`
+re-resolves the owner's public view once `refresh_interval` has elapsed (new entries are published, withdrawn ones
+dropped), right away after `DataCatalog.invalidate()` bumps `DataCatalog.generation`, and `retry_interval` after a
+failed resolution. A host without a scheduler gets the same check from the due check on turn entry. The cache is per worker:
 there is no cross-worker distribution, and each gunicorn worker publishes its own copy.
 
 ## Usage Examples
