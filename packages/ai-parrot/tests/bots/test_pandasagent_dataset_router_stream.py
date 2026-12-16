@@ -26,7 +26,8 @@ from parrot.bots.guardrails.base import (
 from parrot.clients.base import AbstractClient
 from parrot.clients.google.client import GoogleGenAIClient
 from parrot.memory import InMemoryConversation
-from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig, ToolResult
+from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig
+from parrot.tools.abstract import ToolResult
 from parrot.models.outputs import OutputMode
 
 
@@ -573,6 +574,7 @@ class _AskRecordingClient(_RecordingClient):
         self.ask_calls: List[Dict[str, Any]] = []
         self.guards_seen: List[Any] = []
         self._output = output
+        self.seed_round: bool = False
 
     async def ask(
         self,
@@ -582,7 +584,14 @@ class _AskRecordingClient(_RecordingClient):
         **kwargs: Any,
     ) -> AIMessage:
         """Record the bound guard and kwargs, then return a deterministic message."""
-        self.guards_seen.append(self._current_tool_loop_guard())
+        guard = self._current_tool_loop_guard()
+        self.guards_seen.append(guard)
+        if self.seed_round and guard is not None:
+            # Simulate one trusted, sufficient tool dispatch so the round can close as complete.
+            guard._record_round_result(
+                SimpleNamespace(result_sufficient_for_answer=True),
+                ToolResult(status="success", result={"sales": 125000}),
+            )
         self.ask_calls.append({"prompt": prompt, "max_iterations": max_iterations, "stop_tools": stop_tools, **kwargs})
         return AIMessage(
             input=prompt,
@@ -664,19 +673,10 @@ async def test_pandasagent_policy_host_serializes_confirmed_complete() -> None:
     """A confirmed complete round with a short schema-valid payload is serialized on the host."""
     payload = '{"explanation": "Sales total 125000 for 2026-11.", "data_variable": null}'
     client = _AskRecordingClient(output=payload)
+    client.seed_round = True
     agent = _efficiency_agent(client, tool_efficiency=True)
     agent.tool_result_covers_request = lambda question, records: True  # type: ignore[method-assign]
 
-    response = await agent.ask("total sales by month", use_conversation_history=False)
-
-    # The recording client runs no tools, so the round has no records: seed one trusted, sufficient
-    # dispatch so the bound guard closes the round as confirmed complete (spec §2 para 4).
-    guard = client.guards_seen[-1]
-    assert guard is not None and guard._efficiency is not None
-    sufficient = next(
-        tool for tool in agent._collect_deferred_data_tools() if getattr(tool, "result_sufficient_for_answer", False)
-    )
-    guard._record_round_result(sufficient, ToolResult(status="success", result={"sales": 125000}))
     response = await agent.ask("total sales by month", use_conversation_history=False)
 
     assert isinstance(response.output, PandasAgentResponse)
