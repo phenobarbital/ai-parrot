@@ -264,9 +264,7 @@ def test_baseline_pythonpath_flat_and_src_layouts(tmp_path):
 
 
 def _no_native(monkeypatch):
-    _patch_native_artifacts(
-        monkeypatch, lambda **kw: SimpleNamespace(missing=()), main_root=Path("/main")
-    )
+    _patch_native_artifacts(monkeypatch, lambda **kw: SimpleNamespace(missing=()), main_root=Path("/main"))
 
 
 def _tree_fingerprint(root: Path) -> dict[str, bytes]:
@@ -337,6 +335,19 @@ def test_concurrent_checkouts_are_independent(hermetic_repo, tmp_path, monkeypat
     assert not second.exists()
 
 
+def test_relative_scratch_resolves_from_caller_directory(hermetic_repo, tmp_path, monkeypatch):
+    """The private index remains accessible when Git runs from another directory."""
+    _no_native(monkeypatch)
+    repo, base = hermetic_repo
+    monkeypatch.chdir(tmp_path)
+    target = baseline.prepare_baseline_checkout(worktree=repo, base_ref=base, scratch=Path("scratch"))
+    try:
+        assert target.parent == tmp_path / "scratch"
+        assert (target / baseline.BASELINE_MARKER).read_text().strip() == base
+    finally:
+        baseline.remove_baseline_checkout(repo, target)
+
+
 def test_failed_native_sync_leaves_no_checkout(hermetic_repo, tmp_path, monkeypatch):
     repo, base = hermetic_repo
     scratch = tmp_path / "s"
@@ -397,7 +408,9 @@ def test_unknown_cause_is_exposed_in_regular_verdict(hermetic_repo):
     from parrot.flows.dev_loop.test_scope.verdict import build_verdict
 
     verdict = build_verdict(
-        tier="merge", reports=[], baseline=[BaselineVerdict("tests/t.py::x", "unknown", "git read-tree denied by the sandbox")]
+        tier="merge",
+        reports=[],
+        baseline=[BaselineVerdict("tests/t.py::x", "unknown", "git read-tree denied by the sandbox")],
     )
     assert any("baseline unknown: git read-tree denied by the sandbox" in note for note in verdict.notes)
 
@@ -410,7 +423,9 @@ def test_manual_cli_create_and_remove_roundtrip(hermetic_repo, tmp_path, monkeyp
     _no_native(monkeypatch)
     repo, base = hermetic_repo
     monkeypatch.setattr(cli, "_load_baseline", lambda: baseline)
-    assert cli.main(["create", "--base", base, "--worktree", str(repo), "--scratch", str(tmp_path / "s"), "--json"]) == 0
+    assert (
+        cli.main(["create", "--base", base, "--worktree", str(repo), "--scratch", str(tmp_path / "s"), "--json"]) == 0
+    )
     info = json.loads(capsys.readouterr().out)
     assert info["commit"] == base and Path(info["path"]).is_dir()
     assert cli.main(["remove", info["path"], "--worktree", str(repo)]) == 0

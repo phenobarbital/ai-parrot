@@ -75,3 +75,15 @@ The exact implementation targets depend on the reproduced boundary; verify and d
 - **Review**: one code-reviewer pass (Claude only, no codex cross-check). Finding "marker written after
   materialization leaks partial dir" CONFIRMED and fixed with a test. Space-in-path is covered by the new tests.
   Worker guidance/packaged copies unchanged: the documented `parrot sdd worktree baseline` workflow is the same.
+
+### Follow-up verification
+
+- A separate review reproduced and fixed failure with a relative scratch path when Git runs from a different
+  directory. A regression test covers the private-index path.
+- Selector integration tests now check that an unavailable baseline fails the gate and exposes its cause in both
+  ordinary output (`# baseline unknown: ...`) and structured `--verdict` JSON (`notes`). The earlier reference to
+  the comment line as normalized output was inaccurate.
+- Focused baseline, verdict, sandbox policy, worktree environment, base-ref and selector tests: 362 passed;
+  Ruff passed on the changed Python files. A wider test run was interrupted after it stopped making progress.
+- The live native provider tests were collected but skipped: they require explicit `PARROT_TEST_REAL_LLM=1` and
+  Anthropic credentials; no API key was present. Legacy Bubblewrap integration remains unverified.

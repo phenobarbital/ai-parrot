@@ -137,7 +137,8 @@ def prepare_baseline_checkout(*, worktree: Path, base_ref: str, scratch: Path) -
         raise BaselineUnavailable(f"cannot resolve base ref {base_ref!r}: {sha_proc.stderr.strip()}")
     sha = sha_proc.stdout.strip()
     try:
-        Path(scratch).mkdir(parents=True, exist_ok=True)
+        scratch = Path(scratch).resolve()
+        scratch.mkdir(parents=True, exist_ok=True)
         target = Path(tempfile.mkdtemp(prefix=f"baseline-{sha[:12]}-", dir=scratch)).resolve()
     except OSError as exc:
         raise BaselineUnavailable(_git_failure_detail("creating the baseline scratch directory", str(exc))) from exc
@@ -145,7 +146,7 @@ def prepare_baseline_checkout(*, worktree: Path, base_ref: str, scratch: Path) -
     try:
         # Marker first: a partial or interrupted materialization is then still recognised (and removed).
         (target / BASELINE_MARKER).write_text(sha + "\n", encoding="utf-8")
-        _materialize_commit(worktree, sha, target, Path(scratch))
+        _materialize_commit(worktree, sha, target, scratch)
         native_artifacts = _native_artifacts()
         main_root = native_artifacts.main_checkout_root(worktree)
         if main_root is not None:
