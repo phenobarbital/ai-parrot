@@ -890,7 +890,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             await self._publish_catalog_snapshots()
         self._kick_catalog_due_check(policy)
         before = {name: id(entry._df) for name, entry in manager._datasets.items()}
-        manager.seed_public_snapshot(cache)
+        await manager.seed_public_snapshot(cache)
         if before != {name: id(entry._df) for name, entry in manager._datasets.items()}:
             manager._notify_change()
 

@@ -349,7 +349,7 @@ async def test_catalog_slug_replay(rows: _Rows) -> None:
     assert sales._df is None and sales.protected is False
     source = getattr(sales.source, "_inner", sales.source)
     assert isinstance(source, QuerySlugSource) and source.catalog_confined is True  # restrictions intact
-    assert session.seed_public_snapshot(cache) == ("sales",)  # warm hit after PBAC
+    assert await session.seed_public_snapshot(cache) == ("sales",)  # warm hit after PBAC
     assert len(rows.fetches) == published
     assert float(sales._df["value"].sum()) == rows.total("public_sales")  # matches the uncached aggregate
     assert "visits" not in session._datasets  # PBAC-denied names never adopt
@@ -358,7 +358,7 @@ async def test_catalog_slug_replay(rows: _Rows) -> None:
     other = await _session_manager(owner, CallerScope.anonymous_caller())
     entry_id = other._datasets["sales"].metadata["catalog_entry_id"]
     other.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={entry_id: "v9"})
-    assert other.seed_public_snapshot(cache) == ("visits",)  # only the unrevised source adopts
+    assert await other.seed_public_snapshot(cache) == ("visits",)  # only the unrevised source adopts
     assert other._datasets["sales"]._df is None
     frame = await other._datasets["sales"].materialize()
     assert rows.fetches.count("public_sales") == 2 and float(frame["value"].sum()) == rows.total("public_sales")
@@ -382,7 +382,7 @@ async def test_catalog_slug_replay(rows: _Rows) -> None:
     before = len(rows.fetches)
     assert await spoof.replay_datasources([descriptor]) == ["sales"]
     assert len(rows.fetches) - before == 1 and spoof._datasets["sales"]._df is not None
-    assert spoof.seed_public_snapshot(cache) == ()
+    assert await spoof.seed_public_snapshot(cache) == ()
 
     # Direct eager registration with conditions retains its fetched data.
     eager = DatasetManager(generate_guide=False)

@@ -606,7 +606,7 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     entry = session._datasets["sales"]
     assert entry._df is None
     fetches.clear()
-    adopted = session.seed_public_snapshot(cache)
+    adopted = await session.seed_public_snapshot(cache)
     assert adopted == ("sales",)
     assert entry._df is not None
     assert fetches == []  # a warm adoption performs zero redundant source fetches
@@ -616,7 +616,7 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     spoofed = DatasetManager(generate_guide=False)
     spoofed.dataset_cache_policy = DatasetCachePolicy(enabled=True)
     spoofed.add_dataframe("sales", pd.DataFrame({"amount": [999.0]}))
-    assert spoofed.seed_public_snapshot(cache) == ()
+    assert await spoofed.seed_public_snapshot(cache) == ()
     assert spoofed._datasets["sales"]._df["amount"].tolist() == [999.0]
 
     # 3. Forged catalog metadata on a non-catalog source never adopts either.
@@ -627,7 +627,7 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
         source=QuerySlugSource(slug="public_sales"),
         metadata=dict(entry.metadata),
     )
-    assert forged.seed_public_snapshot(cache) == ()
+    assert await forged.seed_public_snapshot(cache) == ()
     assert forged._datasets["sales"]._df is None
 
     # 4. New source revision: the owner republished under a trusted revision the session
@@ -640,12 +640,12 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     revised = _lazy_session_manager(store)
     revised.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={sales_entry_id: "v1"})
-    assert revised.seed_public_snapshot(revised_cache) == ()
+    assert await revised.seed_public_snapshot(revised_cache) == ()
     assert revised._datasets["sales"]._df is None
     # A session that trusts the current revision adopts the republished version.
     current = _lazy_session_manager(store)
     current.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={sales_entry_id: "v2"})
-    assert current.seed_public_snapshot(revised_cache) == ("sales",)
+    assert await current.seed_public_snapshot(revised_cache) == ("sales",)
     assert current._datasets["sales"]._df is not None
 
     # 5. Different filter or tenant: a tenant-filtered binding has a different fingerprint.
@@ -653,20 +653,20 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     filtered_entry = filtered._datasets["sales"]
     filtered_entry.source._permanent_filter = {"program_slug": "epson"}
     filtered_entry.metadata["catalog_tenant"] = "epson"
-    assert filtered.seed_public_snapshot(cache) == ()
+    assert await filtered.seed_public_snapshot(cache) == ()
     assert filtered_entry._df is None
 
     # 6. Protected entries never adopt.
     protected = _lazy_session_manager(store)
     protected._datasets["sales"].protected = True
-    assert protected.seed_public_snapshot(cache) == ()
+    assert await protected.seed_public_snapshot(cache) == ()
     assert protected._datasets["sales"]._df is None
 
     # 7. Local replacements are preserved: a session-owned frame is never overwritten.
     replaced = _lazy_session_manager(store)
     replaced_entry = replaced._datasets["sales"]
     replaced_entry._df = pd.DataFrame({"region": ["north"], "amount": [5.0], "orders": [1]})
-    assert replaced.seed_public_snapshot(cache) == ()
+    assert await replaced.seed_public_snapshot(cache) == ()
     assert replaced_entry._df["amount"].tolist() == [5.0]
 
     # 8. Revocation: withdrawing the entry evicts an unchanged seed and leaves replacements alone.
@@ -674,7 +674,7 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     cache._owner.data_catalog.invalidate()  # fence the owner catalog's cached rows
     await cache.refresh(cache._owner)
     assert cache.snapshot(sales_key) is None
-    assert session.seed_public_snapshot(cache) == ()
+    assert await session.seed_public_snapshot(cache) == ()
     assert entry._df is None  # the obsolete seed was evicted
     assert "sales" not in session._snapshot_seeds
     assert replaced_entry._df["amount"].tolist() == [5.0]  # session replacement survives revocation
@@ -690,8 +690,8 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
 
     first = _lazy_session_manager(store)
     second = _lazy_session_manager(store)
-    assert first.seed_public_snapshot(cache) == ("sales",)
-    assert second.seed_public_snapshot(cache) == ("sales",)
+    assert await first.seed_public_snapshot(cache) == ("sales",)
+    assert await second.seed_public_snapshot(cache) == ("sales",)
     first_entry = first._datasets["sales"]
     second_entry = second._datasets["sales"]
     assert first_entry._df is not published.frame
@@ -727,7 +727,7 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
         due_at=published.due_at,
     )
     monkeypatch.setattr(cache, "snapshot", lambda key, v=unsafe_version: v)
-    assert unsafe.seed_public_snapshot(cache) == ()
+    assert await unsafe.seed_public_snapshot(cache) == ()
     assert unsafe_entry._df is None
     monkeypatch.undo()
 
@@ -735,7 +735,7 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     deep_policy = DatasetCachePolicy(enabled=True, copy_on_write=False)
     deep = _lazy_session_manager(store)
     deep.dataset_cache_policy = deep_policy
-    assert deep.seed_public_snapshot(cache) == ("sales",)
+    assert await deep.seed_public_snapshot(cache) == ("sales",)
     deep_entry = deep._datasets["sales"]
     deep_entry._df.loc[0, "amount"] = -7.0
     assert published.frame.loc[0, "amount"] == 10.0
@@ -744,9 +744,60 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     # 5. Disabled policy preserves existing behavior: no adoption, entries stay lazy.
     disabled = _lazy_session_manager(store)
     disabled.dataset_cache_policy = DatasetCachePolicy(enabled=False)
-    assert disabled.seed_public_snapshot(cache) == ()
+    assert await disabled.seed_public_snapshot(cache) == ()
     assert disabled._datasets["sales"]._df is None
     none_policy = _lazy_session_manager(store)
     none_policy.dataset_cache_policy = None
-    assert none_policy.seed_public_snapshot(cache) == ()
+    assert await none_policy.seed_public_snapshot(cache) == ()
     assert none_policy._datasets["sales"]._df is None
+
+
+class _KeyedOnlyCatalogStore:
+    """A Postgres-shaped catalog store: async keyed reads and listings only, no in-memory row mapping."""
+
+    def __init__(self, inner: InMemoryCatalogStore) -> None:
+        self._inner = inner
+        self.gets: list[str] = []
+        self.fail_reads = False
+
+    async def get(self, entry_id: str) -> CatalogEntry | None:
+        self.gets.append(entry_id)
+        if self.fail_reads:
+            raise ConnectionError("catalog database unavailable")
+        return await self._inner.get(entry_id)
+
+    async def list(self, **kwargs: object) -> list[CatalogEntry]:
+        return await self._inner.list(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_session_provenance_keyed_only_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify bindings through the async CatalogStore.get API, so a store without in-memory rows still adopts."""
+    cache, store, fetches = await _published_cache(monkeypatch)
+    keyed = _KeyedOnlyCatalogStore(store)
+    assert not hasattr(keyed, "_entries")  # shaped like PgCatalogStore
+
+    # 1. Exact binding verified against the stored row adopts with zero source fetches.
+    session = _lazy_session_manager(store)
+    session.data_catalog = DataCatalog(keyed)
+    entry = session._datasets["sales"]
+    entry_id = entry.metadata["catalog_entry_id"]
+    fetches.clear()
+    assert await session.seed_public_snapshot(cache) == ("sales",)
+    assert entry._df is not None
+    assert fetches == []
+    assert keyed.gets == [entry_id]
+
+    # 2. A failed verification read fails closed: nothing adopts and the entry stays lazy.
+    unverified = _lazy_session_manager(store)
+    unverified.data_catalog = DataCatalog(keyed)
+    keyed.fail_reads = True
+    assert await unverified.seed_public_snapshot(cache) == ()
+    assert unverified._datasets["sales"]._df is None
+    keyed.fail_reads = False
+
+    # 3. A revocation seen through the keyed store evicts the unchanged seed, even before the owner refreshes.
+    await store.delete(entry_id)
+    assert await session.seed_public_snapshot(cache) == ()
+    assert entry._df is None
+    assert "sales" not in session._snapshot_seeds

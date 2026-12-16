@@ -478,7 +478,7 @@ class TestCatalogSessionSnapshotAdoption:
         fetches.clear()
         # PandasAgent._adopt_catalog_snapshots hands the agent's policy to the bound session manager.
         session.dataset_cache_policy = policy
-        assert session.seed_public_snapshot(cache) == ("sales", "visits")
+        assert await session.seed_public_snapshot(cache) == ("sales", "visits")
         assert fetches == []
         assert session._datasets["sales"]._df["slug"].tolist() == ["public_sales"]
         await cache.close()
@@ -498,7 +498,7 @@ class TestCatalogSessionSnapshotAdoption:
 
         assert all(session._datasets[name].protected for name in ("sales", "visits"))
         session.dataset_cache_policy = policy
-        assert session.seed_public_snapshot(cache) == ()
+        assert await session.seed_public_snapshot(cache) == ()
         await cache.close()
 
     @pytest.mark.asyncio

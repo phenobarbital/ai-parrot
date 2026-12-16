@@ -2917,15 +2917,11 @@ class DatasetManager(AbstractToolkit):
         except Exception:  # noqa: BLE001 - an uncopyable frame is never adopted
             return None
 
-    def _snapshot_binding_fingerprint(
-        self, name: str, entry: DatasetEntry, cache: CatalogSnapshotCache
-    ) -> Optional[str]:
-        """Recompute the canonical §2 fingerprint of the server-created binding under ``name``.
+    def _snapshot_binding_candidate(self, entry: Optional[DatasetEntry]) -> Optional[Tuple[str, Any, Optional[str]]]:
+        """Return ``(entry_id, source, catalog_tenant)`` of an adoptable server-created binding, or None.
 
-        The identity is derived from the bound source and the catalog entry id recorded at
-        replay time — never from client-supplied names or metadata. Returns None (fail
-        closed) for governed, masked, private, user-added, refresh-bound or unregistered
-        entries, and for any identity the cache did not publish.
+        Fails closed for governed, masked, private, user-added, refresh-bound or unregistered
+        entries, for unrepresentable filters, and when no server-side catalog can verify the binding.
         """
         from .sources.query_slug import QuerySlugSource
 
@@ -2946,13 +2942,71 @@ class DatasetManager(AbstractToolkit):
             return None
         if not _jsonable(source._permanent_filter or {}):
             return None  # unrepresentable identities bypass sharing
-        catalog = getattr(self, "data_catalog", None)
-        if catalog is None:
+        if getattr(self, "data_catalog", None) is None:
             return None  # a catalog binding cannot be verified without the server-side catalog
+        return entry_id, source, catalog_tenant
+
+    async def _load_stored_catalog_rows(self) -> Dict[str, Any]:
+        """Read the stored catalog row of every adoptable binding through the async ``CatalogStore.get``.
+
+        Every store implements that call (Postgres and in-memory alike), and the rows are the
+        server's source of truth, never supplied metadata. A failed read leaves its id out, so
+        that binding fails closed.
+
+        Returns:
+            The stored rows keyed by catalog entry id.
+        """
+        import asyncio
+
+        store = getattr(getattr(self, "data_catalog", None), "store", None)
+        if store is None:
+            return {}
+        entry_ids = sorted(
+            {
+                candidate[0]
+                for entry in list(self._datasets.values())
+                if (candidate := self._snapshot_binding_candidate(entry)) is not None
+            }
+        )
+        if not entry_ids:
+            return {}
+        results = await asyncio.gather(*(store.get(entry_id) for entry_id in entry_ids), return_exceptions=True)
+        rows: Dict[str, Any] = {}
+        for entry_id, result in zip(entry_ids, results, strict=True):
+            if isinstance(result, BaseException):
+                if not isinstance(result, Exception):
+                    raise result
+                self.logger.warning("Catalog snapshot binding could not be verified: %s", type(result).__name__)
+                continue
+            if result is not None:
+                rows[entry_id] = result
+        return rows
+
+    def _snapshot_binding_fingerprint(
+        self, name: str, entry: DatasetEntry, cache: CatalogSnapshotCache, stored_rows: Mapping[str, Any]
+    ) -> Optional[str]:
+        """Recompute the canonical §2 fingerprint of the server-created binding under ``name``.
+
+        The identity is derived from the bound source and the catalog entry id recorded at
+        replay time — never from client-supplied names or metadata. Returns None (fail
+        closed) for governed, masked, private, user-added, refresh-bound or unregistered
+        entries, and for any identity the cache did not publish.
+
+        Args:
+            name: The exposed dataset name.
+            entry: The registered dataset entry.
+            cache: The borrowed snapshot cache.
+            stored_rows: Stored catalog rows read by :meth:`_load_stored_catalog_rows` for this pass.
+        """
+        candidate = self._snapshot_binding_candidate(entry)
+        if candidate is None:
+            return None
+        entry_id, source, catalog_tenant = candidate
+        catalog = self.data_catalog
         # Verify the server binding independently of the supplied metadata: the stored entry
         # must still exist, stay active and keep the exact slug, tenant and filter the owner
         # published — a name or a stale descriptor never grants access.
-        stored = self._stored_catalog_entry(catalog, entry_id)
+        stored = stored_rows.get(entry_id)
         if stored is None or not stored.is_active or stored.payload.kind != "query_slug":
             return None
         if stored.payload.slug != source.slug or stored.source_tenant != source.tenant:
@@ -2992,15 +3046,6 @@ class DatasetManager(AbstractToolkit):
             }
         )
 
-    @staticmethod
-    def _stored_catalog_entry(catalog: Any, entry_id: str) -> Any:
-        """Return the stored catalog row for ``entry_id`` from the session's own catalog, or None."""
-        store = getattr(catalog, "store", None)
-        entries = getattr(store, "_entries", None)
-        if isinstance(entries, dict):
-            return entries.get(entry_id)
-        return None
-
     def _seeded_entry_unchanged(self, name: str, entry: DatasetEntry, fingerprint: str) -> bool:
         """Return True when ``entry`` is still the exact seed (entry and frame) recorded for ``name``."""
         provenance = self._snapshot_seeds.get(name)
@@ -3028,12 +3073,14 @@ class DatasetManager(AbstractToolkit):
             self._snapshot_seeds.pop(name, None)
         return tuple(sorted(released))
 
-    def seed_public_snapshot(self, cache: CatalogSnapshotCache) -> Tuple[str, ...]:
+    async def seed_public_snapshot(self, cache: CatalogSnapshotCache) -> Tuple[str, ...]:
         """Adopt only exact authorized bindings, drop obsolete seeds and preserve local replacements. Fail closed.
 
         For every lazy catalog-bound entry on this private manager, recompute the canonical
         owner fingerprint from the server-created binding (never from supplied metadata) and
-        adopt the published frame only on an exact match. A previously seeded frame whose
+        adopt the published frame only on an exact match. The stored catalog rows that verify
+        the bindings are read first through the async store API; the adoption pass after that
+        read awaits nothing. A previously seeded frame whose
         binding no longer matches a published version is evicted (withdrawal or expiry), a
         frame the session replaced is preserved, and a miss stays lazy. Nothing here writes
         to the owner cache or to another session.
@@ -3049,9 +3096,10 @@ class DatasetManager(AbstractToolkit):
             return ()
         if not isinstance(cache, CatalogSnapshotCache):
             return ()
+        stored_rows = await self._load_stored_catalog_rows()
         adopted: list[str] = []
         for name, entry in list(self._datasets.items()):
-            fingerprint = self._snapshot_binding_fingerprint(name, entry, cache)
+            fingerprint = self._snapshot_binding_fingerprint(name, entry, cache, stored_rows)
             if fingerprint is None:
                 # Protected, governed, private, user-added or refresh-bound entries never adopt.
                 # A seed whose binding can no longer be verified (withdrawn or changed at the
