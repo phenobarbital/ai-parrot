@@ -77,7 +77,9 @@ def test_rejection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert SENTINEL not in str(excinfo.value)
 
     # Duplicate datasource names are rejected.
-    _write(tmp_path, "datasources:\n  - {kind: query_slug, name: a, slug: s}\n  - {kind: query_slug, name: a, slug: t}\n")
+    _write(
+        tmp_path, "datasources:\n  - {kind: query_slug, name: a, slug: s}\n  - {kind: query_slug, name: a, slug: t}\n"
+    )
     with pytest.raises(AgentDatasetsFileError, match="valid dataset configuration"):
         load_agent_datasets_file(tmp_path)
 
@@ -91,7 +93,10 @@ def test_rejection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Unset variables are reported by syntactically valid variable name only.
     monkeypatch.delenv("PARROT_TEST_UNSET_DSN", raising=False)
-    _write(tmp_path, 'datasources:\n  - kind: sql\n    name: a\n    driver: pg\n    dsn: "${PARROT_TEST_UNSET_DSN}"\n    sql: SELECT 1\n')
+    _write(
+        tmp_path,
+        'datasources:\n  - kind: sql\n    name: a\n    driver: pg\n    dsn: "${PARROT_TEST_UNSET_DSN}"\n    sql: SELECT 1\n',
+    )
     with pytest.raises(AgentDatasetsFileError, match=r"variable PARROT_TEST_UNSET_DSN"):
         load_agent_datasets_file(tmp_path)
 
