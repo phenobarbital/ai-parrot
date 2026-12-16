@@ -48,10 +48,16 @@ not the cause: since FEAT-987 no recorded standard attempt ran on a configured s
 - **G3** — `/sdd-task` isolates edits to high-impact symbols, and reports the strong share and its causes before any
   coder runs.
 - **G4** — A policy change can be replayed against recorded assessments before it is merged.
+- **G5** — When one plain seat fails a `standard` task, the next attempt runs on a strong seat, with a visible warning.
+  A second plain seat is never tried.
 
 ### Non-Goals (explicitly out of scope)
 - Changing the cyclomatic metric, any threshold, or `score_threshold`. Revisit with post-change data.
-- Changing seat eligibility, `strong_models` or any roster (FEAT-987 stands).
+- Changing first-attempt eligibility, `strong_models` or any roster. A `standard` task still starts on a plain seat;
+  only FEAT-987's retry rule (its AC7, and AC8 for an escalated attempt) is superseded by G5.
+- Removing the same-seat repair (FEAT-709). It is the same seat fixing its own red tests, and runs before escalation.
+- Deferred: engine escalation when a *native* plain seat (`haiku`) fails. The engine has no retry ladder for native
+  attempts, so the orchestrator takes the task over as today — justified if native plain failures become common.
 - Routing `unknown` tasks to standard seats. Failing closed stays.
 - Deferred: an explicit `edited_symbols` contract field — justified if symbols that are only referenced, but live in a
   modified file, still cause unnecessary strong routing after this change.
@@ -61,7 +67,7 @@ not the cause: since FEAT-987 no recorded standard attempt ran on a configured s
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:8c6bd7d5f73b7b9c2ae4cdf439d03dcae054de3400c15e41fa3100c511ec0818 evaluation_digest=sha256:94a052c728536c8bc1d9268a039fd0e8b43c070bb468eda66e6fb64d2a783b74 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2600b4a2cdb35b1768e39275734aeeb6d65e5358d09c299f1aa3115cbcb3d438 evaluation_digest=sha256:d87b9495aedc7bcaea8f20f9f3d36ff87f9dde8762f612065ff1ff1aeaa22a3d rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -93,6 +99,21 @@ after the graph check and applies a segmentation rule: an edit to a symbol with 
 and consumers, tests and docs go in separate tasks. Splitting by size alone is not a goal, because blast belongs to the
 symbol: a task split in three that still edits the same symbol three times yields three strong tasks.
 
+**Escalation (G5).** Today a failed `standard` attempt gets one retry, restricted to another plain seat. The retry set
+becomes the strong seats. The rule applies when `strong_models` is not empty and attempt 1 ran on a plain seat:
+
+| Plain-seat result | Next step |
+|---|---|
+| dispatch error, timeout, empty delivery | strong seat |
+| red validation | same-seat repair once (unchanged), then strong seat if still red |
+| `fidelity_violation` | strong seat (today it ends the task) |
+| `merge_conflict`, or any other consolidation result | unchanged: it belongs to the orchestrator |
+
+Admission keeps refusing a `standard` task on a strong seat unless the ladder marks the attempt as escalated, so planning
+cannot use this path. The attempt records `escalated_from` (the failed plain seat), the engine logs a warning, and
+`sdd-worker` prints `⚠️ ESCALATED <task>: <plain seat> failed (<reason>) → <strong seat>` and lists all escalations with
+their count in its final summary. With no strong MCP seat left, the task ends with its original failure, as today.
+
 **Expected effect.** A replay over the same 115 tasks gives:
 
 | Policy | Strong share |
@@ -102,7 +123,8 @@ symbol: a task split in three that still edits the same symbol three times yield
 | G1 + G2 | 51–57% |
 
 The range exists because artifacts store per-symbol counts, not ids: the low end takes the largest edited symbol, the
-high end the sum capped at the recorded union. This does not show that plain seats complete the moved tasks; see §8.
+high end the sum capped at the recorded union. This does not show that plain seats complete the moved tasks;
+G5 limits that risk to one failed plain seat per task.
 
 ### Component Diagram
 ```
@@ -119,6 +141,8 @@ task.md ─→ parse_complexity_contract ─→ _collect_wiki_blast (edited symb
 | Existing Component | Integration Type | Notes |
 |---|---|---|
 | `_collect_wiki_blast` | modifies | loop input becomes the edited symbols |
+| `SddCoderEngine` attempt ladder | modifies | a `standard` retry goes to a strong seat |
+| `sdd-worker` (`.claude`, `.agents`) | modifies | escalation warning and summary; retry wording |
 | `ComplexityPolicy` | modifies defaults | `policy_sha256` changes once, so cached assessments are recomputed |
 | `evaluate_complexity` | modifies | metric list comes from the policy |
 | `parrot sdd` `VERBS` | extends | new `task complexity` verb |
@@ -137,8 +161,9 @@ task.md ─→ parse_complexity_contract ─→ _collect_wiki_blast (edited symb
 | M3: Planning report | R7 | `collect_complexity` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py:49`; `evaluate_complexity` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py:304`. No planning-time entry point: Does NOT Exist `parrot sdd task complexity` (query: `grep -rn "complexity" packages/ai-parrot/src/parrot/sdd --include=*.py`) | G3, AC7–AC8 | one script module, one verb | ~120 |
 | M4: Policy replay | R7 | `evaluate_complexity` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py:304`. Nothing re-evaluates recorded assessments: Does NOT Exist `scripts/replay_complexity_policy.py` (query: `grep -rln "evaluate_complexity" scripts packages/ai-parrot/src`) | G4, AC9 | one repository script | ~90 |
 | M5: Segmentation rules and docs | R6 | `/sdd-task` §3 and §4b — verified: `.claude/commands/sdd-task.md:118` | G3, AC10–AC11 | prose | 0 |
+| M6: One-failure escalation | R7 | `_select_retry_seat` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:4619`; `is_strong_seat` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py:257`. Nothing escalates a standard task: Does NOT Exist `escalated_from` (query: `grep -rn "escalat" packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder --include=*.py`) | G5, AC13–AC17 | ladder branch, admission flag, one record field | ~50 |
 
-Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 2 · deferred 2 · est. new LOC 245
+Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 3 · deferred 3 · est. new LOC 295
 
 #### Delegation-eligible modules
 
@@ -149,6 +174,7 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | M3 | yes | CLI contract below | |
 | M4 | yes | bounds defined in §2 | |
 | M5 | no | | wording must stay coherent across the command variants |
+| M6 | no | | the ladder's outcome and suspension bookkeeping needs judgement |
 
 ### Module 1: Edited-only blast
 - **Path**: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py`
@@ -246,6 +272,35 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   - §4b runs `parrot sdd task complexity`. Above 40% strong, the author revises the split or states the reason in §6's output.
   - `contract_symbols` must include every existing symbol the task edits, at the narrowest qualname (the method, not its class).
 
+### Module 6: One-failure escalation
+- **Path**: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py`, `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py`, `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/views.py`, the `.claude` and `.agents` copies of `sdd-worker`
+- **Responsibility**: send a `standard` task to a strong seat after one plain-seat failure, and make it visible.
+- **Depends on**: nothing new
+- **Interface Skeleton**:
+  ```python
+  # modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py:439
+  class AttemptRecord(BaseModel):
+      escalated_from: str = ""
+      """Label of the plain seat whose failure sent this standard task to a strong seat; empty otherwise."""
+
+  # modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:2314
+  async def _eligible_retry_labels(self, ctx, task, *, execution_id=None) -> Optional[Set[str]]:
+      """Strong seat labels for every classification when `strong_models` is set; `None` (unrestricted) for a standard
+      task when it is empty; `set()` when the assessment is missing (fail closed)."""
+
+  # modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:3850
+  async def _run_attempt(self, ctx, task, seat, *, attempt, job_id, execution_id=None, pool=None, repair_from=None,
+                         verdict=None, escalated_from: str = ""):
+      """A standard task is refused on a strong seat unless `escalated_from` is set. An escalated attempt is stamped on
+      the record and resolves effort as a complex task does."""
+
+  # modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:4733
+  async def _run_task_attempts(...) -> TaskResult:  # signature unchanged
+      """A plain seat's `fidelity_violation` on a standard task joins the ladder: its outcome is emitted, the model is
+      not suspended for it, and the original result is returned if no strong seat is available. Logs one warning per
+      escalation. Never tries a second plain seat while `strong_models` is set."""
+  ```
+
 ---
 
 ## 4. Test Specification
@@ -263,6 +318,11 @@ Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_report_unmeasured_task_does_not_abort` | M3 | missing MODIFY target is `unmeasured` and excluded from the share |
 | `test_report_rejects_path_outside_root` | M3 | exit 2 |
 | `test_replay_bounds` | M4 | low and high bounds on a two-symbol fixture |
+| `test_standard_failure_escalates_to_strong_seat` | M6 | attempt 2 runs on a strong seat although another plain seat is free; record and warning present |
+| `test_fidelity_violation_escalates_standard_task` | M6 | escalates without suspending; without a strong seat the original result is returned |
+| `test_red_after_same_seat_repair_escalates` | M6 | repair first, then strong seat |
+| `test_complex_fidelity_violation_stays_terminal` | M6 | strong-tier behaviour is unchanged |
+| `test_compact_attempt_keeps_escalated_from` | M6 | field survives the compact view |
 
 ### Integration Tests
 | Test | Description |
@@ -275,6 +335,9 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_collectors.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_compact_views.py
 - packages/ai-parrot/tests/sdd/test_task_complexity.py
 - tests/sdd_scripts/test_replay_complexity_policy.py
 markers: none
@@ -301,6 +364,16 @@ git-ignored and is never committed.
       wording, and `scripts/sdd/check_asset_sync.py --check` passes.
 - [ ] **AC11** — The orchestrator wiki page describes the new signals (`parrot sdd techwiki check`).
 - [ ] **AC12** — The Validation Contract passes.
+- [ ] **AC13** — After one plain-seat failure from the §2 table, a `standard` task's next attempt runs on a strong seat; no
+      second plain seat is tried.
+- [ ] **AC14** — `plan()`, `prepare_native` and a non-escalated `_run_attempt` still refuse a strong seat for a `standard` task.
+- [ ] **AC15** — An escalated attempt carries `escalated_from` in full and compact views, and logs a warning with the
+      task, both seats and the reason.
+- [ ] **AC16** — With no strong MCP seat available the original failure is returned; with an empty `strong_models`, retries
+      behave as before.
+- [ ] **AC17** — Both `sdd-worker` copies that drive the engine (`.claude`, `.agents`) print the warning and list escalations in
+      the final summary; the orchestrator
+      wiki page describes the rule.
 - [ ] No public symbol, file or dependency beyond §3 Interface Skeletons and §6 Edit Sites.
 
 ---
@@ -329,6 +402,12 @@ class ComplexityPolicy(BaseModel):  # extra="forbid"
     bands: Dict[str, Tuple[int, int]]; hard_limits: Dict[str, int]; two_point_thresholds: Dict[str, int]
     score_threshold: int  # validators require hard_limits and two_point_thresholds keys to exist in bands
 
+# packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py
+async def _eligible_retry_labels(self, ctx, task, *, execution_id=None) -> Optional[Set[str]]  # line 2314
+async def _run_attempt(self, ctx, task, seat, *, attempt, job_id, execution_id=None, pool=None, repair_from=None, verdict=None)  # line 3850; returns (record, output, error, manager, branch, path)
+async def _select_retry_seat(self, pool, failed_label, tried_seats, *, eligible_labels=None) -> Optional[RosterSeat]  # line 4619; MCP seats only, waits on a busy healthy seat
+async def _run_task_attempts(self, ctx, task, seat, *, job_id, execution_id=None, pool=None) -> TaskResult  # line 4733
+
 # packages/ai-parrot/src/parrot/sdd/cli.py
 VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]]  # line 299; noun -> verb -> (module, argv prefix, help); module.main(argv) -> int
 ```
@@ -344,6 +423,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]]  # line 299; noun 
 - ~~`ComplexityContract.edited_symbols`~~ — not a field; the model forbids extras. Edited symbols are derived from paths.
 - ~~`parrot sdd task complexity`~~ / ~~`parrot.sdd.scripts.task_complexity`~~ — created by M3.
 - ~~`scripts/replay_complexity_policy.py`~~ — created by M4. `scripts/analyze_sdd_coder_usage.py` covers token usage only.
+- ~~`AttemptRecord.escalated_from`~~ / ~~any standard → strong escalation~~ — created by M6.
 - ~~impacted symbol ids in recorded evidence~~ — only `impacted_count` per symbol is stored.
 
 ### Edit Sites (Blueprint Anchors)
@@ -362,6 +442,16 @@ Verified against: `149aa76700`
 | `packages/ai-parrot/src/parrot/sdd/scripts/agy_permissions.py` | MODIFY | `    "task": frozenset({"close", "finalize", "graph", "state", "review", "heal"}),` | `agy_permissions.py:1151` | 1 |
 | `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | `SCENARIOS: dict[str, Scenario] = {` | `test_wheel_only_foreign_repo.py:436` | 1 |
 | `scripts/replay_complexity_policy.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | `    async def _eligible_retry_labels(` | `engine.py:2314` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | `                and assessment.classification == "standard"` | `engine.py:3988` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | `    async def _run_task_attempts(` | `engine.py:4733` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py` | MODIFY | `    validation_status: str = ""` | `models.py:490` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/views.py` | MODIFY | `        "turns": attempt.get("turns"),` | `views.py:129` | 1 |
+| `.claude/agents/sdd-worker.md` | MODIFY | `(FEAT-987) → a` | `sdd-worker.md:468` | 1 |
+| `.agents/agents/sdd-worker/agent.md` | MODIFY | `   - `fidelity_violation` → treat as` (line prefix) | `agent.md:449` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py` | MODIFY | `    async def test_retry_labels_standard_excludes_strong_seats(` | `test_engine_dispatch.py:973` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py` | MODIFY | `async def test_second_red_joins_retry_ladder_without_suspension(` | `test_engine_validation_gate.py:182` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_compact_views.py` | MODIFY | `async def test_compact_keeps_native_retry_reservation(` | `test_compact_views.py:215` | 1 |
 | `.claude/commands/sdd-task.md` | MODIFY | `### 4b. Validate the Task Graph` | `sdd-task.md:515` | 1 |
 | `.claude/commands/sdd-task.md` | MODIFY | `- **\`contract_symbols\`**: A list of exact symbol IDs referenced by the` | `sdd-task.md:492` | 1 |
 | `.agent/workflows/sdd-task.md` | MODIFY | same `contract_symbols` line | `sdd-task.md:488` | 1 |
@@ -388,8 +478,12 @@ Verified against: `149aa76700`
 - **Existing blast tests** may declare symbols in files that are not `MODIFY` targets. Fix their contracts; do not relax the rule.
 - **Under-declared edits** lower the measured blast. Mitigation: `undeclared_modify_paths` in the evidence and the report.
 - **Planning-time accuracy.** Tasks that modify files created by earlier tasks are unmeasured until those files exist.
-- **Less conservative routing.** Some moved tasks may fail on plain seats, and a `standard` task cannot retry on a strong
-  seat. Compare first-attempt merges after rollout.
+- **Less conservative routing.** Some moved tasks will fail on plain seats. Escalation bounds the cost to one plain attempt
+  (plus its repair). Track the escalation rate: a high one means the classifier is now too lax.
+- **Provider outages escalate too.** A plain seat that is down sends its task to a strong seat. The existing suspension
+  stops other tasks from using that model in the same execution.
+- **Contention.** Escalated tasks wait for a busy strong seat, like complex retries do today.
+- **FEAT-987 tests** that assert a plain-only retry set must be updated to the new rule, not deleted.
 - **One-time invalidation.** `policy_sha256` changes; plans cached by a running MCP server are recomputed after a restart.
 - **New `parrot sdd` verb.** `test_wheel_only_foreign_repo.py` fails for a documented helper without a `SCENARIOS` entry; M3 adds one.
 
@@ -400,7 +494,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:8c6bd7d5f73b7b9c2ae4cdf439d03dcae054de3400c15e41fa3100c511ec0818 evaluation_digest=sha256:94a052c728536c8bc1d9268a039fd0e8b43c070bb468eda66e6fb64d2a783b74 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2600b4a2cdb35b1768e39275734aeeb6d65e5358d09c299f1aa3115cbcb3d438 evaluation_digest=sha256:d87b9495aedc7bcaea8f20f9f3d36ff87f9dde8762f612065ff1ff1aeaa22a3d rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -455,10 +549,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-complexity-blast-scope.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:94a052c728536c8bc1d9268a039fd0e8b43c070bb468eda66e6fb64d2a783b74",
+  "evaluation_digest": "sha256:d87b9495aedc7bcaea8f20f9f3d36ff87f9dde8762f612065ff1ff1aeaa22a3d",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:8c6bd7d5f73b7b9c2ae4cdf439d03dcae054de3400c15e41fa3100c511ec0818",
+  "input_digest": "sha256:2600b4a2cdb35b1768e39275734aeeb6d65e5358d09c299f1aa3115cbcb3d438",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -483,9 +577,9 @@ Coverage:
 
 ## 8. Open Questions
 
-- [ ] Should a `standard` task that fails every plain seat be allowed to escalate to a strong seat? FEAT-987 forbids it.
-      Kept as is here; decide with the post-change failure rate — *Owner: Jesus Lara*
-- [ ] Is 40% the right warning level for `/sdd-task`? It is advisory and can be changed with `--max-strong` — *Owner: Jesus Lara*
+- [x] May a `standard` task escalate to a strong seat? — *Resolved by the user*: yes, after ONE plain seat fails, without
+      trying others, and with a clear warning (G5, AC13–AC17).
+- [x] Should `/sdd-task` warn above 40% strong? — *Resolved by the user*: yes.
 - [x] Remove `kimi-k3` to cut cost? — *Resolved by the user*: no; keep it strong-only and reduce unnecessary strong routing.
 - [x] Can smaller tasks alone lower the blast? — *Resolved with data*: no; at most 19 of the 60 blast-triggered tasks could
       benefit, so the metric is fixed first and segmentation targets high-impact symbols.
@@ -504,9 +598,9 @@ Status: skipped (no accepted exploration document)
 ## Worktree Strategy
 - **Isolation**: one feature worktree; the engine gives each task its own sub-worktree.
 - **Module graph**: M3 → M1, M2 (its report reflects both). M4 → M1, M2 (imports `_partition_contract_symbols`). M5 → M3
-  (documents its command). M1 and M2 are independent in source.
+  (documents its command). M1, M2 and M6 are independent in source.
 - **Shared files**: none across modules in source; a routing test that covers M1 and M2 belongs to the M2 task, which then depends on the M1 task.
-- **Exclusive resources**: M5 regenerates `_assets`.
+- **Exclusive resources**: M5 and M6 both regenerate `_assets` and edit the orchestrator wiki page: serialize them.
 - **Cross-feature dependencies**: none.
 
 ---
@@ -515,7 +609,8 @@ Status: skipped (no accepted exploration document)
 
 - **Policy**: `required`
 - **Pages**:
-  - `wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md` — update: scoring table, hard triggers, blast scope, report command
+  - `wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md` — update: scoring table, hard triggers, blast scope, report command,
+    escalation rule (replaces "a strong seat never receives a standard task")
 
 ---
 
@@ -524,3 +619,4 @@ Status: skipped (no accepted exploration document)
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-17 | Jesus Lara | Initial draft |
+| 0.2 | 2026-12-17 | Jesus Lara | Escalate a standard task to a strong seat after one plain failure (M6); 40% warning confirmed |
