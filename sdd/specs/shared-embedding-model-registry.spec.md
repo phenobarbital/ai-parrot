@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1035
 **Date**: 2026-12-16
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next feature release
 
 ## 1. Motivation & Business Requirements
@@ -44,7 +44,7 @@ Extend the process-local EmbeddingRegistry with a dedicated lease for raw skill 
 
 On the first compatible request, register a shared load under the registry lock and construct the encoder off the event loop. Waiters join the same load without holding the lock across I/O. Shield construction from waiter cancellation. Complete or fail every waiter, remove failed or abandoned entries and allow retry. Independent keys can load concurrently. Do not retain a failed exception or its traceback in the registry.
 
-Each successful acquisition has one idempotent lease. The model stays live through the last registry and outstanding inference. Release the raw entry when both counts reach zero. Keep the existing wrapper LRU independent. Limit distinct raw keys to the configured registry capacity and report a capacity error when all slots are busy. An administrative clear retires active entries and lets existing borrowers finish. Refuse new acquisition of a retiring key until drained. Reset process-owned state after fork. No raw entry may silently disappear from accounting while it can still run.
+Each successful acquisition has one idempotent lease. The model stays live through the last registry and outstanding inference. Release the raw entry when both counts reach zero. Keep the existing wrapper LRU independent. Count raw keys separately from the wrapper LRU, capped by the same `EMBEDDING_REGISTRY_MAX_MODELS` limit, and never evict an entry in use. When all slots are busy the registry raises a capacity error, and SkillRegistry falls back to its private encoder with a warning. An administrative clear retires active entries and lets existing borrowers finish. Refuse new acquisition of a retiring key until drained. Reset process-owned state after fork. No raw entry may silently disappear from accounting while it can still run.
 
 The mixin passes the decision into SkillRegistry.configure. Explicitly injected encoder objects remain caller-owned. Resolve a configured name or the existing default only from trusted agent settings. Read the actual dimension before creating a private index. Reject a dimension mismatch on restore without overwriting persisted files. Pass the same encoder to tenant children and release the owning lease only after child cleanup.
 
@@ -72,7 +72,7 @@ A raw lease key contains the canonical model identifier, pinned revision when pr
 
 ### New Public Interfaces
 
-Set `share_embedding_model = True` on a skills-enabled agent. The existing `skill_embedding_model` accepts an encoder object. In shared mode a trusted string such as `"sentence-transformers/all-mpnet-base-v2"` selects the name. Leaving it unset uses the store default. Opt-in is disabled by default. Keep the standalone configure path compatible and use the same lease option there.
+Set `share_embedding_model = True` on a skills-enabled agent. The existing `skill_embedding_model` accepts an encoder object. In shared mode a trusted string such as `"sentence-transformers/all-mpnet-base-v2"` selects the name. Leaving it unset uses the store default. Sharing is enabled by default on the mixin; set `share_embedding_model = False` to keep a private encoder. Any trusted model name from agent settings can be shared with the default backend, device and precision; non-default options take the private path. The standalone `SkillRegistry.configure` keeps `share_embedding_model=False` as its default so direct callers are unaffected, and accepts the same lease option.
 
 ## 3. Module Breakdown
 
@@ -125,13 +125,13 @@ async def acquire_skill_encoder(self, model_name: str, *, loader: Callable[[str]
 
 ```python
 # SkillRegistryMixin — verified: packages/ai-parrot/src/parrot/skills/mixin.py:52
-share_embedding_model: bool = False
+share_embedding_model: bool = True
 async def _configure_skill_registry(self) -> None:  # verified: packages/ai-parrot/src/parrot/skills/mixin.py:475
     """Validate opt-in configuration and keep each agent namespace and index independent."""
 
 # SkillRegistry — verified: packages/ai-parrot/src/parrot/skills/store.py:198
 async def configure(self, extraction_llm: Any | None = None, embedding_model: Any | None = None, *, share_embedding_model: bool = False) -> None:
-    """Validate dimensions before restoring data. Release an acquired lease on cancellation or setup failure."""
+    """Validate dimensions before restoring data. On skill_encoder_busy, log a warning and build a private encoder. Release an acquired lease on cancellation or setup failure."""
 async def cleanup(self) -> None:  # verified: packages/ai-parrot/src/parrot/skills/store.py:1019
     """Release leases in finally, preserve persistence errors and never close an injected encoder."""
 ```
@@ -145,7 +145,8 @@ async def cleanup(self) -> None:  # verified: packages/ai-parrot/src/parrot/skil
 | `test_one_cold_load` | M1 | Race 32 acquisitions across two keys, count constructions, let one waiter cancel and verify loop responsiveness. |
 | `test_retry_and_retire` | M1 | All waiters receive the same load failure. Retry succeeds. Exercise all waiters cancelling, fork reset, busy capacity, clear and double release. |
 | `test_inference_survives_cleanup` | M1 | Block encoding in a worker, cancel the awaiting task and release all owners. Free only after the worker finishes. |
-| `test_dimension_and_injection` | M2 | Check inferred dimension, mismatch on restore, explicit object precedence, opt-out and missing optional dependency. |
+| `test_dimension_and_injection` | M2 | Check inferred dimension, mismatch on restore, explicit object precedence, default-on sharing, opt-out and missing optional dependency. |
+| `test_busy_falls_back_private` | M2 | With all raw slots busy or the key retiring, configure logs a warning, builds a private encoder and does not fail. |
 | `test_tenant_scope_cleanup` | M2 | Verify the same inference bound across tenant children, registry-local indexes and failure during persistence. |
 
 ### Integration Tests
@@ -169,9 +170,9 @@ Use a counting fake encoder with a configurable dimension, thread barriers and p
 
 ## 5. Acceptance Criteria
 
-- [ ] AC1. A startup agent and two scoped bots with the same enabled settings construct one encoder. The off path and injected object behavior match existing contracts.
+- [ ] AC1. A startup agent and two scoped bots with default settings construct one encoder. The opt-out path (`share_embedding_model = False`) and injected object behavior match existing contracts.
 - [ ] AC2. Concurrent acquisition is single-flight, with retry after failure and no disposal during active inference. Different model settings remain isolated.
-- [ ] AC3. Once all owners and work drain, entries and inference-gate references reach zero. Registry clear and capacity handling do not invalidate in-use encoders.
+- [ ] AC3. Once all owners and work drain, entries and inference-gate references reach zero. Registry clear and capacity handling do not invalidate in-use encoders, and a busy registry makes the skill store fall back to a private encoder instead of failing.
 - [ ] AC4. Two agents sharing weights produce equivalent retrieval results for their own fixtures with separate indexes. A dimension mismatch leaves persisted artifacts intact.
 - [ ] AC5. A reproducible local comparison records constructor count, configuration latency and RSS after each session. The acceptance gate uses object identity and counts, since RSS varies by allocator.
 - [ ] AC6. The §4 contract passes offline, including existing behavior with the feature disabled. Edit scope stays within §3 and §6. The §10 page passes `parrot sdd techwiki check`.
@@ -250,7 +251,7 @@ Use a stable factory identity for the raw path. Only support the existing defaul
 
 ### Known Risks / Gotchas
 
-An async lock attached to a different loop can strand waiters. Use process-level synchronization around the shared result and loop-safe completion. Use `ValueError` for invalid configuration or dimension and `RuntimeError("skill_encoder_busy")` for exhausted or retiring entries. Avoid permanent strong references in the gate map. Expose a reuse boolean per acquisition, never the model or input text, to diagnostics.
+An async lock attached to a different loop can strand waiters. Use process-level synchronization around the shared result and loop-safe completion. Use `ValueError` for invalid configuration or dimension and `RuntimeError("skill_encoder_busy")` for exhausted or retiring entries; SkillRegistry catches only the latter and falls back to the private path. Avoid permanent strong references in the gate map. Expose a reuse boolean per acquisition, never the model or input text, to diagnostics.
 
 ### External Dependencies
 
@@ -355,6 +356,10 @@ Coverage:
 ## 8. Open Questions
 
 - [x] What is reusable? The model and inference gate are shared, with private skill stores and FAISS indexes.
+- [x] Default for `share_embedding_model`? Enabled (`True`) on `SkillRegistryMixin`; agents opt out with `False`. Standalone `SkillRegistry.configure` keeps `False` as its keyword default.
+- [x] How is raw-encoder capacity bounded? Its own counter, separate from the wrapper LRU, capped by the same `EMBEDDING_REGISTRY_MAX_MODELS`; in-use entries are never evicted.
+- [x] What happens when capacity is exhausted or the key is retiring? `SkillRegistry.configure` catches `skill_encoder_busy`, logs a warning and builds a private encoder; the agent never fails to start for capacity.
+- [x] Which model names can be shared in v1? Any trusted name from agent settings with the default backend, device and precision; non-default options use the private path.
 
 ## 9. Design Research Cross-Check
 
@@ -366,7 +371,7 @@ Status: skipped (direct feature notes from the accepted discussion, with no acce
 ## 10. Documentation
 
 - **Policy**: required
-- **Pages**: `wiki/skills/skills.md` — update. Document opt-in flags, injected models, supported name semantics, capacity errors, release and a two-agent verification recipe.
+- **Pages**: `wiki/skills/skills.md` — update. Document the default-on flag and how to opt out, injected models, supported name semantics, capacity errors, release and a two-agent verification recipe.
 - **API modules**: `parrot.embeddings.registry`, `parrot.skills.store`, `parrot.skills.mixin`
 
 ## Worktree Strategy
@@ -382,3 +387,4 @@ Status: skipped (direct feature notes from the accepted discussion, with no acce
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-16 | Jesus Lara / Codex | Initial draft from the Verizon performance investigation. |
+| 0.2 | 2026-12-15 | Jesus Lara / Claude | Resolved open questions (default on, separate capacity counter, private fallback on busy, any trusted name); status approved. |
