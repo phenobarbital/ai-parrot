@@ -3011,6 +3011,23 @@ class DatasetManager(AbstractToolkit):
         seeded_frame = frame_ref()
         return seeded_entry is entry and seeded_frame is not None and entry._df is seeded_frame
 
+    def release_public_snapshots(self) -> Tuple[str, ...]:
+        """Drop every still-unchanged seeded frame so the next turn adopts the current version or none.
+
+        A frame the session replaced is preserved. Nothing is written to any cache or other session.
+
+        Returns:
+            The sorted names whose seeded frame was evicted.
+        """
+        released: list[str] = []
+        for name, (fingerprint, _entry_ref, _frame_ref) in list(self._snapshot_seeds.items()):
+            entry = self._datasets.get(name)
+            if entry is not None and self._seeded_entry_unchanged(name, entry, fingerprint):
+                entry.evict()
+                released.append(name)
+            self._snapshot_seeds.pop(name, None)
+        return tuple(sorted(released))
+
     def seed_public_snapshot(self, cache: CatalogSnapshotCache) -> Tuple[str, ...]:
         """Adopt only exact authorized bindings, drop obsolete seeds and preserve local replacements. Fail closed.
 
@@ -3087,7 +3104,16 @@ class DatasetManager(AbstractToolkit):
             return []
         resolved_caller = caller if caller is not None else current_caller()
         view = await self.data_catalog.resolve(resolved_caller)
-        return await self.replay_datasources(view.datasources())
+        policy = self.dataset_cache_policy
+        if policy is None or not policy.enabled:
+            return await self.replay_datasources(view.datasources())
+        # Provenance comes from the resolved view itself, never from descriptor metadata.
+        trusted = {
+            resolved.exposed_name: resolved.entry.entry_id
+            for resolved in view.entries
+            if resolved.entry.payload.kind == "query_slug" and resolved.entry.entry_id
+        }
+        return await self._replay_datasources(view.datasources(), trusted_slugs=trusted)
 
     def bind_catalog_source(self, name: str, metadata: Optional[Dict[str, Any]]) -> None:
         """Apply a catalog entry's restrictions to the source registered under ``name``.
@@ -3119,13 +3145,71 @@ class DatasetManager(AbstractToolkit):
         Returns:
             Names of datasource descriptors registered successfully.
         """
+        return await self._replay_datasources(datasources)
+
+    def _register_lazy_catalog_slug(self, ds: Any) -> None:
+        """Register a trusted catalog query slug as an unloaded, unprotected entry (FEAT-1034).
+
+        The guarded ``QuerySlugSource`` keeps the source tenant, permanent filter and filterability. No
+        frame is created: the data arrives from an exact public snapshot or the normal lazy fetch.
+        """
+        from .sources.query_slug import QuerySlugSource
+
+        if self._is_protected(ds.name):
+            raise ValueError(f"Cannot overwrite protected dataset '{ds.name}'.")
+        metadata = dict(ds.metadata or {})
+        existing = self._datasets.get(ds.name)
+        if existing is not None:
+            current = getattr(existing.source, "_inner", existing.source)
+            if (
+                isinstance(current, QuerySlugSource)
+                and (existing.metadata or {}).get("catalog_entry_id") == metadata.get("catalog_entry_id")
+                and current.slug == ds.slug
+                and dict(current._permanent_filter or {}) == dict(ds.permanent_filter or {})
+                and current.tenant == metadata.get("catalog_source_tenant")
+            ):
+                existing.is_active = ds.is_active
+                return  # keep the loaded or seeded frame of an unchanged binding
+        source = self._make_source(
+            QuerySlugSource(
+                slug=ds.slug,
+                permanent_filter=ds.permanent_filter,
+                tenant=metadata.get("catalog_source_tenant"),
+                require_filterable=bool(metadata.get("catalog_filtered")),
+            )
+        )
+        self._snapshot_seeds.pop(ds.name, None)
+        self._datasets[ds.name] = DatasetEntry(
+            name=ds.name,
+            description=ds.description,
+            source=source,
+            metadata=metadata,
+            is_active=ds.is_active,
+            auto_detect_types=self.auto_detect_types,
+        )
+
+    async def _replay_datasources(
+        self, datasources: Sequence[Any], *, trusted_slugs: Optional[Mapping[str, str]] = None
+    ) -> list[str]:
+        """Replay descriptors; ``trusted_slugs`` maps exposed names to catalog entry ids of a resolved view.
+
+        Only a descriptor whose name and ``catalog_entry_id`` both match the trusted mapping registers lazily.
+        Everything else, including any descriptor carrying spoofed catalog metadata, takes the ordinary path.
+        """
         adapter = TypeAdapter(DatasourceSpec)
         registered: list[str] = []
         for raw in datasources:
             try:
                 ds = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
                 common = {"description": ds.description, "metadata": ds.metadata}
-                if ds.kind == "query_slug":
+                if (
+                    ds.kind == "query_slug"
+                    and trusted_slugs is not None
+                    and trusted_slugs.get(ds.name) == (ds.metadata or {}).get("catalog_entry_id")
+                    and (ds.metadata or {}).get("catalog_entry_id")
+                ):
+                    self._register_lazy_catalog_slug(ds)
+                elif ds.kind == "query_slug":
                     await self.add_dataset(
                         ds.name,
                         query_slug=ds.slug,

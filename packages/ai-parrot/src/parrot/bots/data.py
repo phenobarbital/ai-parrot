@@ -17,7 +17,7 @@ import contextlib
 from pathlib import Path
 from datetime import datetime, timezone
 from string import Template
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from enum import Enum
 from pydantic import BaseModel, Field, ConfigDict, field_validator
@@ -28,6 +28,8 @@ from navconfig.logging import logging
 from ..tools import AbstractTool
 from ..tools.dataset_manager import DatasetManager
 from ..tools.dataset_manager.tool import _RefreshSnapshotHolder, _refresh_snapshot_holder
+from ..tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
+from ..datacatalog.catalog import DataCatalog
 from ..tools.pythonpandas import PythonPandasTool
 from ..tools.pythonrepl import resolve_execution_mode
 from ..tools.json_tool import ToJsonTool
@@ -721,6 +723,254 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         """Replace the agent's own DatasetManager; a bound session DatasetManager still wins in its request."""
         self.__dict__["_agent_dataset_manager"] = dm
 
+    #: FEAT-1034 — declarative default for the public catalog snapshot policy. A policy set explicitly on the
+    #: agent's DatasetManager (including an explicit disable) wins over this default.
+    dataset_cache_policy: DatasetCachePolicy | None = None
+
+    # ── FEAT-1034: shared public catalog snapshots ─────────────────────────
+
+    @property
+    def catalog_snapshot_cache(self) -> Optional[CatalogSnapshotCache]:
+        """The worker-local snapshot cache this agent owns or borrows, or None (hand it to the polling adapter)."""
+        return self.__dict__.get("_catalog_snapshot_cache")
+
+    def _effective_cache_policy(self) -> Optional[DatasetCachePolicy]:
+        """Resolve the enabled snapshot policy: the manager's explicit policy first, then the agent default."""
+        manager = self.__dict__.get("_agent_dataset_manager")
+        explicit = getattr(manager, "dataset_cache_policy", None)
+        policy = explicit if explicit is not None else self.dataset_cache_policy
+        return policy if isinstance(policy, DatasetCachePolicy) and policy.enabled else None
+
+    def _own_data_catalog(self) -> Optional[DataCatalog]:
+        """Return the agent's own manager catalog when it is a real DataCatalog (never a sentinel)."""
+        catalog = getattr(self.__dict__.get("_agent_dataset_manager"), "data_catalog", None)
+        return catalog if isinstance(catalog, DataCatalog) else None
+
+    def _track_snapshot_job(self, task: "asyncio.Task[Any]") -> None:
+        """Keep a strong reference to a background snapshot job until it finishes."""
+        jobs = self.__dict__.setdefault("_catalog_snapshot_jobs", set())
+        jobs.add(task)
+        task.add_done_callback(jobs.discard)
+
+    def borrow_catalog_snapshots(self, owner: PandasAgent) -> bool:
+        """Borrow only a compatible owner. Reject a mismatched grant without broadening the caller view.
+
+        Compatibility is the single exact check of :meth:`DataCatalog.is_compatible_with` (same store, TTL and
+        grant) plus an equal enabled policy. The borrower keeps its own tools, grants and REPLs: it only reads
+        the owner's cache at turn entry and never schedules or drains it.
+
+        Args:
+            owner: The startup agent that owns the worker's cache.
+
+        Returns:
+            True when the cache was borrowed; False leaves this agent untouched.
+        """
+        if owner is self or not isinstance(owner, PandasAgent):
+            return False
+        cache = owner.__dict__.get("_catalog_snapshot_cache")
+        if cache is None or owner.__dict__.get("_catalog_snapshot_owner") is not owner:
+            return False
+        policy = self._effective_cache_policy()
+        if policy is None or policy != owner._effective_cache_policy():
+            return False
+        mine, theirs = self._own_data_catalog(), owner._own_data_catalog()
+        if mine is None or theirs is None or not mine.is_compatible_with(theirs):
+            return False
+        mine.share_metadata_from(theirs)
+        previous = self.__dict__.get("_catalog_snapshot_cache")
+        if previous is not None and previous is not cache and self.__dict__.get("_catalog_snapshot_owner") is self:
+            self._retire_catalog_snapshots(previous)  # a preconfigured instance built its own cache first
+        self.__dict__["_catalog_snapshot_cache"] = cache
+        self.__dict__["_catalog_snapshot_owner"] = owner
+        self._pin_policy_on_manager(policy)
+        return True
+
+    def _pin_policy_on_manager(self, policy: DatasetCachePolicy) -> None:
+        """Pin the trusted policy on the agent's own manager so every identity uses the same revisions."""
+        manager = self.__dict__.get("_agent_dataset_manager")
+        if isinstance(manager, DatasetManager):
+            manager.dataset_cache_policy = policy
+
+    def _retire_catalog_snapshots(self, cache: CatalogSnapshotCache) -> None:
+        """Drain an orphaned owned cache from synchronous code (no-op without a running loop)."""
+        for key in ("_catalog_snapshot_loading", "_catalog_snapshot_due"):
+            task = self.__dict__.pop(key, None)
+            if task is not None and not task.done():
+                task.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._track_snapshot_job(loop.create_task(cache.close()))
+
+    async def _start_catalog_snapshots(self) -> None:
+        """Become the startup owner of one cache when the policy is enabled; preload once when configured."""
+        if self.__dict__.get("_catalog_snapshot_cache") is not None:
+            return  # repeated configuration, or a borrower that already holds the owner's cache
+        policy = self._effective_cache_policy()
+        if policy is None or self._own_data_catalog() is None:
+            return
+        self._pin_policy_on_manager(policy)
+        self.__dict__["_catalog_snapshot_cache"] = CatalogSnapshotCache(policy)
+        self.__dict__["_catalog_snapshot_owner"] = self
+        if policy.preload:
+            await self._publish_catalog_snapshots()
+
+    async def _owner_load(self, cache: CatalogSnapshotCache) -> None:
+        """Publish public versions with the owner's own manager. Runs in a clean context, never a request's."""
+        try:
+            await cache.refresh(self.__dict__["_agent_dataset_manager"])
+            await cache.run_due()
+        except Exception as exc:  # noqa: BLE001 - a failed preload leaves the lazy path intact
+            self.logger.warning("Catalog snapshot load failed: %s", type(exc).__name__)
+        finally:
+            self.__dict__["_catalog_snapshot_primed"] = True
+
+    async def _publish_catalog_snapshots(self) -> None:
+        """Run (or join) the owner's single load in a context free of request credentials."""
+        owner = self.__dict__.get("_catalog_snapshot_owner")
+        cache = self.__dict__.get("_catalog_snapshot_cache")
+        if owner is None or cache is None:
+            return
+        loading = owner.__dict__.get("_catalog_snapshot_loading")
+        if loading is None or loading.done():
+            loading = asyncio.get_running_loop().create_task(owner._owner_load(cache), context=Context())
+            owner.__dict__["_catalog_snapshot_loading"] = loading
+            owner._track_snapshot_job(loading)
+        await asyncio.shield(loading)
+
+    def _kick_catalog_due_check(self, policy: DatasetCachePolicy) -> None:
+        """Start at most one owner ``run_due`` in a clean context when no scheduler polls. Zero disables it."""
+        owner = self.__dict__.get("_catalog_snapshot_owner")
+        cache = self.__dict__.get("_catalog_snapshot_cache")
+        if owner is None or cache is None or policy.refresh_interval == 0:
+            return
+        running = owner.__dict__.get("_catalog_snapshot_due")
+        if running is not None and not running.done():
+            return
+        task = asyncio.get_running_loop().create_task(cache.run_due(), context=Context())
+        owner.__dict__["_catalog_snapshot_due"] = task
+        owner._track_snapshot_job(task)
+
+    async def _close_catalog_snapshots(self) -> None:
+        """Drain the cache and its jobs when this agent owns them; a borrower only drops its reference."""
+        cache = self.__dict__.pop("_catalog_snapshot_cache", None)
+        owner = self.__dict__.pop("_catalog_snapshot_owner", None)
+        if cache is None or owner is not self:
+            return
+        jobs = [task for task in list(self.__dict__.get("_catalog_snapshot_jobs", ())) if not task.done()]
+        for task in jobs:
+            task.cancel()
+        if jobs:
+            await asyncio.gather(*jobs, return_exceptions=True)
+        self.__dict__.pop("_catalog_snapshot_loading", None)
+        self.__dict__.pop("_catalog_snapshot_due", None)
+        await cache.close()
+
+    async def cleanup(self) -> None:
+        """Drain an owned snapshot cache, then run the inherited cleanup. A borrower never terminates refresh."""
+        try:
+            await self._close_catalog_snapshots()
+        finally:
+            await super().cleanup()
+
+    async def _adopt_catalog_snapshots(self, manager: DatasetManager) -> None:
+        """Adopt exact public versions into a private manager, then synchronize its REPL.
+
+        Runs after the caller's view, descriptor sync and PBAC, inside the bound scope. The cold load is awaited
+        here (async entry) without request credentials; the synchronous scope entry does no I/O.
+        """
+        cache = self.__dict__.get("_catalog_snapshot_cache")
+        policy = self._effective_cache_policy()
+        if cache is None or policy is None or not isinstance(manager, DatasetManager):
+            return
+        if manager.dataset_cache_policy is None:
+            manager.dataset_cache_policy = policy
+        if not self.__dict__.get("_catalog_snapshot_owner").__dict__.get("_catalog_snapshot_primed"):
+            await self._publish_catalog_snapshots()
+        self._kick_catalog_due_check(policy)
+        before = {name: id(entry._df) for name, entry in manager._datasets.items()}
+        manager.seed_public_snapshot(cache)
+        if before != {name: id(entry._df) for name, entry in manager._datasets.items()}:
+            manager._notify_change()
+
+    @staticmethod
+    def _pin_snapshots(manager: Optional[DatasetManager]) -> None:
+        """Count one operation holding the manager's adopted versions."""
+        if manager is not None:
+            manager.__dict__["_snapshot_pins"] = int(manager.__dict__.get("_snapshot_pins", 0)) + 1
+
+    @staticmethod
+    def _release_snapshots(manager: Optional[DatasetManager]) -> None:
+        """Release one pin; the last one drops unchanged seeds so the next turn sees a refresh or a revocation."""
+        if manager is None:
+            return
+        remaining = max(0, int(manager.__dict__.get("_snapshot_pins", 0)) - 1)
+        manager.__dict__["_snapshot_pins"] = remaining
+        if remaining == 0:
+            manager.release_public_snapshots()
+
+    async def _build_direct_mirror(self, own: DatasetManager) -> DatasetManager:
+        """Build a private per-call manager for a direct (sessionless) call with fresh authorization."""
+        mirror = DatasetManager(
+            df_prefix=getattr(own, "df_prefix", "df"),
+            generate_guide=getattr(own, "generate_guide", False),
+            include_summary_stats=getattr(own, "include_summary_stats", False),
+            auto_detect_types=getattr(own, "auto_detect_types", True),
+            policy_guard=getattr(own, "_policy_guard", None),
+            dataplane_guard=getattr(own, "_dataplane_guard", None),
+            usage_rules=getattr(own, "_usage_rules", None),
+            expose_admin_tools=getattr(own, "expose_admin_tools", False),
+            data_catalog=own.data_catalog,
+        )
+        mirror.dataset_cache_policy = own.dataset_cache_policy
+        query_loader = getattr(own, "_query_loader", None)
+        if query_loader is not None:
+            mirror.set_query_loader(query_loader)
+        mirror._redis_owner = own
+        for name, entry in own._datasets.items():
+            if not (entry.metadata or {}).get("catalog_entry_id"):
+                mirror._datasets[name] = entry  # agent-level datasets stay visible to direct calls
+        await mirror.load_catalog()
+        return mirror
+
+    @contextlib.asynccontextmanager
+    async def _catalog_snapshot_operation(self) -> AsyncIterator[None]:
+        """Pin one adopted version for the whole ask and release it in ``finally``.
+
+        A bound session manager (scoped chat) is adopted in place. A direct call gets a private mirror manager
+        and REPL clone, so concurrent direct calls never share rows or REPL state.
+        """
+        policy = self._effective_cache_policy()
+        own = self.__dict__.get("_agent_dataset_manager")
+        if self.__dict__.get("_catalog_snapshot_cache") is None or policy is None:
+            yield
+            return
+        session_dm = self._bound_session_dataset_manager()
+        with contextlib.ExitStack() as scope:
+            if session_dm is not None:
+                manager = session_dm
+            else:
+                if not isinstance(own, DatasetManager) or self._own_data_catalog() is None:
+                    yield
+                    return
+                manager = await self._build_direct_mirror(own)
+                scope.enter_context(self.session_dataset_manager_scope(manager))
+                shared_tool = self._get_python_pandas_tool()
+                if shared_tool is not None:
+                    clone = shared_tool.create_session_clone(dataset_manager=manager)
+                    scope.enter_context(self.session_data_tool_scope(clone))
+                    if not self._dataset_router_enabled:
+                        scope.enter_context(shared_tool.redirect_to(clone))
+                    manager.set_on_change(self._sync_dataframes_from_dm)
+                    manager.set_repl_locals_getter(clone.snapshot)
+            self._pin_snapshots(manager)
+            try:
+                await self._adopt_catalog_snapshots(manager)
+                yield
+            finally:
+                self._release_snapshots(manager)
+
     @contextlib.contextmanager
     def session_dataset_manager_scope(self, dm: DatasetManager) -> Iterator[DatasetManager]:
         """Use ``dm`` as this request's DatasetManager without attaching it to the shared agent.
@@ -1411,6 +1661,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         # Call parent configure (handles LLM, tools, memory, etc.)
         await super().configure(app=app)
         self._sync_analysis_tools()
+        # FEAT-1034: bind the startup owner (idempotent; a borrower already holds the owner's cache).
+        await self._start_catalog_snapshots()
 
         # FEAT-224: optionally activate the pre-LLM output-mode router so the
         # agent auto-selects STRUCTURED_CHART/TABLE/MAP from the user's phrasing
@@ -1908,6 +2160,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         """Apply the dataset router to an inherited ``ask_stream()`` call (same rules as ``ask()``)."""
         # FEAT-1027: the stream wrapper bound this stream's operation; adopt it after the inherited permission and
         # session binding and before routing or prompt construction, so both read the pinned frames.
+        # FEAT-1034: a bound session manager adopts its exact public versions first (pinned by ask_stream).
+        session_dm = self._bound_session_dataset_manager()
+        if session_dm is not None and session_dm.__dict__.get("_snapshot_pins"):
+            await self._adopt_catalog_snapshots(session_dm)
         operation = self._current_refresh_operation()
         manager = self._dataset_manager
         if operation is not None and operation.adopting and isinstance(manager, DatasetManager):
@@ -1924,6 +2180,26 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
     @functools.wraps(BasicAgent.ask_stream)
     async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        """Pin the session's adopted public versions for the whole stream, releasing them in ``finally``.
+
+        The pin is taken when the stream starts and released on completion, cancellation or error, even when the
+        stream is closed from another task, so the next turn observes a refresh or a revocation.
+        """
+        pinned: Optional[DatasetManager] = None
+        if self.__dict__.get("_catalog_snapshot_cache") is not None:
+            pinned = self._bound_session_dataset_manager()
+            self._pin_snapshots(pinned)
+        inner = self._ask_stream_with_refresh(*args, **kwargs)
+        try:
+            async for item in inner:
+                yield item
+        finally:
+            try:
+                await inner.aclose()
+            finally:
+                self._release_snapshots(pinned)
+
+    async def _ask_stream_with_refresh(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         """Forward inherited events within a step-scoped refresh operation lifetime.
 
         The refresh operation and its snapshot pin are bound to the ContextVars only while one step of the
@@ -2386,6 +2662,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 _tenant_token = _enter(kwargs.get("tenant"), ctx)
             # FEAT-1027: after identity/session binding and before routing or prompt construction, cover the
             # whole ask with one refresh operation (adoption + release on every return, error and cancel).
+            await _refresh_stack.enter_async_context(self._catalog_snapshot_operation())
             await _refresh_stack.enter_async_context(self._refresh_operation())
             a2ui_component = kwargs.pop("a2ui_component", None)
 

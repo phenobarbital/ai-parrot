@@ -291,17 +291,25 @@ class DataCatalog:
         self._shared_neutral: _NeutralCaches | None = None
         self.logger = logging.getLogger(__name__)
 
+    def is_compatible_with(self, owner: DataCatalog) -> bool:
+        """Return True when ``owner`` has the same store identity, TTL and exact grant.
+
+        This is the single compatibility gate for both neutral-metadata sharing and public
+        snapshot handoff. The comparison is exact: a strict subset grant, a broader grant, a
+        disjoint grant or a changed tenant pin is incompatible.
+        """
+        return (
+            isinstance(owner, DataCatalog)
+            and owner.store is self.store
+            and _grant_key(owner.grant) == _grant_key(self.grant)
+            and owner.ttl == self.ttl
+        )
+
     def share_metadata_from(self, owner: DataCatalog) -> bool:
         """Borrow compatible neutral caches only. On mismatch keep isolated caches and resolve normally."""
-        shared = owner._neutral
-        if (
-            shared is self._neutral
-            or owner.store is not self.store
-            or _grant_key(owner.grant) != _grant_key(self.grant)
-            or owner.ttl != self.ttl
-        ):
+        if owner is self or not self.is_compatible_with(owner):
             return False
-        self._shared_neutral = shared
+        self._shared_neutral = owner._neutral
         return True
 
     def _caches(self) -> _NeutralCaches:

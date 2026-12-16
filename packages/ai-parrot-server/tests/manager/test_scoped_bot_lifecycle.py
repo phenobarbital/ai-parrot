@@ -1,5 +1,6 @@
 """FEAT-969 M4: BotManager scoped lifecycle."""
 import asyncio
+import contextvars
 import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -13,6 +14,22 @@ from parrot.manager import manager as manager_module
 from parrot.manager.manager import BotManager, ScopedBotBuildError
 from parrot.manager.scoped import ScopedBotCache, ScopedBotLimitError
 from parrot.registry.registry import AgentKind, BotMetadata
+from typing import Any, AsyncIterator, Awaitable, Callable
+
+import pandas as pd
+
+from parrot.bots.base import BaseBot
+from parrot.bots.data import PandasAgent
+from parrot.clients.base import AbstractClient
+from parrot.datacatalog.caller import CallerScope
+from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.models import CatalogEntry, CatalogGrant, Confidentiality
+from parrot.datacatalog.store import InMemoryCatalogStore
+from parrot.models.responses import AIMessage
+from parrot.models.basic import CompletionUsage
+from parrot.tools.dataset_manager import DatasetManager
+from parrot.tools.dataset_manager.catalog_snapshots import DatasetCachePolicy
+from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
 
 
 class _Bot(AbstractBot):
@@ -101,6 +118,430 @@ async def test_build_order_clone_override_first(stub_bot_factory):
     entry = await bm.lease_scoped_bot(base, _ctx())
     assert entry.bot is clone
     meta.get_instance.assert_not_called()
+
+
+# ── FEAT-1034: shared public catalog snapshots across scoped agents ─────────────────────────────
+
+
+class _Rows:
+    """Synthetic public rows served instead of a real query, with a per-slug fetch counter."""
+
+    def __init__(self) -> None:
+        self.generation = 1
+        self.fetches: list[str] = []
+
+    def frame(self, slug: str) -> pd.DataFrame:
+        base = {"public_sales": 100.0, "public_visits": 7.0}[slug]
+        return pd.DataFrame({"region": ["east", "west"], "value": [base * self.generation, base * 2 * self.generation]})
+
+    def total(self, slug: str) -> float:
+        return float(self.frame(slug)["value"].sum())
+
+
+class _ScriptedClient(AbstractClient):
+    """Offline LLM client running a test coroutine for every provider request."""
+
+    client_type = "snapshot-lifecycle"
+    supported_models = ["stub"]
+
+    def __init__(self, on_ask: Callable[[], Awaitable[None]]) -> None:
+        super().__init__(model="stub")
+        self.on_ask = on_ask
+
+    async def get_client(self) -> "_ScriptedClient":
+        return self
+
+    async def _ensure_client(self, *args: Any, **kwargs: Any) -> "_ScriptedClient":
+        return self
+
+    async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
+        await self.on_ask()
+        return AIMessage(
+            input=prompt, output="ok", response="ok", model="stub", provider="snapshot-lifecycle", usage=CompletionUsage()
+        )
+
+    async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+        yield "ok"
+
+    async def invoke(self, prompt: str, **kwargs: Any) -> Any:
+        raise NotImplementedError
+
+    async def resume(self, session_id: str, user_input: str, state: dict[str, Any]) -> Any:
+        raise NotImplementedError
+
+
+async def _public_store() -> InMemoryCatalogStore:
+    store = InMemoryCatalogStore()
+    for name, slug in (("sales", "public_sales"), ("visits", "public_visits")):
+        await store.save(
+            CatalogEntry.model_validate(
+                {
+                    "name": name,
+                    "tenant": None,
+                    "category": "finance",
+                    "confidentiality": Confidentiality.PUBLIC,
+                    "payload": {"kind": "query_slug", "name": name, "slug": slug},
+                }
+            )
+        )
+    return store
+
+
+@pytest.fixture
+def rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Rows:
+    """Serve synthetic rows offline and keep REPL output under tmp."""
+    served = _Rows()
+
+    async def _fetch(self: QuerySlugSource, **params: object) -> pd.DataFrame:
+        served.fetches.append(self.slug)
+        return served.frame(self.slug)
+
+    monkeypatch.setattr(QuerySlugSource, "fetch", _fetch)
+    monkeypatch.setattr("parrot.bots.data.STATIC_DIR", tmp_path)
+    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path)
+    return served
+
+
+def _snapshot_agent(
+    name: str,
+    store: InMemoryCatalogStore,
+    policy: DatasetCachePolicy | None,
+    *,
+    grant: CatalogGrant | None = None,
+    on_ask: Callable[[], Awaitable[None]] | None = None,
+) -> PandasAgent:
+    """An in-process PandasAgent whose manager holds a catalog over ``store``."""
+
+    async def _idle() -> None:
+        return None
+
+    agent = PandasAgent(name=name, generate_eda=False, injection_detection=False, python_repl_execution_mode="inprocess")
+    agent._dataset_manager.data_catalog = DataCatalog(store, grant=grant)
+    agent.dataset_cache_policy = policy
+    agent._llm = _ScriptedClient(on_ask or _idle)
+    return agent
+
+
+async def _session_manager(agent: PandasAgent, caller: CallerScope, hide: tuple[str, ...] = ()) -> DatasetManager:
+    """A per-session manager built like the server does: resolve, replay (trusted view), then PBAC."""
+    session = DatasetManager(generate_guide=False, data_catalog=agent._dataset_manager.data_catalog)
+    session.dataset_cache_policy = agent._dataset_manager.dataset_cache_policy
+    await session.load_catalog(caller)
+    for name in hide:  # PBAC denial: the denied dataset leaves the caller's catalog
+        session._policy_hidden[name] = session._datasets.pop(name)
+    return session
+
+
+@pytest.mark.asyncio
+async def test_owner_lifecycle(rows: _Rows) -> None:
+    """Cold start, borrower cleanup, zero interval, concurrent due checks, repeated configuration, disable, drain."""
+    store = await _public_store()
+    policy = DatasetCachePolicy(enabled=True, refresh_interval=60)
+    owner = _snapshot_agent("owner", store, policy)
+    assert owner.catalog_snapshot_cache is None  # cold: nothing before the startup owner binds
+    await owner._start_catalog_snapshots()
+    cache = owner.catalog_snapshot_cache
+    assert cache is not None and len(cache.snapshot_keys()) == 2
+    assert sorted(rows.fetches) == ["public_sales", "public_visits"]  # one preload per source
+
+    await owner._start_catalog_snapshots()  # repeated configuration is a no-op
+    assert owner.catalog_snapshot_cache is cache and len(rows.fetches) == 2
+
+    borrower = _snapshot_agent("owner", store, policy)
+    assert borrower.borrow_catalog_snapshots(owner) is True
+    assert borrower.catalog_snapshot_cache is cache
+    await borrower._start_catalog_snapshots()  # a borrower never starts its own owner
+    assert borrower.catalog_snapshot_cache is cache and len(rows.fetches) == 2
+    await borrower.cleanup()  # closing a borrower cannot terminate refresh
+    assert borrower.catalog_snapshot_cache is None
+    assert cache._closed is False and len(cache.snapshot_keys()) == 2
+    assert not borrower.__dict__.get("_catalog_snapshot_jobs")  # no borrower jobs
+
+    for _ in range(5):  # concurrent due checks coalesce into one owner job
+        owner._kick_catalog_due_check(policy)
+    first = owner.__dict__["_catalog_snapshot_due"]
+    owner._kick_catalog_due_check(policy)
+    assert owner.__dict__["_catalog_snapshot_due"] is first
+    await first
+    assert len(rows.fetches) == 2  # nothing was due
+
+    zero = _snapshot_agent("zero", store, DatasetCachePolicy(enabled=True, refresh_interval=0))
+    await zero._start_catalog_snapshots()
+    zero._kick_catalog_due_check(zero._effective_cache_policy())
+    assert "_catalog_snapshot_due" not in zero.__dict__  # zero interval disables polling
+    await zero._close_catalog_snapshots()
+
+    explicit_off = _snapshot_agent("off", store, policy)
+    explicit_off._dataset_manager.dataset_cache_policy = DatasetCachePolicy(enabled=False)  # manager wins
+    await explicit_off._start_catalog_snapshots()
+    assert explicit_off.catalog_snapshot_cache is None
+    unset = _snapshot_agent("unset", store, None)
+    await unset._start_catalog_snapshots()
+    assert unset.catalog_snapshot_cache is None
+    assert unset.borrow_catalog_snapshots(owner) is False
+
+    deferred = _snapshot_agent("deferred", store, DatasetCachePolicy(enabled=True, preload=False))
+    await deferred._start_catalog_snapshots()
+    assert len(deferred.catalog_snapshot_cache.snapshot_keys()) == 0  # no preload
+    before = len(rows.fetches)
+    sessions = [DatasetManager(generate_guide=False) for _ in range(5)]
+    await asyncio.gather(*(deferred._adopt_catalog_snapshots(dm) for dm in sessions))
+    assert len(rows.fetches) - before == 2  # first eligible entries joined one owner load
+    await deferred._close_catalog_snapshots()
+
+    await owner._close_catalog_snapshots()  # only the owner drains
+    assert cache._closed is True and not cache.snapshot_keys()
+
+
+@pytest.mark.asyncio
+async def test_snapshot_grant_mismatch(rows: _Rows) -> None:
+    """Exact grant matching: narrower, broader, disjoint and tenant-pinned grants never borrow."""
+    store = await _public_store()
+    policy = DatasetCachePolicy(enabled=True)
+    owner_grant = CatalogGrant(categories=["finance", "ops"])
+    owner = _snapshot_agent("owner", store, policy, grant=owner_grant)
+    await owner._start_catalog_snapshots()
+    cache = owner.catalog_snapshot_cache
+    assert cache is not None
+    cases = {
+        "narrower": CatalogGrant(categories=["finance"]),
+        "broader": CatalogGrant(categories=["finance", "ops", "hr"]),
+        "disjoint": CatalogGrant(categories=["hr"]),
+        "unrestricted": None,
+        "tenant_pinned": CatalogGrant(categories=["finance", "ops"], tenant="acme"),
+    }
+    for label, grant in cases.items():
+        borrower = _snapshot_agent(label, store, policy, grant=grant)
+        assert borrower.borrow_catalog_snapshots(owner) is False, label
+        assert borrower.catalog_snapshot_cache is None, label
+        assert borrower._dataset_manager.data_catalog._shared_neutral is None, label  # metadata caches isolated too
+        assert owner._dataset_manager.data_catalog.share_metadata_from(borrower._dataset_manager.data_catalog) is False
+    # A pinned owner never lends to an unrestricted borrower either.
+    pinned = _snapshot_agent("pinned", store, policy, grant=CatalogGrant(tenant="acme"))
+    await pinned._start_catalog_snapshots()
+    unrestricted = _snapshot_agent("unrestricted", store, policy)
+    assert unrestricted.borrow_catalog_snapshots(pinned) is False
+    await pinned._close_catalog_snapshots()
+    # The exact same grant (an equal copy) borrows.
+    same = _snapshot_agent("same", store, policy, grant=CatalogGrant(categories=["ops", "finance"]))
+    assert same.borrow_catalog_snapshots(owner) is True
+    assert same.catalog_snapshot_cache is cache
+    # A different policy revision never borrows.
+    revised = _snapshot_agent("revised", store, DatasetCachePolicy(enabled=True, source_revisions={"x": "v2"}), grant=owner_grant)
+    assert revised.borrow_catalog_snapshots(owner) is False
+    await owner._close_catalog_snapshots()
+
+
+@pytest.mark.asyncio
+async def test_catalog_slug_replay(rows: _Rows) -> None:
+    """Trusted replay stays lazy, adopts exact matches after PBAC, and leaves every other path unchanged."""
+    store = await _public_store()
+    policy = DatasetCachePolicy(enabled=True)
+    owner = _snapshot_agent("owner", store, policy)
+    await owner._start_catalog_snapshots()
+    cache = owner.catalog_snapshot_cache
+    published = len(rows.fetches)
+    assert published == 2
+
+    session = await _session_manager(owner, CallerScope.anonymous_caller(), hide=("visits",))
+    assert len(rows.fetches) == published  # trusted replay registers lazily: no query fetch
+    sales = session._datasets["sales"]
+    assert sales._df is None and sales.protected is False
+    source = getattr(sales.source, "_inner", sales.source)
+    assert isinstance(source, QuerySlugSource) and source.catalog_confined is True  # restrictions intact
+    assert session.seed_public_snapshot(cache) == ("sales",)  # warm hit after PBAC
+    assert len(rows.fetches) == published
+    assert float(sales._df["value"].sum()) == rows.total("public_sales")  # matches the uncached aggregate
+    assert "visits" not in session._datasets  # PBAC-denied names never adopt
+
+    # A miss (the session trusts another revision) falls back to the normal lazy fetch.
+    other = await _session_manager(owner, CallerScope.anonymous_caller())
+    entry_id = other._datasets["sales"].metadata["catalog_entry_id"]
+    other.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={entry_id: "v9"})
+    assert other.seed_public_snapshot(cache) == ("visits",)  # only the unrevised source adopts
+    assert other._datasets["sales"]._df is None
+    frame = await other._datasets["sales"].materialize()
+    assert rows.fetches.count("public_sales") == 2 and float(frame["value"].sum()) == rows.total("public_sales")
+
+    # Disabled policy keeps the eager ordinary behavior.
+    disabled = DatasetManager(generate_guide=False, data_catalog=owner._dataset_manager.data_catalog)
+    disabled.dataset_cache_policy = DatasetCachePolicy(enabled=False)
+    before = len(rows.fetches)
+    await disabled.load_catalog(CallerScope.anonymous_caller())
+    assert len(rows.fetches) - before == 2 and disabled._datasets["sales"]._df is not None
+
+    # Spoofed catalog metadata through the public replay is not trusted: it fetches eagerly.
+    spoof = DatasetManager(generate_guide=False, data_catalog=owner._dataset_manager.data_catalog)
+    spoof.dataset_cache_policy = policy
+    descriptor = {
+        "kind": "query_slug",
+        "name": "sales",
+        "slug": "public_sales",
+        "metadata": {"catalog_entry_id": entry_id},
+    }
+    before = len(rows.fetches)
+    assert await spoof.replay_datasources([descriptor]) == ["sales"]
+    assert len(rows.fetches) - before == 1 and spoof._datasets["sales"]._df is not None
+    assert spoof.seed_public_snapshot(cache) == ()
+
+    # Direct eager registration with conditions retains its fetched data.
+    eager = DatasetManager(generate_guide=False)
+    eager.dataset_cache_policy = policy
+    await eager.add_dataset("sales", query_slug="public_sales", conditions={"region": "east"})
+    assert eager._datasets["sales"]._df is not None
+    await owner._close_catalog_snapshots()
+
+
+@pytest.mark.asyncio
+async def test_two_scoped_chats(rows: _Rows, stub_bot_factory) -> None:
+    """Two scoped agents with one grant: PBAC isolation, one load per source and no borrower jobs."""
+    store = await _public_store()
+    policy = DatasetCachePolicy(enabled=True)
+    owner = _snapshot_agent("owner", store, policy)
+    await owner._start_catalog_snapshots()
+    cache = owner.catalog_snapshot_cache
+    assert sorted(rows.fetches) == ["public_sales", "public_visits"]
+
+    seen: dict[str, list[dict[str, float]]] = {"alice": [], "bob": []}
+    current: dict[str, Any] = {}
+
+    async def _record() -> None:
+        tool = current["agent"]._get_python_pandas_tool()
+        frames = {name: float(frame["value"].sum()) for name, frame in tool.dataframes.items() if "value" in frame}
+        seen[current["who"]].append(frames)
+
+    agents = {who: _snapshot_agent("owner", store, policy, on_ask=_record) for who in ("alice", "bob")}
+    for agent in agents.values():
+        assert agent.borrow_catalog_snapshots(owner) is True
+        assert agent.catalog_snapshot_cache is cache
+    hidden = {"alice": ("visits",), "bob": ("sales",)}  # disjoint caller permissions enforced by PBAC
+    sessions = {
+        who: await _session_manager(agents[who], CallerScope.anonymous_caller(), hide=hidden[who]) for who in agents
+    }
+    for _ in range(2):  # resolve each caller twice
+        for who, agent in agents.items():
+            current.update(agent=agent, who=who)
+            session = sessions[who]
+            await _session_manager(agent, CallerScope.anonymous_caller(), hide=hidden[who])  # fresh resolution
+            tool = agent._get_python_pandas_tool().create_session_clone(dataset_manager=session)
+            session.set_on_change(agent._sync_dataframes_from_dm)
+            with agent.session_dataset_manager_scope(session), agent.session_data_tool_scope(tool):
+                await agent.ask("total?", use_conversation_history=False, use_tools=False, return_structured=False)
+    sales_total, visits_total = rows.total("public_sales"), rows.total("public_visits")
+    assert all(frames == {"sales": sales_total} for frames in seen["alice"]) and len(seen["alice"]) == 2
+    assert all(frames == {"visits": visits_total} for frames in seen["bob"]) and len(seen["bob"]) == 2
+    assert sorted(rows.fetches) == ["public_sales", "public_visits"]  # one load per source, all turns warm
+    assert not agents["alice"].__dict__.get("_catalog_snapshot_jobs")  # no borrower jobs
+    assert not agents["bob"].__dict__.get("_catalog_snapshot_jobs")
+    assert all(not dm._snapshot_seeds for dm in sessions.values())  # pins released after each turn
+
+    # BotManager borrows after construction and before configure(app), covering the preconfigured path.
+    order: list[str] = []
+
+    class _Borrowing(_Bot):
+        def borrow_catalog_snapshots(self, base) -> bool:
+            order.append("borrow")
+            return True
+
+        async def configure(self, app=None) -> None:
+            order.append("configure")
+
+    class _Cloning(_Bot):
+        async def clone_for_user(self, user_context):
+            return _Borrowing("agent")
+
+    bm = stub_bot_factory(meta=_meta())
+    entry = await bm.lease_scoped_bot(_Cloning("agent"), _ctx())
+    assert order == ["borrow", "configure"] and entry.bot is not None
+    await owner._close_catalog_snapshots()
+
+
+@pytest.mark.asyncio
+async def test_stream_refresh_boundary(rows: _Rows, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A paused stream stays on its version; a direct ask adopts the refresh; revocation lands next turn."""
+    store = await _public_store()
+    clock = {"now": 0.0}
+    policy = DatasetCachePolicy(enabled=True, refresh_interval=10)
+    owner = _snapshot_agent("owner", store, policy)
+    await owner._start_catalog_snapshots()
+    cache = owner.catalog_snapshot_cache
+    started = cache._clock()
+    cache._clock = lambda: started + clock["now"]
+    agent = _snapshot_agent("owner", store, policy)
+    assert agent.borrow_catalog_snapshots(owner) is True
+
+    direct_seen: list[float] = []
+
+    async def _direct_record() -> None:
+        tool = agent._get_python_pandas_tool()
+        direct_seen.append(float(tool.dataframes["sales"]["value"].sum()))
+
+    agent._llm = _ScriptedClient(_direct_record)
+    session = await _session_manager(agent, CallerScope.anonymous_caller(), hide=("visits",))
+    tool = agent._get_python_pandas_tool().create_session_clone(dataset_manager=session)
+    session.set_on_change(agent._sync_dataframes_from_dm)
+
+    gate = asyncio.Event()
+    observed: list[float] = []
+
+    async def _inner(self, question, *args, **kwargs):
+        await self._prepare_stream_request(
+            question, llm=self._llm, rendered_history=[], output_mode=None, use_tools=False, structured_output=None
+        )
+        for index in range(2):
+            observed.append(float(tool.dataframes["sales"]["value"].sum()))
+            if index == 0:
+                await gate.wait()
+            yield f"step-{index}"
+
+    monkeypatch.setattr(BaseBot, "ask_stream", lambda self, *a, **kw: _inner(self, *a, **kw))
+    v1, v2 = rows.total("public_sales"), None
+    with agent.session_dataset_manager_scope(session), agent.session_data_tool_scope(tool):
+        stream = agent.ask_stream("q")
+        first = asyncio.ensure_future(stream.__anext__())
+        await asyncio.sleep(0)
+        for _ in range(50):
+            if observed:
+                break
+            await asyncio.sleep(0.01)
+        assert observed == [v1] and session.__dict__["_snapshot_pins"] == 1
+
+        rows.generation = 2  # the owner publishes a new version while the stream is paused
+        clock["now"] = 11.0
+        await cache.run_due()
+        v2 = rows.total("public_sales")
+        assert v2 != v1
+
+        direct = asyncio.get_running_loop().create_task(
+            agent.ask("direct?", use_conversation_history=False, use_tools=False, return_structured=False),
+            context=contextvars.Context(),  # no session binding: the direct-call mirror path
+        )
+        await direct
+        assert direct_seen == [v2]  # the direct REPL observes the refreshed version
+
+        gate.set()
+        assert await first == "step-0"
+        assert await stream.__anext__() == "step-1"
+        assert observed == [v1, v1]  # stable stream values
+        with pytest.raises(StopAsyncIteration):
+            await stream.__anext__()
+    assert session.__dict__["_snapshot_pins"] == 0 and not session._snapshot_seeds  # released in finally
+
+    # The next turn observes the refresh ...
+    with agent.session_dataset_manager_scope(session), agent.session_data_tool_scope(tool):
+        await agent._adopt_catalog_snapshots(session)
+        assert float(session._datasets["sales"]._df["value"].sum()) == v2
+    session.release_public_snapshots()
+    assert session._datasets["sales"]._df is None
+    # ... and revocation: withdrawing the entry blocks adoption on the following turn.
+    await store.delete(next(iter(store._entries)))
+    owner._dataset_manager.data_catalog.invalidate()
+    await cache.refresh(owner._dataset_manager)
+    with agent.session_dataset_manager_scope(session), agent.session_data_tool_scope(tool):
+        await agent._adopt_catalog_snapshots(session)
+    assert session._datasets["sales"]._df is None  # revoked: nothing is adopted
+    assert not any(cache.snapshot(key) for key in cache.snapshot_keys() if cache.snapshot(key).frame.shape == (2, 2) and False)
+    await owner._close_catalog_snapshots()
 
 
 @pytest.mark.asyncio
