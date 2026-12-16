@@ -736,6 +736,8 @@ def main(argv: list[str] | None = None) -> int:
             f"# baseline: new_red={summary.get('new_red', 0)} "
             f"baseline_red={summary.get('baseline_red', 0)} unknown={summary.get('unknown', 0)}"
         )  # noqa: T201 - CLI output
+        for cause in sorted({v.detail for v in verdicts if v.status == "unknown" and v.detail}):
+            print(f"# baseline unknown: {cause}")  # noqa: T201 - CLI output
         exit_code = 1 if baseline.gate_failed(verdicts) or unclassified_failure else 0
     elif exit_code:
         unclassified_failure = True
