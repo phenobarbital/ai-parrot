@@ -635,8 +635,12 @@ async def test_google_finalize_chat_complete_round_disables_tools() -> None:
     token = client.bind_tool_loop_guard(guard)
     try:
         response = await client._handle_multiturn_function_calls(
-            chat, _fc_response("search_docs", {"q": "known"}), [], model="gemini-2.0-flash",
-            max_iterations=5, config=config,
+            chat,
+            _fc_response("search_docs", {"q": "known"}),
+            [],
+            model="gemini-2.0-flash",
+            max_iterations=5,
+            config=config,
         )
     finally:
         client.reset_tool_loop_guard(token)
@@ -657,8 +661,12 @@ async def test_google_finalize_without_efficiency_state_keeps_tools() -> None:
     token = client.bind_tool_loop_guard(ToolLoopGuard(ToolLoopGuardConfig(max_consecutive_tool_failures=3)))
     try:
         await client._handle_multiturn_function_calls(
-            chat, _fc_response("search_docs", {"q": "known"}), [], model="gemini-2.0-flash",
-            max_iterations=5, config=config,
+            chat,
+            _fc_response("search_docs", {"q": "known"}),
+            [],
+            model="gemini-2.0-flash",
+            max_iterations=5,
+            config=config,
         )
     finally:
         client.reset_tool_loop_guard(token)
@@ -709,8 +717,12 @@ async def test_google_finalize_keeps_pending_and_computer_use() -> None:
     token = client.bind_tool_loop_guard(_efficiency_guard())
     try:
         await client._handle_multiturn_function_calls(
-            chat, _fc_response("search_docs", {"q": "known"}), [], model="gemini-2.0-flash",
-            max_iterations=5, config=config,
+            chat,
+            _fc_response("search_docs", {"q": "known"}),
+            [],
+            model="gemini-2.0-flash",
+            max_iterations=5,
+            config=config,
         )
     finally:
         client.reset_tool_loop_guard(token)
@@ -738,8 +750,12 @@ async def test_google_finalize_ceiling_and_malformed_json() -> None:
     token = client.bind_tool_loop_guard(_efficiency_guard(max_rounds=2, coverage=None))
     try:
         response = await client._handle_multiturn_function_calls(
-            chat, _fc_response("search_docs", {"q": "one"}), [], model="gemini-2.0-flash",
-            max_iterations=5, config=config,
+            chat,
+            _fc_response("search_docs", {"q": "one"}),
+            [],
+            model="gemini-2.0-flash",
+            max_iterations=5,
+            config=config,
         )
     finally:
         client.reset_tool_loop_guard(token)
