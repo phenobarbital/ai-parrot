@@ -47,3 +47,31 @@ The exact implementation targets depend on the reproduced boundary; verify and d
 - `PYTHONPATH=packages/ai-parrot/src pytest packages/ai-parrot/tests/sdd/test_select_tests_base_ref.py -q`
 
 ## Completion Note
+
+**Status**: done-with-issues (live sandbox test not run). Implemented by the orchestrator, not a coder seat.
+
+- **Reproduced** (native sandbox, this session): `git worktree add --detach <scratch>/x HEAD` fails with
+  `fatal: no se pudo crear directorio de '<common>/.git/worktrees/x': Sistema de archivos de solo lectura`.
+  The cause is the creation of a NEW admin entry under the shared `.git/worktrees`, which the sandbox protects.
+  Not reproduced: the legacy Bubblewrap path (it binds the common Git dir writable per the brief) and the original
+  FEAT-1033 "missing printed verdict" (fixed only by surfacing the cause; the original run was not available).
+- **Design**: `prepare_baseline_checkout` no longer uses `git worktree add`. It runs `read-tree <sha>` on a private
+  `GIT_INDEX_FILE` and `checkout-index --prefix`, so nothing is written under `.git`. Each call gets a unique
+  `baseline-<sha12>-<random>` dir with a `.baseline-commit` marker; `remove_baseline_checkout` only deletes marked
+  dirs (legacy registered worktrees still go through `git worktree remove`). Native artifacts sync is unchanged.
+  CLI `create --json` now reports `commit`. `unknown` causes appear as `baseline unknown: ...` notes
+  (regular verdict) and `# baseline unknown: ...` lines (normalized path in `select_tests.py`).
+- **Verified live** in the native sandbox: `python -m parrot.sdd.scripts.worktree_baseline create/remove` against
+  this repo with a scratch path containing a space created the exact HEAD commit and cleaned up.
+- **Tests**: `test_baseline.py` 22 passed (new: exact commit, read-only `.git/worktrees` with sibling metadata
+  byte-identical, concurrency, interruption/partial-failure cleanup, native artifact sync, unmarked-dir refusal,
+  unwritable scratch, verdict note, CLI roundtrip). With `test_native_claude_sandbox.py`, `test_worktree_environment.py`,
+  `test_select_tests_base_ref.py` and the test_scope dir: 719 passed, 11 skipped. ruff clean.
+- **Not verified**: the live native/legacy sandbox integration tests (`test_native_claude_sandbox_live.py`) were
+  not run; no test covers the normalized-verdict output of the unknown cause (code path only).
+- **Delegation**: seat kimi-k3 attempt 1 (373 s) ended `fidelity_violation` because this task's "Files to Create /
+  Modify" lists no declarative targets, and its delivery kept `git worktree add`, which the reproduction shows is
+  denied. Discarded; feedback not recorded (task-contract flaw, not a confirmed model defect).
+- **Review**: one code-reviewer pass (Claude only, no codex cross-check). Finding "marker written after
+  materialization leaks partial dir" CONFIRMED and fixed with a test. Space-in-path is covered by the new tests.
+  Worker guidance/packaged copies unchanged: the documented `parrot sdd worktree baseline` workflow is the same.

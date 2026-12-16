@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-sdd-sandbox-baseline",
       "feature": "sdd-sandbox-baseline",
       "spec": "sdd/briefs/sdd-sandbox-baseline.brief.md",
-      "status": "in-progress",
+      "status": "done-with-issues",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
@@ -27,7 +27,7 @@
       "parallelism_notes": "Exclusive: baseline lifecycle and sandbox policies share Git administration resources.",
       "assigned_to": null,
       "started_at": "2026-12-16T11:28:39+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-16T11:39:17+00:00",
       "file": "sdd/briefs/sdd-sandbox-baseline/tasks/HOTFIX-sdd-sandbox-baseline-1-baseline-integration.md"
     }
   ]
