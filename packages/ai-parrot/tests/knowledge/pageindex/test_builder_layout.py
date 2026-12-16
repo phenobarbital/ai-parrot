@@ -13,7 +13,16 @@ from parrot.knowledge.pageindex.layout import NoTextLayerError, PDFStructureErro
 from parrot.knowledge.pageindex.utils import structure_to_list  # noqa: E402
 
 BODY = "Body text that fills the page with ordinary sentences about the manual and its many topics."
-KEYS = {"doc_name", "structure", "structure_source", "structure_report", "_node_markdown", "_pages", "_segments"}
+KEYS = {
+    "doc_name",
+    "structure",
+    "structure_source",
+    "structure_report",
+    "extraction_method",
+    "_node_markdown",
+    "_pages",
+    "_segments",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -75,6 +84,7 @@ async def test_no_adapter_layout(headed_pdf):
     """No adapter chooses layout and returns the complete hand-off contract."""
     result = await builder.build_page_index(str(headed_pdf), None)
     assert set(result) == KEYS
+    assert result["extraction_method"] == "layout"
     assert result["structure_source"] == "layout"
     assert result["structure_report"]["confidence"] >= 0.6
     assert all("summary" not in node for node in structure_to_list(result["structure"]))
