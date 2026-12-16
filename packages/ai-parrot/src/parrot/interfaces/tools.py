@@ -14,7 +14,11 @@ from pydantic import TypeAdapter, ValidationError
 
 from parrot.datacatalog.catalog import DataCatalog
 from parrot.mcp import MCPServerConfig
-from parrot.tools.dataset_manager.agent_file import AgentDatasetsFileError, load_agent_datasets_file, merge_agent_datasets
+from parrot.tools.dataset_manager.agent_file import (
+    AgentDatasetsFileError,
+    load_agent_datasets_file,
+    merge_agent_datasets,
+)
 from parrot.tools.dataset_manager.config import DatasourceSpec
 from parrot.tools.dataset_manager.tool import DatasetManager
 from parrot.tools.manager import get_toolkit_owner
@@ -299,7 +303,9 @@ class ToolInterface:
                     registered.extend(await self._reject_file_and_apply_inline(file_state, policy, subject, owner))
                 else:
                     self._record_tooling_failure(spec.slug, f"{type(exc).__name__}: {exc}")
-                    self.logger.error("Toolkit spec '%s' could not be applied and is NOT registered: %s", spec.slug, exc)
+                    self.logger.error(
+                        "Toolkit spec '%s' could not be applied and is NOT registered: %s", spec.slug, exc
+                    )
 
         for mspec in mcp_specs:
             try:
@@ -389,7 +395,9 @@ class ToolInterface:
             return
 
         original_toolkits: list[ToolkitSpec] = list(getattr(self, "_pending_toolkit_specs", None) or [])
-        dataset_indexes = [index for index, spec in enumerate(original_toolkits) if spec.slug.lower() == "dataset_manager"]
+        dataset_indexes = [
+            index for index, spec in enumerate(original_toolkits) if spec.slug.lower() == "dataset_manager"
+        ]
         original_spec = original_toolkits[dataset_indexes[0]] if dataset_indexes else None
         inline_params = dict(original_spec.params) if original_spec is not None else {}
         inline_names = {
@@ -408,12 +416,8 @@ class ToolInterface:
         }
         staged_config = file_config.model_copy(update={"datasources": file_sources, "contexts": file_contexts})
         effective_spec, shadowed = merge_agent_datasets(original_spec, staged_config)
-        contributed_source_names = {
-            source.name for source in file_sources if source.name not in inline_names
-        }
-        scalar_keys = {
-            key for key in _DATASET_SCALAR_PARAMS if key in file_dump and key not in inline_params
-        }
+        contributed_source_names = {source.name for source in file_sources if source.name not in inline_names}
+        scalar_keys = {key for key in _DATASET_SCALAR_PARAMS if key in file_dump and key not in inline_params}
         catalog_contributed = "data_catalog" in file_dump and "data_catalog" not in inline_params
         catalog_effective = catalog_contributed and (
             file_dump.get("data_catalog") is not None
@@ -422,9 +426,7 @@ class ToolInterface:
         has_contribution = bool(contributed_source_names or file_contexts or scalar_keys or catalog_effective)
         for name in sorted(set(shadowed)):
             self.logger.info("datasets.yaml datasource %r is shadowed", self._safe_datasource_identifier(name))
-        live_shadowed = sorted(
-            source.name for source in file_config.datasources if source.name in live_names
-        )
+        live_shadowed = sorted(source.name for source in file_config.datasources if source.name in live_names)
         for name in live_shadowed:
             self.logger.info("datasets.yaml datasource %r is shadowed", self._safe_datasource_identifier(name))
         if not has_contribution:

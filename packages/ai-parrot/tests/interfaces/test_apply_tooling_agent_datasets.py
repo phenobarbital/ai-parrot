@@ -78,6 +78,7 @@ async def test_live_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     bot = _Bot(tmp_path)
     manager = DatasetManager(generate_guide=True)
     manager.add_query("existing", "existing_slug")
+
     def callback() -> None:
         return None
 
