@@ -1800,9 +1800,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         if get_toolkit_owner(base.get_tool(tool_name)) is owner:
                             base.remove_tool(tool_name)
                 if authorized is not None:
-                    present = {
-                        get_toolkit_owner(base.get_tool(tool_name)) for tool_name in base.list_tools()
-                    }
+                    present = {get_toolkit_owner(base.get_tool(tool_name)) for tool_name in base.list_tools()}
                     if authorized not in present:
                         base.register_toolkit(authorized)
             request_session[f"{ref}_tool_manager"] = base

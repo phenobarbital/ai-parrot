@@ -89,15 +89,15 @@ async def test_file_backed_agent_skips_dataset_manager_override(agent, talk, mon
     from parrot.tools.dataset_manager.tool import DatasetManager
 
     agent._agent_datasets_contributed = True
-    agent._pending_toolkit_specs.append(
-        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
-    )
+    agent._pending_toolkit_specs.append(ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"]))
     agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
     agent._dataset_manager = DatasetManager()
-    service = _service([
-        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
-        UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"}),
-    ])
+    service = _service(
+        [
+            UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+            UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"}),
+        ]
+    )
     monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
 
     tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), None)
@@ -116,9 +116,7 @@ async def test_file_backed_agent_removes_stale_dataset_override_and_restores_ses
     from parrot.tools.dataset_manager.tool import DatasetManager
 
     agent._agent_datasets_contributed = True
-    agent._pending_toolkit_specs.append(
-        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
-    )
+    agent._pending_toolkit_specs.append(ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"]))
     agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
     session_dm = DatasetManager()
     agent._dataset_manager = session_dm
@@ -126,9 +124,12 @@ async def test_file_backed_agent_removes_stale_dataset_override_and_restores_ses
     existing = agent.tool_manager.clone()
     existing.register_toolkit(stale_dm)
     session = _Session({"a1_toolkit_overrides_rev": "r1:old"})
-    service = _service([
-        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
-    ], revision="t2")
+    service = _service(
+        [
+            UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+        ],
+        revision="t2",
+    )
     monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
 
     tool_manager = await talk._apply_user_toolkit_overrides(agent, session, existing)
@@ -146,9 +147,7 @@ async def test_file_backed_agent_without_session_manager_restores_bot_manager(ag
     from parrot.tools.dataset_manager.tool import DatasetManager
 
     agent._agent_datasets_contributed = True
-    agent._pending_toolkit_specs.append(
-        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
-    )
+    agent._pending_toolkit_specs.append(ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"]))
     agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
     bot_dm = DatasetManager()
     agent.tool_manager._dataset_manager = bot_dm
@@ -157,9 +156,12 @@ async def test_file_backed_agent_without_session_manager_restores_bot_manager(ag
     existing = agent.tool_manager.clone()
     existing.register_toolkit(stale_dm)
     session = _Session({"a1_toolkit_overrides_rev": "r1:old"})
-    service = _service([
-        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
-    ], revision="t2")
+    service = _service(
+        [
+            UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+        ],
+        revision="t2",
+    )
     monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
 
     tool_manager = await talk._apply_user_toolkit_overrides(agent, session, existing)
@@ -176,14 +178,14 @@ async def test_file_backed_agent_keeps_unrelated_overrides(agent, talk, monkeypa
     from parrot.tools.dataset_manager.tool import DatasetManager
 
     agent._agent_datasets_contributed = True
-    agent._pending_toolkit_specs.append(
-        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
-    )
+    agent._pending_toolkit_specs.append(ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"]))
     agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
     agent._dataset_manager = DatasetManager()
-    service = _service([
-        UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"}),
-    ])
+    service = _service(
+        [
+            UserToolkitOverride(user_id="7", agent_id="a1", slug="kit", params={"prefix": "user"}),
+        ]
+    )
     monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
 
     tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), None)
@@ -197,14 +199,14 @@ async def test_no_file_contribution_leaves_dataset_override_path_unchanged(agent
     from parrot.tools.dataset_manager.tool import DatasetManager
 
     agent._agent_datasets_contributed = False
-    agent._pending_toolkit_specs.append(
-        ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"])
-    )
+    agent._pending_toolkit_specs.append(ToolkitSpec(slug="dataset_manager", params={}, user_overridable=["df_prefix"]))
     agent._resolve_spec_class = lambda slug: DatasetManager if slug == "dataset_manager" else _Kit
     agent._dataset_manager = DatasetManager()
-    service = _service([
-        UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
-    ])
+    service = _service(
+        [
+            UserToolkitOverride(user_id="7", agent_id="a1", slug="dataset_manager", params={"df_prefix": "user"}),
+        ]
+    )
     monkeypatch.setattr(agent_module, "ToolkitConfigService", lambda: service)
 
     tool_manager = await talk._apply_user_toolkit_overrides(agent, _Session(), None)
