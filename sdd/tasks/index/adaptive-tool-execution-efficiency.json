@@ -57,7 +57,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -67,8 +67,9 @@
       "parallelism_notes": "imports _active_efficiency_guard/_bind_active_guard and uses ToolLoopGuard._memo_get/_memo_put/_record_round_result from TASK-6502 (clients/tool_loop_guard.py); also appends to tests/clients/test_tool_loop_guard.py after TASK-6502",
       "assigned_to": null,
       "started_at": "2026-12-16T02:29:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6503-tool-flags-and-success-memo.md"
+      "completed_at": "2026-12-16T02:44:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6503-tool-flags-and-success-memo.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6504",

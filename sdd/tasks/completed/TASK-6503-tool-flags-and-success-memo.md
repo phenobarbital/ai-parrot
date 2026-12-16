@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1036 — Adaptive Tool Execution Efficiency
 **Spec**: `sdd/specs/adaptive-tool-execution-efficiency.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6502
@@ -315,10 +315,15 @@ Use a minimal `AbstractTool` subclass with an async `_execute` that counts calls
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6503
+- Feature: adaptive-tool-execution-efficiency
+- Implementation SHA: 8b89a19ad8158896edb6e638f1ec4a0fea626f57
+- Closed at (UTC): 2026-12-16T02:44:59+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 334.9s · Tokens: 3215669 in / 12740 out |
