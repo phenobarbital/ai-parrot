@@ -115,7 +115,9 @@ async def _git_bytes(args: Sequence[str], cwd: str, *, cap: int = MAX_BLOB_BYTES
             await proc.wait()
         raise
     if proc.returncode != 0:
-        raise RecoveryCaptureError(f"git {' '.join(args[:2])} failed rc={proc.returncode}: {err.decode(errors='replace')[:300]}")
+        raise RecoveryCaptureError(
+            f"git {' '.join(args[:2])} failed rc={proc.returncode}: {err.decode(errors='replace')[:300]}"
+        )
     if len(out) > cap:
         raise _TooLarge(f"git {' '.join(args[:2])} output exceeds {cap} bytes")
     return out
@@ -142,7 +144,9 @@ async def _inventory(path: str, declared: Sequence[str]) -> str:
     if declared:
         names.update(
             _split_nul(
-                await _git_bytes(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path)
+                await _git_bytes(
+                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path
+                )
             )
         )
     h = hashlib.sha256()
@@ -330,7 +334,10 @@ class RecoveryStore:
         pending: List[Tuple[RecoveryBlob, bytes]] = []
 
         patches: List[Tuple[RecoveryLayer, List[str]]] = [
-            ("committed", ["diff", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv", base_ref, "HEAD"]),
+            (
+                "committed",
+                ["diff", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv", base_ref, "HEAD"],
+            ),
             ("staged", ["diff", "--cached", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv"]),
             ("unstaged", ["diff", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv"]),
         ]
@@ -348,7 +355,9 @@ class RecoveryStore:
         ignored: List[str] = []
         if declared:
             ignored = _split_nul(
-                await _git_bytes(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path)
+                await _git_bytes(
+                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path
+                )
             )
         declared_set = set(declared)
         wanted: List[Tuple[RecoveryLayer, str]] = [("untracked", n) for n in untracked] + [
@@ -375,9 +384,7 @@ class RecoveryStore:
                 continue
             if stat.S_ISLNK(st.st_mode):
                 target = os.readlink(full)
-                blobs.append(
-                    RecoveryBlob(layer=layer, kind="symlink", path=rel, mode=st.st_mode, link_target=target)
-                )
+                blobs.append(RecoveryBlob(layer=layer, kind="symlink", path=rel, mode=st.st_mode, link_target=target))
                 continue
             if not stat.S_ISREG(st.st_mode):
                 excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="not_regular_file"))
@@ -427,7 +434,13 @@ class RecoveryStore:
             counter += 1
             blobs.append(
                 RecoveryBlob(
-                    layer=layer, kind="file", path=rel, blob=f"{layer}-{counter:05d}.bin", sha256=digest, size=len(data), mode=mode
+                    layer=layer,
+                    kind="file",
+                    path=rel,
+                    blob=f"{layer}-{counter:05d}.bin",
+                    sha256=digest,
+                    size=len(data),
+                    mode=mode,
                 )
             )
             pending.append((blobs[-1], data))
@@ -478,7 +491,9 @@ class RecoveryStore:
         finally:
             os.close(fd)
 
-    def _publish_sync(self, attempt_uid: str, snapshot: RecoverySnapshot, pending: List[Tuple[RecoveryBlob, bytes]]) -> None:
+    def _publish_sync(
+        self, attempt_uid: str, snapshot: RecoverySnapshot, pending: List[Tuple[RecoveryBlob, bytes]]
+    ) -> None:
         """Write blobs + manifest to a private temp dir, verify digests, then publish atomically."""
         attempt_dir = self._attempt_dir(attempt_uid)
         snapshots = attempt_dir / "snapshots"

@@ -24,7 +24,6 @@ from parrot.flows.dev_loop.sdd_coder.models import (
 )
 from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryStore
 
-
 # --------------------------------------------------------------------------- helpers
 
 
@@ -328,7 +327,9 @@ async def test_concurrent_captures_serialize_and_agree(tmp_path: Path) -> None:
     store = RecoveryStore(tmp_path / "durable")
 
     async def one() -> RecoverySnapshot:
-        return await store.capture(attempt_uid="f" * 32, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[])
+        return await store.capture(
+            attempt_uid="f" * 32, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[]
+        )
 
     first, second = await asyncio.gather(one(), one())
     assert first.digest == second.digest

@@ -3425,10 +3425,19 @@ class SddCoderEngine:
         state, digest = await self._settle_unaccepted(
             ctx, task, branch=branch, path=path, attempt_uid=attempt_uid, execution_id=execution_id
         )
-        return result.model_copy(update={"recovery_state": state, "attempt_uid": attempt_uid, "snapshot_digest": digest})
+        return result.model_copy(
+            update={"recovery_state": state, "attempt_uid": attempt_uid, "snapshot_digest": digest}
+        )
 
     async def _hold_attempt(
-        self, ctx: _FeatureCtx, task: PlannedTask, *, attempt_uid: str, branch: str, path: str, execution_id: Optional[str]
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        *,
+        attempt_uid: str,
+        branch: str,
+        path: str,
+        execution_id: Optional[str],
     ) -> None:
         """Persist the ownership hold of an attempt BEFORE it does any work.
 
@@ -3471,7 +3480,9 @@ class SddCoderEngine:
                 "recovery_capture_failed", f"attempt {attempt_uid} is not held by this engine", attempt_uid=attempt_uid
             )
         try:
-            _rc, fork, err = await _git("merge-base", meta["feature_branch"], meta["branch"], cwd=meta["feature_worktree"])
+            _rc, fork, err = await _git(
+                "merge-base", meta["feature_branch"], meta["branch"], cwd=meta["feature_worktree"]
+            )
             if _rc != 0 or not fork.strip():
                 raise RecoveryCaptureError(f"cannot resolve the fork point of {meta['branch']}: {err.strip()[:200]}")
             task_md = await asyncio.to_thread(Path(meta["feature_worktree"], meta["task_file"]).read_text, "utf-8")
@@ -3906,7 +3917,9 @@ class SddCoderEngine:
         for key, manager in list(self._managers.items()):
             if self._manager_execution.get(key, "") != scope:
                 continue  # a different execution's (or scope's) manager -- never enumerate it
-            held_here = [branch for _path, branch in manager._created.values() if branch in held_branches]  # noqa: SLF001
+            held_here = [
+                branch for _path, branch in manager._created.values() if branch in held_branches
+            ]  # noqa: SLF001
             if held_here:
                 # FEAT-1039: a held (unreleased, possibly unrecovered) attempt is never removed by cleanup.
                 kept.extend(branch for _path, branch in manager._created.values())  # noqa: SLF001
