@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1034 — Shared Catalog Dataset Snapshots
 **Spec**: `sdd/specs/shared-catalog-dataset-snapshots.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6521
@@ -155,4 +155,15 @@ Read the spec and project conventions, check dependencies in `sdd/tasks/index/sh
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6523
+- Feature: shared-catalog-dataset-snapshots
+- Implementation SHA: 4b75990e47dc250a9199e8d53645509ce6c08b25
+- Closed at (UTC): 2026-12-16T03:14:54+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 336s · Tokens: 915161 in / 6334 out |

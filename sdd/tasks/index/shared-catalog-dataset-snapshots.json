@@ -79,8 +79,8 @@
       "id": "TASK-6523",
       "title": "Poll and drain the owner through DatasetRefreshScheduler",
       "slug": "catalog-owner-polling",
-      "file": "sdd/tasks/active/TASK-6523-catalog-owner-polling.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6523-catalog-owner-polling.md",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -90,7 +90,8 @@
       "parallelism_notes": "Types the polling service with TASK-6521 CatalogSnapshotCache in dataset_refresh.py.",
       "assigned_to": null,
       "started_at": "2026-12-16T02:46:29+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-16T03:14:54+00:00",
+      "verification": "verified"
     },
     {
       "feature": "shared-catalog-dataset-snapshots",
