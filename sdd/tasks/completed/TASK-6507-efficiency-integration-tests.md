@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1036 — Adaptive Tool Execution Efficiency
 **Spec**: `sdd/specs/adaptive-tool-execution-efficiency.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6504, TASK-6506
@@ -186,10 +186,15 @@ See the blueprint. Wire the bot's `_llm` to a `GoogleGenAIClient` whose chat is 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6507
+- Feature: adaptive-tool-execution-efficiency
+- Implementation SHA: ca8136163eea78a8d18f531b08cab002fc9dc4c2
+- Closed at (UTC): 2026-12-16T03:11:50+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |

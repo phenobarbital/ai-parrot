@@ -1897,13 +1897,25 @@ $backstory
             else:
                 merged = parameters
             perm_ctx = getattr(self, "_permission_context", None)
-            request_tools_bound = getattr(self, "_request_tools_bound", None)
-            if request_tools_bound is not None and request_tools_bound():
-                result = await self.tool_manager.execute_tool(
-                    tool_name, merged, permission_context=perm_ctx, request_tools=self._current_request_tools()
-                )
-            else:
-                result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
+            # FEAT-1036: expose this request's efficiency guard to ToolManager for exactly one
+            # dispatch, so concurrent calls of one round share it and never see another request's.
+            # Always bind (``None`` when this request has no efficiency state) so a nested dispatch from
+            # a tool (sub-agent, direct ToolManager call) never sees an outer request's guard.
+            from .tool_loop_guard import _bind_active_guard  # module already imported by base (no cycle)
+
+            _active_token = _bind_active_guard(guard if guard is not None and guard._efficiency is not None else None)
+            try:
+                request_tools_bound = getattr(self, "_request_tools_bound", None)
+                if request_tools_bound is not None and request_tools_bound():
+                    result = await self.tool_manager.execute_tool(
+                        tool_name, merged, permission_context=perm_ctx, request_tools=self._current_request_tools()
+                    )
+                else:
+                    result = await self.tool_manager.execute_tool(tool_name, merged, permission_context=perm_ctx)
+            finally:
+                from .tool_loop_guard import _reset_active_guard
+
+                _reset_active_guard(_active_token)
             if guard is not None:
                 guard.record_outcome(tool_name, parameters, result)
                 recorded = True

@@ -21,7 +21,7 @@ import copy
 import time
 from datetime import timezone
 from aiohttp import web
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from navconfig.logging import logging
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from parrot.interfaces.database import DBInterface
@@ -38,6 +38,7 @@ from .prompts import (
     DEFAULT_RATIONALE,
 )
 from ..clients.base import LLM_PRESETS, AbstractClient
+from ..clients.tool_loop_guard import ToolEfficiencyPolicy, ToolLoopGuard, _policy_round_target
 from ..clients.models import LLMConfig, ResiliencePolicy
 from ..models import AIMessage, MultiSearch, SourceDocument, StructuredOutputConfig
 from ..tools.ambient_context import (
@@ -46,6 +47,7 @@ from ..tools.ambient_context import (
     scoped_permission_context,
 )
 from ..tools import AbstractTool
+from ..tools.abstract import ToolResult
 from ..tools.manager import ToolManager, ToolDefinition
 from ..tools.sources import source_documents_from_results
 from ..tools.context_bound import ContextBoundAttribute
@@ -115,7 +117,7 @@ from ..models.status import AgentStatus
 from ..auth.permission import PermissionContext, identity_eval_context
 from ..auth.session_pdp import check_access_fresh, unmet_assurance_conditions
 from ..auth.session_profile import UserdataConfig, SessionProfileResolver, render_userdata
-from .prompts.layers import USERDATA_LAYER
+from .prompts.layers import USERDATA_LAYER, LayerPriority, PromptLayer, RenderPhase
 
 # FEAT-111: StoreRouter integration (optional — fail-open if routing package absent)
 try:
@@ -320,6 +322,53 @@ def _validate_safe_agent_id(agent_id: str) -> str:
     ):
         raise ValueError(f"Unsafe agent_id for assets_dir resolution: {agent_id!r}")
     return cleaned
+
+
+_TOOL_EFFICIENCY_GUIDANCE: Dict[str, str] = {
+    "fast": "Answer with the fewest tool calls possible.",
+    "balanced": "Use tools deliberately and stop once the answer is supported.",
+    "thorough": "Investigate as needed, but avoid repeating work you already have.",
+}
+
+
+def tool_efficiency_layer(policy: ToolEfficiencyPolicy) -> PromptLayer:
+    """Build the request-phase ``tool_efficiency`` layer from validated settings only.
+
+    The layer is rendered only for requests that use tools (its condition reads the request-only
+    ``tool_efficiency_active`` flag). It describes desired behaviour and never claims a limit is enforced.
+
+    Args:
+        policy: Validated tool-efficiency settings.
+
+    Returns:
+        A literal, request-phase ``PromptLayer`` named ``tool_efficiency``.
+    """
+    lines = [
+        "<tool_efficiency>",
+        _TOOL_EFFICIENCY_GUIDANCE[policy.mode],
+    ]
+    if policy.prefer_specialized_tools:
+        lines.append("Prefer a specialized tool whose semantics match the complete question over a generic one.")
+    lines.extend(
+        [
+            "Reuse evidence already supplied in the conversation instead of fetching it again.",
+            "Combine related calculations into a single call when possible.",
+            "Batch independent read-only work in one step when the tools permit it.",
+            "Stop calling tools once the answer is supported by the results you have.",
+            "Do not call a tool only to present or format data when the schema can be serialized locally.",
+            "Still load any skill that is required, and keep investigating when an answer is incomplete, "
+            "inconsistent or uncertain.",
+            "</tool_efficiency>",
+        ]
+    )
+    return PromptLayer(
+        name="tool_efficiency",
+        priority=LayerPriority.TOOLS + 1,
+        template="\n".join(lines),
+        phase=RenderPhase.REQUEST,
+        condition=lambda ctx: bool(ctx.get("tool_efficiency_active")),
+        literal=True,
+    )
 
 
 class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin, ToolInterface, VectorInterface, ABC):
@@ -562,6 +611,15 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self.tool_manager.set_server_param_source(kwargs.pop("server_param_source", None))
         self.tool_threshold = tool_threshold
         self.enable_tools: bool = kwargs.get("enable_tools", kwargs.get("use_tools", True))
+        # FEAT-1036: opt-in tool efficiency (validated lazily by _tool_efficiency_policy()).
+        self.tool_efficiency: bool = bool(kwargs.get("tool_efficiency", getattr(self, "tool_efficiency", False)))
+        self.tool_efficiency_mode: str = kwargs.get(
+            "tool_efficiency_mode", getattr(self, "tool_efficiency_mode", "balanced")
+        )
+        self.max_tool_rounds: Optional[int] = kwargs.get("max_tool_rounds", getattr(self, "max_tool_rounds", None))
+        self.prefer_specialized_tools: bool = bool(
+            kwargs.get("prefer_specialized_tools", getattr(self, "prefer_specialized_tools", True))
+        )
         # Opt-in: put the host-authenticated caller (id, login, tenant, roles) in <user_session>.
         if "expose_caller_identity" in kwargs:
             self.expose_caller_identity = bool(kwargs["expose_caller_identity"])
@@ -2090,6 +2148,112 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """Set the composable prompt builder."""
         self._prompt_builder = builder
 
+    def _tool_efficiency_policy(self) -> Optional[ToolEfficiencyPolicy]:
+        """Return the validated policy, ``None`` when disabled; raise ``ConfigError`` on invalid settings."""
+        # getattr: subclasses/test doubles that skip AbstractBot.__init__ stay disabled.
+        if not getattr(self, "tool_efficiency", False):
+            return None
+        try:
+            return ToolEfficiencyPolicy(
+                mode=getattr(self, "tool_efficiency_mode", "balanced"),
+                max_tool_rounds=getattr(self, "max_tool_rounds", None),
+                prefer_specialized_tools=getattr(self, "prefer_specialized_tools", True),
+            )
+        except ValidationError as exc:
+            raise ConfigError(f"Invalid tool efficiency settings for '{self.name}': {exc}") from exc
+
+    def _tool_efficiency_prompt_kwargs(self, use_tools: bool, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Return the request-only prompt flag for tool-enabled requests, ``{}`` otherwise.
+
+        A caller-supplied ``tool_efficiency_active`` is discarded so it can never force the layer on.
+        """
+        kwargs.pop("tool_efficiency_active", None)
+        if use_tools and self._tool_efficiency_policy() is not None and self.has_tools():
+            return {"tool_efficiency_active": True}
+        return {}
+
+    def tool_result_covers_request(
+        self, question: str, round_results: Sequence[Tuple[AbstractTool, ToolResult]]
+    ) -> bool:
+        """Return ``False`` unless trusted, local validation confirms every requested deliverable.
+
+        Synchronous and side-effect free; receives every ``(tool, result)`` of the round. Fail closed on ambiguity.
+        """
+        return False
+
+    def _build_efficiency_guard(
+        self, client: AbstractClient, question: str, *, use_tools: bool, caller_max_rounds: Optional[int] = None
+    ) -> Optional[ToolLoopGuard]:
+        """Build a request guard carrying the efficiency state, or ``None`` when it does not apply."""
+        policy = self._tool_efficiency_policy()
+        if policy is None or not use_tools:
+            return None
+        # Router-enabled PandasAgent holds its data tools out of the persistent ToolManager and injects them
+        # per request (FEAT-931), so tool_count() is 0 even though the request runs a tool loop.
+        _deferred = getattr(self, "_deferred_data_tools", None)
+        if not self.has_tools() and not _deferred:
+            return None
+        if not hasattr(client, "bind_tool_loop_guard") or not hasattr(client, "reset_tool_loop_guard"):
+            return None
+        target = _policy_round_target(policy)
+        ceiling = min(target, caller_max_rounds) if caller_max_rounds else target
+        guard = ToolLoopGuard(getattr(client, "_tool_loop_guard_config", None))
+        guard._attach_efficiency(
+            policy,
+            max_rounds=ceiling,
+            coverage=lambda records: self.tool_result_covers_request(question, records),
+        )
+        return guard
+
+    def _bind_tool_efficiency(
+        self, client: AbstractClient, question: str, *, use_tools: bool, caller_max_rounds: Optional[int] = None
+    ) -> Optional[Any]:
+        """Bind a guard carrying this request's efficiency state on ``client``; return the token or ``None``."""
+        guard = self._build_efficiency_guard(client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds)
+        if guard is None:
+            return None
+        return client.bind_tool_loop_guard(guard)
+
+    def _reset_tool_efficiency(self, client: AbstractClient, token: Optional[Any]) -> None:
+        """Restore the guard bound before ``_bind_tool_efficiency``; ``None`` is a no-op."""
+        if token is not None:
+            client.reset_tool_loop_guard(token)
+
+    async def _scoped_tool_efficiency_stream(
+        self,
+        client: AbstractClient,
+        question: str,
+        stream: AsyncIterator[Any],
+        *,
+        use_tools: bool,
+        caller_max_rounds: Optional[int] = None,
+    ) -> AsyncIterator[Any]:
+        """Re-yield ``stream`` with one request guard bound around each step, never across a ``yield``."""
+        guard = self._build_efficiency_guard(client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds)
+        if guard is None:
+            try:
+                async for item in stream:
+                    yield item
+            finally:
+                await stream.aclose()
+            return
+        try:
+            while True:
+                token = client.bind_tool_loop_guard(guard)
+                try:
+                    item = await stream.__anext__()
+                except StopAsyncIteration:
+                    return
+                finally:
+                    client.reset_tool_loop_guard(token)
+                yield item
+        finally:
+            token = client.bind_tool_loop_guard(guard)
+            try:
+                await stream.aclose()
+            finally:
+                client.reset_tool_loop_guard(token)
+
     async def _configure_prompt_builder(self) -> None:
         """Phase 1: Resolve static variables in CONFIGURE-phase layers.
 
@@ -2170,6 +2334,13 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             # CONFIGURE layer survives partial_render() and _build_prompt() forwards
             # **kwargs into build(), so a request-time `language=` could reactivate it.
             self._prompt_builder.remove("output_language")
+
+        # Called unbound: stand-ins that borrow this method need not inherit AbstractBot.
+        _eff_policy = AbstractBot._tool_efficiency_policy(self)
+        if _eff_policy is not None and configure_context["has_tools"]:
+            self._prompt_builder.add(tool_efficiency_layer(_eff_policy))
+        else:
+            self._prompt_builder.remove("tool_efficiency")
 
         self._prompt_builder.configure(configure_context)
 

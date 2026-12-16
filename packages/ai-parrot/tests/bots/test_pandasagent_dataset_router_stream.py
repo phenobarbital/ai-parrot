@@ -12,7 +12,10 @@ import pytest
 from pydantic import BaseModel
 
 from parrot.bots.base import BaseBot, RequestToolPreparation
-from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent
+from parrot.bots.prompts.builder import PromptBuilder
+from parrot.exceptions import ConfigError
+from parrot.tools.abstract import AbstractTool
+from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent, PandasAgentResponse
 from parrot.bots.guardrails.base import (
     Guardrail,
     GuardrailAction,
@@ -24,6 +27,7 @@ from parrot.clients.base import AbstractClient
 from parrot.clients.google.client import GoogleGenAIClient
 from parrot.memory import InMemoryConversation
 from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig
+from parrot.tools.abstract import ToolResult
 from parrot.models.outputs import OutputMode
 
 
@@ -459,3 +463,235 @@ async def test_pandas_agent_deferred_tool_policy_denial_stream(monkeypatch: pyte
     python_execute.assert_not_awaited()
     assert "The deferred tool was denied." in chunks
     assert chat.send_message_stream.await_count == 2
+
+
+class _EchoTool(AbstractTool):
+    """Trivial tool used to make a bot report ``has_tools()``."""
+
+    name = "echo_tool"
+    description = "Echo the given text."
+
+    async def _execute(self, **kwargs: Any) -> Any:
+        """Return the arguments unchanged."""
+        return kwargs
+
+
+async def _configured_bot(**settings: Any) -> tuple[BaseBot, _RecordingClient]:
+    """Build a bot with a real default prompt builder, one tool and the given efficiency settings."""
+    client = _RecordingClient()
+    bot = BaseBot(name="policy-render-probe", llm="google:stub", injection_detection=False, **settings)
+    bot._llm = client
+    bot.conversation_memory = InMemoryConversation()
+    bot.tool_manager.register_tool(_EchoTool())
+    bot._prompt_builder = PromptBuilder.default()
+    await bot._configure_prompt_builder()
+    return bot, client
+
+
+async def _rendered_prompt(bot: BaseBot, client: _RecordingClient, **ask_kwargs: Any) -> tuple[str, Dict[str, Any]]:
+    """Stream one request and return the rendered system prompt and the client kwargs."""
+    await _drain(bot.ask_stream("question", user_id="u", session_id="s", use_vector_context=False, **ask_kwargs))
+    call = client.calls[-1]
+    prompt = call["system_prompt"]
+    if not isinstance(prompt, str):
+        prompt = "".join(getattr(seg, "text", str(seg)) for seg in prompt)
+    return prompt, call
+
+
+@pytest.mark.asyncio
+async def test_policy_render_disabled_and_toolless_are_baseline() -> None:
+    """Disabled policy or use_tools=False leaves system prompt and client kwargs identical to baseline."""
+    baseline_bot, baseline_client = await _configured_bot()
+    base_prompt, base_call = await _rendered_prompt(baseline_bot, baseline_client)
+    assert "<tool_efficiency>" not in base_prompt
+    assert baseline_bot._prompt_builder.get("tool_efficiency") is None
+
+    on_bot, on_client = await _configured_bot(tool_efficiency=True)
+    toolless_prompt, toolless_call = await _rendered_prompt(on_bot, on_client, use_tools=False)
+    assert "<tool_efficiency>" not in toolless_prompt
+    assert set(toolless_call) == set((await _rendered_prompt(baseline_bot, baseline_client, use_tools=False))[1])
+    # A caller cannot force the layer on through request kwargs.
+    forced_prompt, _ = await _rendered_prompt(baseline_bot, baseline_client, tool_efficiency_active=True)
+    assert "<tool_efficiency>" not in forced_prompt
+    # Efficiency kwargs never reach the client.
+    assert "tool_efficiency" not in " ".join(base_call) + " ".join(toolless_call)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fast", "balanced", "thorough"])
+async def test_policy_render_profiles_once(mode: str) -> None:
+    """Each profile renders the tool_efficiency layer exactly once; re-configure does not duplicate it."""
+    bot, client = await _configured_bot(tool_efficiency=True, tool_efficiency_mode=mode)
+    await bot._configure_prompt_builder()  # hot reload
+    prompt, call = await _rendered_prompt(bot, client)
+    assert prompt.count("<tool_efficiency>") == 1
+    assert "enforced" not in prompt.lower()
+    assert "tool_efficiency_active" not in call
+
+
+def test_policy_invalid_limits_raise_config_error() -> None:
+    """max_tool_rounds 0 / 51 or an unknown mode raise ConfigError."""
+    for settings in ({"max_tool_rounds": 0}, {"max_tool_rounds": 51}, {"tool_efficiency_mode": "turbo"}):
+        bot = BaseBot(name="invalid", llm="google:stub", injection_detection=False, tool_efficiency=True, **settings)
+        with pytest.raises(ConfigError):
+            bot._tool_efficiency_policy()
+    off = BaseBot(name="off", llm="google:stub", injection_detection=False, max_tool_rounds=0)
+    assert off._tool_efficiency_policy() is None
+
+
+@pytest.mark.asyncio
+async def test_stream_scope_binds_per_step() -> None:
+    """The client sees the request guard inside each stream step and no guard after the stream closes."""
+    bot, client = await _configured_bot(tool_efficiency=True)
+    seen: List[Any] = []
+    original = client.ask_stream
+
+    async def _recording_stream(prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+        async for chunk in original(prompt, **kwargs):
+            seen.append(client._current_tool_loop_guard())
+            yield chunk
+
+    client.ask_stream = _recording_stream  # type: ignore[method-assign]
+    await _drain(bot.ask_stream("question", user_id="u", session_id="s", use_vector_context=False))
+    guards = [g for g in seen if g is not None]
+    assert guards and len({id(g) for g in guards}) == 1
+    assert guards[0]._efficiency is not None
+    assert client._current_tool_loop_guard() is None
+
+    # Two sequential requests never share efficiency state.
+    seen.clear()
+    await _drain(bot.ask_stream("question two", user_id="u", session_id="s2", use_vector_context=False))
+    assert all(g is not guards[0] for g in seen if g is not None)
+
+
+class _AskRecordingClient(_RecordingClient):
+    """Recording client whose ask() captures the bound guard and the forwarded kwargs."""
+
+    supports_enforced_request_tools = True
+
+    def __init__(self, output: Any = "") -> None:
+        super().__init__()
+        self.ask_calls: List[Dict[str, Any]] = []
+        self.guards_seen: List[Any] = []
+        self._output = output
+        self.seed_round: bool = False
+
+    async def ask(
+        self,
+        prompt: str,
+        max_iterations: Optional[int] = None,
+        stop_tools: Optional[set] = None,
+        **kwargs: Any,
+    ) -> AIMessage:
+        """Record the bound guard and kwargs, then return a deterministic message."""
+        guard = self._current_tool_loop_guard()
+        self.guards_seen.append(guard)
+        if self.seed_round and guard is not None:
+            # Simulate one trusted, sufficient tool dispatch so the round can close as complete.
+            guard._record_round_result(
+                SimpleNamespace(result_sufficient_for_answer=True),
+                ToolResult(status="success", result={"sales": 125000}),
+            )
+        self.ask_calls.append({"prompt": prompt, "max_iterations": max_iterations, "stop_tools": stop_tools, **kwargs})
+        return AIMessage(
+            input=prompt,
+            output=self._output,
+            response=self._output if isinstance(self._output, str) else None,
+            model="stub",
+            provider="recording",
+            usage=CompletionUsage(),
+        )
+
+    async def invoke(self, prompt: str, **kwargs: Any) -> Any:
+        """Return a deterministic data-analysis router decision."""
+        return SimpleNamespace(output=DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="test"))
+
+
+def _efficiency_agent(client: AbstractClient, **settings: Any) -> PandasAgent:
+    """Build an offline PandasAgent with tool-efficiency settings and a recording client."""
+    agent = PandasAgent(
+        name="RouterStreamAgent",
+        df=pd.DataFrame({"month": ["2026-11"], "sales": [125000]}),
+        generate_eda=False,
+        dataset_router=True,
+        injection_detection=False,
+        **settings,
+    )
+    agent._llm = client
+    agent.sync_tools(client)
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_off_keeps_to_json_and_kwargs() -> None:
+    """Without the policy, llm_kwargs (max_iterations, stop_tools) and prompt match the baseline."""
+    client = _AskRecordingClient()
+    agent = _efficiency_agent(client)
+
+    await agent.ask("total sales by month", use_conversation_history=False)
+
+    call = client.ask_calls[-1]
+    assert call["max_iterations"] == agent._max_iterations == PandasAgent.DEFAULT_MAX_ITERATIONS
+    assert call["stop_tools"] == {"to_json"}
+    assert "tool_efficiency" not in " ".join(map(str, call))
+    # The per-call ToolLoopGuard exists (FEAT-1013) but carries no efficiency state when the policy is off.
+    assert getattr(client.guards_seen[-1], "_efficiency", None) is None
+    assert client._current_tool_loop_guard() is None
+    assert "<tool_efficiency>" not in call["system_prompt"]
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_ceiling_is_min_of_limits() -> None:
+    """max_tool_rounds=3 with max_iterations=10 -> guard ceiling 3; max_tool_rounds=None, fast, max_iterations=1 -> 1."""
+    client = _AskRecordingClient()
+    agent = _efficiency_agent(client, tool_efficiency=True, max_tool_rounds=3)
+
+    await agent.ask("total sales by month", use_conversation_history=False)
+
+    guard = client.guards_seen[-1]
+    assert guard is not None
+    assert guard._efficiency is not None
+    assert guard._efficiency.max_rounds == 3
+    assert client.ask_calls[-1]["max_iterations"] == 10
+    assert client._current_tool_loop_guard() is None
+
+    fast_client = _AskRecordingClient()
+    fast_agent = _efficiency_agent(fast_client, tool_efficiency=True, tool_efficiency_mode="fast")
+
+    await fast_agent.ask("total sales by month", use_conversation_history=False, max_iterations=1)
+
+    fast_guard = fast_client.guards_seen[-1]
+    assert fast_guard is not None
+    assert fast_guard._efficiency is not None
+    assert fast_guard._efficiency.max_rounds == 1
+    assert fast_client.ask_calls[-1]["max_iterations"] == 1
+    assert fast_client._current_tool_loop_guard() is None
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_host_serializes_confirmed_complete() -> None:
+    """A confirmed complete round with a short schema-valid payload is serialized on the host."""
+    payload = '{"explanation": "Sales total 125000 for 2026-11.", "data_variable": null}'
+    client = _AskRecordingClient(output=payload)
+    client.seed_round = True
+    agent = _efficiency_agent(client, tool_efficiency=True)
+    agent.tool_result_covers_request = lambda question, records: True  # type: ignore[method-assign]
+
+    response = await agent.ask("total sales by month", use_conversation_history=False)
+
+    assert isinstance(response.output, PandasAgentResponse)
+    assert response.output.explanation == "Sales total 125000 for 2026-11."
+    assert response.is_structured is True
+
+
+@pytest.mark.asyncio
+async def test_pandasagent_policy_failed_parse_keeps_existing_path() -> None:
+    """A failed parse never fabricates a successful structured answer; the raw text is kept."""
+    client = _AskRecordingClient(output="not json at all")
+    agent = _efficiency_agent(client, tool_efficiency=True)
+    agent.tool_result_covers_request = lambda question, records: True  # type: ignore[method-assign]
+
+    response = await agent.ask("total sales by month", use_conversation_history=False)
+
+    assert response.output == "not json at all"
+    assert response.is_structured is False

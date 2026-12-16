@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1036 — Adaptive Tool Execution Efficiency
 **Spec**: `sdd/specs/adaptive-tool-execution-efficiency.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6504
@@ -188,10 +188,15 @@ Build a `PandasAgent` the way the file's existing PandasAgent tests do, with a r
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6505
+- Feature: adaptive-tool-execution-efficiency
+- Implementation SHA: 082a698b90cebb96945d70c81b67cc42743693ee
+- Closed at (UTC): 2026-12-16T03:03:05+00:00
+- Fix commits: 082a698b90cebb96945d70c81b67cc42743693ee
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 579.6s · Tokens: 5958101 in / 24473 out; attempt 3 by orchestrator |

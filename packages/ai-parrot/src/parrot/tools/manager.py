@@ -1990,6 +1990,30 @@ class ToolManager(MCPToolManagerMixin):
             self.logger.warning("tool memory capture failed: %s", type(exc).__name__)
         return result
 
+    def _success_key(self, tool: AbstractTool, arguments: Mapping[str, Any], scope: Optional[str]) -> Optional[str]:
+        """After permission checks, return an opaque key or ``None`` for any uncertain or unsafe read.
+
+        The key binds the registered tool identity (class + name), the canonical validated inputs and the
+        authorization/dataset scope (FEAT-1036 spec §2). Arguments carrying private context keys (names
+        starting with ``_``) or arguments that cannot be canonically serialized never produce a key.
+        """
+        from ..clients.tool_loop_guard import canonical_call_signature  # lazy: avoids clients<->tools cycle
+
+        if not scope or not getattr(tool, "read_only", False) or not getattr(tool, "deterministic", False):
+            return None
+        if not isinstance(arguments, Mapping):
+            return None
+        if any(isinstance(name, str) and name.startswith("_") for name in arguments):
+            return None
+        try:
+            signature = canonical_call_signature(tool.name, arguments)
+        except Exception:  # noqa: BLE001 - an unkeyable call simply bypasses reuse
+            return None
+        import hashlib  # stdlib, for the opaque key
+
+        material = f"{type(tool).__qualname__}|{tool.name}|{scope}|{signature}"
+        return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
     async def execute_tool(
         self,
         tool_name: str,
@@ -2395,6 +2419,37 @@ class ToolManager(MCPToolManagerMixin):
                     return refusal
                 # === End confirmation guard ===
 
+                # FEAT-1036: authorized success reuse. The lookup runs only after the grant and
+                # confirmation guards above, and only when the Layer 2 resolver and the TOOL_OUTPUT
+                # guards are both absent — they run inside `_call_tool_execute`/`tool.execute`, so a
+                # hit that skipped execution could skip them too (spec §2: when authorization and
+                # output controls cannot both run on a hit, the memo is bypassed).
+                from ..clients.tool_loop_guard import _active_efficiency_guard  # lazy: avoids clients<->tools cycle
+
+                _eff_guard = _active_efficiency_guard()
+                _memo_key: Optional[str] = None
+                _memo_hit: Optional[ToolResult] = None
+                # ToolOutputGuards is a NamedTuple (always truthy): the guards only count when
+                # redaction is on or a pipeline with real guardrails is bound for this dispatch.
+                _output_guards_active = bool(output_guards) and (
+                    output_guards.enable_redaction
+                    or (output_guards.pipeline is not None and getattr(output_guards.pipeline, "has_guardrails", False))
+                )
+                if _eff_guard is not None and self._resolver is None and not _output_guards_active:
+                    try:
+                        _evidence_scope = tool.evidence_scope()
+                    except Exception:  # noqa: BLE001 - an untrusted scope disables reuse, never the call
+                        _evidence_scope = None
+                    if isinstance(_evidence_scope, str) and _evidence_scope:
+                        _auth_scope = (
+                            f"u={getattr(permission_context, 'user_id', None)}"
+                            f"|t={getattr(permission_context, 'tenant_id', None)}"
+                            f"|c={getattr(permission_context, 'channel', None)}"
+                        )
+                        _memo_key = self._success_key(tool, parameters, f"{_evidence_scope}|{_auth_scope}")
+                        if _memo_key is not None:
+                            _memo_hit = _eff_guard._memo_get(_memo_key)
+
                 # Propagate permission context and resolver to tool.execute()
                 # for Layer 2 enforcement
                 exec_kwargs = dict(parameters)
@@ -2410,14 +2465,29 @@ class ToolManager(MCPToolManagerMixin):
                         exec_kwargs.setdefault("_cred_channel", getattr(permission_context, "channel", "unknown"))
                         exec_kwargs.setdefault("_cred_user_id", getattr(permission_context, "user_id", None))
 
-                result = await self._observed(
-                    observation,
-                    tool_name,
-                    lambda: self._call_tool_execute(
-                        tool, exec_kwargs, parameters, approved, guards=output_guards, route=execution_route
-                    ),
-                    gated=True,
-                )
+                if _memo_hit is not None:
+                    # Reuse the stored copy instead of executing; every post-processing step below
+                    # (full-result finish, forbidden/error handling, compression) still runs on it.
+                    self.logger.debug("Reused successful read for %s (FEAT-1036 memo hit)", tool_name)
+                    result = _memo_hit
+                else:
+                    result = await self._observed(
+                        observation,
+                        tool_name,
+                        lambda: self._call_tool_execute(
+                            tool, exec_kwargs, parameters, approved, guards=output_guards, route=execution_route
+                        ),
+                        gated=True,
+                    )
+
+                if _eff_guard is not None:
+                    # FEAT-1036: store a qualifying success, invalidate the memo on any mutation and
+                    # record every trusted dispatch for the round coverage decision (spec §2).
+                    if _memo_hit is None and _memo_key is not None and isinstance(result, ToolResult):
+                        _eff_guard._memo_put(_memo_key, result)
+                    if not getattr(tool, "read_only", False):
+                        _eff_guard._memo_invalidate()
+                    _eff_guard._record_round_result(tool, result)
 
                 if return_tool_result:
                     # Opt-in complete-result mode (TASK-2937): use the same

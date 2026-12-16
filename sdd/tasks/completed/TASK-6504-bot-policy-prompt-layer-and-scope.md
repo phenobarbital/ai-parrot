@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1036 — Adaptive Tool Execution Efficiency
 **Spec**: `sdd/specs/adaptive-tool-execution-efficiency.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6502
@@ -342,10 +342,15 @@ Reuse the file's `bot_and_client` fixture and `_RecordingClient`. Read the rende
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6504
+- Feature: adaptive-tool-execution-efficiency
+- Implementation SHA: a54b6aca7c957a8a2227c1f25b5b3ef909b72a0d
+- Closed at (UTC): 2026-12-16T02:47:52+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
