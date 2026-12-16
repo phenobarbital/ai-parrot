@@ -1579,12 +1579,19 @@ async def build_page_index(
     opt = ConfigLoader().load(options)
     mode = getattr(opt, "structure_mode", "auto")
     min_confidence = float(getattr(opt, "structure_min_confidence", 0.6))
+    extraction = opt.extraction_mode
+    if extraction not in {"layout", "text", "auto"}:
+        raise ValueError(f"Unknown extraction_mode {extraction!r}; expected layout, text or auto")
     if mode not in _STRUCTURE_MODES:
         raise ValueError(f"Unknown structure_mode {mode!r}; expected one of {sorted(_STRUCTURE_MODES)}")
     if mode == "llm" and adapter is None:
         raise ValueError("structure_mode='llm' needs an LLM adapter")
 
     page_list = await _read_page_tokens(doc)
+    # Dense address tables can make geometric/table analysis prohibitively slow.
+    # Reuse the text layer already read; no layout worker is launched in this path.
+    if extraction == "auto":
+        extraction = "text" if any(len(text) >= 50_000 for text, _ in page_list) else "layout"
     light = light_adapter or adapter
 
     logger.info(
@@ -1605,8 +1612,19 @@ async def build_page_index(
         profile: Optional[LayoutProfile] = None
         pages: list[tuple[int, str]] = []
         segments: list[Segment] = []
-        if isinstance(doc, str):
-            profile, pages, segments = await _layout_pages(doc)
+        if extraction == "text":
+            pages = [(i, text) for i, (text, _) in enumerate(page_list, 1)]
+            segments = await _layout_stage("text segmentation", _doc_label(doc), segment_pages, pages)
+        elif isinstance(doc, str):
+            try:
+                profile, pages, segments = await _layout_pages(doc)
+            except PDFStructureError:
+                if opt.extraction_mode != "auto":
+                    raise
+                logger.warning("Layout extraction failed for %s; retaining its text layer", _doc_label(doc))
+                extraction = "text"
+                pages = [(i, text) for i, (text, _) in enumerate(page_list, 1)]
+                segments = await _layout_stage("text segmentation", _doc_label(doc), segment_pages, pages)
         structure, report = await _choose_structure(
             doc,
             page_list,
@@ -1623,12 +1641,14 @@ async def build_page_index(
             write_node_id(structure)
         for node in structure_to_list(structure):
             node["structure_source"] = report.source
+            node["extraction_method"] = extraction
         if opt.if_add_node_text == "yes":
             add_node_text(structure, page_list)
         result: dict[str, Any] = {
             "doc_name": get_pdf_name(doc),
             "structure": structure,
             "structure_source": report.source,
+            "extraction_method": extraction,
             "structure_report": report.model_dump(),
             "_node_markdown": build_node_markdown_map(structure, pages) if pages else {},
             "_pages": pages,

@@ -164,6 +164,23 @@ class HybridCandidate(BaseModel):
     snippet: str = ""
 
 
+def _hybrid_evidence(value: Any) -> list[dict[str, Any]]:
+    """Normalize persisted evidence objects and document references without losing provenance.
+
+    Older producers store one object; domain extractors also store lists of
+    reference strings or objects. Keep the public candidate shape consistent.
+    """
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        return [value] if value else []
+    if isinstance(value, str):
+        return [{"body_ref": value}] if value else []
+    if isinstance(value, list):
+        return [entry for item in value for entry in _hybrid_evidence(item)]
+    raise ValueError(f"Unsupported graph evidence_ref type: {type(value).__name__}")
+
+
 #: Private key nesting source dates and node-only fields inside each
 #: versioned row's ``domain_tags`` jsonb blob (see module docstring).
 _PG_EXTRA_KEY = "_pg_extra"
@@ -1785,6 +1802,7 @@ class PostgresPersistence:
         query_embedding: Optional[Sequence[float]] = None,
         model: Optional[str] = None,
         fts_terms: Optional[str] = None,
+        fts_fallback_terms: Optional[str] = None,
         seeds: Optional[list[str]] = None,
         as_of: Optional[datetime] = None,
         weights: Optional[dict[str, float]] = None,
@@ -1818,6 +1836,9 @@ class PostgresPersistence:
             model: Optional embedding model restriction for the KNN leg.
             fts_terms: FTS leg query text (``websearch_to_tsquery``
                 syntax) — also the re-ranking query text.
+            fts_fallback_terms: Optional relaxed FTS query, used only if the
+                primary FTS query has no matches in this snapshot. Evaluated
+                before ranking/cutting, independently of vector/graph hits.
             seeds: Graph leg seed ``concept_id``s.
             as_of: Point in time for all three legs; ``None`` selects current
                 open-ended versions. Must be timezone-aware.
@@ -1915,6 +1936,22 @@ class PostgresPersistence:
                 f"(websearch_to_tsquery({reg_ph}::regconfig, {terms_ph})"
                 f" || websearch_to_tsquery({reg_ph}::regconfig, {folded_ph}))"
             )
+            if fts_fallback_terms:
+                fallback_ph = ph(fts_fallback_terms)
+                folded_fallback_ph = ph(normalize_text(fts_fallback_terms))
+                fallback_query = (
+                    f"(websearch_to_tsquery({reg_ph}::regconfig, {fallback_ph})"
+                    f" || websearch_to_tsquery({reg_ph}::regconfig, {folded_fallback_ph}))"
+                )
+                cte_parts.append(f"""
+                    fts_query AS (
+                        SELECT CASE WHEN EXISTS (
+                            SELECT 1 FROM {self._schema}.node_versions nv
+                            WHERE {valid("nv")} AND nv.fts @@ {tsquery}
+                        ) THEN {tsquery} ELSE {fallback_query} END AS value
+                    )
+                    """)
+                tsquery = "(SELECT value FROM fts_query)"
             fts_limit_ph = ph(max(limit * 5, 50))
             cte_parts.append(f"""
                 fts_leg AS (
@@ -1993,11 +2030,7 @@ class PostgresPersistence:
             if fts_terms and row["fts_rank"] is not None:
                 signals["fts"] = w["fts"] / (_RRF_K + row["fts_rank"])
 
-            evidence: list[dict[str, Any]] = []
-            if row["evidence_ref"]:
-                ev = orjson.loads(row["evidence_ref"])
-                if ev:
-                    evidence.append(ev)
+            evidence = _hybrid_evidence(orjson.loads(row["evidence_ref"]) if row["evidence_ref"] else None)
 
             candidates.append(
                 HybridCandidate(

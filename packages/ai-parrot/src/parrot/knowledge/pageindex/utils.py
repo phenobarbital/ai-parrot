@@ -781,6 +781,7 @@ class ConfigLoader:
         "if_add_node_text": "no",
         "structure_mode": "auto",
         "structure_min_confidence": 0.6,
+        "extraction_mode": "layout",
     }
 
     def __init__(self, default_path: Optional[str] = None):

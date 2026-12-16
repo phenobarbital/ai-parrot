@@ -251,6 +251,50 @@ async def test_evidence_pairs(pg_persistence, ctx):
     assert by_id["a"].evidence == []  # seed itself has no incoming evidence
 
 
+@pytest.mark.parametrize(
+    "stored, expected",
+    [
+        (["pdf:guide/0001", "email:issue#0-1"], [{"body_ref": "pdf:guide/0001"}, {"body_ref": "email:issue#0-1"}]),
+        ([{"body_ref": "guide.pdf", "page": 2}], [{"body_ref": "guide.pdf", "page": 2}]),
+        ("pdf:guide/0001", [{"body_ref": "pdf:guide/0001"}]),
+        ([], []),
+        (None, []),
+    ],
+)
+async def test_seeded_retrieval_preserves_extractor_evidence(pg_persistence, ctx, stored, expected):
+    edge = make_edge("document", "campaign", domain_tags={"evidence_ref": stored})
+    await pg_persistence.persist_graph(ctx, [make_node("document"), make_node("campaign")], [edge])
+    candidates = await pg_persistence.hybrid_retrieve(ctx, seeds=["document"])
+    assert next(c for c in candidates if c.concept_id == "campaign").evidence == expected
+
+
+async def test_fts_fallback_is_independent_of_vector_hits(pg_persistence, ctx, monkeypatch):
+    await _seed_small_corpus(pg_persistence, ctx)
+    calls = []
+    fetch = asyncpg.Connection.fetch
+
+    async def counted(self, query, *args, **kwargs):
+        calls.append(query)
+        return await fetch(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(asyncpg.Connection, "fetch", counted)
+    hits = await pg_persistence.hybrid_retrieve(
+        ctx,
+        query_embedding=_vec(0.1),
+        fts_terms="alpha nonexistent",
+        fts_fallback_terms="alpha OR nonexistent",
+    )
+    assert len(calls) == 1
+    assert next(c for c in hits if c.concept_id == "a").signals["fts"] > 0
+    assert any(c.signals.get("knn") for c in hits)
+
+
+async def test_fts_fallback_does_not_broaden_a_successful_query(pg_persistence, ctx):
+    await _seed_small_corpus(pg_persistence, ctx)
+    hits = await pg_persistence.hybrid_retrieve(ctx, fts_terms="alpha topics", fts_fallback_terms="alpha OR topics")
+    assert [c.concept_id for c in hits] == ["a"]
+
+
 async def test_rerank_replaces_order(pg_persistence, ctx):
     await _seed_small_corpus(pg_persistence, ctx)
     reranker = _StubReranker()
