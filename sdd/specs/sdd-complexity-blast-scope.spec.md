@@ -1,0 +1,526 @@
+---
+type: feature
+base_branch: dev
+projects: [ai-parrot]
+tags: [sdd-coder, complexity, blast-radius, model-routing, cost]
+docs:
+  policy: required
+  pages: [wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md]
+---
+
+# Feature Specification: Complexity routing measures what a task edits
+
+**Feature ID**: FEAT-1040
+**Date**: 2026-12-17
+**Author**: Jesus Lara
+**Status**: draft
+**Target version**: next minor
+
+---
+
+## 1. Motivation & Business Requirements
+
+### Problem Statement
+
+The `sdd-coder` engine sends a task to a strong (expensive) seat when `evaluate_complexity` returns `complex` or
+`unknown`. Of the 115 tasks assessed from 2026-12-13 to 2026-12-17, 95 (83%) went to a strong seat. Seat filtering is
+not the cause: since FEAT-987 no recorded standard attempt ran on a configured strong model. The classifier is.
+
+| Trigger (115 tasks; rows overlap) | Tasks |
+|---|---|
+| `blast_symbols` ≥ 30 | 60 |
+| `downstream_tasks` ≥ 5 | 30 |
+| `cyclomatic_max` ≥ 21 | 27 |
+
+1. **`blast_symbols` measures what a task mentions.** The contract must list every symbol the Codebase Contract
+   references, and the collector takes the union of all their impacted symbols (depth 2, tests included). In 26 of the
+   60 blast-triggered tasks, the only symbols that reach 30 alone are in files the task does not modify. TASK-6525
+   edits one wiki page and scores 300.
+2. **`downstream_tasks` measures the position in the plan.** It is a hard trigger at 5 transitive descendants. It fired
+   for 3 of 38 tasks in features of 1–4 tasks and for 23 of 53 in features of 9 or more. It also penalises splitting work.
+3. **The blast signal was hidden until 2026-12-12.** A stdout banner broke the collector's JSON parsing, so blast was
+   `unknown` for 242 of 286 tasks between 2026-11-15 and 2026-12-08. Commit `9b19349518` fixed it. FEAT-1017 (cyclomatic
+   scope) was designed without that data; today cyclomatic is the only trigger for 6 tasks.
+
+### Goals
+- **G1** — `blast_symbols` counts only the symbols declared in files the task modifies.
+- **G2** — `downstream_tasks` stays in the evidence but no longer affects the classification.
+- **G3** — `/sdd-task` isolates edits to high-impact symbols, and reports the strong share and its causes before any
+  coder runs.
+- **G4** — A policy change can be replayed against recorded assessments before it is merged.
+
+### Non-Goals (explicitly out of scope)
+- Changing the cyclomatic metric, any threshold, or `score_threshold`. Revisit with post-change data.
+- Changing seat eligibility, `strong_models` or any roster (FEAT-987 stands).
+- Routing `unknown` tasks to standard seats. Failing closed stays.
+- Deferred: an explicit `edited_symbols` contract field — justified if symbols that are only referenced, but live in a
+  modified file, still cause unnecessary strong routing after this change.
+- Deferred: a strong-share field in `CoderPlan` — justified if the `/sdd-task` report proves too early to be accurate.
+
+---
+
+## Governing Decisions
+
+<!-- decision-audit: input_digest=sha256:3109200306a7907770acc6ca57bfc5b076ce3c9de598465f114208cc3ef71ca0 evaluation_digest=sha256:d6a62eeb4a3f41d9518d0fcd84143357677ca218a022180e87a99570687871be rules_version=1 status=pass -->
+
+## 2. Architectural Design
+
+### Overview
+
+**Edited symbols (G1).** A `contract_symbols` entry is *edited* when the path part of `sym:<path>#<qualname>` equals the
+path of a `MODIFY` target. This is the same path rule the cyclomatic collector applies through `_declared_qualnames`.
+The blast collector queries only edited symbols. The contract schema and existing task files do not change.
+
+| Contract | `blast_symbols` |
+|---|---|
+| `contract_symbols` is `None` | `unknown` (unchanged) |
+| `contract_symbols` is `[]` | `not_applicable` (unchanged) |
+| Symbols declared, none edited (docs, new files, new tests) | `not_applicable`, no subprocess, no plane lookup |
+| At least one edited symbol | union over the edited symbols; failures stay `unknown` |
+
+The evidence details gain two lists so a decision can be audited: `referenced_symbols` (declared, not queried) and
+`undeclared_modify_paths` (Python `MODIFY` files with no declared symbol). An undeclared path does not make the metric
+`unknown`: adding an export to an `__init__.py` has no existing symbol to declare, and the cyclomatic collector already
+measures such files as a whole. The planning report shows these paths so the author can declare a missed symbol.
+
+**Downstream (G2).** The key leaves the default `bands`, `hard_limits` and `two_point_thresholds`, and the evaluator
+iterates over the policy's `bands` instead of a hardcoded list. The collector still runs, so evidence keeps the value.
+A missing or `unknown` downstream value no longer makes a task `unknown`. The default policy version becomes `v2`.
+
+**Planning (G3).** `parrot sdd task complexity <index>` runs the same collector and evaluator over the pending tasks of an
+index and prints the strong share, the triggers and the high-impact edited symbols. It is advisory. `/sdd-task` runs it
+after the graph check and applies a segmentation rule: an edit to a symbol with blast ≥ 30 goes in its own minimal task,
+and consumers, tests and docs go in separate tasks. Splitting by size alone is not a goal, because blast belongs to the
+symbol: a task split in three that still edits the same symbol three times yields three strong tasks.
+
+**Expected effect.** A replay over the same 115 tasks gives:
+
+| Policy | Strong share |
+|---|---|
+| Current | 83% |
+| G1 only | 70% |
+| G1 + G2 | 51–57% |
+
+The range exists because artifacts store per-symbol counts, not ids: the low end takes the largest edited symbol, the
+high end the sum capped at the recorded union. This does not show that plain seats complete the moved tasks; see §8.
+
+### Component Diagram
+```
+task.md ─→ parse_complexity_contract ─→ _collect_wiki_blast (edited symbols only) ─┐
+                                        other collectors (unchanged) ─────────────┴→ evaluate_complexity (policy v2)
+                                                                                        │
+                      coder_plan (unchanged) ←──────────────────────────────────────────┤
+                      parrot sdd task complexity → /sdd-task §4b report  ←──────────────┤
+                      scripts/replay_complexity_policy.py ←─ recorded assessments ──────┘
+```
+
+### Integration Points
+
+| Existing Component | Integration Type | Notes |
+|---|---|---|
+| `_collect_wiki_blast` | modifies | loop input becomes the edited symbols |
+| `ComplexityPolicy` | modifies defaults | `policy_sha256` changes once, so cached assessments are recomputed |
+| `evaluate_complexity` | modifies | metric list comes from the policy |
+| `parrot sdd` `VERBS` | extends | new `task complexity` verb |
+| `/sdd-task`, `task.md` template | modifies | segmentation rule, report step, symbol wording |
+
+---
+
+## 3. Module Breakdown
+
+#### Necessity Ladder
+
+| Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
+|---|---|---|---|---|---|
+| M1: Edited-only blast | R6 | `_declared_qualnames` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py:1238` | G1, AC1–AC4 | partition and filter in one collector | ~30 |
+| M2: Downstream out of the score | R6 | `ComplexityPolicy.bands` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_models.py:130` | G2, AC5–AC6 | default keys removed, one line in the evaluator | ~5 |
+| M3: Planning report | R7 | `collect_complexity` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py:49`; `evaluate_complexity` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py:304`. No planning-time entry point: Does NOT Exist `parrot sdd task complexity` (query: `grep -rn "complexity" packages/ai-parrot/src/parrot/sdd --include=*.py`) | G3, AC7–AC8 | one script module, one verb | ~120 |
+| M4: Policy replay | R7 | `evaluate_complexity` — verified: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py:304`. Nothing re-evaluates recorded assessments: Does NOT Exist `scripts/replay_complexity_policy.py` (query: `grep -rln "evaluate_complexity" scripts packages/ai-parrot/src`) | G4, AC9 | one repository script | ~90 |
+| M5: Segmentation rules and docs | R6 | `/sdd-task` §3 and §4b — verified: `.claude/commands/sdd-task.md:118` | G3, AC10–AC11 | prose | 0 |
+
+Totals: 5 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 2 · deferred 2 · est. new LOC 245
+
+#### Delegation-eligible modules
+
+| Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
+|---|---|---|---|
+| M1 | yes | state table in §2, details keys, signature below | |
+| M2 | yes | keys to remove, version string | |
+| M3 | yes | CLI contract below | |
+| M4 | yes | bounds defined in §2 | |
+| M5 | no | | wording must stay coherent across the command variants |
+
+### Module 1: Edited-only blast
+- **Path**: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py`
+- **Responsibility**: query the blast radius of edited symbols only, and record what was left out.
+- **Depends on**: nothing new
+- **Interface Skeleton**:
+  ```python
+  # modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py:711
+  def _partition_contract_symbols(contract: ComplexityContract) -> Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]:
+      """Split declared symbols by whether the task edits their file.
+
+      Returns:
+          `(edited, referenced, undeclared_modify_paths)`, each in declaration order. `edited` holds the symbols
+          whose path equals a MODIFY target; `undeclared_modify_paths` holds the Python MODIFY targets for which no
+          symbol is declared. A malformed entry is never edited. Pure: no I/O.
+      """
+
+  async def _collect_wiki_blast(worktree, contract, policy, semaphore):  # signature unchanged, verified: complexity_collectors.py:711
+      """Union of impacted symbols over the EDITED symbols.
+
+      `not_applicable` without any subprocess when symbols are declared but none is edited. A failed, stale, truncated
+      or rootless query of an edited symbol keeps the metric `unknown` with the observed count as a lower bound.
+      Details always carry `referenced_symbols` and `undeclared_modify_paths`.
+      """
+  ```
+
+### Module 2: Downstream out of the score
+- **Path**: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_models.py`, `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py`
+- **Responsibility**: make `downstream_tasks` evidence-only under the default policy.
+- **Depends on**: nothing new
+- **Interface Skeleton**:
+  ```python
+  # modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_models.py:103
+  class ComplexityPolicy(BaseModel):
+      """`bands` is the single list of scored metrics; a collected metric without a band is evidence only."""
+      version: str = "v2"
+      # bands, hard_limits, two_point_thresholds: defaults without "downstream_tasks"
+
+  # modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py:304
+  def evaluate_complexity(evidence: ComplexityEvidence, policy: ComplexityPolicy) -> ComplexityAssessment:
+      """Score the metrics named in `policy.bands`. Others never add points, trigger, or yield `unknown`."""
+  ```
+
+### Module 3: Planning report
+- **Path**: `packages/ai-parrot/src/parrot/sdd/scripts/task_complexity.py`, `packages/ai-parrot/src/parrot/sdd/cli.py`, `packages/ai-parrot/src/parrot/sdd/scripts/agy_permissions.py`
+- **Responsibility**: show the strong share of a planned feature and what causes it.
+- **Depends on**: M1, M2
+- **Interface Skeleton**:
+  ```python
+  # new packages/ai-parrot/src/parrot/sdd/scripts/task_complexity.py
+  async def assess_index(root: Path, index_path: Path) -> Dict[str, Any]:
+      """Assess every pending task of a per-spec index with the default policy.
+
+      Returns a JSON-ready dict: `tasks` (id, classification or `unmeasured`, points, reason codes, edited symbols with
+      an impact at or above the blast hard limit, undeclared modify paths, error text), `strong`, `measured`,
+      `strong_pct`. A task whose contract cannot be evaluated yet (for example a MODIFY target that an earlier task
+      creates) is `unmeasured` with its reason and is left out of the percentage; it never aborts the run.
+      """
+
+  def main(argv: Optional[List[str]] = None) -> int:
+      """`parrot sdd task complexity <index> [--root .] [--max-strong 40] [--json]`.
+
+      Prints one line per task and a summary; warns when `strong_pct` exceeds `--max-strong`. Returns 0 for a report
+      with or without the warning, 2 when the index is missing or invalid. Rejects an index or task path outside root.
+      """
+  ```
+
+### Module 4: Policy replay
+- **Path**: `scripts/replay_complexity_policy.py`
+- **Responsibility**: compare the recorded classification with the current code's, on recorded evidence.
+- **Depends on**: M1 (`_partition_contract_symbols`), M2
+- **Interface Skeleton**:
+  ```python
+  # new scripts/replay_complexity_policy.py
+  def load_assessments(root: Path, since: Optional[str]) -> Dict[str, Dict[str, Any]]:
+      """Latest recorded assessment per task from `<root>/executions/*/artifacts/*.json`; unreadable files are counted
+      and reported, never hidden."""
+
+  def replay(assessment: Dict[str, Any], bound: Literal["low", "high"]) -> str:
+      """Classification under the current policy with blast rebuilt from `details.blast_details`: `low` takes the
+      largest edited symbol, `high` the sum over edited symbols capped at the recorded union."""
+
+  def main(argv: Optional[List[str]] = None) -> int:
+      """Print old/new counts and strong share for both bounds, plus the ids of the tasks that changed class."""
+  ```
+
+### Module 5: Segmentation rules and docs
+- **Path**: `.claude/commands/sdd-task.md`, `.agent/workflows/sdd-task.md`, `.agents/skills/sdd-task/SKILL.md`,
+  `sdd/templates/task.md`, the orchestrator wiki page, regenerated `_assets`
+- **Responsibility**: the rule "isolate the high-impact edit", the report step, and the meaning of `contract_symbols`.
+- **Depends on**: M3
+- **Interface Skeleton** (text contract):
+  - §3 gains **Segment by high-impact symbol**: one minimal task per edited symbol with blast ≥ 30; consumers, tests and
+    docs are separate tasks that list that symbol only if they modify its file; never split a task only to make it smaller.
+  - §4b runs `parrot sdd task complexity`. Above 40% strong, the author revises the split or states the reason in §6's output.
+  - `contract_symbols` must include every existing symbol the task edits, at the narrowest qualname (the method, not its class).
+
+---
+
+## 4. Test Specification
+
+### Unit Tests
+| Test | Module | Description |
+|---|---|---|
+| `test_blast_queries_only_edited_symbols` | M1 | one edited and one referenced symbol: one subprocess call; value excludes the referenced one |
+| `test_blast_not_applicable_when_no_symbol_is_edited` | M1 | docs-only contract: `not_applicable`, zero subprocess calls, works without a wiki plane |
+| `test_blast_failure_of_edited_symbol_is_still_unknown` | M1 | failing edited query keeps `unknown` and the lower bound |
+| `test_partition_records_undeclared_modify_paths` | M1 | undeclared Python target is listed; malformed entry is not edited |
+| `test_downstream_never_changes_classification` | M2 | value 22, `unknown` and missing all leave a low-score task `standard` |
+| `test_custom_policy_can_still_score_downstream` | M2 | a policy that declares the band keeps the old behaviour |
+| `test_report_share_and_threshold_warning` | M3 | share, warning above the limit, exit 0 |
+| `test_report_unmeasured_task_does_not_abort` | M3 | missing MODIFY target is `unmeasured` and excluded from the share |
+| `test_report_rejects_path_outside_root` | M3 | exit 2 |
+| `test_replay_bounds` | M4 | low and high bounds on a two-symbol fixture |
+
+### Integration Tests
+| Test | Description |
+|---|---|
+| `test_doc_task_routes_to_plain_seat` | `plan()` gives a docs task that references a high-impact symbol a plain seat |
+
+### Validation Contract
+
+tests:
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_collectors.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py
+- packages/ai-parrot/tests/sdd/test_task_complexity.py
+- tests/sdd_scripts/test_replay_complexity_policy.py
+markers: none
+
+### Test Data / Fixtures
+Reuse the collector tests' subprocess stubs. The replay fixture is one small synthetic artifact; recorded telemetry is
+git-ignored and is never committed.
+
+---
+
+## 5. Acceptance Criteria
+
+- [ ] **AC1** — A symbol whose file is not a `MODIFY` target never adds to `blast_symbols` and is never queried.
+- [ ] **AC2** — A task with declared symbols and none edited gets `not_applicable` with no subprocess call.
+- [ ] **AC3** — `contract_symbols: null` and a failed query of an edited symbol still give `unknown`.
+- [ ] **AC4** — Details carry `referenced_symbols` and `undeclared_modify_paths`.
+- [ ] **AC5** — Under the default policy, no `downstream_tasks` value or state changes the classification.
+- [ ] **AC6** — Evidence still records `downstream_tasks`, and the default policy version is `v2`.
+- [ ] **AC7** — `parrot sdd task complexity <index>` prints share, triggers and high-impact edited symbols, with `--json`.
+- [ ] **AC8** — The report exits 0 when only the threshold is exceeded, and unmeasurable tasks do not abort it.
+- [ ] **AC9** — The replay's output over the recorded tasks since 2026-12-13 is in the PR, with both bounds. The share
+      falls at both bounds; a high bound above 60% is explained in the PR.
+- [ ] **AC10** — The three `/sdd-task` variants and the task template carry the segmentation rule and the edited-symbol
+      wording, and `scripts/sdd/check_asset_sync.py --check` passes.
+- [ ] **AC11** — The orchestrator wiki page describes the new signals (`parrot sdd techwiki check`).
+- [ ] **AC12** — The Validation Contract passes.
+- [ ] No public symbol, file or dependency beyond §3 Interface Skeletons and §6 Edit Sites.
+
+---
+
+## 6. Codebase Contract
+
+### Verified Imports
+```python
+from parrot.flows.dev_loop.sdd_coder.complexity import ComplexityContractError, evaluate_complexity, parse_complexity_contract  # verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py:25,304
+from parrot.flows.dev_loop.sdd_coder.complexity_collectors import collect_complexity  # verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py:49
+from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityContract, ComplexityEvidence, ComplexityPolicy, MetricEvidence  # verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_models.py:16,65,103
+```
+
+### Existing Class Signatures
+```python
+# packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py
+async def collect_complexity(worktree: Path, task_file: Path, index_path: Path, policy: ComplexityPolicy) -> ComplexityEvidence  # line 49; worktree must be absolute, the other paths are relative to it
+async def _collect_all_evidence(...)  # line 240; raises ComplexityContractError when a MODIFY target is missing or a CREATE target exists
+async def _collect_wiki_blast(worktree, contract, policy, semaphore)  # line 711; returns (metrics, target_hashes, wiki_hashes, versions, details)
+def _declared_qualnames(contract_symbols: Optional[Tuple[str, ...]], path: str) -> Tuple[str, ...]  # line 1238
+# details["blast_details"] entries: {"symbol", "impacted_count", "file_count", "truncated"}
+
+# packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_models.py
+class ComplexityPolicy(BaseModel):  # extra="forbid"
+    version: str; strong_models: Tuple[StrongModelIdentity, ...]
+    bands: Dict[str, Tuple[int, int]]; hard_limits: Dict[str, int]; two_point_thresholds: Dict[str, int]
+    score_threshold: int  # validators require hard_limits and two_point_thresholds keys to exist in bands
+
+# packages/ai-parrot/src/parrot/sdd/cli.py
+VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]]  # line 299; noun -> verb -> (module, argv prefix, help); module.main(argv) -> int
+```
+
+### Integration Points
+| New Component | Connects To | Via | Verified At |
+|---|---|---|---|
+| `_partition_contract_symbols` | `_collect_wiki_blast` | call before the plane lookup | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py:711` |
+| `task_complexity.main` | `VERBS["task"]` | `"complexity"` entry | `packages/ai-parrot/src/parrot/sdd/cli.py:331` |
+| `task complexity` verb | agy allowlist | `"task"` frozenset | `packages/ai-parrot/src/parrot/sdd/scripts/agy_permissions.py:1151` |
+
+### Does NOT Exist (Anti-Hallucination)
+- ~~`ComplexityContract.edited_symbols`~~ — not a field; the model forbids extras. Edited symbols are derived from paths.
+- ~~`parrot sdd task complexity`~~ / ~~`parrot.sdd.scripts.task_complexity`~~ — created by M3.
+- ~~`scripts/replay_complexity_policy.py`~~ — created by M4. `scripts/analyze_sdd_coder_usage.py` covers token usage only.
+- ~~impacted symbol ids in recorded evidence~~ — only `impacted_count` per symbol is stored.
+
+### Edit Sites (Blueprint Anchors)
+
+Verified against: `149aa76700`
+
+| File | Action | Verbatim anchor line | Verified at | Occurrences |
+|---|---|---|---|---|
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py` | MODIFY | `            for symbol in contract.contract_symbols:` | `complexity_collectors.py:777` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_collectors.py` | MODIFY | `async def _collect_wiki_blast(` | `complexity_collectors.py:711` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity.py` | MODIFY | `    metric_names = [` | `complexity.py:322` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_models.py` | MODIFY | `            "downstream_tasks": (0, 1),` | `complexity_models.py:137` | 1 |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/complexity_models.py` | MODIFY | `            "downstream_tasks": 5,` — after `"blast_symbols": 30,` (hard_limits) and after `"acceptance_criteria": 8,` (two_point_thresholds) | `complexity_models.py:144,154` | 2 |
+| `packages/ai-parrot/src/parrot/sdd/scripts/task_complexity.py` | CREATE | — | — | — |
+| `packages/ai-parrot/src/parrot/sdd/cli.py` | MODIFY | `        "graph": ("check_task_graph", (), "Validate a per-spec index task graph."),` | `cli.py:331` | 1 |
+| `packages/ai-parrot/src/parrot/sdd/scripts/agy_permissions.py` | MODIFY | `    "task": frozenset({"close", "finalize", "graph", "state", "review", "heal"}),` | `agy_permissions.py:1151` | 1 |
+| `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | `SCENARIOS: dict[str, Scenario] = {` | `test_wheel_only_foreign_repo.py:436` | 1 |
+| `scripts/replay_complexity_policy.py` | CREATE | — | — | — |
+| `.claude/commands/sdd-task.md` | MODIFY | `### 4b. Validate the Task Graph` | `sdd-task.md:515` | 1 |
+| `.claude/commands/sdd-task.md` | MODIFY | `- **\`contract_symbols\`**: A list of exact symbol IDs referenced by the` | `sdd-task.md:492` | 1 |
+| `.agent/workflows/sdd-task.md` | MODIFY | same `contract_symbols` line | `sdd-task.md:488` | 1 |
+| `.agents/skills/sdd-task/SKILL.md` | MODIFY | same `contract_symbols` line | `SKILL.md:161` | 1 |
+| `sdd/templates/task.md` | MODIFY | `> \`contract_symbols\` MUST list every exact` (line prefix) | `task.md:86` | 1 |
+| `wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md` | MODIFY | `### Scoring system` | `sdd-coder-orchestrator.md:298` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity.py` | MODIFY | `    def test_evaluate_complex_task_hard_limit_downstream(` | `test_complexity.py:437` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_collectors.py` | MODIFY | `async def test_wiki_blast_reads_nested_symbol_id():` | `test_complexity_collectors.py:586` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py` | MODIFY | `async def test_hard_limit_triggers_complex_classification(` | `test_complexity_routing.py:402` | 1 |
+| `packages/ai-parrot/tests/sdd/test_task_complexity.py` | CREATE | — | — | — |
+| `tests/sdd_scripts/test_replay_complexity_policy.py` | CREATE | — | — | — |
+
+`packages/ai-parrot/src/parrot/sdd/_assets/**` is regenerated with `scripts/sdd/check_asset_sync.py --write`, never edited by hand.
+
+---
+
+## 7. Implementation Notes & Constraints
+
+### Patterns to Follow
+- Collectors stay bounded and fail closed. `not_applicable` is only for "nothing edited", never for "could not measure".
+- `task_complexity.py` imports `parrot.flows` inside `main`, so `parrot sdd --help` stays light. Output via `click.echo`.
+
+### Known Risks / Gotchas
+- **Existing blast tests** may declare symbols in files that are not `MODIFY` targets. Fix their contracts; do not relax the rule.
+- **Under-declared edits** lower the measured blast. Mitigation: `undeclared_modify_paths` in the evidence and the report.
+- **Planning-time accuracy.** Tasks that modify files created by earlier tasks are unmeasured until those files exist.
+- **Less conservative routing.** Some moved tasks may fail on plain seats, and a `standard` task cannot retry on a strong
+  seat. Compare first-attempt merges after rollout.
+- **One-time invalidation.** `policy_sha256` changes; plans cached by a running MCP server are recomputed after a restart.
+- **New `parrot sdd` verb.** `test_wheel_only_foreign_repo.py` fails for a documented helper without a `SCENARIOS` entry; M3 adds one.
+
+### External Dependencies
+None.
+
+---
+
+## Consequences
+
+<!-- decision-audit: input_digest=sha256:3109200306a7907770acc6ca57bfc5b076ce3c9de598465f114208cc3ef71ca0 evaluation_digest=sha256:d6a62eeb4a3f41d9518d0fcd84143357677ca218a022180e87a99570687871be rules_version=1 status=pass -->
+
+Audit status: `pass` (exit 0)
+
+Findings:
+- none
+
+Diagnostics:
+- `SPEC_BLOCK_MISSING`; path: /home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-complexity-blast-scope.spec.md; message: no fenced yaml block under '## Decisions'
+
+Coverage:
+- Subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, skills, tools
+- Unmapped tags: blast-radius, complexity, cost, model-routing, sdd-coder
+- Targets resolved: 0/0
+- Impact complete: true
+- Inventory complete: true
+- Omitted ids: not recorded
+
+```json
+{
+  "coverage": {
+    "impact_complete": true,
+    "inventory_complete": true,
+    "omitted_ids": [],
+    "subsystems": [
+      "bots",
+      "clients",
+      "config",
+      "flows",
+      "knowledge-graphindex",
+      "knowledge-pageindex",
+      "knowledge-wiki",
+      "memory",
+      "outputs",
+      "skills",
+      "tools"
+    ],
+    "targets_resolved": 0,
+    "targets_total": 0,
+    "unmapped_tags": [
+      "blast-radius",
+      "complexity",
+      "cost",
+      "model-routing",
+      "sdd-coder"
+    ]
+  },
+  "diagnostics": [
+    {
+      "code": "SPEC_BLOCK_MISSING",
+      "decision_id": null,
+      "message": "no fenced yaml block under '## Decisions'",
+      "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-complexity-blast-scope.spec.md"
+    }
+  ],
+  "evaluation_digest": "sha256:d6a62eeb4a3f41d9518d0fcd84143357677ca218a022180e87a99570687871be",
+  "exit_code": 0,
+  "findings": [],
+  "input_digest": "sha256:3109200306a7907770acc6ca57bfc5b076ce3c9de598465f114208cc3ef71ca0",
+  "snapshot": {
+    "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
+    "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
+    "inventory": {
+      "adr:doc:171b17ccd26bdbd2d71040746b22371a335d364d": "b22c79daae2a187f2091ea23449825e8769e2c07",
+      "adr:doc:34394c36f5bf140678b8e17d43c3628e3d2c1440": "3fa15352d0e9ed972bd5de7ac1fd60e06906e60b",
+      "adr:doc:666d8f740c695673063f76777db7b7b0e9d95a2e": "47f1bebe56724843f6c0981f67bbba72917b4b0b",
+      "adr:doc:87781d348dff80cbfb25c253989a8940badd08d1": "49458f64f4bb614a9ff42750b53d9caa806f81a0",
+      "adr:doc:89e808b78adee5c727e047ac239817bfd29e5cfe": "9feeb90ec52cb53395d978a3b946323a7b9072ab",
+      "adr:doc:96dabb33251cd210186d7ab5c456ded102a4b025": "b537050f62f77a85b651af8c2595f4dc7fd4cebe",
+      "adr:doc:c3c29b415ba46e730ee37c6fc520914a1905d022": "0cd9cc9f082b9d988da023e3886d310f8eed8eae",
+      "adr:doc:c6b0e17a26d4b1ae2be8569a33db9a3aeedc0fbd": "804496ec336c99570df5502580ff980a38f56bfc",
+      "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
+    },
+    "rules_version": 1,
+    "structural_revision": "sha256:b11fe8e33d80455017c18de7c66615b790b28eae29c88d3cc6defc398db393fb",
+    "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
+  },
+  "status": "pass"
+}
+```
+
+## 8. Open Questions
+
+- [ ] Should a `standard` task that fails every plain seat be allowed to escalate to a strong seat? FEAT-987 forbids it.
+      Kept as is here; decide with the post-change failure rate — *Owner: Jesus Lara*
+- [ ] Is 40% the right warning level for `/sdd-task`? It is advisory and can be changed with `--max-strong` — *Owner: Jesus Lara*
+- [x] Remove `kimi-k3` to cut cost? — *Resolved by the user*: no; keep it strong-only and reduce unnecessary strong routing.
+- [x] Can smaller tasks alone lower the blast? — *Resolved with data*: no; at most 19 of the 60 blast-triggered tasks could
+      benefit, so the metric is fixed first and segmentation targets high-impact symbols.
+
+---
+
+## 9. Design Research Cross-Check
+
+Status: skipped (no accepted exploration document)
+
+| # | Suggestion (kind) | Disposition | Reason | Landed in |
+|---|---|---|---|---|
+
+---
+
+## Worktree Strategy
+- **Isolation**: one feature worktree; the engine gives each task its own sub-worktree.
+- **Module graph**: M3 → M1, M2 (its report reflects both). M4 → M1, M2 (imports `_partition_contract_symbols`). M5 → M3
+  (documents its command). M1 and M2 are independent in source.
+- **Shared files**: none across modules in source; a routing test that covers M1 and M2 belongs to the M2 task, which then depends on the M1 task.
+- **Exclusive resources**: M5 regenerates `_assets`.
+- **Cross-feature dependencies**: none.
+
+---
+
+## 10. Documentation
+
+- **Policy**: `required`
+- **Pages**:
+  - `wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md` — update: scoring table, hard triggers, blast scope, report command
+
+---
+
+## Revision History
+
+| Version | Date | Author | Change |
+|---|---|---|---|
+| 0.1 | 2026-12-17 | Jesus Lara | Initial draft |
