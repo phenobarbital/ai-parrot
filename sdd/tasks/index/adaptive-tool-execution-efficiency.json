@@ -163,7 +163,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -176,8 +176,9 @@
       "parallelism_notes": "documents ToolEfficiencyPolicy/should_synthesize (TASK-6502), tool flags (TASK-6503), tool_efficiency_layer/tool_result_covers_request (TASK-6504), _efficiency_stop (TASK-6506)",
       "assigned_to": null,
       "started_at": "2026-12-16T02:29:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6508-documentation-tool-loop-guards.md"
+      "completed_at": "2026-12-16T03:06:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6508-documentation-tool-loop-guards.md",
+      "verification": "verified"
     }
   ]
 }

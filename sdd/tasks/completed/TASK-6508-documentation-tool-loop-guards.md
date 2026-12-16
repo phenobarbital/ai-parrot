@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1036 — Adaptive Tool Execution Efficiency
 **Spec**: `sdd/specs/adaptive-tool-execution-efficiency.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6502, TASK-6503, TASK-6504, TASK-6506
@@ -124,10 +124,15 @@ None (documentation).
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
+- Task: TASK-6508
+- Feature: adaptive-tool-execution-efficiency
+- Implementation SHA: a57757b18beeafbd72f8bc045c45cd68b251251b
+- Closed at (UTC): 2026-12-16T03:06:15+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 62.9s · Tokens: 465818 in / 1440 out |
