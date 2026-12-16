@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-16T02:05:53+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-16T03:08:04+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -38,16 +38,17 @@
       "feature": "shared-embedding-model-registry",
       "feature_id": "FEAT-1035",
       "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Owns EmbeddingRegistry and test_registry.py. The independent raw-key counter uses only existing configuration.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6517-skill-encoder-leases.md"
+      "started_at": "2026-12-16T02:31:48+00:00",
+      "completed_at": "2026-12-16T02:41:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6517-skill-encoder-leases.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6518",
@@ -56,7 +57,7 @@
       "feature": "shared-embedding-model-registry",
       "feature_id": "FEAT-1035",
       "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -65,9 +66,10 @@
       "parallel": true,
       "parallelism_notes": "Uses SkillEncoderLease.use, release and EmbeddingRegistry.acquire_skill_encoder from TASK-6517 in registry.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6518-skill-store-encoder-lifetime.md"
+      "started_at": "2026-12-16T02:31:48+00:00",
+      "completed_at": "2026-12-16T02:55:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6518-skill-store-encoder-lifetime.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6519",
@@ -76,7 +78,7 @@
       "feature": "shared-embedding-model-registry",
       "feature_id": "FEAT-1035",
       "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -85,9 +87,10 @@
       "parallel": true,
       "parallelism_notes": "Forwards the share_embedding_model keyword to SkillRegistry.configure and uses the tenant pin path from TASK-6518 in store.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6519-skill-mixin-encoder-sharing.md"
+      "started_at": "2026-12-16T02:31:48+00:00",
+      "completed_at": "2026-12-16T03:04:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6519-skill-mixin-encoder-sharing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6520",
@@ -96,7 +99,7 @@
       "feature": "shared-embedding-model-registry",
       "feature_id": "FEAT-1035",
       "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -107,9 +110,10 @@
       "parallel": true,
       "parallelism_notes": "Documents SkillEncoderLease from TASK-6517, SkillRegistry.configure from TASK-6518 and the default-on SkillRegistryMixin flag and comparison recipe from TASK-6519.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6520-skill-encoder-docs.md"
+      "started_at": "2026-12-16T02:31:48+00:00",
+      "completed_at": "2026-12-16T03:08:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6520-skill-encoder-docs.md",
+      "verification": "verified"
     }
   ]
 }

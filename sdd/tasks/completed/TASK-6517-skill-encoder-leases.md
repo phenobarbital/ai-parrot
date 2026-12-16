@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1035 — Shared Embedding Model Registry for Skills
 **Spec**: `sdd/specs/shared-embedding-model-registry.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -205,4 +205,15 @@ async def test_inference_survives_cleanup() -> None:
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6517
+- Feature: shared-embedding-model-registry
+- Implementation SHA: 4561998ea2008a7cfa7afef28aad6148d7aef775
+- Closed at (UTC): 2026-12-16T02:41:43+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 389s · Tokens: 1480250 in / 12503 out |

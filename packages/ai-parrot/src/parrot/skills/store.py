@@ -15,6 +15,7 @@ import difflib
 import inspect
 import json
 import os
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -53,9 +54,28 @@ from .models import (
     SkillVersion,
 )
 
+from parrot.embeddings.registry import EmbeddingRegistry
+
 _SYNC_EMBEDDING_CONCURRENCY = 4
 _SYNC_EMBEDDING_GATES: dict[int, tuple[Any, threading.BoundedSemaphore]] = {}
 _SYNC_EMBEDDING_GATES_LOCK = threading.Lock()
+
+
+def _load_skill_encoder(model_name: str) -> Any:
+    """Construct a local encoder from trusted settings outside the event loop.
+
+    This is the single trusted factory handed to
+    :meth:`EmbeddingRegistry.acquire_skill_encoder`; it is also used for the
+    private fallback so both paths build identical encoders.
+    """
+    from parrot._imports import lazy_import
+
+    module = lazy_import(
+        "sentence_transformers",
+        package_name="sentence-transformers",
+        extra="embeddings",
+    )
+    return module.SentenceTransformer(model_name)
 
 
 def _sync_embedding_gate(model: Any) -> threading.BoundedSemaphore:
@@ -69,10 +89,29 @@ def _sync_embedding_gate(model: Any) -> threading.BoundedSemaphore:
         return existing[1]
 
 
+def _reclaim_sync_embedding_gates() -> None:
+    """Drop gate entries whose model is no longer referenced anywhere else.
+
+    The gate map holds a strong model reference so a retired id can never be
+    rebound to a different live model; once the only remaining strong
+    reference is the map entry itself (refcount 3: the map slot, the
+    ``(model, gate)`` tuple local to the loop and ``getrefcount``'s own
+    argument), every queued and running worker has drained and the entry is
+    reclaimed.
+    """
+    with _SYNC_EMBEDDING_GATES_LOCK:
+        stale = [model_id for model_id, (model, _gate) in _SYNC_EMBEDDING_GATES.items() if sys.getrefcount(model) <= 3]
+        for model_id in stale:
+            del _SYNC_EMBEDDING_GATES[model_id]
+
+
 def _run_sync_embedding(model: Any, function: Any, *args: Any, **kwargs: Any) -> Any:
     """Run one synchronous model call while retaining capacity until it finishes."""
-    with _sync_embedding_gate(model):
-        return function(*args, **kwargs)
+    try:
+        with _sync_embedding_gate(model):
+            return function(*args, **kwargs)
+    finally:
+        _reclaim_sync_embedding_gates()
 
 
 def _is_async_callable(function: Any) -> bool:
@@ -249,6 +288,13 @@ class SkillRegistry:
         self._disk_lock = asyncio.Lock()
         self.dimension = dimension
 
+        # Shared-encoder leases (FEAT-1035). ``_encoder_lease`` is owned by
+        # this store and released exactly once on cleanup; a tenant store
+        # receives ``_borrowed_encoder_lease`` from its parent solely to pin
+        # the parent's model during inference and never releases it.
+        self._encoder_lease: Any | None = None
+        self._borrowed_encoder_lease: Any | None = None
+
         # Storage
         self.redis_url = redis_url
         self._redis: Redis | None = None
@@ -270,58 +316,97 @@ class SkillRegistry:
 
         # State
         self._configured = False
+        self._setup_failed = False
         self._lock = asyncio.Lock()
 
     async def configure(
         self,
         extraction_llm: Any | None = None,
         embedding_model: Any | None = None,
+        *,
+        share_embedding_model: bool = False,
     ) -> None:
-        """Configure the registry."""
+        """Configure a private store and optionally borrow compatible weights.
+
+        An explicitly injected ``embedding_model`` object always stays
+        caller-owned and never enters the shared cache.  A trusted model name
+        (or the store default) is eligible for the shared registry only when
+        ``share_embedding_model`` is true; when the shared registry is busy
+        the store logs a warning and loads a private encoder instead.
+        """
         if self._configured:
             return
 
         self.logger.info("Configuring SkillRegistry...")
 
-        # Initialize embedding model
-        if embedding_model:
-            self._embedding_model = embedding_model
-        elif isinstance(self._embedding_model_name, str):
-            try:
-                from parrot._imports import lazy_import
+        try:
+            # Initialize embedding model.  An injected object is resolved
+            # first — including falsey objects — and stays caller-owned.
+            if embedding_model is not None:
+                self._embedding_model = embedding_model
+            elif not isinstance(self._embedding_model_name, str):
+                # A constructor-supplied object (including a callable) is
+                # resolved with the same ownership rules as an injected one.
+                self._embedding_model = self._embedding_model_name
+            else:
+                model_name = self._embedding_model_name
+                if share_embedding_model:
+                    try:
+                        lease = await EmbeddingRegistry.instance().acquire_skill_encoder(
+                            model_name,
+                            loader=_load_skill_encoder,
+                        )
+                    except ImportError:
+                        # Same contract as the private path: a missing
+                        # optional dependency leaves the store without a model.
+                        self.logger.warning("sentence-transformers not available")
+                        model_name = None
+                    except RuntimeError as exc:
+                        if str(exc) != "skill_encoder_busy":
+                            raise
+                        self.logger.warning("Shared skill encoder busy, loading privately")
+                    else:
+                        self._encoder_lease = lease
+                        self._embedding_model = lease.model
+                if self._embedding_model is None and model_name is not None:
+                    try:
+                        self._embedding_model = await asyncio.to_thread(_load_skill_encoder, model_name)
+                    except ImportError:
+                        self.logger.warning("sentence-transformers not available")
+            if self._embedding_model is not None:
+                self._validate_model_dimension()
 
-                _st = lazy_import(
-                    "sentence_transformers",
-                    package_name="sentence-transformers",
-                    extra="embeddings",
-                )
-                self._embedding_model = _st.SentenceTransformer(self._embedding_model_name)
-                self.dimension = self._embedding_model.get_sentence_embedding_dimension()
-            except ImportError:
-                self.logger.warning("sentence-transformers not available")
+            # Initialize FAISS
+            if FAISS_AVAILABLE:
+                self._faiss_index = faiss.IndexFlatIP(self.dimension)
+                self.logger.info(f"FAISS index created, dim={self.dimension}")
 
-        # Initialize FAISS
-        if FAISS_AVAILABLE:
-            self._faiss_index = faiss.IndexFlatIP(self.dimension)
-            self.logger.info(f"FAISS index created, dim={self.dimension}")
+            # Initialize Redis
+            if self._use_redis:
+                try:
+                    self._redis = Redis.from_url(
+                        self.redis_url,
+                        decode_responses=True,
+                        socket_connect_timeout=5,
+                    )
+                    await self._redis.ping()
+                    self.logger.info("Redis connected")
+                except Exception as e:
+                    self.logger.warning(f"Redis failed: {e}, using in-memory")
+                    self._use_redis = False
 
-        # Initialize Redis
-        if self._use_redis:
-            try:
-                self._redis = Redis.from_url(
-                    self.redis_url,
-                    decode_responses=True,
-                    socket_connect_timeout=5,
-                )
-                await self._redis.ping()
-                self.logger.info("Redis connected")
-            except Exception as e:
-                self.logger.warning(f"Redis failed: {e}, using in-memory")
-                self._use_redis = False
-
-        # Load persisted data
-        if self.persistence_path and self.persistence_path.exists():
-            await self._load_from_disk()
+            # Load persisted data
+            if self.persistence_path and self.persistence_path.exists():
+                await self._load_from_disk()
+        except BaseException:
+            # Unwind only resources created during this attempt so a failed
+            # or cancelled setup never leaks an owned lease or a half-open
+            # Redis connection; the original error stays visible.  The store
+            # is marked so a later cleanup never overwrites persisted files
+            # with the empty in-memory state.
+            self._setup_failed = True
+            await self._release_setup_resources()
+            raise
 
         if extraction_llm:
             self._extraction_llm = extraction_llm
@@ -329,8 +414,43 @@ class SkillRegistry:
         self._configured = True
         self.logger.info(f"SkillRegistry configured: {len(self._skills)} skills loaded")
 
+    def _validate_model_dimension(self) -> None:
+        """Read the actual encoder dimension when supported and require it positive.
+
+        SentenceTransformer-style models report their dimension through
+        ``get_sentence_embedding_dimension()``; plain callables keep the
+        constructor-provided ``dimension`` contract untouched.
+        """
+        get_dimension = getattr(self._embedding_model, "get_sentence_embedding_dimension", None)
+        if callable(get_dimension):
+            self.dimension = int(get_dimension())
+        if not isinstance(self.dimension, int) or self.dimension <= 0:
+            raise ValueError(f"Embedding dimension must be a positive integer, got {self.dimension!r}")
+
+    async def _release_setup_resources(self) -> None:
+        """Release the owned lease and Redis connection after a failed setup."""
+        lease, self._encoder_lease = self._encoder_lease, None
+        if lease is not None:
+            try:
+                await lease.release()
+            except Exception:
+                self.logger.warning("Failed to release shared skill encoder lease", exc_info=True)
+        redis, self._redis = self._redis, None
+        if redis is not None:
+            try:
+                await redis.close()
+            except Exception:
+                self.logger.warning("Failed to close Redis after setup failure", exc_info=True)
+
     async def _embedding_value(self, text: str) -> Any:
-        """Invoke the configured embedding model without blocking the event loop."""
+        """Invoke the configured embedding model without blocking the event loop.
+
+        When the model came from a shared lease (owned or borrowed from a
+        parent store), a use pin is reserved before the synchronous worker is
+        submitted and held until the worker actually finishes, so the shared
+        weights are never freed while inference is queued or running — even
+        if the awaiting coroutine is cancelled.
+        """
         if self._embedding_model is None:
             raise RuntimeError("Embedding model not configured")
 
@@ -344,29 +464,55 @@ class SkillRegistry:
             if _is_async_callable(encoder):
                 embedding = await encoder(*arguments, **keywords)
             else:
-                embedding = await asyncio.to_thread(
-                    _run_sync_embedding,
-                    self._embedding_model,
-                    encoder,
-                    *arguments,
-                    **keywords,
-                )
+                embedding = await self._run_gated(encoder, *arguments, **keywords)
         elif callable(self._embedding_model):
             if _is_async_callable(self._embedding_model):
                 embedding = await self._embedding_model(text)
             else:
-                embedding = await asyncio.to_thread(
-                    _run_sync_embedding,
-                    self._embedding_model,
-                    self._embedding_model,
-                    text,
-                )
+                embedding = await self._run_gated(self._embedding_model, text)
         else:
             raise RuntimeError(f"Unknown embedding model: {type(self._embedding_model)}")
 
         if inspect.isawaitable(embedding):
             embedding = await embedding
         return embedding
+
+    async def _run_gated(self, function: Any, *args: Any, **kwargs: Any) -> Any:
+        """Run one synchronous encoder call under the shared gate and lease pin."""
+        model = self._embedding_model
+        lease = self._encoder_lease if self._encoder_lease is not None else self._borrowed_encoder_lease
+        if lease is None:
+            return await asyncio.to_thread(_run_sync_embedding, model, function, *args, **kwargs)
+        # Reserve the pin before submission; the worker releases it in its
+        # own finally path, so a cancelled awaiter cannot free busy weights.
+        pin = lease.use()
+        try:
+            return await asyncio.to_thread(self._run_pinned_sync, pin, model, function, args, kwargs)
+        except BaseException:
+            # Submission failed or the awaiter was cancelled before the
+            # worker started: release the reservation here.  Once the worker
+            # has started it owns the pin and this release is a no-op.
+            self._release_pin_if_idle(pin)
+            raise
+
+    @staticmethod
+    def _run_pinned_sync(pin: Any, model: Any, function: Any, args: tuple, kwargs: dict) -> Any:
+        """Worker body: hold the lease pin for the whole gated call."""
+        # Mark ownership BEFORE running: from here on the worker holds the pin
+        # and a cancelled awaiter must never release it mid-inference.
+        pin._skill_worker_started = True
+        with pin:
+            return _run_sync_embedding(model, function, *args, **kwargs)
+
+    @staticmethod
+    def _release_pin_if_idle(pin: Any) -> None:
+        """Release a reserved pin only when no worker has started it yet."""
+        if getattr(pin, "_skill_worker_started", False):
+            return
+        try:
+            pin.__exit__(None, None, None)
+        except Exception:
+            pass
 
     async def embed_text(self, text: str) -> np.ndarray:
         """Return a normalized embedding without blocking the event loop."""
@@ -990,38 +1136,90 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
             await asyncio.to_thread(_write_json_atomic, self.persistence_path / "versions.json", versions_data)
 
     async def _load_from_disk(self) -> None:
-        """Load data from disk."""
+        """Load data from disk.
+
+        Restore is staged: every persisted non-empty embedding vector is
+        validated against the configured dimension *before* any row is added
+        to the private index, so a dimension mismatch raises ``ValueError``
+        without publishing partial state.
+        """
         if not self.persistence_path:
             return
 
         skills_file = self.persistence_path / "skills.json"
         versions_file = self.persistence_path / "versions.json"
 
+        staged_skills: dict[str, Skill] = {}
+        staged_versions: dict[str, list[SkillVersion]] = {}
+        skills_data: dict[str, Any] = {}
+
         if skills_file.exists():
-            data = await asyncio.to_thread(_read_json, skills_file)
-            self._skills = {k: Skill.from_dict(v) for k, v in data.items()}
+            skills_data = await asyncio.to_thread(_read_json, skills_file)
+            staged_skills = {k: Skill.from_dict(v) for k, v in skills_data.items()}
 
         if versions_file.exists():
             data = await asyncio.to_thread(_read_json, versions_file)
-            self._versions = {}
             for skill_id, versions in data.items():
-                self._versions[skill_id] = [SkillVersion.from_dict(v) for v in versions]
+                staged_versions[skill_id] = [SkillVersion.from_dict(v) for v in versions]
+
+        # Validate every persisted non-empty vector in the raw JSON records
+        # before committing anything or touching the private index.
+        staged_rows: list[tuple[str, np.ndarray]] = []
+        for skill_id, record in skills_data.items():
+            raw_vector = record.get("embedding") if isinstance(record, dict) else None
+            if not raw_vector:
+                continue
+            try:
+                embedding = np.asarray(raw_vector, dtype=np.float32)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Persisted embedding for skill {skill_id!r} is not numeric") from exc
+            if embedding.ndim != 1 or embedding.size != self.dimension:
+                raise ValueError(
+                    f"Persisted embedding dimension mismatch for skill {skill_id!r}: "
+                    f"expected {self.dimension}, got {embedding.size if embedding.ndim == 1 else embedding.shape}"
+                )
+            staged_rows.append((skill_id, embedding))
+
+        # Commit staged state only after every validation passed.
+        self._skills = staged_skills
+        if versions_file.exists():
+            self._versions = staged_versions
 
         # Rebuild FAISS index
-        if self._faiss_index is not None and self._skills:
-            for skill_id, skill in self._skills.items():
-                if skill.embedding:
-                    embedding = np.array(skill.embedding, dtype=np.float32)
-                    faiss.normalize_L2(embedding.reshape(1, -1))
-                    self._faiss_index.add(embedding.reshape(1, -1))
-                    self._skill_ids.append(skill_id)
+        if self._faiss_index is not None and staged_rows:
+            for skill_id, embedding in staged_rows:
+                faiss.normalize_L2(embedding.reshape(1, -1))
+                self._faiss_index.add(embedding.reshape(1, -1))
+                self._skill_ids.append(skill_id)
 
     async def cleanup(self) -> None:
-        """Cleanup resources."""
-        await self._save_to_disk()
-        if self._redis:
-            await self._redis.close()
-        self._configured = False
+        """Cleanup resources.
+
+        Persistence errors stay visible, but the owned shared-encoder lease
+        is released exactly once in a ``finally`` path — including on double
+        cleanup — and an injected (caller-owned) model is never closed.  A
+        store whose setup failed is not configured, so no save runs and the
+        persisted files stay byte-identical.
+        """
+        try:
+            if not self._setup_failed:
+                await self._save_to_disk()
+            if self._redis:
+                await self._redis.close()
+        finally:
+            self._configured = False
+            self._embedding_model = None
+            self._borrowed_encoder_lease = None
+            lease, self._encoder_lease = self._encoder_lease, None
+            if lease is not None:
+                try:
+                    await lease.release()
+                except Exception:
+                    self.logger.warning("Failed to release shared skill encoder lease", exc_info=True)
+            # Drop our references, then reclaim gate entries whose model has
+            # fully drained so the gate map never outlives the last owner.
+            lease = None
+            _reclaim_sync_embedding_gates()
 
 
 def create_skill_registry(
