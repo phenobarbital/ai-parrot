@@ -11,7 +11,8 @@ import pytest
 from google.genai import types
 
 from parrot.clients.google import GoogleGenAIClient
-from parrot.clients.tool_loop_guard import ToolLoopGuard, ToolLoopGuardConfig
+from parrot.clients.tool_loop_guard import ToolEfficiencyPolicy, ToolLoopGuard, ToolLoopGuardConfig
+from parrot.tools.abstract import ToolResult
 from parrot.tools.manager import ToolDefinition
 
 
@@ -600,3 +601,150 @@ async def test_multiturn_ask_and_stream_concurrent_guard_isolation() -> None:
     assert dispatches["known"] == 2
     assert ask_message.output == "Known answer."
     assert any(getattr(item, "output", None) == "Missing answer." for item in stream_items)
+
+
+def _efficiency_guard(max_rounds: int = 5, coverage: Any = lambda records: True) -> ToolLoopGuard:
+    """Return a guard with request-local efficiency state attached."""
+    guard = ToolLoopGuard(ToolLoopGuardConfig(max_consecutive_tool_failures=3))
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=max_rounds, coverage=coverage)
+    return guard
+
+
+def _patch_dispatch(client: GoogleGenAIClient, *, sufficient: bool = True, status: str = "success") -> None:
+    """Replace tool dispatch with a fake that records each result on the active guard."""
+
+    async def _fake_execute(tool_name: str, parameters: Any, *args: Any, **kwargs: Any) -> Any:
+        """Record a ToolResult of ``status`` on the bound guard and return a plain payload."""
+        guard = client._current_tool_loop_guard()
+        record = ToolResult(result={"hits": [{"id": 1}]}, success=status == "success", status=status)
+        guard._record_round_result(SimpleNamespace(result_sufficient_for_answer=sufficient), record)
+        return {"hits": [{"id": 1}], "total": 1}
+
+    client._execute_tool = _fake_execute  # type: ignore[method-assign]
+
+
+@pytest.mark.asyncio
+async def test_google_finalize_chat_complete_round_disables_tools() -> None:
+    """A trusted complete round disables tools; the next send is the synthesis; usage counted for both sends."""
+    client, _ = _client_with_search_results()
+    _patch_dispatch(client)
+    chat = MagicMock()
+    chat.send_message = AsyncMock(side_effect=[_text_response("Final answer.")])
+    config = _tool_config(types.FunctionCallingConfigMode.AUTO)
+    guard = _efficiency_guard()
+    token = client.bind_tool_loop_guard(guard)
+    try:
+        response = await client._handle_multiturn_function_calls(
+            chat, _fc_response("search_docs", {"q": "known"}), [], model="gemini-2.0-flash",
+            max_iterations=5, config=config,
+        )
+    finally:
+        client.reset_tool_loop_guard(token)
+
+    assert client._safe_extract_text(response) == "Final answer."
+    assert chat.send_message.await_count == 1
+    assert config.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.NONE
+    assert guard._efficiency.round_records == []
+
+
+@pytest.mark.asyncio
+async def test_google_finalize_without_efficiency_state_keeps_tools() -> None:
+    """With no efficiency state the loop never disables tools on its own."""
+    client, _ = _client_with_search_results()
+    chat = MagicMock()
+    chat.send_message = AsyncMock(side_effect=[_text_response("Done.")])
+    config = _tool_config(types.FunctionCallingConfigMode.AUTO)
+    token = client.bind_tool_loop_guard(ToolLoopGuard(ToolLoopGuardConfig(max_consecutive_tool_failures=3)))
+    try:
+        await client._handle_multiturn_function_calls(
+            chat, _fc_response("search_docs", {"q": "known"}), [], model="gemini-2.0-flash",
+            max_iterations=5, config=config,
+        )
+    finally:
+        client.reset_tool_loop_guard(token)
+    assert config.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.AUTO
+
+
+@pytest.mark.asyncio
+async def test_google_finalize_stream_matches_chat() -> None:
+    """The stream loop takes the same decision as the chat loop for the same script."""
+    client, _ = _client_with_search_results()
+    _patch_dispatch(client)
+    chat = _ScriptedChat(
+        rounds=[
+            [_stream_fc_chunk("search_docs", {"q": "known"}, usage=_usage(10, 1))],
+            [_stream_text_chunk("Final answer.", usage=_usage(20, 2))],
+        ],
+        config=_tool_config(types.FunctionCallingConfigMode.AUTO),
+    )
+    _wire_stream_chat(client, chat)
+    guard = _efficiency_guard()
+    token = client.bind_tool_loop_guard(guard)
+    try:
+        items = [
+            item
+            async for item in client.ask_stream(
+                prompt="find known", model="gemini-3.6-flash", use_tools=False, max_iterations=5
+            )
+        ]
+    finally:
+        client.reset_tool_loop_guard(token)
+
+    message = [item for item in items if hasattr(item, "usage")][-1]
+    assert len(chat.sent_messages) == 2
+    assert chat.config_modes == [types.FunctionCallingConfigMode.AUTO, types.FunctionCallingConfigMode.NONE]
+    assert message.output == "Final answer."
+    assert message.usage.prompt_tokens == 30
+    assert message.usage.completion_tokens == 3
+
+
+@pytest.mark.asyncio
+async def test_google_finalize_keeps_pending_and_computer_use() -> None:
+    """authorization_required keeps tools enabled; a suspended (computer-use) guard never triggers synthesis."""
+    client, _ = _client_with_search_results()
+    _patch_dispatch(client, status="authorization_required")
+    chat = MagicMock()
+    chat.send_message = AsyncMock(side_effect=[_text_response("Needs approval.")])
+    config = _tool_config(types.FunctionCallingConfigMode.AUTO)
+    token = client.bind_tool_loop_guard(_efficiency_guard())
+    try:
+        await client._handle_multiturn_function_calls(
+            chat, _fc_response("search_docs", {"q": "known"}), [], model="gemini-2.0-flash",
+            max_iterations=5, config=config,
+        )
+    finally:
+        client.reset_tool_loop_guard(token)
+    assert config.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.AUTO
+
+    suspended = _efficiency_guard()
+    suspended.suspend()
+    assert suspended.should_synthesize(round_number=99, complete=True, pending_required=False) is False
+    token = client.bind_tool_loop_guard(suspended)
+    try:
+        assert client._efficiency_stop(round_number=1, complete=True, pending_required=False) is False
+    finally:
+        client.reset_tool_loop_guard(token)
+    assert client._efficiency_stop(round_number=1, complete=True, pending_required=False) is False
+
+
+@pytest.mark.asyncio
+async def test_google_finalize_ceiling_and_malformed_json() -> None:
+    """Ceiling triggers one synthesis; malformed structured JSON follows existing repair, never a fake success."""
+    client, _ = _client_with_search_results()
+    _patch_dispatch(client, sufficient=False)
+    chat = MagicMock()
+    chat.send_message = AsyncMock(side_effect=[_fc_response("search_docs", {"q": "two"}), _text_response("{not json")])
+    config = _tool_config(types.FunctionCallingConfigMode.AUTO)
+    token = client.bind_tool_loop_guard(_efficiency_guard(max_rounds=2, coverage=None))
+    try:
+        response = await client._handle_multiturn_function_calls(
+            chat, _fc_response("search_docs", {"q": "one"}), [], model="gemini-2.0-flash",
+            max_iterations=5, config=config,
+        )
+    finally:
+        client.reset_tool_loop_guard(token)
+
+    # Round 1 is incomplete (tool not sufficient): tools stay on; round 2 hits the ceiling.
+    assert chat.send_message.await_count == 2
+    assert config.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.NONE
+    assert client._safe_extract_text(response) == "{not json"
