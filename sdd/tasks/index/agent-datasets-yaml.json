@@ -54,7 +54,7 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -65,8 +65,9 @@
       "parallelism_notes": "TASK-6497 supplies load_agent_datasets_file and merge_agent_datasets. TASK-6498 supplies redacted fetch paths exercised by the integration tests.",
       "assigned_to": null,
       "started_at": "2026-12-16T00:36:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6499-apply-agent-datasets.md"
+      "completed_at": "2026-12-16T02:06:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6499-apply-agent-datasets.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6500",
