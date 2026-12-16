@@ -267,6 +267,19 @@ def test_load_plan_rejects_wildcard_node_selection(worktree: Path) -> None:
     assert excinfo.value.reason_code == "plan_invalid"
 
 
+def test_load_plan_accepts_enumerated_parametrized_node_ids(worktree: Path) -> None:
+    _seed_spec(worktree)
+    data = _plan_data()
+    cases = ["tests/e2e/test_mcp_stdio.py::test_roundtrip[azure]", "tests/e2e/test_mcp_stdio.py::test_roundtrip[adfs]"]
+    data["scenarios"][0]["node_ids"] = cases
+    plan_path = worktree / "sdd" / "state" / "e2e-plan.md"
+    _write_frontmatter(plan_path, data)
+
+    plan = load_plan(plan_path, worktree=worktree)
+
+    assert plan.scenarios[0].node_ids == cases
+
+
 def test_load_plan_rejects_bare_directory_node_selection(worktree: Path) -> None:
     _seed_spec(worktree)
     data = _plan_data()

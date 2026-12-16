@@ -7,7 +7,8 @@ timestamps and finite/positive numeric constraints. IDs are validated as
 nonempty safe slugs; pytest node IDs are validated to reject wildcard or
 bare-directory selection (spec §2 "A node ID belongs to one scenario only;
 parameterized nodes must be enumerated, not selected by wildcard or
-directory.").
+directory."). A parameterized case is enumerated by its concrete pytest ID,
+which ends in one ``[param-id]`` suffix (``tests/test_x.py::test_y[azure]``).
 
 This module is intentionally dependency-light: only Pydantic and the
 standard library. No target/provider imports, no filesystem or network
@@ -44,6 +45,11 @@ _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 # bare directory/module (which would collect everything in it) nor a glob.
 _WILDCARD_CHARS = ("*", "?", "[", "]")
 
+# The one bracketed form allowed: a single trailing parameter ID that names one
+# concrete case of a parametrized test (``path::name[param-id]``). The
+# parameter ID itself may not hold any wildcard or bracket character.
+_PARAM_SUFFIX_RE = re.compile(r"\[([^\[\]*?]+)\]\Z")
+
 _PolicyLiteral = Literal["required", "optional", "none"]
 _TargetKindLiteral = Literal["mcp-toolkit", "mcp-stdio", "mcp-agent", "botmanager", "ui", "browser"]
 _ProfileLiteral = Literal["minimal", "full"]
@@ -75,6 +81,12 @@ def _validate_safe_id(value: str, *, field_name: str) -> str:
 def _validate_node_id(value: str) -> str:
     """Validate one pytest node ID (spec §2: enumerated, never wildcard/directory).
 
+    A parametrized case is accepted only in its enumerated form: one trailing
+    ``[param-id]`` after the test name (``tests/e2e/test_x.py::test_y[azure]``),
+    which is exactly the node ID pytest reports for that case. Brackets
+    anywhere else, an empty or nested parameter ID, and ``*``/``?`` anywhere
+    are still rejected as wildcard selection.
+
     Args:
         value: The candidate pytest node ID (e.g. ``tests/e2e/test_x.py::test_y``).
 
@@ -82,14 +94,17 @@ def _validate_node_id(value: str) -> str:
         The validated node ID, unchanged.
 
     Raises:
-        ValueError: If empty, contains a wildcard character, or does not
-            select a concrete test (missing the ``::`` node separator).
+        ValueError: If empty, contains a wildcard character outside one
+            trailing parameter ID, or does not select a concrete test
+            (missing the ``::`` node separator or the test name).
     """
     if not value:
         raise ValueError("node_id must be nonempty")
-    if any(ch in value for ch in _WILDCARD_CHARS):
+    param_suffix = _PARAM_SUFFIX_RE.search(value)
+    base = value[: param_suffix.start()] if param_suffix else value
+    if any(ch in base for ch in _WILDCARD_CHARS):
         raise ValueError(f"node_id must not contain wildcard characters: {value!r}")
-    if value.endswith("/") or "::" not in value:
+    if base.endswith("/") or "::" not in base or not base.rsplit("::", 1)[1]:
         raise ValueError(f"node_id must select one concrete test via '::', not a directory/module: {value!r}")
     return value
 
