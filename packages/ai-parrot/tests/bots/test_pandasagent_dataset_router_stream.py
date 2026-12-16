@@ -12,6 +12,9 @@ import pytest
 from pydantic import BaseModel
 
 from parrot.bots.base import BaseBot, RequestToolPreparation
+from parrot.bots.prompts.builder import PromptBuilder
+from parrot.exceptions import ConfigError
+from parrot.tools.abstract import AbstractTool
 from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent
 from parrot.bots.guardrails.base import (
     Guardrail,
@@ -459,3 +462,102 @@ async def test_pandas_agent_deferred_tool_policy_denial_stream(monkeypatch: pyte
     python_execute.assert_not_awaited()
     assert "The deferred tool was denied." in chunks
     assert chat.send_message_stream.await_count == 2
+
+
+class _EchoTool(AbstractTool):
+    """Trivial tool used to make a bot report ``has_tools()``."""
+
+    name = "echo_tool"
+    description = "Echo the given text."
+
+    async def _execute(self, **kwargs: Any) -> Any:
+        """Return the arguments unchanged."""
+        return kwargs
+
+
+async def _configured_bot(**settings: Any) -> tuple[BaseBot, _RecordingClient]:
+    """Build a bot with a real default prompt builder, one tool and the given efficiency settings."""
+    client = _RecordingClient()
+    bot = BaseBot(name="policy-render-probe", llm="google:stub", injection_detection=False, **settings)
+    bot._llm = client
+    bot.conversation_memory = InMemoryConversation()
+    bot.tool_manager.register_tool(_EchoTool())
+    bot._prompt_builder = PromptBuilder.default()
+    await bot._configure_prompt_builder()
+    return bot, client
+
+
+async def _rendered_prompt(bot: BaseBot, client: _RecordingClient, **ask_kwargs: Any) -> tuple[str, Dict[str, Any]]:
+    """Stream one request and return the rendered system prompt and the client kwargs."""
+    await _drain(bot.ask_stream("question", user_id="u", session_id="s", use_vector_context=False, **ask_kwargs))
+    call = client.calls[-1]
+    prompt = call["system_prompt"]
+    if not isinstance(prompt, str):
+        prompt = "".join(getattr(seg, "text", str(seg)) for seg in prompt)
+    return prompt, call
+
+
+@pytest.mark.asyncio
+async def test_policy_render_disabled_and_toolless_are_baseline() -> None:
+    """Disabled policy or use_tools=False leaves system prompt and client kwargs identical to baseline."""
+    baseline_bot, baseline_client = await _configured_bot()
+    base_prompt, base_call = await _rendered_prompt(baseline_bot, baseline_client)
+    assert "<tool_efficiency>" not in base_prompt
+    assert baseline_bot._prompt_builder.get("tool_efficiency") is None
+
+    on_bot, on_client = await _configured_bot(tool_efficiency=True)
+    toolless_prompt, toolless_call = await _rendered_prompt(on_bot, on_client, use_tools=False)
+    assert "<tool_efficiency>" not in toolless_prompt
+    assert set(toolless_call) == set((await _rendered_prompt(baseline_bot, baseline_client, use_tools=False))[1])
+    # A caller cannot force the layer on through request kwargs.
+    forced_prompt, _ = await _rendered_prompt(baseline_bot, baseline_client, tool_efficiency_active=True)
+    assert "<tool_efficiency>" not in forced_prompt
+    # Efficiency kwargs never reach the client.
+    assert "tool_efficiency" not in " ".join(base_call) + " ".join(toolless_call)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["fast", "balanced", "thorough"])
+async def test_policy_render_profiles_once(mode: str) -> None:
+    """Each profile renders the tool_efficiency layer exactly once; re-configure does not duplicate it."""
+    bot, client = await _configured_bot(tool_efficiency=True, tool_efficiency_mode=mode)
+    await bot._configure_prompt_builder()  # hot reload
+    prompt, call = await _rendered_prompt(bot, client)
+    assert prompt.count("<tool_efficiency>") == 1
+    assert "enforced" not in prompt.lower()
+    assert "tool_efficiency_active" not in call
+
+
+def test_policy_invalid_limits_raise_config_error() -> None:
+    """max_tool_rounds 0 / 51 or an unknown mode raise ConfigError."""
+    for settings in ({"max_tool_rounds": 0}, {"max_tool_rounds": 51}, {"tool_efficiency_mode": "turbo"}):
+        bot = BaseBot(name="invalid", llm="google:stub", injection_detection=False, tool_efficiency=True, **settings)
+        with pytest.raises(ConfigError):
+            bot._tool_efficiency_policy()
+    off = BaseBot(name="off", llm="google:stub", injection_detection=False, max_tool_rounds=0)
+    assert off._tool_efficiency_policy() is None
+
+
+@pytest.mark.asyncio
+async def test_stream_scope_binds_per_step() -> None:
+    """The client sees the request guard inside each stream step and no guard after the stream closes."""
+    bot, client = await _configured_bot(tool_efficiency=True)
+    seen: List[Any] = []
+    original = client.ask_stream
+
+    async def _recording_stream(prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+        async for chunk in original(prompt, **kwargs):
+            seen.append(client._current_tool_loop_guard())
+            yield chunk
+
+    client.ask_stream = _recording_stream  # type: ignore[method-assign]
+    await _drain(bot.ask_stream("question", user_id="u", session_id="s", use_vector_context=False))
+    guards = [g for g in seen if g is not None]
+    assert guards and len({id(g) for g in guards}) == 1
+    assert guards[0]._efficiency is not None
+    assert client._current_tool_loop_guard() is None
+
+    # Two sequential requests never share efficiency state.
+    seen.clear()
+    await _drain(bot.ask_stream("question two", user_id="u", session_id="s2", use_vector_context=False))
+    assert all(g is not guards[0] for g in seen if g is not None)
