@@ -10,6 +10,7 @@ configuration logic.
 from __future__ import annotations
 import hashlib
 import json
+import time
 from typing import Callable, Dict, Any, List, Mapping, Optional, Sequence, Union, TYPE_CHECKING
 
 from aiohttp import web
@@ -732,7 +733,15 @@ class UserObjectsHandler:
         context_label = context or "data_catalog"
         session_key = self._catalog_session_key(name, context, caller, effective_tenants)
 
-        view = await catalog.resolve(caller)
+        resolve_started = time.perf_counter()
+        try:
+            view = await catalog.resolve(caller)
+        finally:
+            from parrot.observability.turn import current_turn_recorder
+
+            recorder = current_turn_recorder()
+            if recorder is not None:
+                recorder.add("catalog_resolution_ms", (time.perf_counter() - resolve_started) * 1000)
         descriptors = view.datasources()
         trusted_slugs = self._trusted_catalog_slugs(agent, agent_dm, view)
 

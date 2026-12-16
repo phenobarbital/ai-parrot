@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -319,6 +320,16 @@ class SkillRegistry:
         self._setup_failed = False
         self._lock = asyncio.Lock()
 
+    def _record_encoder_acquisition(self, *, reused: bool | None, elapsed_ms: float) -> None:
+        """Report a known lease outcome or unknown. Never emit model keys or user text."""
+        from parrot.observability.turn import current_turn_recorder
+
+        recorder = current_turn_recorder()
+        if recorder is None:
+            return
+        recorder.add("embedding_acquisition_ms", elapsed_ms)
+        recorder.record_encoder(reused)
+
     async def configure(
         self,
         extraction_llm: Any | None = None,
@@ -342,39 +353,48 @@ class SkillRegistry:
         try:
             # Initialize embedding model.  An injected object is resolved
             # first — including falsey objects — and stays caller-owned.
-            if embedding_model is not None:
-                self._embedding_model = embedding_model
-            elif not isinstance(self._embedding_model_name, str):
-                # A constructor-supplied object (including a callable) is
-                # resolved with the same ownership rules as an injected one.
-                self._embedding_model = self._embedding_model_name
-            else:
-                model_name = self._embedding_model_name
-                if share_embedding_model:
-                    try:
-                        lease = await EmbeddingRegistry.instance().acquire_skill_encoder(
-                            model_name,
-                            loader=_load_skill_encoder,
-                        )
-                    except ImportError:
-                        # Same contract as the private path: a missing
-                        # optional dependency leaves the store without a model.
-                        self.logger.warning("sentence-transformers not available")
-                        model_name = None
-                    except RuntimeError as exc:
-                        if str(exc) != "skill_encoder_busy":
-                            raise
-                        self.logger.warning("Shared skill encoder busy, loading privately")
-                    else:
-                        self._encoder_lease = lease
-                        self._embedding_model = lease.model
-                if self._embedding_model is None and model_name is not None:
-                    try:
-                        self._embedding_model = await asyncio.to_thread(_load_skill_encoder, model_name)
-                    except ImportError:
-                        self.logger.warning("sentence-transformers not available")
-            if self._embedding_model is not None:
-                self._validate_model_dimension()
+            acquisition_started = time.perf_counter()
+            reused: bool | None = None
+            try:
+                if embedding_model is not None:
+                    self._embedding_model = embedding_model
+                elif not isinstance(self._embedding_model_name, str):
+                    # A constructor-supplied object (including a callable) is
+                    # resolved with the same ownership rules as an injected one.
+                    self._embedding_model = self._embedding_model_name
+                else:
+                    model_name = self._embedding_model_name
+                    if share_embedding_model:
+                        try:
+                            lease = await EmbeddingRegistry.instance().acquire_skill_encoder(
+                                model_name,
+                                loader=_load_skill_encoder,
+                            )
+                        except ImportError:
+                            # Same contract as the private path: a missing
+                            # optional dependency leaves the store without a model.
+                            self.logger.warning("sentence-transformers not available")
+                            model_name = None
+                        except RuntimeError as exc:
+                            if str(exc) != "skill_encoder_busy":
+                                raise
+                            self.logger.warning("Shared skill encoder busy, loading privately")
+                        else:
+                            self._encoder_lease = lease
+                            self._embedding_model = lease.model
+                            reused = lease.reused
+                    if self._embedding_model is None and model_name is not None:
+                        try:
+                            self._embedding_model = await asyncio.to_thread(_load_skill_encoder, model_name)
+                        except ImportError:
+                            self.logger.warning("sentence-transformers not available")
+                if self._embedding_model is not None:
+                    self._validate_model_dimension()
+            finally:
+                self._record_encoder_acquisition(
+                    reused=reused,
+                    elapsed_ms=(time.perf_counter() - acquisition_started) * 1000,
+                )
 
             # Initialize FAISS
             if FAISS_AVAILABLE:
