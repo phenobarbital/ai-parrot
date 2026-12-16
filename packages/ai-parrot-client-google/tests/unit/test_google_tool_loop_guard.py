@@ -812,7 +812,9 @@ class _ClusterTrafficScores(AbstractTool):
         """Return the synthetic dataset identity."""
         return "synthetic-visits:v1"
 
-    async def _execute(self, region: str = "atlantic north", period: str = _PERIOD, baseline: str = _BASELINE, **kwargs: Any) -> ToolResult:
+    async def _execute(
+        self, region: str = "atlantic north", period: str = _PERIOD, baseline: str = _BASELINE, **kwargs: Any
+    ) -> ToolResult:
         """Return fixed clusters for the reference period and different data for any other period."""
         self.calls += 1
         if period == _PERIOD:
@@ -855,7 +857,9 @@ class _ClusterDwellTime(AbstractTool):
         """Return the synthetic dataset identity."""
         return "synthetic-dwell:v1"
 
-    async def _execute(self, region: str = "atlantic north", period: str = _PERIOD, baseline: str = _BASELINE, **kwargs: Any) -> ToolResult:
+    async def _execute(
+        self, region: str = "atlantic north", period: str = _PERIOD, baseline: str = _BASELINE, **kwargs: Any
+    ) -> ToolResult:
         """Return fixed dwell times."""
         self.calls += 1
         return ToolResult(
@@ -946,9 +950,7 @@ class _OfflineChat:
     async def send_message_stream(self, message: Any) -> AsyncIterator[Any]:
         """Return the next scripted streaming response."""
         step = self._next(message)
-        chunks = (
-            [_stream_text_chunk(step)] if isinstance(step, str) else [_stream_fc_chunk(n, a) for n, a in step]
-        )
+        chunks = [_stream_text_chunk(step)] if isinstance(step, str) else [_stream_fc_chunk(n, a) for n, a in step]
 
         async def _gen() -> AsyncIterator[Any]:
             """Yield chunks with a scheduling point."""
@@ -965,7 +967,9 @@ def _fixture(
     """Wire a coverage agent to a real Google client over an offline chat; return counters for assertions."""
     client = GoogleGenAIClient(api_key="fake_key")
     client.logger = MagicMock()
-    agent = _CoverageAgent(name="efficiency-fixture", llm="google:stub", injection_detection=False, tool_efficiency=True)
+    agent = _CoverageAgent(
+        name="efficiency-fixture", llm="google:stub", injection_detection=False, tool_efficiency=True
+    )
     agent._llm = client
     tools: Dict[str, Any] = {
         "traffic": _ClusterTrafficScores(),
@@ -1110,7 +1114,9 @@ class _NeutralClient(AbstractClient):
     async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
         """Record the request and answer deterministically."""
         self.calls.append({"prompt": prompt, **kwargs})
-        return AIMessage(input=prompt, output="ok", response="ok", model="stub", provider="neutral", usage=CompletionUsage())
+        return AIMessage(
+            input=prompt, output="ok", response="ok", model="stub", provider="neutral", usage=CompletionUsage()
+        )
 
     async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
         """Record the request and yield one chunk."""
