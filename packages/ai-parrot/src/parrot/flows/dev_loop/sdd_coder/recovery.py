@@ -322,7 +322,7 @@ class RecoveryStore:
     ) -> RecoverySnapshot:
         before = await _inventory(path, declared)
         head = (await _git_bytes(["rev-parse", "--verify", "HEAD"], path)).decode().strip()
-        root_real = os.path.realpath(path)
+        root_real = await asyncio.to_thread(os.path.realpath, path)
 
         blobs: List[RecoveryBlob] = []
         excluded: List[RecoveryExcluded] = []
@@ -364,7 +364,7 @@ class RecoveryStore:
                 excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="credential_like"))
                 continue
             full = os.path.join(path, rel)
-            parent_real = os.path.realpath(os.path.dirname(full))
+            parent_real = await asyncio.to_thread(os.path.realpath, os.path.dirname(full))
             if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
                 excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="outside_root"))
                 continue
