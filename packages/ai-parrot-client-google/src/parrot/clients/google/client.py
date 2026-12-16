@@ -2845,7 +2845,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 )
                 self._disable_tool_calling_on_config(current_config)
             if guard is not None and guard._efficiency is not None:
-                _complete, _pending = guard._close_efficiency_round()
+                _complete, _pending = guard._close_efficiency_round(expected=len(tool_call_objects))
                 if self._efficiency_stop(round_number=iteration, complete=_complete, pending_required=_pending):
                     self.logger.info(
                         "Tool efficiency: round %d %s; disabling tool calls for one synthesis.",
@@ -5417,7 +5417,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             )
                             self._disable_tool_calling_on_config(chat._config)
                         if guard is not None and guard._efficiency is not None:
-                            _complete, _pending = guard._close_efficiency_round()
+                            _complete, _pending = guard._close_efficiency_round(expected=len(tool_call_objects))
                             if self._efficiency_stop(
                                 round_number=iteration, complete=_complete, pending_required=_pending
                             ):

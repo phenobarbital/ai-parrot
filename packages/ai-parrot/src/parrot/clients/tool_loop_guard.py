@@ -77,6 +77,7 @@ class _EfficiencyState:
     coverage: Optional[Callable[[Sequence[Tuple[Any, ToolResult]]], bool]]
     memo: "OrderedDict[str, ToolResult]" = field(default_factory=OrderedDict)
     round_records: List[Tuple[Any, Optional[ToolResult]]] = field(default_factory=list)
+    last_verdict: Tuple[bool, bool] = (False, False)
 
 
 @dataclass(frozen=True)
@@ -329,17 +330,40 @@ class ToolLoopGuard:
         if self._efficiency is not None:
             self._efficiency.round_records.append((tool, result if isinstance(result, ToolResult) else None))
 
-    def _close_efficiency_round(self) -> Tuple[bool, bool]:
-        """Return ``(complete, pending_required)`` for the round just executed and start a new round."""
+    def _close_efficiency_round(self, expected: Optional[int] = None) -> Tuple[bool, bool]:
+        """Return ``(complete, pending_required)`` for the round just executed and start a new round.
+
+        ``expected`` is the number of calls the model requested this round. A call that never reached the
+        recording point (refused, blocked, raised or unknown) leaves fewer records than ``expected``: that
+        is a partial round and is never complete.
+        """
         if self._efficiency is None:
             return False, False
         records, self._efficiency.round_records = self._efficiency.round_records, []
+        verdict = self._judge_round(records, expected)
+        self._efficiency.last_verdict = verdict
+        return verdict
+
+    def _final_round_verdict(self) -> Tuple[bool, bool]:
+        """Verdict for the request's last round: close pending records, else reuse the last closed verdict."""
+        if self._efficiency is None:
+            return False, False
+        if self._efficiency.round_records:
+            return self._close_efficiency_round()
+        return self._efficiency.last_verdict
+
+    def _judge_round(
+        self, records: List[Tuple[Any, Optional[ToolResult]]], expected: Optional[int]
+    ) -> Tuple[bool, bool]:
+        """Judge one round's trusted records (fail closed)."""
         pending_required = any(
             record is not None and (record.status in _NEUTRAL_TOOL_STATUSES or record.status == "pending")
             for _, record in records
         )
         if pending_required or not records:
             return False, pending_required
+        if expected is not None and len(records) < expected:
+            return False, False
         if any(record is None or not record.success or record.status != "success" for _, record in records):
             return False, False
         if not any(getattr(tool, "result_sufficient_for_answer", False) is True for tool, _ in records):
@@ -350,7 +374,7 @@ class ToolLoopGuard:
         try:
             complete = bool(coverage(records))
         except Exception as exc:  # fail closed: an untrusted coverage callback never completes a round
-            self.logger.debug("Efficiency coverage callback raised; treating the round as incomplete: %s", exc)
+            self.logger.warning("Efficiency coverage callback raised; treating the round as incomplete: %s", exc)
             complete = False
         return complete, False
 

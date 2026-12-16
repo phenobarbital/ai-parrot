@@ -1003,3 +1003,60 @@ async def test_budget_and_batch() -> None:
     finally:
         _reset_active_guard(token)
     assert _active_efficiency_guard() is None
+
+
+# --- FEAT-1036 review fixes: partial rounds, final verdict, nested isolation -------------------------------------
+
+
+def _efficiency_guard_with(coverage):
+    from parrot.clients.tool_loop_guard import ToolEfficiencyPolicy, ToolLoopGuard, ToolLoopGuardConfig
+
+    guard = ToolLoopGuard(ToolLoopGuardConfig())
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=coverage)
+    return guard
+
+
+def test_partial_round_is_never_complete() -> None:
+    """A sibling call that was refused (never recorded) keeps the round incomplete."""
+    from types import SimpleNamespace
+
+    from parrot.tools.abstract import ToolResult
+
+    guard = _efficiency_guard_with(lambda records: True)
+    tool = SimpleNamespace(result_sufficient_for_answer=True)
+    guard._record_round_result(tool, ToolResult(status="success", result={"ok": 1}))
+    assert guard._close_efficiency_round(expected=2) == (False, False)
+
+    guard._record_round_result(tool, ToolResult(status="success", result={"ok": 1}))
+    assert guard._close_efficiency_round(expected=1) == (True, False)
+
+
+def test_final_round_verdict_reuses_last_closed_round() -> None:
+    """After the client closed the round, the request-level verdict still reports it."""
+    from types import SimpleNamespace
+
+    from parrot.tools.abstract import ToolResult
+
+    guard = _efficiency_guard_with(lambda records: True)
+    guard._record_round_result(SimpleNamespace(result_sufficient_for_answer=True), ToolResult(status="success", result={}))
+    guard._close_efficiency_round(expected=1)
+    assert guard._final_round_verdict() == (True, False)
+
+
+def test_active_guard_binding_can_be_cleared_for_nested_dispatch() -> None:
+    """Binding ``None`` hides an outer request's guard from a nested dispatch and restores it afterwards."""
+    from parrot.clients.tool_loop_guard import _active_efficiency_guard, _bind_active_guard, _reset_active_guard
+
+    outer = _efficiency_guard_with(None)
+    outer_token = _bind_active_guard(outer)
+    try:
+        assert _active_efficiency_guard() is outer
+        inner_token = _bind_active_guard(None)
+        try:
+            assert _active_efficiency_guard() is None
+        finally:
+            _reset_active_guard(inner_token)
+        assert _active_efficiency_guard() is outer
+    finally:
+        _reset_active_guard(outer_token)
+    assert _active_efficiency_guard() is None

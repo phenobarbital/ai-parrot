@@ -2719,7 +2719,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     and isinstance(response.output, str)
                     and not any(getattr(tc, "name", None) == "to_json" for tc in (response.tool_calls or []))
                 ):
-                    _complete, _pending = _eff_guard._close_efficiency_round()
+                    _complete, _pending = _eff_guard._final_round_verdict()
                     if _complete and not _pending:
                         _output_type = getattr(llm_kwargs["structured_output"], "output_type", None)
                         if isinstance(_output_type, type) and issubclass(_output_type, BaseModel):
