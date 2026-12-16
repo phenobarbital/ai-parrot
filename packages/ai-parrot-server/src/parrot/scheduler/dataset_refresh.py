@@ -3,20 +3,31 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
+
 from aiohttp import web
 from parrot.scheduler.base import SchedulerManager, ScheduleType
 from parrot.scheduler.manager import schedule
 from parrot.tools.dataset_manager.refresh import DatasetRefreshService
 
+if TYPE_CHECKING:
+    from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache
+
 
 class DatasetRefreshScheduler:
     """Borrow an existing scheduler and service; own only one polling job."""
 
-    def __init__(self, service: DatasetRefreshService, scheduler: SchedulerManager, *, name: str) -> None:
+    def __init__(
+        self,
+        service: DatasetRefreshService | CatalogSnapshotCache,
+        scheduler: SchedulerManager,
+        *,
+        name: str,
+    ) -> None:
         """Store borrowed resources and a stable application-unique name.
 
         Args:
-            service: The dataset refresh service to poll.
+            service: The dataset refresh service or catalog snapshot cache to poll.
             scheduler: The scheduler manager that runs the polling job.
             name: Application-unique name; the job id is ``auto_{name}_refresh_due``.
         """
@@ -89,7 +100,7 @@ class DatasetRefreshScheduler:
 
     @schedule(ScheduleType.INTERVAL, seconds=5)
     async def refresh_due(self) -> None:
-        """Dispatch due bindings without awaiting their source fetches."""
+        """Dispatch due bindings or cache refreshes without awaiting their source fetches."""
         await self.service.run_due()
 
     def _remove_owned_job(self) -> None:
