@@ -38,14 +38,14 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies; owns every edit to clients/tool_loop_guard.py (shared by M1 and M2 per spec Worktree Strategy)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T02:29:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6502-efficiency-policy-and-guard-decisions.md"
     },
@@ -56,7 +56,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -65,7 +65,7 @@
       "parallel": true,
       "parallelism_notes": "imports _active_efficiency_guard/_bind_active_guard and uses ToolLoopGuard._memo_get/_memo_put/_record_round_result from TASK-6502 (clients/tool_loop_guard.py); also appends to tests/clients/test_tool_loop_guard.py after TASK-6502",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T02:29:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6503-tool-flags-and-success-memo.md"
     },
@@ -76,7 +76,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -85,7 +85,7 @@
       "parallel": true,
       "parallelism_notes": "imports ToolEfficiencyPolicy, _policy_round_target and calls ToolLoopGuard._attach_efficiency from TASK-6502 (clients/tool_loop_guard.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T02:29:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6504-bot-policy-prompt-layer-and-scope.md"
     },
@@ -96,7 +96,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -105,7 +105,7 @@
       "parallel": true,
       "parallelism_notes": "calls AbstractBot._bind_tool_efficiency/_reset_tool_efficiency from TASK-6504 (bots/abstract.py); appends to tests/bots/test_pandasagent_dataset_router_stream.py after TASK-6504",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T02:29:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6505-pandasagent-efficiency-integration.md"
     },
@@ -116,7 +116,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -126,7 +126,7 @@
       "parallel": true,
       "parallelism_notes": "calls ToolLoopGuard.should_synthesize/_close_efficiency_round from TASK-6502; round records are produced by ToolManager dispatch from TASK-6503 (tools/manager.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T02:29:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6506-google-chat-and-stream-synthesis.md"
     },
@@ -137,7 +137,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -147,7 +147,7 @@
       "parallel": true,
       "parallelism_notes": "uses AbstractBot.tool_result_covers_request from TASK-6504 and GoogleGenAIClient._efficiency_stop from TASK-6506; same test file as TASK-6506 (test_google_tool_loop_guard.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T02:29:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6507-efficiency-integration-tests.md"
     },
@@ -158,7 +158,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -170,7 +170,7 @@
       "parallel": true,
       "parallelism_notes": "documents ToolEfficiencyPolicy/should_synthesize (TASK-6502), tool flags (TASK-6503), tool_efficiency_layer/tool_result_covers_request (TASK-6504), _efficiency_stop (TASK-6506)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T02:29:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6508-documentation-tool-loop-guards.md"
     }
