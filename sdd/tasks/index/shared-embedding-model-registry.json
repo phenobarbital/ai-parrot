@@ -1,0 +1,115 @@
+{
+  "feature": "shared-embedding-model-registry",
+  "feature_id": "FEAT-1035",
+  "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-16T02:05:53+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/embeddings/test_registry.py",
+          "packages/ai-parrot/tests/unit/test_skill_tenant_store.py",
+          "packages/ai-parrot/tests/unit/test_skill_tenant_mixin.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:638a29f292934bae09c4975b0e426e2373acbd585930e4507b6e1f2bbe86f79e"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6517",
+      "slug": "skill-encoder-leases",
+      "title": "Coordinate shared raw encoder loads and lease lifetime",
+      "feature": "shared-embedding-model-registry",
+      "feature_id": "FEAT-1035",
+      "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns EmbeddingRegistry and test_registry.py. The independent raw-key counter uses only existing configuration.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6517-skill-encoder-leases.md"
+    },
+    {
+      "id": "TASK-6518",
+      "slug": "skill-store-encoder-lifetime",
+      "title": "Acquire encoders in SkillRegistry and protect inference and restore",
+      "feature": "shared-embedding-model-registry",
+      "feature_id": "FEAT-1035",
+      "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6517"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses SkillEncoderLease.use, release and EmbeddingRegistry.acquire_skill_encoder from TASK-6517 in registry.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6518-skill-store-encoder-lifetime.md"
+    },
+    {
+      "id": "TASK-6519",
+      "slug": "skill-mixin-encoder-sharing",
+      "title": "Enable sharing on agents and verify tenant isolation and resource use",
+      "feature": "shared-embedding-model-registry",
+      "feature_id": "FEAT-1035",
+      "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6518"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Forwards the share_embedding_model keyword to SkillRegistry.configure and uses the tenant pin path from TASK-6518 in store.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6519-skill-mixin-encoder-sharing.md"
+    },
+    {
+      "id": "TASK-6520",
+      "slug": "skill-encoder-docs",
+      "title": "Documentation — wiki/skills/skills.md",
+      "feature": "shared-embedding-model-registry",
+      "feature_id": "FEAT-1035",
+      "spec": "sdd/specs/shared-embedding-model-registry.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6517",
+        "TASK-6518",
+        "TASK-6519"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents SkillEncoderLease from TASK-6517, SkillRegistry.configure from TASK-6518 and the default-on SkillRegistryMixin flag and comparison recipe from TASK-6519.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6520-skill-encoder-docs.md"
+    }
+  ]
+}
