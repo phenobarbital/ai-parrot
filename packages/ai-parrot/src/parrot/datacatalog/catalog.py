@@ -88,7 +88,7 @@ class _NeutralCaches:
         self.generation = 0
         self.rows: OrderedDict[tuple[object, ...], tuple[float, int, tuple[CatalogEntry, ...]]] = OrderedDict()
         self.slug_keys: tuple[float, int, frozenset, frozenset] | None = None
-        self.inflight: dict[str, tuple[int, asyncio.Task[object]]] = {}
+        self.inflight: dict[object, tuple[int, asyncio.Task[object]]] = {}
 
 
 def _neutral_cache_key(parts: tuple[object, ...]) -> tuple[object, ...] | None:
@@ -388,7 +388,7 @@ class DataCatalog:
             caches.rows.move_to_end(cache_key)
             return cached[2]
 
-        inflight_key = f"rows:{id(cache_key)}"
+        inflight_key: object = ("rows", cache_key)
         inflight = caches.inflight.get(inflight_key)
         if inflight is not None and inflight[0] == caches.generation:
             return await asyncio.shield(inflight[1])

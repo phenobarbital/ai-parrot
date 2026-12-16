@@ -750,3 +750,15 @@ async def test_default_clearance_resolver_applies_to_unconfigured_catalogs() -> 
         assert [item.exposed_name for item in (await catalog.resolve(caller)).entries] == ["pay"]
     finally:
         set_default_clearance_resolver(None)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_row_reads_coalesce() -> None:
+    """Concurrent resolves for the same neutral key share one in-flight store read."""
+    store = _RecordingStore()
+    await store.save(_slug_entry("sales", "sales", tenant="epson", category="finance"))
+    catalog = DataCatalog(store, grant=CatalogGrant(categories=["finance"]), ttl=30.0)
+    caller = CallerScope("analyst", frozenset({"epson"}))
+    views = await asyncio.gather(*(catalog.resolve(caller) for _ in range(5)))
+    assert store.reads == 2  # one slug-guard read plus one row read for all five callers
+    assert all([item.exposed_name for item in view.entries] == ["sales"] for view in views)
