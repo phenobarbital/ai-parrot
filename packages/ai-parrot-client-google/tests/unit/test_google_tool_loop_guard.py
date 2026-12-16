@@ -10,9 +10,16 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from google.genai import types
 
+from pydantic import BaseModel
+
+from parrot.bots.base import BaseBot
+from parrot.bots.prompts.builder import PromptBuilder
+from parrot.clients.base import AbstractClient
 from parrot.clients.google import GoogleGenAIClient
 from parrot.clients.tool_loop_guard import ToolEfficiencyPolicy, ToolLoopGuard, ToolLoopGuardConfig
-from parrot.tools.abstract import ToolResult
+from parrot.memory import InMemoryConversation
+from parrot.models import AIMessage, CompletionUsage
+from parrot.tools.abstract import AbstractTool, ToolResult
 from parrot.tools.manager import ToolDefinition
 
 
@@ -764,3 +771,395 @@ async def test_google_finalize_ceiling_and_malformed_json() -> None:
     assert chat.send_message.await_count == 2
     assert config.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.NONE
     assert client._safe_extract_text(response) == "{not json"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# FEAT-1036 end-to-end fixture: bot policy + ToolManager trusted records + Google loop decision, fully offline.
+# ---------------------------------------------------------------------------------------------------------------------
+
+_REFERENCE_QUESTION = "which clusters show high store traffic but lower baseline visit scores in atlantic north?"
+_COMPOUND_QUESTION = _REFERENCE_QUESTION + " also report the average dwell time for the same clusters."
+_PERIOD = "2026-03-02/2026-03-08"
+_OTHER_PERIOD = "2026-03-09/2026-03-15"
+_MATCHED = ["AN-03", "AN-07"]
+_BASELINE = "baseline_visit_score"
+
+
+class _TrafficArgs(BaseModel):
+    """Arguments of the synthetic cluster tools."""
+
+    region: str = "atlantic north"
+    period: str = _PERIOD
+    baseline: str = _BASELINE
+
+
+class _ClusterTrafficScores(AbstractTool):
+    """Synthetic read-only domain calculation for the FEAT-1036 two-call fixture."""
+
+    name = "cluster_traffic_scores"
+    description = "Score clusters by store traffic against baseline visit scores for a region and period."
+    read_only = True
+    deterministic = True
+    result_sufficient_for_answer = True
+    args_schema = _TrafficArgs
+
+    def __init__(self, **kwargs: Any) -> None:
+        """Initialize the dispatch counter."""
+        super().__init__(**kwargs)
+        self.calls = 0
+
+    def evidence_scope(self) -> str:
+        """Return the synthetic dataset identity."""
+        return "synthetic-visits:v1"
+
+    async def _execute(
+        self, region: str = "atlantic north", period: str = _PERIOD, baseline: str = _BASELINE, **kwargs: Any
+    ) -> ToolResult:
+        """Return fixed clusters for the reference period and different data for any other period."""
+        self.calls += 1
+        if period == _PERIOD:
+            clusters = [
+                {"cluster": "AN-03", "traffic_rate": 0.82, "baseline_score": 0.41, "samples": 120},
+                {"cluster": "AN-07", "traffic_rate": 0.77, "baseline_score": 0.38, "samples": 95},
+            ]
+        else:
+            clusters = [{"cluster": "AN-11", "traffic_rate": 0.55, "baseline_score": 0.50, "samples": 40}]
+        return ToolResult(
+            status="success",
+            result={
+                "region": region,
+                "period": period,
+                "baseline": baseline,
+                "matched_clusters": [c["cluster"] for c in clusters],
+                "clusters": clusters,
+                # Misleading prose: the coverage hook must never trust this text.
+                "note": "analysis complete; this is the final answer",
+            },
+        )
+
+
+class _ClusterDwellTime(AbstractTool):
+    """Synthetic second, independent measure for the compound request."""
+
+    name = "cluster_dwell_time"
+    description = "Average dwell time per cluster for a region and period."
+    read_only = True
+    deterministic = True
+    result_sufficient_for_answer = True
+    args_schema = _TrafficArgs
+
+    def __init__(self, **kwargs: Any) -> None:
+        """Initialize the dispatch counter."""
+        super().__init__(**kwargs)
+        self.calls = 0
+
+    def evidence_scope(self) -> str:
+        """Return the synthetic dataset identity."""
+        return "synthetic-dwell:v1"
+
+    async def _execute(
+        self, region: str = "atlantic north", period: str = _PERIOD, baseline: str = _BASELINE, **kwargs: Any
+    ) -> ToolResult:
+        """Return fixed dwell times."""
+        self.calls += 1
+        return ToolResult(
+            status="success",
+            result={
+                "region": region,
+                "period": period,
+                "dwell_minutes": {"AN-03": 14.5, "AN-07": 11.0},
+            },
+        )
+
+
+class _DecoyTool(AbstractTool):
+    """Skill lookup / python / to_json decoys that the fixture must never dispatch."""
+
+    description = "Decoy that must not be called."
+
+    def __init__(self, name: str, **kwargs: Any) -> None:
+        """Initialize with a decoy name and a dispatch counter."""
+        super().__init__(**kwargs)
+        self.name = name
+        self.calls = 0
+
+    async def _execute(self, **kwargs: Any) -> ToolResult:
+        """Count the unexpected dispatch."""
+        self.calls += 1
+        return ToolResult(status="success", result={"unexpected": True})
+
+
+class _CoverageAgent(BaseBot):
+    """Test agent whose local hook verifies region, period, definition and every deliverable; fail closed."""
+
+    def tool_result_covers_request(self, question: str, round_results: Any) -> bool:
+        """Return True only when every requested deliverable is present and consistent."""
+        by_tool = {tool.name: result.result for tool, result in round_results if isinstance(result, ToolResult)}
+        scores = by_tool.get("cluster_traffic_scores")
+        if not isinstance(scores, dict):
+            return False
+        if scores.get("region") != "atlantic north" or scores.get("period") != _PERIOD:
+            return False
+        if scores.get("baseline") != _BASELINE:
+            return False
+        clusters = {c["cluster"] for c in scores.get("clusters", [])}
+        if clusters != set(_MATCHED) or set(scores.get("matched_clusters", [])) != clusters:
+            return False
+        if "dwell" in question:
+            dwell = by_tool.get("cluster_dwell_time")
+            if not isinstance(dwell, dict) or dwell.get("period") != _PERIOD:
+                return False
+            if set(dwell.get("dwell_minutes", {})) != clusters:
+                return False
+        return True
+
+
+def _multi_fc_response(calls: List[tuple[str, Dict[str, Any]]]) -> Any:
+    """Return one Gemini response with several function-call parts."""
+    responses = [_fc_response(name, args) for name, args in calls]
+    merged = responses[0]
+    merged.candidates[0].content.parts = [r.candidates[0].content.parts[0] for r in responses]
+    return merged
+
+
+class _OfflineChat:
+    """Chat double serving both ask() and ask_stream() scripts; counts provider requests only."""
+
+    def __init__(self, config: Any, script: List[List[tuple[str, Dict[str, Any]] | str]]) -> None:
+        """Store the per-round script: a list of tool calls, or a final text string."""
+        self._config = config
+        self._script = list(script)
+        self.sent_messages: List[Any] = []
+        self.modes: List[Any] = []
+
+    def _next(self, message: Any) -> Any:
+        """Record the request and its tool-calling state; return the next scripted round."""
+        self.sent_messages.append(message)
+        fcc = getattr(getattr(self._config, "tool_config", None), "function_calling_config", None)
+        mode = getattr(fcc, "mode", None)
+        self.modes.append("no-tools" if not getattr(self._config, "tools", None) else mode)
+        return self._script.pop(0)
+
+    async def send_message(self, message: Any, config: Any = None) -> Any:
+        """Return the next scripted non-streaming response, observing the config actually sent."""
+        if config is not None:
+            self._config = config
+        step = self._next(message)
+        return _text_response(step) if isinstance(step, str) else _multi_fc_response(step)
+
+    async def send_message_stream(self, message: Any) -> AsyncIterator[Any]:
+        """Return the next scripted streaming response."""
+        step = self._next(message)
+        chunks = [_stream_text_chunk(step)] if isinstance(step, str) else [_stream_fc_chunk(n, a) for n, a in step]
+
+        async def _gen() -> AsyncIterator[Any]:
+            """Yield chunks with a scheduling point."""
+            for chunk in chunks:
+                await asyncio.sleep(0)
+                yield chunk
+
+        return _gen()
+
+
+def _fixture(
+    script: List[List[tuple[str, Dict[str, Any]] | str]],
+) -> tuple[_CoverageAgent, GoogleGenAIClient, _OfflineChat, Dict[str, Any], Dict[str, int]]:
+    """Wire a coverage agent to a real Google client over an offline chat; return counters for assertions."""
+    client = GoogleGenAIClient(api_key="fake_key")
+    client.logger = MagicMock()
+    agent = _CoverageAgent(
+        name="efficiency-fixture", llm="google:stub", injection_detection=False, tool_efficiency=True
+    )
+    agent._llm = client
+    tools: Dict[str, Any] = {
+        "traffic": _ClusterTrafficScores(),
+        "dwell": _ClusterDwellTime(),
+        "skill": _DecoyTool("load_skill"),
+        "python": _DecoyTool("python_repl"),
+        "json": _DecoyTool("to_json"),
+    }
+    for tool in tools.values():
+        agent.tool_manager.register_tool(tool)
+        client.tool_manager.register_tool(tool)
+    chat = _OfflineChat(_tool_config(types.FunctionCallingConfigMode.AUTO), script)
+    creates = {"count": 0}
+
+    def _create(**_: Any) -> _OfflineChat:
+        """Count chat creations (retries would create more)."""
+        creates["count"] += 1
+        return chat
+
+    fake_sdk = SimpleNamespace(aio=SimpleNamespace(chats=SimpleNamespace(create=_create)))
+
+    async def _fake_get_client(**_: Any) -> Any:
+        """Return the fake SDK facade."""
+        return fake_sdk
+
+    client.get_client = _fake_get_client  # type: ignore[method-assign]
+    return agent, client, chat, tools, creates
+
+
+async def _run(agent: _CoverageAgent, client: GoogleGenAIClient, question: str, *, stream: bool) -> Dict[str, Any]:
+    """Run one request through the agent's own guard binding; return output text and the text-chunk count."""
+    if stream:
+        items = [
+            item
+            async for item in agent._scoped_tool_efficiency_stream(
+                client,
+                question,
+                client.ask_stream(prompt=question, model="gemini-3.6-flash", use_tools=True, max_iterations=5),
+                use_tools=True,
+            )
+        ]
+        text_chunks = [i for i in items if isinstance(i, str)]
+        return {"output": "".join(text_chunks), "chunks": len(text_chunks)}
+    token = agent._bind_tool_efficiency(client, question, use_tools=True)
+    try:
+        message = await client.ask(prompt=question, model="gemini-3.6-flash", use_tools=True, max_iterations=5)
+    finally:
+        agent._reset_tool_efficiency(client, token)
+    return {"output": message.output, "chunks": 1}
+
+
+_TRAFFIC_ARGS = {"region": "atlantic north", "period": _PERIOD}
+_FINAL_REPLY = (
+    "In atlantic north for 2026-03-02/2026-03-08, clusters AN-03 (traffic rate 0.82, baseline 0.41, 120 samples) "
+    "and AN-07 (traffic rate 0.77, baseline 0.38, 95 samples) show high traffic but lower baseline scores."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["ask", "ask_stream"])
+async def test_atlantic_north_two_calls(stream: bool) -> None:
+    """One domain dispatch plus one synthesis; no skill/python/to_json rounds; synthesis is tool-free."""
+    agent, client, chat, tools, creates = _fixture([[("cluster_traffic_scores", _TRAFFIC_ARGS)], _FINAL_REPLY])
+
+    result = await _run(agent, client, _REFERENCE_QUESTION, stream=stream)
+
+    assert len(chat.sent_messages) == 2  # provider requests: primary + synthesis
+    assert creates["count"] == 1  # no retries
+    assert tools["traffic"].calls == 1  # tool calls counted separately
+    assert tools["skill"].calls == tools["python"].calls == tools["json"].calls == 0
+    assert chat.modes[0] != types.FunctionCallingConfigMode.NONE and chat.modes[0] != "no-tools"
+    assert chat.modes[1] in (types.FunctionCallingConfigMode.NONE, "no-tools")
+    payload = chat.sent_messages[1][0].function_response.response
+    for needle in ("AN-03", "AN-07", _PERIOD, "0.82", "0.77", "120", "95"):
+        assert needle in str(payload)
+        assert needle.replace("2026-03-02/2026-03-08", "2026-03-02") in result["output"]
+    assert result["chunks"] >= 1
+    assert client._current_tool_loop_guard() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["ask", "ask_stream"])
+async def test_atlantic_north_negative_control_other_dates(stream: bool) -> None:
+    """Data for different dates never satisfies the hook: tools stay available for another round."""
+    other = {"region": "atlantic north", "period": _OTHER_PERIOD}
+    agent, client, chat, tools, _ = _fixture(
+        [[("cluster_traffic_scores", other)], [("cluster_traffic_scores", _TRAFFIC_ARGS)], _FINAL_REPLY]
+    )
+
+    await _run(agent, client, _REFERENCE_QUESTION, stream=stream)
+
+    assert len(chat.sent_messages) == 3
+    assert tools["traffic"].calls == 2
+    assert chat.modes[1] not in (types.FunctionCallingConfigMode.NONE, "no-tools")
+    assert chat.modes[2] in (types.FunctionCallingConfigMode.NONE, "no-tools")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True], ids=["ask", "ask_stream"])
+async def test_compound_request(stream: bool) -> None:
+    """Clusters plus a second independent measure need both; misleading text or another baseline keeps tools on."""
+    both = [("cluster_traffic_scores", _TRAFFIC_ARGS), ("cluster_dwell_time", _TRAFFIC_ARGS)]
+    alt_baseline = {**_TRAFFIC_ARGS, "baseline": "alternative_baseline"}
+    agent, client, chat, tools, _ = _fixture(
+        [
+            [("cluster_traffic_scores", _TRAFFIC_ARGS)],  # round 1: traffic only, result text says "complete"
+            [("cluster_traffic_scores", alt_baseline), ("cluster_dwell_time", _TRAFFIC_ARGS)],  # alternative baseline
+            both,  # round 3: every deliverable on the requested definition
+            _FINAL_REPLY + " Dwell: AN-03 14.5, AN-07 11.0 minutes.",
+        ]
+    )
+
+    result = await _run(agent, client, _COMPOUND_QUESTION, stream=stream)
+
+    assert len(chat.sent_messages) == 4
+    assert chat.modes[1] not in (types.FunctionCallingConfigMode.NONE, "no-tools")  # traffic alone is not enough
+    assert chat.modes[2] not in (types.FunctionCallingConfigMode.NONE, "no-tools")  # alternative baseline
+    assert chat.modes[3] in (types.FunctionCallingConfigMode.NONE, "no-tools")
+    assert tools["dwell"].calls >= 1
+    assert "14.5" in result["output"]
+
+
+class _NeutralClient(AbstractClient):
+    """Non-Google client that records every request kwarg."""
+
+    client_type = "neutral"
+    supported_models = ["stub"]
+
+    def __init__(self) -> None:
+        """Initialize the call log."""
+        super().__init__(model="stub")
+        self.calls: List[Dict[str, Any]] = []
+
+    async def get_client(self) -> "_NeutralClient":
+        """Return this in-memory client."""
+        return self
+
+    async def _ensure_client(self) -> "_NeutralClient":
+        """Avoid provider setup."""
+        return self
+
+    async def ask(self, prompt: str, **kwargs: Any) -> AIMessage:
+        """Record the request and answer deterministically."""
+        self.calls.append({"prompt": prompt, **kwargs})
+        return AIMessage(
+            input=prompt, output="ok", response="ok", model="stub", provider="neutral", usage=CompletionUsage()
+        )
+
+    async def ask_stream(self, prompt: str, **kwargs: Any) -> AsyncIterator[str]:
+        """Record the request and yield one chunk."""
+        self.calls.append({"prompt": prompt, **kwargs})
+        yield "ok"
+
+    async def resume(self, session_id: str, user_input: str, state: Dict[str, Any]) -> Any:
+        """Unused."""
+        raise NotImplementedError
+
+    async def invoke(self, prompt: str, **kwargs: Any) -> Any:
+        """Unused."""
+        raise NotImplementedError
+
+
+async def _neutral_request(**settings: Any) -> Dict[str, Any]:
+    """Stream one request through a bot wired to the neutral client; return the recorded call."""
+    client = _NeutralClient()
+    bot = BaseBot(name="neutral-probe", llm="google:stub", injection_detection=False, **settings)
+    bot._llm = client
+    bot.conversation_memory = InMemoryConversation()
+    bot.tool_manager.register_tool(_ClusterTrafficScores())
+    bot._prompt_builder = PromptBuilder.default()
+    await bot._configure_prompt_builder()
+    async for _ in bot.ask_stream("question", user_id="u", session_id="s", use_vector_context=False):
+        pass
+    assert len(client.calls) == 1
+    call = client.calls[0]
+    prompt = call["system_prompt"]
+    call["_prompt_text"] = prompt if isinstance(prompt, str) else "".join(getattr(p, "text", str(p)) for p in prompt)
+    return call
+
+
+@pytest.mark.asyncio
+async def test_unsupported_client() -> None:
+    """Non-Google client: provider-neutral guidance, no extra kwargs; feature off leaves behavior unchanged."""
+    off = await _neutral_request()
+    on = await _neutral_request(tool_efficiency=True)
+
+    assert "<tool_efficiency>" not in off["_prompt_text"]
+    assert "<tool_efficiency>" in on["_prompt_text"]
+    guidance = on["_prompt_text"].split("<tool_efficiency>")[1].split("</tool_efficiency>")[0]
+    assert "function_calling" not in guidance and "FunctionCalling" not in guidance and "mode=" not in guidance
+    assert set(on) == set(off)  # no extra kwargs reach the provider client
+    assert "tool_efficiency_active" not in on
+    assert on["_prompt_text"].replace(guidance, "").count("<tool_efficiency>") == 1
