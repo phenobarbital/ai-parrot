@@ -348,9 +348,7 @@ def tool_efficiency_layer(policy: ToolEfficiencyPolicy) -> PromptLayer:
         _TOOL_EFFICIENCY_GUIDANCE[policy.mode],
     ]
     if policy.prefer_specialized_tools:
-        lines.append(
-            "Prefer a specialized tool whose semantics match the complete question over a generic one."
-        )
+        lines.append("Prefer a specialized tool whose semantics match the complete question over a generic one.")
     lines.extend(
         [
             "Reuse evidence already supplied in the conversation instead of fetching it again.",
@@ -2206,9 +2204,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self, client: AbstractClient, question: str, *, use_tools: bool, caller_max_rounds: Optional[int] = None
     ) -> Optional[Any]:
         """Bind a guard carrying this request's efficiency state on ``client``; return the token or ``None``."""
-        guard = self._build_efficiency_guard(
-            client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds
-        )
+        guard = self._build_efficiency_guard(client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds)
         if guard is None:
             return None
         return client.bind_tool_loop_guard(guard)
@@ -2228,9 +2224,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         caller_max_rounds: Optional[int] = None,
     ) -> AsyncIterator[Any]:
         """Re-yield ``stream`` with one request guard bound around each step, never across a ``yield``."""
-        guard = self._build_efficiency_guard(
-            client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds
-        )
+        guard = self._build_efficiency_guard(client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds)
         if guard is None:
             try:
                 async for item in stream:

@@ -508,9 +508,7 @@ async def test_policy_render_disabled_and_toolless_are_baseline() -> None:
     on_bot, on_client = await _configured_bot(tool_efficiency=True)
     toolless_prompt, toolless_call = await _rendered_prompt(on_bot, on_client, use_tools=False)
     assert "<tool_efficiency>" not in toolless_prompt
-    assert set(toolless_call) == set(
-        (await _rendered_prompt(baseline_bot, baseline_client, use_tools=False))[1]
-    )
+    assert set(toolless_call) == set((await _rendered_prompt(baseline_bot, baseline_client, use_tools=False))[1])
     # A caller cannot force the layer on through request kwargs.
     forced_prompt, _ = await _rendered_prompt(baseline_bot, baseline_client, tool_efficiency_active=True)
     assert "<tool_efficiency>" not in forced_prompt
