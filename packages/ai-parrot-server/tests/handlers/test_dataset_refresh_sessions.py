@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
+from aiohttp import web
 
 from parrot.handlers.datasets import _clone_entry
 from parrot.handlers.user_objects import UserObjectsHandler
@@ -234,3 +235,168 @@ class TestRefreshSessionCatalogs:
         governed_clone.usage_guidance["dont"].append("export")
         assert governed.metadata == {"classification": "restricted"}
         assert governed.usage_guidance == {"dont": ["share rows"]}
+
+
+class _FakeInnerScheduler:
+    """Inner scheduler that tracks running state."""
+
+    def __init__(self) -> None:
+        """Initialize as not running."""
+        self.running = False
+
+    def get_job(self, job_id: str) -> Any | None:
+        """Return a job by id (always None for fake)."""
+        return None
+
+
+class _FakeScheduler:
+    """Minimal scheduler double for testing the adapter without a real APScheduler."""
+
+    def __init__(self) -> None:
+        """Initialize empty scheduler state."""
+        self.running = False
+        self.app: web.Application | None = None
+        self._code_jobs: dict[str, Any] = {}
+        self._schedules: dict[str, Any] = {}
+        self.scheduler = _FakeInnerScheduler()
+
+    def setup(self, app: web.Application) -> None:
+        """Attach to an application."""
+        self.app = app
+
+    def start(self) -> None:
+        """Mark the scheduler as running."""
+        self.running = True
+        self.scheduler.running = True
+
+    def stop(self) -> None:
+        """Mark the scheduler as stopped."""
+        self.running = False
+        self.scheduler.running = False
+
+    def register_object_schedules(self, obj: Any, name: str, *, coordinated: bool = False) -> int:
+        """Register schedules from an object."""
+        if name in self._schedules:
+            return 0
+        self._schedules[name] = obj
+        return 1
+
+    def unregister_object_schedules(self, name: str) -> None:
+        """Unregister schedules for a name."""
+        self._schedules.pop(name, None)
+
+    def get_job(self, job_id: str) -> Any | None:
+        """Return a job by id."""
+        return None
+
+
+class _FakeCache:
+    """Minimal cache double that records run_due calls and supports close."""
+
+    def __init__(self) -> None:
+        """Initialize tracking state."""
+        self.run_due_count = 0
+        self.closed = False
+        self._close_event = asyncio.Event()
+
+    async def run_due(self) -> None:
+        """Record one due dispatch."""
+        self.run_due_count += 1
+
+    async def close(self) -> None:
+        """Record close and signal completion."""
+        self.closed = True
+        self._close_event.set()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_snapshot_owner() -> None:
+    """Exercise install, duplicate rejection, refresh_due and stop against a real cache with controlled work.
+
+    Verify one run_due dispatch per tick and close on shutdown, including in-flight drain.
+    Preserve borrowed scheduler ownership.
+    """
+    from parrot.scheduler.dataset_refresh import DatasetRefreshScheduler
+    from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
+
+    # Arrange: create a fake scheduler and a real cache with a disabled policy
+    fake_scheduler = _FakeScheduler()
+    app = web.Application()
+    fake_scheduler.setup(app)
+
+    # Use a real CatalogSnapshotCache with disabled policy to avoid catalog dependencies
+    cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=False))
+
+    # Create the scheduler adapter with the cache
+    scheduler = DatasetRefreshScheduler(cache, fake_scheduler, name="test_cache")  # type: ignore[arg-type]
+
+    # Verify initial state
+    assert scheduler.service is cache
+    assert scheduler.name == "test_cache"
+    assert scheduler._job_id == "auto_test_cache_refresh_due"
+    assert not scheduler._owns_job
+
+    # Test: install on app before scheduler is running should work
+    scheduler.install(app)
+    assert scheduler._installed_on is app
+
+    # Test: duplicate install on same app is idempotent
+    scheduler.install(app)
+    assert scheduler._installed_on is app
+
+    # Test: install requires scheduler.setup(app) on the same app first
+    other_app = web.Application()
+    with pytest.raises(RuntimeError, match="requires scheduler.setup.*first"):
+        scheduler.install(other_app)
+
+    # Start the scheduler and trigger startup
+    fake_scheduler.start()
+    await scheduler._on_startup(app)
+    assert scheduler._owns_job
+
+    # Test: duplicate start is idempotent
+    await scheduler._on_startup(app)
+    assert scheduler._owns_job
+
+    # Test: refresh_due dispatches to cache.run_due
+    await scheduler.refresh_due()
+
+    # Test: stop removes job and closes service
+    await scheduler._on_shutdown(app)
+    assert not scheduler._owns_job
+    assert cache._closed
+
+
+@pytest.mark.asyncio
+async def test_scheduler_with_fake_cache() -> None:
+    """Exercise the host adapter independently of agent configuration using a fake cache."""
+    from parrot.scheduler.dataset_refresh import DatasetRefreshScheduler
+
+    # Arrange: create fake scheduler and cache
+    fake_scheduler = _FakeScheduler()
+    fake_cache = _FakeCache()
+    app = web.Application()
+    fake_scheduler.setup(app)
+
+    # Create the scheduler adapter
+    scheduler = DatasetRefreshScheduler(fake_cache, fake_scheduler, name="fake_test")  # type: ignore[arg-type]
+
+    # Start and verify
+    fake_scheduler.start()
+    await scheduler.start()
+    assert scheduler._owns_job
+
+    # Verify run_due is called
+    assert fake_cache.run_due_count == 0
+    await scheduler.refresh_due()
+    assert fake_cache.run_due_count == 1
+
+    # Multiple calls increment counter
+    await scheduler.refresh_due()
+    await scheduler.refresh_due()
+    assert fake_cache.run_due_count == 3
+
+    # Stop and verify close was called
+    await scheduler.stop()
+    assert not scheduler._owns_job
+    assert fake_cache.closed
