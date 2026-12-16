@@ -1,0 +1,40 @@
+{
+  "summary": "Recovery must protect work before cleanup and cover both dispatch paths. Existing delivery inspection alone cannot reconstruct uncommitted changes.",
+  "suggestions": [
+    {
+      "id": "S1",
+      "kind": "architecture",
+      "title": "Validate the contract at admission for MCP and native attempts",
+      "rationale": "parse_task_files ignores prose. Check the authoritative task before run_chunk and prepare_native reserve resources, and bind its digest to the attempt so a contract edit requires renewed validation.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py",
+        "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/fidelity.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S2",
+      "kind": "risk",
+      "title": "Preserve staged, unstaged and untracked content independently of branch history",
+      "rationale": "Inspection reports a dirty flag and untracked names. Capture recoverable content and hashes before cleanup, bind review to that snapshot, and retain the worktree if capture fails or the snapshot becomes stale.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/inspection.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    },
+    {
+      "id": "S3",
+      "kind": "testing",
+      "title": "Exercise cleanup after restart and with conflict retention disabled",
+      "rationale": "The manager force-removes created worktrees except explicitly retained conflicts. Require durable recovery_pending enforcement independent of keep_conflicted, including after execution turnover. Test that a failed handoff retains the original work until recovery is verified.",
+      "affected_paths": [
+        "packages/ai-parrot/src/parrot/flows/dev_loop/worktree_manager.py",
+        "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py"
+      ],
+      "risk": "high",
+      "confidence": "high"
+    }
+  ]
+}
