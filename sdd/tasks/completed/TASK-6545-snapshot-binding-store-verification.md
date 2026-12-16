@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1034 — Shared Catalog Dataset Snapshots
 **Spec**: `sdd/specs/shared-catalog-dataset-snapshots.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: critical
 **Estimated effort**: S
 **Depends-on**: TASK-6522, TASK-6524
@@ -96,3 +96,19 @@ comes from the store protocol.
 Folded into FEAT-1034 by `/sdd-fix issue:1a46f0bd35c4` and implemented inline.
 
 ## Completion Note
+
+**Completed by**: agent:sdd-fix:d4c9b8c5 (/sdd-fix, folded into FEAT-1034 at the user's request) · **Date**: 2026-12-16 ·
+**Implementation commit**: `f6c34ef7cf` · **Resolves**: `issue:1a46f0bd35c4`, `issue:78d7594a767e`
+
+- `DatasetManager._snapshot_binding_candidate` holds the binding pre-checks. `_load_stored_catalog_rows` reads the
+  candidate rows with `await store.get(entry_id)` (gathered; a per-entry failure fails that entry closed) instead of
+  `store._entries`, which `PgCatalogStore` does not have. `_stored_catalog_entry` is removed.
+- `seed_public_snapshot` is now `async`, and `PandasAgent._adopt_catalog_snapshots` awaits it.
+- Scope extension (`2d62af9bd5`): TASK-6547 landed adoption tests in `test_dataset_refresh_sessions.py` after this
+  task was filed. They called `seed_public_snapshot` synchronously and now await it.
+- New test `test_session_provenance_keyed_only_store` uses a store that has only the async API, like `PgCatalogStore`.
+  Validation Commands: 54 passed (`test_dataset_manager_catalog.py`, `test_scoped_bot_lifecycle.py`,
+  `test_dataset_refresh_sessions.py`).
+- Mutation check: with the old `_entries`-only lookup put back, `test_session_provenance_keyed_only_store` fails.
+- Lint: ruff B905 fixed (`zip(..., strict=True)`, both sequences have the same length by construction).
+  `parrot sdd lint apply --base a9a51b00df` changed nothing.

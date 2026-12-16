@@ -168,8 +168,8 @@
       "id": "TASK-6545",
       "title": "Verify snapshot bindings through the async catalog store",
       "slug": "snapshot-binding-store-verification",
-      "file": "sdd/tasks/active/TASK-6545-snapshot-binding-store-verification.md",
-      "status": "pending",
+      "file": "sdd/tasks/completed/TASK-6545-snapshot-binding-store-verification.md",
+      "status": "done",
       "priority": "critical",
       "effort": "S",
       "depends_on": [
@@ -180,7 +180,8 @@
       "parallelism_notes": "Review follow-up for issue:1a46f0bd35c4 and issue:78d7594a767e; touches tool.py, bots/data.py and their adoption tests.",
       "assigned_to": "agent:sdd-fix:d4c9b8c5",
       "started_at": null,
-      "completed_at": null
+      "completed_at": "2026-12-16T21:43:55+00:00",
+      "verification": "verified"
     },
     {
       "feature": "shared-catalog-dataset-snapshots",
@@ -189,8 +190,8 @@
       "id": "TASK-6546",
       "title": "Re-resolve the snapshot cache, back off failed loads and enforce stale limits on adoption",
       "slug": "snapshot-cache-resolution-and-staleness",
-      "file": "sdd/tasks/active/TASK-6546-snapshot-cache-resolution-and-staleness.md",
-      "status": "pending",
+      "file": "sdd/tasks/completed/TASK-6546-snapshot-cache-resolution-and-staleness.md",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -202,7 +203,8 @@
       "parallelism_notes": "Review follow-up for issue:c7cd23b024b2; touches catalog_snapshots.py, datacatalog/catalog.py, test_catalog.py and the data-catalog wiki page.",
       "assigned_to": "agent:sdd-fix:d4c9b8c5",
       "started_at": null,
-      "completed_at": null
+      "completed_at": "2026-12-16T21:43:57+00:00",
+      "verification": "verified"
     }
   ]
 }

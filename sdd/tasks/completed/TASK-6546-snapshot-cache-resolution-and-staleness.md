@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1034 — Shared Catalog Dataset Snapshots
 **Spec**: `sdd/specs/shared-catalog-dataset-snapshots.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6521, TASK-6524, TASK-6525
@@ -92,3 +92,25 @@ class DatasetRefreshScheduler:  # verified: packages/ai-parrot-server/src/parrot
 Folded into FEAT-1034 by `/sdd-fix issue:1a46f0bd35c4` and implemented inline.
 
 ## Completion Note
+
+**Completed by**: agent:sdd-fix:d4c9b8c5 (/sdd-fix, folded into FEAT-1034 at the user's request) · **Date**: 2026-12-16 ·
+**Implementation commit**: `462f5d277e` · **Resolves**: `issue:c7cd23b024b2`
+
+- `DataCatalog.generation` (read-only) exposes the invalidation generation of the caches the catalog reads.
+- `CatalogSnapshotCache.run_due` re-resolves the owner's public view first (`_resolve_due`, coalesced): when the
+  owner catalog's generation changed, every `refresh_interval` (zero disables polling), and `retry_interval` after a
+  failed resolution. New and withdrawn entries are therefore picked up after the first load.
+- `_schedule_load` is shared by `refresh` and `run_due`: a failed load waits until `retry_at` instead of reloading
+  on every pass, and a version past its stale limit is withdrawn (stale age counts from `due_at`; the limit is
+  `max_stale_seconds` while `stale_if_error` holds, otherwise zero). The record itself is kept so the next due load can
+  replace it.
+- `snapshot()` never returns a version past its limit, even before the next poll withdraws it, so adoption cannot take
+  an expired frame.
+- Tests: `test_policy_and_stale_limits` updated for withdraw-not-delete, new `test_periodic_resolution_and_backoff`.
+  Validation Commands plus the feature's test contract (`test_catalog.py`, `test_dataset_manager_catalog.py`,
+  `test_scoped_bot_lifecycle.py`, `test_dataset_refresh_sessions.py`): 94 passed.
+- Mutation check: removing re-resolution, the retry gate, or the expiry check in `snapshot()` each fails one of the two
+  tests above.
+- `wiki/tools/data-catalog.md` describes re-resolution, backoff and stale limits; the techwiki check passes.
+- Lint: `parrot sdd lint apply --base a9a51b00df` changed nothing. Its one residual, F401 `dataclasses.field` unused in
+  `catalog_snapshots.py`, already exists at `a9a51b00df` and is left alone (out of scope).
