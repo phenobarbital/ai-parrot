@@ -30,7 +30,7 @@ import stat
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from parrot.flows.dev_loop.procs import git_env
 from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
@@ -38,6 +38,8 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     RecoveryBlob,
     RecoveryExcluded,
     RecoveryLayer,
+    RecoveryReceipt,
+    RecoveryResolution,
     RecoverySnapshot,
 )
 
@@ -53,6 +55,23 @@ _CREDENTIAL_RE = re.compile(
     r".*\.(pem|key|p12|pfx|keystore|jks))$",
     re.IGNORECASE,
 )
+
+
+PAGE_ITEMS = 8
+EXCERPT_CHARS = 1500
+_LAYER_ORDER = ("committed", "staged", "unstaged", "untracked", "ignored")
+_SECRET_RE = re.compile(
+    r"(?i)((?:api[_-]?key|secret|token|passw(?:or)?d|authorization|bearer|private[_-]?key)\w*\s*[:=]\s*)\S+"
+)
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
+
+
+class RecoveryReviewError(Exception):
+    """A recovery review request was refused; ``code`` is one of the ``recovery_*`` error codes."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code, self.message = code, message
 
 
 class RecoveryCaptureError(Exception):
@@ -160,6 +179,50 @@ async def _inventory(path: str, declared: Sequence[str]) -> str:
     return h.hexdigest()
 
 
+def _redact(text: str) -> str:
+    """Mask credential-looking assignments and private-key blocks before text leaves the private store."""
+    text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+    return _SECRET_RE.sub(lambda m: m.group(1) + "[REDACTED]", text)
+
+
+def _excerpt(data: bytes) -> Tuple[str, str]:
+    """Return ``(excerpt, unavailable_reason)``: bounded, redacted text, or why it cannot be previewed."""
+    if b"\0" in data[:8192]:
+        return "", "binary"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "", "binary"
+    return _redact(text[:EXCERPT_CHARS]), ""
+
+
+def _patch_sections(layer: str, data: bytes) -> List[Dict[str, Any]]:
+    """Split one layer patch into per-path preview items (bytes are never applied or executed)."""
+    items: List[Dict[str, Any]] = []
+    for chunk in re.split(rb"(?m)^(?=diff --git )", data):
+        if not chunk.startswith(b"diff --git "):
+            continue
+        head = chunk.split(b"\n", 1)[0].decode("utf-8", "replace")
+        plus = re.search(rb"(?m)^\+\+\+ b/(.+)$", chunk)
+        rename = re.search(rb"(?m)^rename to (.+)$", chunk)
+        if plus:
+            path = plus.group(1).decode("utf-8", "replace")
+        elif rename:
+            path = rename.group(1).decode("utf-8", "replace")
+        else:
+            path = head.rsplit(" b/", 1)[-1] if " b/" in head else head
+        if b"GIT binary patch" in chunk or b"\nBinary files " in chunk:
+            text, reason = "", "binary"
+        else:
+            text, reason = _excerpt(chunk)
+        items.append({"layer": layer, "path": path, "excerpt": text, "unavailable_reason": reason})
+    return items
+
+
+def _item_key(item: Dict[str, Any]) -> Tuple[str, str]:
+    return (item["layer"], item["path"])
+
+
 class RecoveryStore:
     """Holds and immutable snapshots for rejected attempts, rooted under a private durable directory.
 
@@ -224,18 +287,21 @@ class RecoveryStore:
     async def release(self, attempt_uid: str) -> None:
         """Mark an attempt settled (merged or verified empty). A persistence error keeps the hold."""
         async with self.lock_for(attempt_uid):
-            record = self._held.get(attempt_uid)
-            if record is None and self.root is None:
+            await self._release_locked(attempt_uid)
+
+    async def _release_locked(self, attempt_uid: str) -> None:
+        record = self._held.get(attempt_uid)
+        if record is None and self.root is None:
+            return
+        released = dict(record or {"attempt_uid": attempt_uid})
+        released["state"] = "released"
+        if self.root is not None and (self._attempt_dir(attempt_uid) / "hold.json").exists():
+            try:
+                await asyncio.to_thread(self._write_hold_sync, attempt_uid, released)
+            except OSError:
+                self.logger.warning("could not release hold of %s; it stays held", attempt_uid, exc_info=True)
                 return
-            released = dict(record or {"attempt_uid": attempt_uid})
-            released["state"] = "released"
-            if self.root is not None and (self._attempt_dir(attempt_uid) / "hold.json").exists():
-                try:
-                    await asyncio.to_thread(self._write_hold_sync, attempt_uid, released)
-                except OSError:
-                    self.logger.warning("could not release hold of %s; it stays held", attempt_uid, exc_info=True)
-                    return
-            self._held.pop(attempt_uid, None)
+        self._held.pop(attempt_uid, None)
 
     async def held_branches(self) -> Set[str]:
         """Branches of every unreleased hold (in memory and persisted by earlier runs)."""
@@ -462,6 +528,7 @@ class RecoveryStore:
         )
         snapshot = snapshot.model_copy(update={"digest": _snapshot_digest(snapshot)})
         await asyncio.to_thread(self._publish_sync, attempt_uid, snapshot, pending)
+        await self._note_snapshot(attempt_uid, snapshot.digest)
         if self._evidence is not None and _EXECUTION_UUID_RE.match(execution_id or ""):
             try:
                 await self._evidence.put_artifact(execution_id, snapshot)
@@ -534,3 +601,299 @@ class RecoveryStore:
     def snapshot_dir(self, attempt_uid: str, digest: str) -> Path:
         """Directory of a published snapshot (``manifest.json`` plus its blobs)."""
         return self._attempt_dir(attempt_uid) / "snapshots" / digest
+
+    # -- review (FEAT-1039: complete, owner-bound review before any disposal) -----------------------------
+
+    async def _note_snapshot(self, attempt_uid: str, digest: str) -> None:
+        """Record the published digest and bump the revision on the hold (caller holds the attempt lock)."""
+        record = self._held.get(attempt_uid)
+        if record is None:
+            record = await asyncio.to_thread(self._read_json, self._hold_path(attempt_uid)) if self.root else None
+        if not isinstance(record, dict) or record.get("state") != "held":
+            return
+        if record.get("snapshot_digest") != digest:
+            record = dict(record, snapshot_digest=digest, revision=int(record.get("revision", 0)) + 1)
+            if self.root is not None:
+                try:
+                    await asyncio.to_thread(self._write_hold_sync, attempt_uid, record)
+                except OSError as exc:
+                    raise RecoveryCaptureError(f"cannot record snapshot digest for {attempt_uid}: {exc}") from exc
+            self._held[attempt_uid] = record
+
+    def _hold_path(self, attempt_uid: str) -> Path:
+        return self._attempt_dir(attempt_uid) / "hold.json"
+
+    @staticmethod
+    def _read_json(path: Path) -> Optional[Dict[str, Any]]:
+        try:
+            data = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    async def pending_attempts(self) -> Dict[str, str]:
+        """``attempt_uid -> task_id`` of every held attempt with a snapshot awaiting review or transfer."""
+        found: Dict[str, str] = {
+            uid: str(rec.get("task_id", ""))
+            for uid, rec in self._held.items()
+            if rec.get("snapshot_digest") and rec.get("state") == "held"
+        }
+        if self.root is not None:
+            found.update(await asyncio.to_thread(self._scan_pending_sync))
+        return found
+
+    def _scan_pending_sync(self) -> Dict[str, str]:
+        out: Dict[str, str] = {}
+        assert self.root is not None
+        if not self.root.is_dir():
+            return out
+        for child in self.root.iterdir():
+            rec = self._read_json(child / "hold.json")
+            if rec and rec.get("state") == "held" and rec.get("snapshot_digest"):
+                out[str(rec.get("attempt_uid") or child.name)] = str(rec.get("task_id", ""))
+        return out
+
+    def _load_review_target(self, attempt_uid: str, execution_id: str) -> Tuple[Dict[str, Any], RecoverySnapshot, Path]:
+        """Load the held record and verified snapshot of *attempt_uid* for its owning execution only."""
+        if self.root is None:
+            raise RecoveryReviewError("recovery_scope_mismatch", "no durable recovery root is configured")
+        record = self._read_json(self._hold_path(attempt_uid))
+        if not record or record.get("state") != "held" or not record.get("snapshot_digest"):
+            raise RecoveryReviewError("recovery_scope_mismatch", f"attempt {attempt_uid} has no held recovery snapshot")
+        if not execution_id or record.get("execution_id") != execution_id:
+            raise RecoveryReviewError(
+                "recovery_scope_mismatch", f"attempt {attempt_uid} is not owned by execution {execution_id}"
+            )
+        directory = self.snapshot_dir(attempt_uid, str(record["snapshot_digest"]))
+        try:
+            snapshot = RecoverySnapshot.model_validate_json((directory / "manifest.json").read_bytes())
+            if snapshot.digest != record["snapshot_digest"] or _snapshot_digest(snapshot) != snapshot.digest:
+                raise RecoveryCaptureError("manifest digest mismatch")
+            self._verify_sync(directory, snapshot)
+        except (OSError, ValueError, RecoveryCaptureError) as exc:
+            raise RecoveryReviewError("recovery_stale", f"stored snapshot cannot be verified: {exc}") from exc
+        return record, snapshot, directory
+
+    @staticmethod
+    def _owner_tag(execution_id: str) -> str:
+        return hashlib.sha256(execution_id.encode()).hexdigest()[:12]
+
+    def _build_items(
+        self, snapshot: RecoverySnapshot, directory: Path, classify: Callable[[str], str]
+    ) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        for blob in snapshot.blobs:
+            if blob.kind == "patch":
+                for item in _patch_sections(blob.layer, (directory / blob.blob).read_bytes()):
+                    items.append(item)
+            elif blob.kind == "symlink":
+                items.append(
+                    {"layer": blob.layer, "path": blob.path, "excerpt": "", "unavailable_reason": "symlink"}
+                )
+            else:
+                text, reason = _excerpt((directory / blob.blob).read_bytes()[: EXCERPT_CHARS * 4])
+                items.append({"layer": blob.layer, "path": blob.path, "excerpt": text, "unavailable_reason": reason})
+        for ex in snapshot.excluded:
+            items.append(
+                {
+                    "layer": ex.layer,
+                    "path": ex.path or f"<{ex.layer}-layer>",
+                    "excerpt": "",
+                    "unavailable_reason": f"excluded:{ex.reason}",
+                }
+            )
+        items.sort(key=lambda i: (_LAYER_ORDER.index(i["layer"]), i["path"]))
+        unique: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for item in items:
+            unique.setdefault(_item_key(item), item)
+        out = list(unique.values())
+        for item in out:
+            item["scope"] = classify(item["path"])
+            item["previewable"] = not item["unavailable_reason"]
+        return out
+
+    async def report(
+        self,
+        attempt_uid: str,
+        execution_id: str,
+        cursor: Optional[str],
+        *,
+        classify: Callable[[str], str],
+        context: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """One redacted page of the authorized snapshot; the last page binds the completed-report receipt.
+
+        Raises:
+            RecoveryReviewError: ``recovery_scope_mismatch`` (foreign attempt/owner/cursor),
+                ``recovery_stale`` (cursor or snapshot revision no longer current, or an unissued page).
+        """
+        async with self.lock_for(attempt_uid):
+            return await asyncio.to_thread(self._report_sync, attempt_uid, execution_id, cursor, classify, context or {})
+
+    def _report_sync(
+        self,
+        attempt_uid: str,
+        execution_id: str,
+        cursor: Optional[str],
+        classify: Callable[[str], str],
+        context: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        record, snapshot, directory = self._load_review_target(attempt_uid, execution_id)
+        revision = int(record.get("revision", 1))
+        tag = self._owner_tag(execution_id)
+        attempt_dir = self._attempt_dir(attempt_uid)
+        review = self._read_json(attempt_dir / "review.json") or {}
+        if (review.get("digest"), review.get("revision"), review.get("owner")) != (snapshot.digest, revision, tag):
+            review = {"digest": snapshot.digest, "revision": revision, "owner": tag, "next_index": 0, "report_ref": ""}
+        index = 0
+        if cursor is not None:
+            parts = cursor.split(".")
+            if len(parts) != 4 or not parts[2].isdigit() or not parts[1].isdigit():
+                raise RecoveryReviewError("recovery_scope_mismatch", "malformed cursor")
+            if parts[3] != tag:
+                raise RecoveryReviewError("recovery_scope_mismatch", "cursor was issued to another reviewer")
+            if parts[0] != snapshot.digest[:16] or int(parts[1]) != revision:
+                raise RecoveryReviewError("recovery_stale", "cursor belongs to a superseded snapshot revision")
+            index = int(parts[2])
+            if index > int(review["next_index"]):
+                raise RecoveryReviewError("recovery_stale", "cursor skips a page that was never retrieved")
+        items = self._build_items(snapshot, directory, classify)
+        total = len(items)
+        page = items[index : index + PAGE_ITEMS]
+        new_index = index + len(page)
+        if new_index > int(review["next_index"]):
+            review["next_index"] = new_index
+        complete = new_index >= total
+        next_cursor = None if complete else f"{snapshot.digest[:16]}.{revision}.{new_index}.{tag}"
+        report_ref = ""
+        if int(review["next_index"]) >= total:
+            report_ref = hashlib.sha256(
+                _canonical(
+                    {"attempt": attempt_uid, "digest": snapshot.digest, "revision": revision, "owner": tag,
+                     "items": [list(_item_key(i)) for i in items]}
+                )
+            ).hexdigest()
+            review["report_ref"] = report_ref
+        _atomic_write(attempt_dir / "review.json", _canonical(review))
+        data: Dict[str, Any] = {
+            "attempt_uid": attempt_uid,
+            "snapshot_digest": snapshot.digest,
+            "revision": revision,
+            "complete_snapshot": snapshot.complete,
+            "total_items": total,
+            "page_start": index,
+            "items": page,
+            "cursor": next_cursor,
+            "report_ref": report_ref if complete else "",
+            "decision": self._read_json(attempt_dir / "decision.json"),
+        }
+        data.update(context)
+        return data
+
+    async def resolve(
+        self,
+        attempt_uid: str,
+        execution_id: str,
+        resolution: RecoveryResolution,
+        *,
+        classify: Callable[[str], str],
+    ) -> Tuple[RecoveryReceipt, bool]:
+        """Validate complete review evidence and record one decision atomically (compare-and-swap).
+
+        Returns:
+            ``(receipt, is_new)``. An exact replay returns the stored receipt with ``is_new`` False.
+
+        Raises:
+            RecoveryReviewError: ``recovery_conflict`` / ``recovery_stale`` / ``recovery_scope_mismatch`` /
+                ``recovery_review_required``. Nothing is merged, released or erased on error.
+        """
+        async with self.lock_for(attempt_uid):
+            receipt, is_new = await asyncio.to_thread(
+                self._resolve_sync, attempt_uid, execution_id, resolution, classify
+            )
+            if receipt.decision == "discard":
+                await self._release_locked(attempt_uid)
+            return receipt, is_new
+
+    def _resolve_sync(
+        self, attempt_uid: str, execution_id: str, res: RecoveryResolution, classify: Callable[[str], str]
+    ) -> Tuple[RecoveryReceipt, bool]:
+        record, snapshot, directory = self._load_review_target(attempt_uid, execution_id)
+        attempt_dir = self._attempt_dir(attempt_uid)
+        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+
+        def _existing() -> Optional[RecoveryReceipt]:
+            stored = self._read_json(attempt_dir / "decision.json")
+            if stored is None:
+                return None
+            receipt = RecoveryReceipt.model_validate(stored)
+            if receipt.request_id == res.request_id and receipt.payload_digest == payload_digest:
+                return receipt
+            raise RecoveryReviewError(
+                "recovery_conflict", f"attempt {attempt_uid} already has a different recorded decision"
+            )
+
+        prior = _existing()
+        if prior is not None:
+            return prior, False
+        revision = int(record.get("revision", 1))
+        if res.snapshot_digest != snapshot.digest or res.revision != revision:
+            raise RecoveryReviewError("recovery_stale", "resolution targets a superseded snapshot or revision")
+        tag = self._owner_tag(execution_id)
+        review = self._read_json(attempt_dir / "review.json") or {}
+        if (
+            not review.get("report_ref")
+            or review.get("report_ref") != res.report_ref
+            or (review.get("digest"), review.get("revision"), review.get("owner")) != (snapshot.digest, revision, tag)
+        ):
+            raise RecoveryReviewError(
+                "recovery_review_required", "retrieve every page of the report before resolving; report_ref is not current"
+            )
+        items = self._build_items(snapshot, directory, classify)
+        expected = {_item_key(i) for i in items}
+        given = [(d.layer, d.path) for d in res.paths]
+        if len(set(given)) != len(given):
+            raise RecoveryReviewError("recovery_review_required", "duplicate path dispositions")
+        unknown = set(given) - expected
+        if unknown:
+            raise RecoveryReviewError("recovery_scope_mismatch", f"paths outside the snapshot: {sorted(unknown)[:5]}")
+        missing = expected - set(given)
+        if missing:
+            raise RecoveryReviewError(
+                "recovery_review_required", f"{len(missing)} path(s) lack a disposition, e.g. {sorted(missing)[:3]}"
+            )
+        actions = {d.action for d in res.paths}
+        if res.decision == "discard" and "reuse" in actions:
+            raise RecoveryReviewError("recovery_review_required", "a discard cannot mark a path for reuse")
+        if res.decision == "reuse" and "reuse" not in actions:
+            raise RecoveryReviewError("recovery_review_required", "a reuse decision needs at least one reused path")
+        if res.decision == "discard" and not snapshot.complete:
+            raise RecoveryReviewError(
+                "recovery_review_required", "the snapshot is incomplete; the original attempt must be retained"
+            )
+        receipt = RecoveryReceipt(
+            attempt_uid=attempt_uid,
+            request_id=res.request_id,
+            decision=res.decision,
+            state="resolved" if res.decision == "discard" else "pending_transfer",
+            snapshot_digest=snapshot.digest,
+            revision=revision,
+            report_ref=res.report_ref,
+            reviewer_execution_id=execution_id,
+            payload_digest=payload_digest,
+            path_count=len(res.paths),
+            decided_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        )
+        tmp = attempt_dir / f".decision.{uuid.uuid4().hex}.tmp"
+        _atomic_write(tmp, _canonical(receipt.model_dump(mode="json")))
+        try:
+            os.link(tmp, attempt_dir / "decision.json")  # compare-and-swap: fails if a decision already exists
+        except FileExistsError:
+            prior = _existing()
+            if prior is not None:
+                return prior, False
+            raise
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+        return receipt, True

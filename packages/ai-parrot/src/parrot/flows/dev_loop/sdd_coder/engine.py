@@ -94,6 +94,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     NativePrep,
     OrphanBranch,
     PlannedTask,
+    RecoveryResolution,
     RecoverySnapshot,
     RosterConfig,
     RosterSeat,
@@ -101,7 +102,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     TaskResult,
     ValidationVerdictModel,
 )
-from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryStore
+from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryReviewError, RecoveryStore
 from parrot.flows.dev_loop.test_scope.verdict import VERDICT_SCHEMA, render_for_prompt, verdict_to_json
 from parrot.flows.dev_loop.test_scope.runners.registry import load_registry
 from parrot.flows.dev_loop.sdd_coder.optimization_models import (
@@ -804,6 +805,17 @@ class SddCoderEngine:
         self._assigner, self._opened = ChunkAssigner(self.seats), True
 
     async def begin_execution(
+        self,
+        feature: str,
+        worktree: str,
+        execution_id: str,
+    ) -> "ExecutionPoolView":
+        """Begin or resume an execution (see `_begin_execution_core`); surfaces attempts awaiting recovery review."""
+        view = await self._begin_execution_core(feature, worktree, execution_id)
+        pending = sorted(await self._recovery.pending_attempts())
+        return view.model_copy(update={"recovery_pending": pending}) if pending else view
+
+    async def _begin_execution_core(
         self,
         feature: str,
         worktree: str,
@@ -2128,6 +2140,7 @@ class SddCoderEngine:
                     execution_id=execution_id,
                     pool_generation=pool_generation,
                     suspension_summary=suspension_summary,
+                    recovery_pending=sorted(await self._recovery.pending_attempts()),
                 )
             seats = pool.seats
             probe_results = [
@@ -2269,6 +2282,7 @@ class SddCoderEngine:
             execution_id=execution_id or "",
             pool_generation=pool_generation,
             suspension_summary=suspension_summary,
+            recovery_pending=sorted(await self._recovery.pending_attempts()),
         )
         # Cache the computed plan, keyed by feature_id (and execution_id when present).
         # For execution pools, also store against execution_id for private cache.
@@ -2688,6 +2702,8 @@ class SddCoderEngine:
         # next attempt number, forked from the red branch, verdict carried in NativePrep.
         attempt, repair_from, verdict = 1, None, ""
         red = self._validation_reds.get((execution_id or "", task_id))
+        if red is None:
+            await self._require_no_pending_recovery(task_id)
         if red is not None and red[1] < 3:
             repair_from, attempt, verdict = red[0], red[1] + 1, red[2]
         prep = await self._reserve_native_attempt(
@@ -3418,6 +3434,8 @@ class SddCoderEngine:
             execution_id=execution_id,
         )
         attempt_uid = self._attempt_uid_for(task.task_id, branch)
+        if attempt_uid in self._recovery_meta and result.diagnostics:
+            self._recovery_meta[attempt_uid]["diagnostic"] = result.diagnostics[:1000]
         if result.outcome == "merged":
             await self._recovery.release(attempt_uid)
             self._recovery_meta.pop(attempt_uid, None)
@@ -3521,7 +3539,12 @@ class SddCoderEngine:
         if attempt_uid not in self._recovery_meta:
             try:
                 await self._hold_attempt(
-                    ctx, task, attempt_uid=attempt_uid, branch=branch, path=path, execution_id=execution_id
+                    ctx,
+                    task,
+                    attempt_uid=attempt_uid,
+                    branch=branch,
+                    path=path,
+                    execution_id=execution_id,
                 )
             except CoderFailure:
                 return "capture_failed", ""
@@ -3891,6 +3914,102 @@ class SddCoderEngine:
                 drift=True,
                 example=_CONTRACT_EXAMPLE,
             )
+
+    async def _require_no_pending_recovery(self, task_id: str) -> None:
+        """Block a replacement attempt while an earlier attempt of *task_id* awaits review or transfer.
+
+        Raises:
+            CoderFailure: ``recovery_review_required`` naming the pending attempt.
+        """
+        for other, other_task in sorted((await self._recovery.pending_attempts()).items()):
+            if other_task == task_id:
+                raise CoderFailure(
+                    "recovery_review_required",
+                    f"{task_id} has unreviewed recovery work in attempt {other}; resolve it with "
+                    "coder_recovery_report / coder_resolve_recovery before replacing it",
+                    attempt_uid=other,
+                )
+
+    async def _recovery_target(
+        self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
+    ) -> Tuple[_FeatureCtx, Callable[[str], str], Dict[str, Any]]:
+        """Authorize one recovery review call: owned execution, known task, held attempt of that task."""
+        ctx = await self._resolve_feature(feature, worktree)
+        self._require_execution_owns(ctx, execution_id)
+        pending = await self._recovery.pending_attempts()
+        if pending.get(attempt_uid) != task_id:
+            raise CoderFailure(
+                "recovery_scope_mismatch",
+                f"attempt {attempt_uid} holds no recovery snapshot for {task_id}",
+                attempt_uid=attempt_uid,
+            )
+        meta = self._recovery_meta.get(attempt_uid, {})
+        declared: Set[str] = set()
+        task_file = meta.get("task_file", "")
+        if task_file:
+            try:
+                task_md = await asyncio.to_thread(Path(ctx.worktree, task_file).read_text, "utf-8")
+                declared = set(parse_task_files(task_md))
+            except OSError:
+                declared = set()
+
+        def classify(path: str) -> str:
+            if is_protected_sdd_path(path):
+                return "protected"
+            if not declared:
+                return "unknown"
+            return "declared" if path in declared else "undeclared"
+
+        context: Dict[str, Any] = {
+            "task_id": task_id,
+            "original_diagnostic": meta.get("diagnostic", ""),
+            "available_checks": sorted(self._review_checks.get(attempt_uid, ("", set()))[1])
+            if attempt_uid in self._review_checks
+            else [],
+        }
+        return ctx, classify, context
+
+    async def recovery_report(
+        self,
+        feature: str,
+        worktree: str,
+        task_id: str,
+        execution_id: str,
+        attempt_uid: str,
+        cursor: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Inspect one authorized recovery snapshot page; never executes, applies or merges its content.
+
+        Raises:
+            CoderFailure: execution/feature errors, or ``recovery_scope_mismatch`` / ``recovery_stale``.
+        """
+        _ctx, classify, context = await self._recovery_target(feature, worktree, task_id, execution_id, attempt_uid)
+        try:
+            return await self._recovery.report(attempt_uid, execution_id, cursor, classify=classify, context=context)
+        except RecoveryReviewError as exc:
+            raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
+
+    async def resolve_recovery(
+        self,
+        feature: str,
+        worktree: str,
+        task_id: str,
+        execution_id: str,
+        attempt_uid: str,
+        resolution: RecoveryResolution,
+    ) -> Dict[str, Any]:
+        """Record a complete, owner-bound review decision. Never merges and never erases on error.
+
+        A ``discard`` releases the hold; every other decision leaves the attempt held, pending transfer.
+        """
+        _ctx, classify, _context = await self._recovery_target(feature, worktree, task_id, execution_id, attempt_uid)
+        try:
+            receipt, is_new = await self._recovery.resolve(attempt_uid, execution_id, resolution, classify=classify)
+        except RecoveryReviewError as exc:
+            raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
+        if receipt.decision == "discard":
+            self._recovery_meta.pop(attempt_uid, None)
+        return {"receipt": receipt.model_dump(mode="json"), "replayed": not is_new}
 
     async def cleanup(
         self, feature: str, worktree: str, keep_conflicted: bool = True, execution_id: Optional[str] = None
@@ -5441,6 +5560,7 @@ class SddCoderEngine:
                 raise CoderFailure("task_not_in_plan", f"{task_id} is not in the current chunk plan")
             if planned.native:
                 raise CoderFailure("task_not_in_plan", f"{task_id} is a native task — use coder_prepare_native")
+            await self._require_no_pending_recovery(task_id)
             # Admission (spec: "revalidate ... before run_chunk and prepare_native
             # side effects"): a stale assessment blocks BEFORE any worktree is
             # allocated or job registered -- `_assessment_for` raises
