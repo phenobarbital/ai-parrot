@@ -16,14 +16,14 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent loader and unit tests own agent_file.py and test_agent_file.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T00:36:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6497-agent-datasets-loader.md"
     },
@@ -34,14 +34,14 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent edits to sql.py and query_slug.py preserve the fetch API.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T00:36:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6498-dataset-source-redaction.md"
     },
@@ -52,7 +52,7 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -62,7 +62,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6497 supplies load_agent_datasets_file and merge_agent_datasets. TASK-6498 supplies redacted fetch paths exercised by the integration tests.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T00:36:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6499-apply-agent-datasets.md"
     },
@@ -73,7 +73,7 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -82,7 +82,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6499 consumes _agent_datasets_dir and publishes _agent_datasets_contributed and the effective revision.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T00:36:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6500-studio-agent-datasets.md"
     },
@@ -93,7 +93,7 @@
       "feature_id": "FEAT-1033",
       "feature": "agent-datasets-yaml",
       "spec": "sdd/specs/agent-datasets-yaml.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -104,7 +104,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6497 defines the linked agent_file API. TASK-6499 supplies tooling_failures and replay behavior. TASK-6500 supplies Studio path and override semantics.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-16T00:36:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6501-agent-datasets-docs.md"
     }
