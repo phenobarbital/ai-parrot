@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import time
 import typing
@@ -194,6 +196,88 @@ _CANCELLED_ATTEMPT_ERROR = "CancelledError: attempt cancelled during dispatch"
 
 #: Highest sub-worktree attempt number `_free_attempt` hands out for one task+execution.
 _MAX_ATTEMPT_NUMBER = 20
+
+
+_CONTRACT_SECTION = "## Files to Create / Modify"
+_CONTRACT_EXAMPLE = "| File | Action | Description |\n|---|---|---|\n| `packages/<dist>/src/<module>.py` | MODIFY | what changes |"
+_CONTRACT_HEADING = re.compile(r"^## Files to Create ?/ ?Modify\s*$", re.M)
+_CONTRACT_NEXT_HEADING = re.compile(r"^## ", re.M)
+_CONTRACT_TICKS = re.compile(r"`([^`\s]+)`")
+_CONTRACT_GLOB_CHARS = frozenset("*?[]{}")
+_CONTRACT_AMBIGUOUS_BULLET = re.compile(r"^-\s*`[^`\s]+`\s*(?:,|/|\+|and|or)?\s*`[^`\s]+`")
+
+
+def _contract_problems(task_md: str) -> List[str]:
+    """Every reason the ``## Files to Create / Modify`` section is not a valid implementation target set."""
+    heading = _CONTRACT_HEADING.search(task_md)
+    if heading is None:
+        return [f"no '{_CONTRACT_SECTION}' section"]
+    body = task_md[heading.end() :]
+    nxt = _CONTRACT_NEXT_HEADING.search(body)
+    body = body[: nxt.start()] if nxt else body
+    problems: List[str] = []
+    for raw in body.splitlines():
+        line = raw.strip()
+        if line.startswith("-") and _CONTRACT_AMBIGUOUS_BULLET.match(line):
+            problems.append(f"ambiguous multiple targets on one bullet: {line[:80]!r}")
+        elif line.startswith("|"):
+            first_cell = line.strip("|").split("|", 1)[0]
+            if len(_CONTRACT_TICKS.findall(first_cell)) > 1:
+                problems.append(f"ambiguous multiple targets in one table row: {line[:80]!r}")
+    declared = parse_task_files(task_md)
+    if not declared:
+        problems.append("no backticked repo-relative file in any table row or dash bullet (prose is never a declaration)")
+    for path in declared:
+        norm = posixpath.normpath(path)
+        if path.startswith("/") or "\\" in path or re.match(r"^[A-Za-z]:", path):
+            problems.append(f"{path!r} is an absolute path")
+        elif ".." in path.split("/"):
+            problems.append(f"{path!r} contains path traversal")
+        elif _CONTRACT_GLOB_CHARS & set(path):
+            problems.append(f"{path!r} is a glob, not one file")
+        elif path.endswith("/") or norm != path:
+            problems.append(f"{path!r} is not a normalized repo-relative file path")
+        elif is_protected_sdd_path(path) or is_protected_agent_config(path):
+            problems.append(f"{path!r} is a protected path a coder may never change")
+    return problems
+
+
+def _require_contract(
+    task_md: str, *, task_file: str = "", task_id: str = ""
+) -> tuple[str, ...]:
+    """Validate declared paths before allocation or raise invalid_task_contract without charging a seat.
+
+    Args:
+        task_md: The task markdown.
+        task_file: Repo-relative task path, echoed in the failure.
+        task_id: Task id, echoed in the failure as ``task_ids``.
+
+    Returns:
+        The normalized, sorted target set the task authorizes.
+
+    Raises:
+        CoderFailure: ``invalid_task_contract`` with the file, section, offending task ids and an example.
+    """
+    problems = _contract_problems(task_md)
+    if problems:
+        raise CoderFailure(
+            "invalid_task_contract",
+            f"{task_id or 'task'} ({task_file or 'unknown file'}) has an invalid '{_CONTRACT_SECTION}' "
+            f"declaration: {'; '.join(problems)}. Only the task owner may correct it, then replan.",
+            task_file=task_file,
+            section=_CONTRACT_SECTION,
+            task_ids=[task_id] if task_id else [],
+            problems=problems,
+            example=_CONTRACT_EXAMPLE,
+        )
+    return tuple(sorted(set(parse_task_files(task_md))))
+
+
+def _contract_digest(task_md: str, targets: tuple[str, ...]) -> str:
+    """Digest binding the whole task content and its authorized target set."""
+    h = hashlib.sha256(task_md.encode("utf-8"))
+    h.update(b"\0" + "\n".join(targets).encode("utf-8"))
+    return h.hexdigest()
 
 
 def _index_slug(index_path: str) -> str:
@@ -528,6 +612,8 @@ class SddCoderEngine:
             {}
         )  # feature_id -> most recently computed plan (see plan()/_cached_plan)
         self._jobs = JobTable()
+        # (execution_id or "", task_id) -> (task digest, authorized targets) bound at plan time.
+        self._contract_bindings: Dict[Tuple[str, str], Tuple[str, Tuple[str, ...]]] = {}
         self._merge_lock = asyncio.Lock()
         self._managers: Dict[str, SubWorktreeManager] = {}  # key: f"{task_id}.a{attempt}"
         self._job_worktrees: Dict[str, str] = {}  # job_id -> feature worktree, for re-journaling in wait()
@@ -2068,6 +2154,21 @@ class SddCoderEngine:
 
         for task_ref in wave:
             try:
+                # Admission: an implementation task with no valid declared target never reaches a seat.
+                try:
+                    digest, targets = await self._read_contract(ctx, task_ref.id, task_ref.file)
+                except CoderFailure as bad:
+                    blocked_task_ids.add(task_ref.id)
+                    routing_blocks.append(
+                        ComplexityBlock(
+                            task_id=task_ref.id,
+                            code="complexity_contract_invalid",
+                            message=f"{bad.code}: {bad.message}",
+                            details={"contract_code": bad.code, **bad.details},
+                        )
+                    )
+                    continue
+                self._contract_bindings[(execution_id or "", task_ref.id)] = (digest, targets)
                 # Get assessment for this task
                 planned_task = PlannedTask(
                     task_id=task_ref.id,
@@ -2619,6 +2720,8 @@ class SddCoderEngine:
 
         ``repair_from`` (FEAT-709) forks the sub-worktree from a red attempt branch.
         """
+        # Fresh contract check (also for retries and calls bypassing plan) before any admission/worktree.
+        await self._admit_contract(ctx, [(task.task_id, task.task_file)], execution_id=execution_id)
         lock = self._native_prep_locks.setdefault((execution_id or "", task.task_id), asyncio.Lock())
         async with lock:
             reused_reservation = False
@@ -3303,6 +3406,19 @@ class SddCoderEngine:
             )
         task_md = await asyncio.to_thread(task_md_path.read_text, "utf-8")
         expected = parse_task_files(task_md)
+        bound_exec = execution_id or (self._branch_attempts.get(branch) or ("", ""))[1]
+        bound = self._contract_bindings.get((bound_exec or "", task.task_id))
+        if bound is not None and bound[0] != _contract_digest(task_md, tuple(sorted(set(expected)))):
+            return TaskResult(
+                task_id=task.task_id,
+                outcome="failed",
+                branch=branch,
+                worktree_path=path,
+                diagnostics=(
+                    f"invalid_task_contract: task contract of {task.task_id} changed since planning; "
+                    "call coder_plan again before consolidating"
+                ),
+            )
 
         blocked = await self._commit_declared_changes(task, expected, branch=branch, path=path, feature=ctx.feature)
         if blocked is not None:
@@ -3541,6 +3657,72 @@ class SddCoderEngine:
             result = result.model_copy(update={"attempts": [last_attempt]})
 
         return result
+
+    async def _read_contract(self, ctx: _FeatureCtx, task_id: str, task_file: str) -> Tuple[str, tuple[str, ...]]:
+        """Re-read the task markdown and validate it; returns ``(digest, targets)``. Read-only."""
+        try:
+            path = await asyncio.to_thread(lambda: Path(ctx.worktree, task_file).resolve())
+            root = await asyncio.to_thread(lambda: Path(ctx.worktree).resolve())
+            if not (path == root or str(path).startswith(str(root) + os.sep)):
+                raise OSError("resolves outside the feature worktree")
+            task_md = await asyncio.to_thread(path.read_text, "utf-8")
+        except OSError as exc:
+            raise CoderFailure(
+                "invalid_task_contract",
+                f"{task_id} ({task_file}): task file unreadable ({exc}); only the task owner may fix it, then replan",
+                task_file=task_file,
+                section=_CONTRACT_SECTION,
+                task_ids=[task_id],
+                problems=[str(exc)],
+                example=_CONTRACT_EXAMPLE,
+            ) from exc
+        targets = _require_contract(task_md, task_file=task_file, task_id=task_id)
+        return _contract_digest(task_md, targets), targets
+
+    async def _admit_contract(
+        self, ctx: _FeatureCtx, task_ids_files: List[Tuple[str, str]], *, execution_id: Optional[str]
+    ) -> None:
+        """Validate every task's declaration and compare with the plan-time binding before any launch.
+
+        All tasks are checked first and the offending ids reported together, so a mixed chunk never
+        partially launches. Drift of the task digest or target set since planning requires a replan.
+        """
+        invalid: List[CoderFailure] = []
+        drifted: List[str] = []
+        for task_id, task_file in task_ids_files:
+            try:
+                digest, targets = await self._read_contract(ctx, task_id, task_file)
+            except CoderFailure as exc:
+                invalid.append(exc)
+                continue
+            bound = self._contract_bindings.get((execution_id or "", task_id))
+            if bound is not None and bound != (digest, targets):
+                drifted.append(task_id)
+            elif bound is None:
+                self._contract_bindings[(execution_id or "", task_id)] = (digest, targets)
+        if invalid:
+            if len(invalid) == 1 and not drifted:
+                raise invalid[0]
+            ids = [i for exc in invalid for i in exc.details.get("task_ids", [])]
+            raise CoderFailure(
+                "invalid_task_contract",
+                "invalid implementation target declaration; "
+                + " | ".join(exc.message for exc in invalid),
+                task_file=[exc.details.get("task_file", "") for exc in invalid],
+                section=_CONTRACT_SECTION,
+                task_ids=ids + drifted,
+                problems=[p for exc in invalid for p in exc.details.get("problems", [])],
+                example=_CONTRACT_EXAMPLE,
+            )
+        if drifted:
+            raise CoderFailure(
+                "invalid_task_contract",
+                f"task contract changed since planning for {', '.join(drifted)}; call coder_plan again",
+                section=_CONTRACT_SECTION,
+                task_ids=drifted,
+                drift=True,
+                example=_CONTRACT_EXAMPLE,
+            )
 
     async def cleanup(
         self, feature: str, worktree: str, keep_conflicted: bool = True, execution_id: Optional[str] = None
@@ -4893,6 +5075,15 @@ class SddCoderEngine:
                 err = rec.error
 
             if retry is not None:
+                try:
+                    await self._admit_contract(ctx, [(task.task_id, task.task_file)], execution_id=execution_id)
+                except CoderFailure as drift:
+                    retry = None
+                    note = f"{drift.code}: {drift.message}"
+                    rec = rec.model_copy(update={"error": f"{rec.error}\n{note}" if rec.error else note})
+                    attempts[-1] = rec
+                    err = rec.error
+            if retry is not None:
                 tried_seats.add(retry.label)
                 # Emit attempt 1's own outcome NOW, before running the
                 # retry: `_run_task` only returns ONE `TaskResult`, so if
@@ -5042,6 +5233,11 @@ class SddCoderEngine:
             # `complexity_plan_stale` rather than silently reusing an assignment
             # this displayed plan no longer matches.
             await self._assessment_for(ctx, planned, planned.task_file, execution_id=execution_id)
+
+        # Whole-chunk contract admission BEFORE any job/worktree/seat is touched.
+        await self._admit_contract(
+            ctx, [(tid, first[tid].task_file) for tid in task_ids], execution_id=execution_id
+        )
 
         # FEAT-559: Use execution pool's seats when available
         if pool is not None:
