@@ -38,7 +38,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -46,8 +46,9 @@
       "parallelism_notes": "no dependencies; owns every edit to clients/tool_loop_guard.py (shared by M1 and M2 per spec Worktree Strategy)",
       "assigned_to": null,
       "started_at": "2026-12-16T02:29:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6502-efficiency-policy-and-guard-decisions.md"
+      "completed_at": "2026-12-16T02:35:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6502-efficiency-policy-and-guard-decisions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6503",
