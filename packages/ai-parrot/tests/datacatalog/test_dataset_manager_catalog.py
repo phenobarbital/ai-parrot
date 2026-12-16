@@ -8,22 +8,26 @@ import sys
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 
 from parrot.auth.context import _pctx_var
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope, _caller, bind_caller
-from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.catalog import DataCatalog, CatalogView
 from parrot.datacatalog.models import (
     CatalogEntry,
     CatalogGrant,
     Confidentiality,
+    ResolvedEntry,
     TRUSTED_INTERNAL,
 )
 from parrot.datacatalog.store import InMemoryCatalogStore
+from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
 from parrot.tools.dataset_manager.config import DatasetManagerConfig
-from parrot.tools.dataset_manager.tool import DatasetManager
+from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+from parrot.tools.dataset_manager.tool import DatasetEntry, DatasetManager
 
 
 class _FixedClearance:
@@ -471,3 +475,278 @@ async def test_replay_reads_the_slug_of_the_source_tenant(monkeypatch: pytest.Mo
     view = CatalogView((ResolvedEntry(entry=entry, tenant="epson", exposed_name="sales"),))
     assert await DatasetManager().replay_datasources(view.datasources()) == ["sales"]
     assert seen == ["epson"]
+
+
+# ── FEAT-1034 (spec §4, M2): private snapshot adoption ──────────────────────
+
+_SALES_FRAME = pd.DataFrame(
+    {
+        "region": ["east", "west", "east"],
+        "amount": [10.0, 20.0, 30.0],
+        "orders": [1, 2, 3],
+    }
+)
+_VISITS_FRAME = pd.DataFrame(
+    {
+        "region": ["east", "west"],
+        "visits": [100, 200],
+    }
+)
+
+
+class _RecordingSnapshotStore(InMemoryCatalogStore):
+    """In-memory store that counts reads (list) separately from writes (save)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.list_calls = 0
+
+    async def list(self, **kwargs: object) -> list[CatalogEntry]:
+        self.list_calls += 1
+        return await super().list(**kwargs)
+
+
+async def _snapshot_store() -> _RecordingSnapshotStore:
+    """Two tenants, synthetic public sales and visits query_slug entries."""
+    store = _RecordingSnapshotStore()
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "sales",
+                "tenant": None,
+                "category": "finance",
+                "confidentiality": Confidentiality.PUBLIC,
+                "payload": {"kind": "query_slug", "name": "sales", "slug": "public_sales"},
+            }
+        )
+    )
+    await store.save(
+        CatalogEntry.model_validate(
+            {
+                "name": "visits",
+                "tenant": None,
+                "category": "finance",
+                "confidentiality": Confidentiality.PUBLIC,
+                "payload": {"kind": "query_slug", "name": "visits", "slug": "public_visits"},
+            }
+        )
+    )
+    return store
+
+
+def _snapshot_frames() -> dict[str, pd.DataFrame]:
+    """Fresh synthetic frames per fetch so published versions never alias test locals."""
+    return {"public_sales": _SALES_FRAME.copy(deep=True), "public_visits": _VISITS_FRAME.copy(deep=True)}
+
+
+def _patch_snapshot_fetch(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Serve synthetic frames offline and count source fetches per slug."""
+    fetches: list[str] = []
+
+    async def _fetch(self: QuerySlugSource, **params: object) -> pd.DataFrame:
+        fetches.append(self.slug)
+        frames = _snapshot_frames()
+        return frames[self.slug]
+
+    monkeypatch.setattr(QuerySlugSource, "fetch", _fetch)
+    return fetches
+
+
+async def _published_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    policy: DatasetCachePolicy | None = None,
+    store: _RecordingSnapshotStore | None = None,
+) -> tuple[CatalogSnapshotCache, _RecordingSnapshotStore, list[str]]:
+    """Build an owner cache with one published version per public entry, fully offline."""
+    fetches = _patch_snapshot_fetch(monkeypatch)
+    if store is None:
+        store = await _snapshot_store()
+    owner = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+    cache = CatalogSnapshotCache(policy or DatasetCachePolicy(enabled=True))
+    await cache.refresh(owner)
+    await cache.run_due()
+    return cache, store, fetches
+
+
+def _lazy_session_manager(store: InMemoryCatalogStore) -> DatasetManager:
+    """A private session manager whose catalog entries are registered but never fetched."""
+    manager = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+    manager.dataset_cache_policy = DatasetCachePolicy(enabled=True)
+    stored = next(entry for entry in store._entries.values() if entry.name == "sales")
+    view = CatalogView((ResolvedEntry(entry=stored, tenant=None, exposed_name="sales"),))
+    descriptor = view.datasources()[0].model_dump()
+    source = QuerySlugSource(
+        slug=descriptor["slug"],
+        permanent_filter=descriptor.get("permanent_filter"),
+        tenant=(descriptor.get("metadata") or {}).get("catalog_source_tenant"),
+        require_filterable=bool((descriptor.get("metadata") or {}).get("catalog_filtered")),
+    )
+    manager._datasets["sales"] = DatasetEntry(
+        name="sales",
+        description=descriptor.get("description"),
+        source=source,
+        metadata=descriptor.get("metadata") or {},
+        is_active=descriptor.get("is_active", True),
+    )
+    return manager
+
+
+@pytest.mark.asyncio
+async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adopt exact bindings only; reject spoofed identities and evict obsolete seeds."""
+    cache, store, fetches = await _published_cache(monkeypatch)
+    assert sorted(fetches) == ["public_sales", "public_visits"]  # one load per eligible entry
+    sales_key = next(key for key in cache.snapshot_keys() if cache.snapshot(key).frame.shape == (3, 3))
+    published = cache.snapshot(sales_key)
+    assert published is not None
+
+    # 1. Exact authorized binding adopts the published frame; the session stays lazy before adoption.
+    session = _lazy_session_manager(store)
+    entry = session._datasets["sales"]
+    assert entry._df is None
+    fetches.clear()
+    adopted = session.seed_public_snapshot(cache)
+    assert adopted == ("sales",)
+    assert entry._df is not None
+    assert fetches == []  # a warm adoption performs zero redundant source fetches
+    assert entry._df["amount"].sum() == _SALES_FRAME["amount"].sum()  # matches uncached aggregate
+
+    # 2. Alias spoofing: a same-named user-added entry without a server binding never adopts.
+    spoofed = DatasetManager(generate_guide=False)
+    spoofed.dataset_cache_policy = DatasetCachePolicy(enabled=True)
+    spoofed.add_dataframe("sales", pd.DataFrame({"amount": [999.0]}))
+    assert spoofed.seed_public_snapshot(cache) == ()
+    assert spoofed._datasets["sales"]._df["amount"].tolist() == [999.0]
+
+    # 3. Forged catalog metadata on a non-catalog source never adopts either.
+    forged = DatasetManager(generate_guide=False)
+    forged.dataset_cache_policy = DatasetCachePolicy(enabled=True)
+    forged._datasets["sales"] = DatasetEntry(
+        name="sales",
+        source=QuerySlugSource(slug="public_sales"),
+        metadata=dict(entry.metadata),
+    )
+    assert forged.seed_public_snapshot(cache) == ()
+    assert forged._datasets["sales"]._df is None
+
+    # 4. New source revision: the owner republished under a trusted revision the session
+    #    has not adopted yet, so the session's stale revision no longer matches.
+    sales_entry_id = entry.metadata["catalog_entry_id"]
+    revised_cache, _revised_store, _revised_fetches = await _published_cache(
+        monkeypatch,
+        policy=DatasetCachePolicy(enabled=True, source_revisions={sales_entry_id: "v2"}),
+        store=store,
+    )
+    revised = _lazy_session_manager(store)
+    revised.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={sales_entry_id: "v1"})
+    assert revised.seed_public_snapshot(revised_cache) == ()
+    assert revised._datasets["sales"]._df is None
+    # A session that trusts the current revision adopts the republished version.
+    current = _lazy_session_manager(store)
+    current.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={sales_entry_id: "v2"})
+    assert current.seed_public_snapshot(revised_cache) == ("sales",)
+    assert current._datasets["sales"]._df is not None
+
+    # 5. Different filter or tenant: a tenant-filtered binding has a different fingerprint.
+    filtered = _lazy_session_manager(store)
+    filtered_entry = filtered._datasets["sales"]
+    filtered_entry.source._permanent_filter = {"program_slug": "epson"}
+    filtered_entry.metadata["catalog_tenant"] = "epson"
+    assert filtered.seed_public_snapshot(cache) == ()
+    assert filtered_entry._df is None
+
+    # 6. Protected entries never adopt.
+    protected = _lazy_session_manager(store)
+    protected._datasets["sales"].protected = True
+    assert protected.seed_public_snapshot(cache) == ()
+    assert protected._datasets["sales"]._df is None
+
+    # 7. Local replacements are preserved: a session-owned frame is never overwritten.
+    replaced = _lazy_session_manager(store)
+    replaced_entry = replaced._datasets["sales"]
+    replaced_entry._df = pd.DataFrame({"region": ["north"], "amount": [5.0], "orders": [1]})
+    assert replaced.seed_public_snapshot(cache) == ()
+    assert replaced_entry._df["amount"].tolist() == [5.0]
+
+    # 8. Revocation: withdrawing the entry evicts an unchanged seed and leaves replacements alone.
+    await store.delete(next(iter(store._entries)))
+    cache._owner.data_catalog.invalidate()  # fence the owner catalog's cached rows
+    await cache.refresh(cache._owner)
+    assert cache.snapshot(sales_key) is None
+    assert session.seed_public_snapshot(cache) == ()
+    assert entry._df is None  # the obsolete seed was evicted
+    assert "sales" not in session._snapshot_seeds
+    assert replaced_entry._df["amount"].tolist() == [5.0]  # session replacement survives revocation
+
+
+@pytest.mark.asyncio
+async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Edits stay private: siblings and the owner version are isolated from session writes."""
+    cache, store, _fetches = await _published_cache(monkeypatch)
+    sales_key = next(key for key in cache.snapshot_keys() if cache.snapshot(key).frame.shape == (3, 3))
+    published = cache.snapshot(sales_key)
+    assert published is not None
+
+    first = _lazy_session_manager(store)
+    second = _lazy_session_manager(store)
+    assert first.seed_public_snapshot(cache) == ("sales",)
+    assert second.seed_public_snapshot(cache) == ("sales",)
+    first_entry = first._datasets["sales"]
+    second_entry = second._datasets["sales"]
+    assert first_entry._df is not published.frame
+    assert second_entry._df is not published.frame
+    assert first_entry._df is not second_entry._df  # distinct entries and frames, no aliasing
+
+    # 1. Cell edits under copy-on-write never reach the sibling or the owner version.
+    first_entry._df.loc[0, "amount"] = -1.0
+    assert published.frame.loc[0, "amount"] == 10.0
+    assert second_entry._df.loc[0, "amount"] == 10.0
+
+    # 2. Column metadata is copied independently per session and per publication.
+    first_entry.metadata["columns"]["amount"]["description"] = "edited in session one"
+    assert published.column_metadata["amount"]["description"] != "edited in session one"
+    assert second_entry.metadata["columns"]["amount"]["description"] != "edited in session one"
+
+    # 3. Unsafe mutable cells are rejected: nothing is adopted, the entry stays lazy.
+    unsafe = DatasetManager(generate_guide=False)
+    unsafe.dataset_cache_policy = DatasetCachePolicy(enabled=True)
+    unsafe_entry = DatasetEntry(
+        name="sales",
+        source=QuerySlugSource(slug="public_sales"),
+        metadata=dict(first_entry.metadata),
+    )
+    unsafe._datasets["sales"] = unsafe_entry
+    unsafe_frame = _SALES_FRAME.copy(deep=True)
+    unsafe_frame["payload"] = [{"nested": []}, {"nested": []}, {"nested": []}]
+    unsafe_version = type(published)(
+        frame=unsafe_frame,
+        column_metadata={},
+        generation=published.generation,
+        loaded_at=published.loaded_at,
+        due_at=published.due_at,
+    )
+    monkeypatch.setattr(cache, "snapshot", lambda key, v=unsafe_version: v)
+    assert unsafe.seed_public_snapshot(cache) == ()
+    assert unsafe_entry._df is None
+    monkeypatch.undo()
+
+    # 4. Disabled copy-on-write yields a fully independent deep copy.
+    deep_policy = DatasetCachePolicy(enabled=True, copy_on_write=False)
+    deep = _lazy_session_manager(store)
+    deep.dataset_cache_policy = deep_policy
+    assert deep.seed_public_snapshot(cache) == ("sales",)
+    deep_entry = deep._datasets["sales"]
+    deep_entry._df.loc[0, "amount"] = -7.0
+    assert published.frame.loc[0, "amount"] == 10.0
+    assert second_entry._df.loc[0, "amount"] == 10.0
+
+    # 5. Disabled policy preserves existing behavior: no adoption, entries stay lazy.
+    disabled = _lazy_session_manager(store)
+    disabled.dataset_cache_policy = DatasetCachePolicy(enabled=False)
+    assert disabled.seed_public_snapshot(cache) == ()
+    assert disabled._datasets["sales"]._df is None
+    none_policy = _lazy_session_manager(store)
+    none_policy.dataset_cache_policy = None
+    assert none_policy.seed_public_snapshot(cache) == ()
+    assert none_policy._datasets["sales"]._df is None
