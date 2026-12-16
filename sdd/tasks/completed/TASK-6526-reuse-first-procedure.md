@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1038 - Reuse existing code before implementing an SDD task
 **Spec**: `sdd/specs/sdd-worker-reuse-first.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -227,4 +227,6 @@ Use the feature worktree and read §2, §3 and §5 of the spec. Verify dependenc
 
 ## Completion Note
 
-Reserved for verified task finalization.
+Implemented by native sonnet (attempt 1). The coder wrote all 5 declared files but could not commit (read-only index; `.claude/commands/` is a protected host path, so `coder_merge` returned `fidelity_violation`). The host operator committed them as `78fec37ee5`, byte-identical to the coder worktree.
+Validation: merge-tier tests/sdd_scripts/test_necessity_ladder_contract.py, 7 passed. Review: no fixes (review_ref recorded).
+Closed manually with `parrot sdd task close ... verified` (operator-approved): `parrot sdd task finalize` rejects any commit touching `.claude/` (`host_protected`), even when declared. feedback NOT recorded (no model defect).

@@ -36,7 +36,7 @@
       "feature_id": "FEAT-1038",
       "feature": "sdd-worker-reuse-first",
       "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -44,8 +44,9 @@
       "parallelism_notes": "Owns the command, skill and generated manifest only.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:25:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6526-reuse-first-procedure.md"
+      "completed_at": "2026-12-16T23:21:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6526-reuse-first-procedure.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6527",
@@ -115,7 +116,7 @@
       "feature_id": "FEAT-1038",
       "feature": "sdd-worker-reuse-first",
       "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -123,8 +124,9 @@
       "parallelism_notes": "Only the three project rule copies. Existing definitions are read-only inputs.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:25:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6530-reuse-catalog.md"
+      "completed_at": "2026-12-16T23:21:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6530-reuse-catalog.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6531",
