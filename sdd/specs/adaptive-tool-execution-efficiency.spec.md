@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1036
 **Date**: 2026-12-16
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next feature release
 
 ## 1. Motivation & Business Requirements
@@ -42,9 +42,9 @@ Verizon metrics, traffic interpretation and routing examples stay in the applica
 
 Enable a short request-phase prompt layer only when tools are available. Configure the policy on AbstractBot and bind it to the active client call through a context-local scope. Preserve the existing failure guard, explicit stop tools, token reserve, model capability checks, permission checks, mandatory validation, output guards and human approval. A disabled policy leaves prompts, kwargs and round handling unchanged.
 
-The layer tells the model to prefer a specialized tool whose semantics match the complete question, reuse supplied evidence, combine related calculations, batch independent read-only work when permitted and stop once the answer is supported. Preserve required skill loading and further investigation of incomplete, inconsistent or uncertain answers. Avoid additional tools for presentation when the requested schema can be serialized locally. A specialized tool must still implement the domain calculation.
+The layer tells the model to prefer a specialized tool whose semantics match the complete question, reuse supplied evidence, combine related calculations, batch independent read-only work when permitted and stop once the answer is supported. Preserve required skill loading and further investigation of incomplete, inconsistent or uncertain answers. Avoid additional tools for presentation when the requested schema can be serialized locally; with the policy enabled, PandasAgent serializes a confirmed complete, schema-valid result on the host instead of issuing its default `to_json` round (unchanged when disabled). A specialized tool must still implement the domain calculation.
 
-Profile defaults target 2 tool rounds for `fast`, 5 for `balanced` and 10 for `thorough`. A configured positive `max_tool_rounds` overrides that target. The effective ceiling is the minimum of the requested limit, stricter caller limit and client hard ceiling. Reserve one synthesis generation where the provider permits it. One response with several tool requests is one round. Retry attempts count separately. Disable optional calls at the ceiling and return a truthful partial answer or existing typed failure if completion is impossible. Never skip mandatory checks. Preserve pause and resume behavior.
+Profile defaults target 2 tool rounds for `fast`, 5 for `balanced` and 10 for `thorough`. A configured positive `max_tool_rounds` overrides that target. The effective ceiling is the minimum of the requested limit (`max_tool_rounds` or the profile default), any existing `max_iterations` (e.g. PandasAgent `_max_iterations`), stricter caller limit and client hard ceiling. Reserve one synthesis generation where the provider permits it. One response with several tool requests is one round. Retry attempts count separately. Disable optional calls at the ceiling and return a truthful partial answer or existing typed failure if completion is impossible. Never skip mandatory checks. Preserve pause and resume behavior.
 
 Track exact successes within one active request. An explicitly read-only, deterministic tool can supply a trusted, stable evidence scope. Key by the registered identity, canonical validated inputs, authorization scope and dataset version. Check current visibility and permissions on every dispatch. Reuse only an already guarded, bounded immutable result after authorization and validation and before execution, keeping one tool response per requested ID and reapplying output controls. Invalidate on a mutation, tool manifest or scope change. Disable reuse on unknown identity, unversioned mutable data, sensitive results, files, volatile tools, writes, refusals, empty results or errors. If authorization and output controls cannot both run on a hit, bypass the memo. Keep the existing failure deduplication separate. A qualifying result must be a successful, error-free ToolResult with no pending authorization or incomplete output. Treat the absence of trusted result metadata as incomplete. Only batch calls when independent and permitted by the provider and tool contract. Preserve response ordering.
 
@@ -122,8 +122,8 @@ tool_efficiency: bool = False
 tool_efficiency_mode: str = "balanced"
 max_tool_rounds: int | None = None
 prefer_specialized_tools: bool = True
-def tool_result_covers_request(self, question: str, tool: AbstractTool, result: ToolResult) -> bool:
-    """Return false unless trusted validation confirms every requested deliverable. Fail closed on ambiguity."""
+def tool_result_covers_request(self, question: str, round_results: Sequence[tuple[AbstractTool, ToolResult]]) -> bool:
+    """Synchronous, local and side-effect free. Receives every (tool, result) of the round. Return false unless trusted validation confirms every requested deliverable. Fail closed on ambiguity."""
 
 # AbstractTool — verified: packages/ai-parrot/src/parrot/tools/abstract.py:423
 read_only: bool = False
@@ -426,6 +426,10 @@ Coverage:
 ## 8. Open Questions
 
 - [x] Does a single tool success end a turn? Only trusted complete coverage can trigger early synthesis. Agents retain domain-specific checks.
+- [x] How does `max_tool_rounds` relate to the existing `max_iterations`? — *Jesus Lara, 2026-12-15*: the effective ceiling is the minimum of both (plus caller and client hard ceilings); `max_iterations` stays as the existing safety limit.
+- [x] How is coverage judged for a round with several tool calls? — *Jesus Lara, 2026-12-15*: the hook takes the whole round, `tool_result_covers_request(question, round_results)`, and returns one decision for the full request.
+- [x] Is the coverage hook sync or async? — *Jesus Lara, 2026-12-15*: synchronous, local and side-effect free; no I/O.
+- [x] What happens to PandasAgent's default `to_json` round? — *Jesus Lara, 2026-12-15*: with `tool_efficiency=True` and a confirmed complete, schema-valid result, the host serializes locally and skips `to_json`; behavior is unchanged when the policy is disabled.
 
 ## 9. Design Research Cross-Check
 
@@ -453,3 +457,4 @@ Status: skipped (direct feature notes from the accepted discussion, with no acce
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-16 | Jesus Lara / Codex | Initial draft from the Verizon performance investigation. |
+| 0.2 | 2026-12-15 | Jesus Lara / Claude | Resolved open questions (round ceiling, per-round sync coverage hook, PandasAgent host serialization); status approved. |
