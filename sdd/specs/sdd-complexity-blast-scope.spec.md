@@ -29,7 +29,7 @@ not the cause: since FEAT-987 no recorded standard attempt ran on a configured s
 | Trigger (115 tasks; rows overlap) | Tasks |
 |---|---|
 | `blast_symbols` ≥ 30 | 60 |
-| `downstream_tasks` ≥ 5 | 30 |
+| `downstream_tasks` ≥ 5 | 29 |
 | `cyclomatic_max` ≥ 21 | 27 |
 
 1. **`blast_symbols` measures what a task mentions.** The contract must list every symbol the Codebase Contract
@@ -61,7 +61,7 @@ not the cause: since FEAT-987 no recorded standard attempt ran on a configured s
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:3109200306a7907770acc6ca57bfc5b076ce3c9de598465f114208cc3ef71ca0 evaluation_digest=sha256:d6a62eeb4a3f41d9518d0fcd84143357677ca218a022180e87a99570687871be rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8c6bd7d5f73b7b9c2ae4cdf439d03dcae054de3400c15e41fa3100c511ec0818 evaluation_digest=sha256:94a052c728536c8bc1d9268a039fd0e8b43c070bb468eda66e6fb64d2a783b74 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -400,7 +400,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:3109200306a7907770acc6ca57bfc5b076ce3c9de598465f114208cc3ef71ca0 evaluation_digest=sha256:d6a62eeb4a3f41d9518d0fcd84143357677ca218a022180e87a99570687871be rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8c6bd7d5f73b7b9c2ae4cdf439d03dcae054de3400c15e41fa3100c511ec0818 evaluation_digest=sha256:94a052c728536c8bc1d9268a039fd0e8b43c070bb468eda66e6fb64d2a783b74 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -455,10 +455,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-complexity-blast-scope.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:d6a62eeb4a3f41d9518d0fcd84143357677ca218a022180e87a99570687871be",
+  "evaluation_digest": "sha256:94a052c728536c8bc1d9268a039fd0e8b43c070bb468eda66e6fb64d2a783b74",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:3109200306a7907770acc6ca57bfc5b076ce3c9de598465f114208cc3ef71ca0",
+  "input_digest": "sha256:8c6bd7d5f73b7b9c2ae4cdf439d03dcae054de3400c15e41fa3100c511ec0818",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
