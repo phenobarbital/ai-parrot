@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
 import pytest
 from aiohttp import web
 
+from parrot.datacatalog.caller import CallerScope
+from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.models import CatalogEntry, Confidentiality
+from parrot.datacatalog.store import InMemoryCatalogStore
 from parrot.handlers.datasets import _clone_entry
+from parrot.handlers.scope import EMPTY_SCOPE
 from parrot.handlers.user_objects import UserObjectsHandler
 from parrot.tools.dataset_manager import DatasetEntry, DatasetManager
+from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
+from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
 
 
 class _Snapshot:
@@ -400,3 +408,114 @@ async def test_scheduler_with_fake_cache() -> None:
     await scheduler.stop()
     assert not scheduler._owns_job
     assert fake_cache.closed
+
+
+async def _public_slug_store() -> InMemoryCatalogStore:
+    """Two public query_slug catalog entries with synthetic slugs."""
+    store = InMemoryCatalogStore()
+    for name in ("sales", "visits"):
+        await store.save(
+            CatalogEntry.model_validate(
+                {
+                    "name": name,
+                    "tenant": None,
+                    "category": "finance",
+                    "confidentiality": Confidentiality.PUBLIC,
+                    "payload": {"kind": "query_slug", "name": name, "slug": f"public_{name}"},
+                }
+            )
+        )
+    return store
+
+
+def _count_slug_fetches(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Serve one synthetic row per slug offline and record every source fetch."""
+    fetches: list[str] = []
+
+    async def _fetch(self: QuerySlugSource, **params: Any) -> pd.DataFrame:
+        fetches.append(self.slug)
+        return pd.DataFrame({"slug": [self.slug], "amount": [10]})
+
+    monkeypatch.setattr(QuerySlugSource, "fetch", _fetch)
+    return fetches
+
+
+async def _published_public_cache(store: InMemoryCatalogStore, policy: DatasetCachePolicy) -> CatalogSnapshotCache:
+    """Publish one version per public entry from an owner manager on the same store."""
+    owner = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+    cache = CatalogSnapshotCache(policy)
+    await cache.refresh(owner)
+    await cache.run_due()
+    return cache
+
+
+def _catalog_agent(store: InMemoryCatalogStore, policy: DatasetCachePolicy | None) -> SimpleNamespace:
+    """A contextless catalog agent whose manager carries ``policy`` (or none)."""
+    agent_dm = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+    agent_dm.dataset_cache_policy = policy
+    return SimpleNamespace(name="sales_agent", _dataset_manager=agent_dm, dataset_cache_policy=None)
+
+
+class TestCatalogSessionSnapshotAdoption:
+    """Server-built catalog sessions can adopt public snapshots only through trusted registration (FEAT-1034)."""
+
+    @pytest.mark.asyncio
+    async def test_catalog_session_slugs_adopt_public_snapshots(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An enabled policy registers the view's slugs lazily and unprotected, so adoption needs no fetch."""
+        fetches = _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True)
+        cache = await _published_public_cache(store, policy)
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+
+        session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, policy))
+
+        for name in ("sales", "visits"):
+            entry = session._datasets[name]
+            assert not entry.protected
+            assert entry._df is None
+            assert getattr(entry.source, "_inner", entry.source).catalog_confined
+        fetches.clear()
+        # PandasAgent._adopt_catalog_snapshots hands the agent's policy to the bound session manager.
+        session.dataset_cache_policy = policy
+        assert session.seed_public_snapshot(cache) == ("sales", "visits")
+        assert fetches == []
+        assert session._datasets["sales"]._df["slug"].tolist() == ["public_sales"]
+        await cache.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("agent_policy", [None, DatasetCachePolicy(enabled=False)], ids=["none", "disabled"])
+    async def test_catalog_session_slugs_stay_protected_without_trust(
+        self, monkeypatch: pytest.MonkeyPatch, agent_policy: DatasetCachePolicy | None
+    ) -> None:
+        """Without an enabled policy the handler keeps protected entries, which never adopt."""
+        _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True)
+        cache = await _published_public_cache(store, policy)
+
+        session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, agent_policy))
+
+        assert all(session._datasets[name].protected for name in ("sales", "visits"))
+        session.dataset_cache_policy = policy
+        assert session.seed_public_snapshot(cache) == ()
+        await cache.close()
+
+    @pytest.mark.asyncio
+    async def test_catalog_session_slugs_ignore_mismatched_entry_ids(self) -> None:
+        """A descriptor whose catalog entry id differs from the trusted mapping keeps the protected path."""
+        store = await _public_slug_store()
+        view = await DataCatalog(store).resolve(CallerScope.from_request_scope(EMPTY_SCOPE))
+        descriptors = view.datasources()
+        handler = UserObjectsHandler()
+        manager = handler.new_session_dataset_manager(_catalog_agent(store, None)._dataset_manager)
+
+        registered = await handler._register_context_datasources(
+            manager,
+            descriptors,
+            "data_catalog",
+            trusted_slugs={descriptor.name: "not-the-entry-id" for descriptor in descriptors},
+        )
+
+        assert sorted(registered) == ["sales", "visits"]
+        assert all(manager._datasets[name].protected for name in registered)
