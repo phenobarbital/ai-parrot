@@ -78,7 +78,7 @@
       "feature_id": "FEAT-1036",
       "feature": "adaptive-tool-execution-efficiency",
       "spec": "sdd/specs/adaptive-tool-execution-efficiency.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -88,8 +88,9 @@
       "parallelism_notes": "imports ToolEfficiencyPolicy, _policy_round_target and calls ToolLoopGuard._attach_efficiency from TASK-6502 (clients/tool_loop_guard.py)",
       "assigned_to": null,
       "started_at": "2026-12-16T02:29:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6504-bot-policy-prompt-layer-and-scope.md"
+      "completed_at": "2026-12-16T02:47:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6504-bot-policy-prompt-layer-and-scope.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6505",
