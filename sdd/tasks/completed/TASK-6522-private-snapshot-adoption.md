@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1034 — Shared Catalog Dataset Snapshots
 **Spec**: `sdd/specs/shared-catalog-dataset-snapshots.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6521
@@ -166,4 +166,16 @@ Read the spec and project conventions, check dependencies in `sdd/tasks/index/sh
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6522
+- Feature: shared-catalog-dataset-snapshots
+- Implementation SHA: 4b75990e47dc250a9199e8d53645509ce6c08b25
+- Closed at (UTC): 2026-12-16T03:14:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deferred | issue:78d7594a767e — seed_public_snapshot cannot adopt with PgCatalogStore (reads store._entries) |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 496s · Tokens: 4173044 in / 18376 out |

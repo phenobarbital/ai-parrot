@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1034 — Shared Catalog Dataset Snapshots
 **Spec**: `sdd/specs/shared-catalog-dataset-snapshots.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -243,4 +243,16 @@ Read the spec and project conventions, check dependencies in `sdd/tasks/index/sh
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6521
+- Feature: shared-catalog-dataset-snapshots
+- Implementation SHA: 89357e8f4a73c978e682aac20df689aa0139fb2b
+- Closed at (UTC): 2026-12-16T03:03:32+00:00
+- Fix commits: 89357e8f4a73c978e682aac20df689aa0139fb2b
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:f692419bd0a9e39494fe30bb — inflight-key-by-object-id: key in-flight dicts on the hashable value, never id() of a transient; verified by test_concurrent_row_reads_coalesce |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 692s · Tokens: 7608845 in / 32001 out |

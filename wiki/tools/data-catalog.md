@@ -25,6 +25,12 @@ tenants, tenant-bound entries are exposed as `<tenant>.<name>`; tenant-agnostic 
 - [`CallerScope`](ref:parrot.datacatalog.caller) — caller identity, tenant memberships, and active tenant.
 - [`Confidentiality`](ref:parrot.datacatalog.models) — ordered `public`, `internal`, `confidential`, and `restricted` clearance.
 - [`TRUSTED_INTERNAL`](ref:parrot.datacatalog.models) — code-only marker for the declared trusted in-process consumers.
+- [`DatasetManager`](ref:parrot.tools.dataset_manager.tool) — owns each session's private frames; `seed_public_snapshot`
+  adopts a published frame and `load_catalog` replays the caller's view.
+- [`PandasAgent`](ref:parrot.bots.data) — owns or borrows (`borrow_catalog_snapshots`) the worker's snapshot cache.
+- `CatalogSnapshotCache` and `DatasetCachePolicy` (`parrot.tools.dataset_manager.catalog_snapshots`) — the worker-local
+  publisher and its trusted policy.
+- `DatasetRefreshScheduler` (`parrot.scheduler.dataset_refresh`) — host-side polling adapter.
 
 ## Configuration & Parameters
 
@@ -56,6 +62,66 @@ checked against the caller's current view each time it is reused, so revoked or 
 
 `DATA_CATALOG_TTL` and `DATA_CATALOG_DEFAULT_CLEARANCE` are defaults; explicit constructor arguments win.
 
+### Shared public snapshots (opt-in)
+
+By default every session loads its own catalog frames. With a `DatasetCachePolicy` that has `enabled=True`, one
+worker-local `CatalogSnapshotCache` publishes verified frames of **public** `query_slug` entries, and each session
+adopts them instead of fetching again. The default is `enabled=False`: nothing changes until you opt in, and setting
+`enabled=False` (or removing the policy) is the full rollback.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `enabled` | `False` | Opt-in switch. |
+| `scope` | `"application"` | Only value; the cache is process-local to one worker. |
+| `preload` | `True` | Publish once when the owner agent is configured. |
+| `refresh_interval` | `3600` | Seconds between refreshes of a published frame. |
+| `retry_interval` | `300` | Seconds before retrying a failed load. |
+| `copy_on_write` | `True` | Sessions adopt a copy, so private edits never reach the published frame. |
+| `stale_if_error` | `True` | Keep serving the last good frame when a refresh fails. |
+| `max_stale_seconds` | `3600` | Hard limit on that stale window; past it the frame is withdrawn. |
+| `source_revisions` | `{}` | Trusted map of catalog `entry_id` to a revision string. |
+
+Extra fields and invalid intervals are rejected at construction. Set the policy on the agent's `DatasetManager`
+(`dataset_cache_policy`) or as the `PandasAgent.dataset_cache_policy` default; an explicit manager policy, including
+an explicit disable, takes precedence over the agent default.
+
+**Trusted revision rotation.** Change the `source_revisions` value for an entry whenever its underlying query
+changes. A frame is only published and adopted under the revision the trusted policy names, so rotating the revision
+retires the old frame and fences any in-flight load of it. Revisions come from this trusted configuration, never from
+catalog descriptor metadata or a session.
+
+**Anonymous grant semantics.** The cache resolves the catalog as an anonymous caller, so only `public`,
+tenant-agnostic `query_slug` entries without `tenant_key` or `connection_env` are ever published. Confidential,
+tenant-bound, file and table entries stay on the per-session lazy path. Adoption is by exact match: a session takes a
+frame only when the binding the server created for that entry recomputes to the published fingerprint.
+
+**Stale limits.** A published frame becomes stale at its due time (`refresh_interval` after it loaded). While
+`stale_if_error` is true it is still served for up to `max_stale_seconds` past that time; without it, or past that
+limit, `snapshot()` refuses it at once (before the next poll) and sessions fall back to loading it themselves. A
+withdrawn entry or a rotated revision is evicted at the next resolution. A failed load is retried only after
+`retry_interval`, never on every poll or turn. A zero `refresh_interval` disables polling: frames never become due.
+
+**Per-turn checks and private edits.** Every turn re-checks the caller's current view and awaits
+`seed_public_snapshot`, which reads each binding's stored row through the async `CatalogStore.get` (Postgres and
+in-memory stores alike; a failed read fails closed): a revoked, changed or expired binding evicts an unchanged seeded
+frame. A frame the session
+replaced or edited is private and is preserved, never overwritten by a later publication. A superseded version is
+adopted at the next turn.
+
+**Scoped agents share only on an exact grant.** `PandasAgent.borrow_catalog_snapshots(owner)` hands the owner's cache
+to another agent only when `DataCatalog.is_compatible_with` holds (same store, same TTL, exactly the same grant) and
+the enabled policies are equal. A subset, broader, disjoint or tenant-pinned-differently grant is rejected and the
+agent keeps loading privately, so a borrower's view is never widened. A compatible catalog also shares neutral
+metadata via `DataCatalog.share_metadata_from`. A borrower never schedules or drains the cache.
+
+**Host scheduling.** The cache has no timer of its own. The host hands `PandasAgent.catalog_snapshot_cache` to a
+`DatasetRefreshScheduler(cache, scheduler, name="<unique>")`, calls `install(app)` after `scheduler.setup(app)`, and
+the adapter polls `run_due()` every 5 seconds in its own job; `stop()` closes the cache. Each `run_due()`
+re-resolves the owner's public view once `refresh_interval` has elapsed (new entries are published, withdrawn ones
+dropped), right away after `DataCatalog.invalidate()` bumps `DataCatalog.generation`, and `retry_interval` after a
+failed resolution. A host without a scheduler gets the same check from the due check on turn entry. The cache is per worker:
+there is no cross-worker distribution, and each gunicorn worker publishes its own copy.
+
 ## Usage Examples
 
 Create a public QuerySource entry through the administrator REST surface. The payload contains a descriptor,
@@ -85,6 +151,24 @@ Administrators can list only the portion of the view they may read, update an en
 curl "http://<host>/api/v1/datacatalog?category=finance&tenant=acme"
 curl -X POST http://<host>/api/v1/datacatalog/<entry_id>/refresh
 ```
+
+Enable shared public snapshots (omit the policy, or set `enabled=False`, to keep the default behavior):
+
+```python
+from parrot.tools.dataset_manager.catalog_snapshots import DatasetCachePolicy
+
+agent.dataset_cache_policy = DatasetCachePolicy(
+    enabled=True,
+    refresh_interval=900,
+    max_stale_seconds=1800,
+    source_revisions={"<entry_id>": "2026-12-01"},  # rotate when the query changes
+)
+# After the agent is configured on the worker:
+scheduler = DatasetRefreshScheduler(agent.catalog_snapshot_cache, scheduler_manager, name="catalog")
+scheduler.install(app)  # after scheduler_manager.setup(app)
+```
+
+Set the policy before configuration. Rotate the trusted entry revision whenever the underlying query changes.
 
 The REST handler is available only after the FEAT-989 `RequestScope.tenants` prerequisite is deployed.
 That scope supplies the server's complete tenant set; a single active tenant may narrow access but never
@@ -127,6 +211,10 @@ widen it.
   and requires an explicit bounded `programs` list.
 - **FEAT-535 reversed rule.** Catalog reads use every tenant in the FEAT-989 tenant set. Writes still require
   one tenant; do not assume the former one-tenant-per-session model for reads.
+- **Migrating custom seeding.** Remove hand-written per-session frame seeding only after the host confirms the
+  snapshot cache is equivalent: the entries are public, the revisions are set, the scheduler job runs and
+  `borrow_catalog_snapshots` returns True for each scoped agent. Until then keep both paths; disabling the policy
+  restores the previous behavior.
 - **Shadowing and prefixes.** A fixed tenant entry wins over a global entry of the same name for that tenant.
   Multi-tenant callers must use the returned tenant-prefixed name to distinguish tenant-bound entries.
 

@@ -10,7 +10,7 @@ configuration logic.
 from __future__ import annotations
 import hashlib
 import json
-from typing import Callable, Dict, Any, List, Optional, Sequence, Union, TYPE_CHECKING
+from typing import Callable, Dict, Any, List, Mapping, Optional, Sequence, Union, TYPE_CHECKING
 
 from aiohttp import web
 from navigator_auth.conf import AUTH_SESSION_OBJECT
@@ -18,6 +18,7 @@ from pydantic import BaseModel, TypeAdapter, ValidationError
 from navconfig.logging import logging
 from ..tools.manager import ToolManager
 from ..tools.dataset_manager import DatasetEntry, DatasetManager
+from ..tools.dataset_manager.catalog_snapshots import DatasetCachePolicy
 from ..tools.dataset_manager.config import DatasourceSpec
 from ..tools.dataset_manager.sources import request_scoped_copy
 from ..tools.dataset_manager.sources.composite import find_composite
@@ -28,7 +29,7 @@ from parrot.auth.oauth2.registry import OAuth2ProviderRegistry
 from parrot.auth.oauth2.persistence import list_users_integrations
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope
-from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.catalog import CatalogView, DataCatalog
 from parrot.datacatalog.models import CatalogGrant
 from parrot.handlers.scope import EMPTY_SCOPE, RequestScope, get_scope_resolver
 from ..auth.credentials import OAuthCredentialResolver
@@ -712,7 +713,9 @@ class UserObjectsHandler:
         Resolves the trusted server ``RequestScope``, adapts it via
         ``CallerScope.from_request_scope``, and registers ``view.datasources()`` on a
         session-owned manager using ``_register_context_datasources`` so query slugs stay lazy
-        and failing descriptors are isolated and retried on subsequent calls.
+        and failing descriptors are isolated and retried on subsequent calls. With an enabled
+        public snapshot policy, the view's query slugs register unprotected through the trusted
+        replay so the agent can seed them from shared snapshots (FEAT-1034).
         """
         name = agent_name or getattr(agent, "name", None)
         agent_dm = getattr(agent, "_dataset_manager", None)
@@ -731,22 +734,59 @@ class UserObjectsHandler:
 
         view = await catalog.resolve(caller)
         descriptors = view.datasources()
+        trusted_slugs = self._trusted_catalog_slugs(agent, agent_dm, view)
 
         user_dm = request_session.get(session_key) if request_session is not None else None
         if not isinstance(user_dm, DatasetManager):
             user_dm = self.new_session_dataset_manager(agent_dm)
-        await self._sync_catalog_datasources(user_dm, descriptors, context_label)
+        await self._sync_catalog_datasources(user_dm, descriptors, context_label, trusted_slugs=trusted_slugs)
         if request_session is not None:
             request_session[session_key] = user_dm
         return user_dm
 
+    @staticmethod
+    def _trusted_catalog_slugs(agent: Any, agent_dm: Any, view: CatalogView) -> Optional[Dict[str, str]]:
+        """Map exposed names to catalog entry ids of the view's query slugs when snapshots are enabled.
+
+        Public snapshot adoption skips protected entries, so with an enabled snapshot policy the
+        server-resolved query slugs register lazily and unprotected, as ``DatasetManager.load_catalog``
+        does (FEAT-1034). Provenance comes from the resolved view, never from descriptor metadata.
+        The policy is the agent manager's explicit one first, then the agent default (an explicit
+        disable wins); the session manager receives it only when the agent adopts snapshots.
+
+        Args:
+            agent: The agent serving the request.
+            agent_dm: The agent's DatasetManager, or ``None``.
+            view: The catalog view resolved for the trusted caller.
+
+        Returns:
+            The trusted mapping, or ``None`` to keep the protected registration of every query slug.
+        """
+        policy = getattr(agent_dm, "dataset_cache_policy", None)
+        if policy is None:
+            policy = getattr(agent, "dataset_cache_policy", None)
+        if not isinstance(policy, DatasetCachePolicy) or not policy.enabled:
+            return None
+        return {
+            resolved.exposed_name: resolved.entry.entry_id
+            for resolved in view.entries
+            if resolved.entry.payload.kind == "query_slug" and resolved.entry.entry_id
+        }
+
     async def _sync_catalog_datasources(
-        self, dataset_manager: DatasetManager, descriptors: Sequence[Any], context: str
+        self,
+        dataset_manager: DatasetManager,
+        descriptors: Sequence[Any],
+        context: str,
+        *,
+        trusted_slugs: Optional[Mapping[str, str]] = None,
     ) -> None:
         """Make a session manager match the caller's current catalog view.
 
         Datasets whose entry was revoked or changed are dropped, new and previously failed ones are
         registered, and a dataset the user removed or added under the same name is left alone.
+        ``trusted_slugs`` (from :meth:`_trusted_catalog_slugs`) selects the query slugs that register
+        unprotected for public snapshot adoption.
         """
         current = {descriptor.name: descriptor.model_dump_json() for descriptor in descriptors}
         applied: Dict[str, str] = getattr(dataset_manager, "_catalog_applied", {})
@@ -759,7 +799,9 @@ class UserObjectsHandler:
         pending = [d for d in descriptors if d.name not in applied and d.name not in dataset_manager._datasets]
         failed: List[Any] = []
         if pending:
-            registered = await self._register_context_datasources(dataset_manager, pending, context, failed)
+            registered = await self._register_context_datasources(
+                dataset_manager, pending, context, failed, trusted_slugs=trusted_slugs
+            )
             applied.update({name: current[name] for name in registered if name in current})
             self.logger.debug("Catalog datasets registered for '%s': %s", context, registered)
         dataset_manager._catalog_applied = applied
@@ -804,7 +846,13 @@ class UserObjectsHandler:
         return user_dm
 
     async def _register_context_datasources(
-        self, dataset_manager: DatasetManager, profile: Sequence[Any], context: str, failed: Optional[List[Any]] = None
+        self,
+        dataset_manager: DatasetManager,
+        profile: Sequence[Any],
+        context: str,
+        failed: Optional[List[Any]] = None,
+        *,
+        trusted_slugs: Optional[Mapping[str, str]] = None,
     ) -> List[str]:
         """Register a context profile, retaining query slugs as lazy DatasetManager entries.
 
@@ -814,6 +862,9 @@ class UserObjectsHandler:
             context: Context name, for logging.
             failed: When supplied, receives every valid descriptor that did not register, to retry later.
                 Invalid descriptors are permanent failures and are not collected.
+            trusted_slugs: Exposed name to catalog entry id of a server-resolved view. A query slug
+                whose name and ``catalog_entry_id`` both match registers lazily and unprotected so a
+                public snapshot can seed it (FEAT-1034); every other query slug stays protected.
 
         Returns:
             The names registered.
@@ -826,7 +877,19 @@ class UserObjectsHandler:
             try:
                 descriptor = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
                 descriptor_name = descriptor.name
-                if descriptor.kind == "query_slug":
+                entry_id = (descriptor.metadata or {}).get("catalog_entry_id")
+                if (
+                    descriptor.kind == "query_slug"
+                    and trusted_slugs is not None
+                    and entry_id
+                    and trusted_slugs.get(descriptor.name) == entry_id
+                ):
+                    # FEAT-1034: unprotected and lazy, still catalog-confined by bind_catalog_source.
+                    replayed = await dataset_manager._replay_datasources([descriptor], trusted_slugs=trusted_slugs)
+                    registered.extend(replayed)
+                    if not replayed and failed is not None:
+                        failed.append(descriptor)
+                elif descriptor.kind == "query_slug":
                     dataset_manager.add_query(
                         descriptor.name,
                         descriptor.slug,

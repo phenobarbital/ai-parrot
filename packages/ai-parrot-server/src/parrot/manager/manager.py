@@ -1438,6 +1438,9 @@ class BotManager:
             # Always against the app: a ``fresh`` registry build of an ``at_startup=False`` agent was already
             # configured WITHOUT one; ``configure(app)`` is a no-op for the same app and a genuine
             # reconfiguration for no-app -> app (it binds the server param source).
+            borrow = getattr(bot, "borrow_catalog_snapshots", None)
+            if callable(borrow):
+                borrow(base)
             await bot.configure(self.app)
             self._apply_dataplane_guard(bot)
             if user_context.tenant is not None:
