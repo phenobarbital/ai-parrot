@@ -5,6 +5,7 @@ import asyncio
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 import logging
+import time
 from enum import Enum
 import aiohttp
 import pandas as pd
@@ -1914,6 +1915,18 @@ class ToolManager(MCPToolManagerMixin):
                 with _approved_call(tool, parameters):
                     return await tool.execute(**exec_kwargs)
 
+    def _record_tool_execution(self, *, elapsed_ms: float, failed: bool) -> None:
+        """Record completed body timing only; never inspects parameters or results."""
+        from ..observability.turn import current_turn_recorder  # pylint: disable=import-outside-toplevel
+
+        recorder = current_turn_recorder()
+        if recorder is None:
+            return
+        recorder.add("tool_calls", 1)
+        recorder.add("tool_duration_ms", elapsed_ms)
+        if failed:
+            recorder.add("tool_failures", 1)
+
     async def _observed(
         self,
         observation: Optional["_Observation"],
@@ -1953,6 +1966,11 @@ class ToolManager(MCPToolManagerMixin):
                 ``CancelledError`` is recorded and re-raised, never
                 swallowed.
         """
+        from ..observability.turn import current_turn_recorder  # pylint: disable=import-outside-toplevel
+
+        perf = current_turn_recorder()
+        if perf is not None:
+            perf.add("tool_dispatches", 1)
         tracker = current_turn_tracker()
         if tracker is not None:
             tracker.mark_dispatch()
@@ -1964,9 +1982,11 @@ class ToolManager(MCPToolManagerMixin):
         if observer is not None and observation is not None:
             observed = await observer.begin(tool_name)
             observation.executed = True
+        _body_started = time.perf_counter()
         try:
             result = call() if sync else await call()
         except asyncio.CancelledError:
+            self._record_tool_execution(elapsed_ms=(time.perf_counter() - _body_started) * 1000, failed=True)
             if observed is not None:
                 await observer.cancelled(observed)
             try:
@@ -1975,6 +1995,7 @@ class ToolManager(MCPToolManagerMixin):
                 self.logger.warning("tool memory capture failed: %s", type(exc).__name__)
             raise
         except BaseException as exc:  # noqa: BLE001 — classified, then re-raised
+            self._record_tool_execution(elapsed_ms=(time.perf_counter() - _body_started) * 1000, failed=True)
             if observed is not None:
                 await observer.finish(observed, exception=exc)
             try:
@@ -1982,6 +2003,7 @@ class ToolManager(MCPToolManagerMixin):
             except Exception as capture_exc:  # noqa: BLE001 - preserve the execution exception
                 self.logger.warning("tool memory capture failed: %s", type(capture_exc).__name__)
             raise
+        self._record_tool_execution(elapsed_ms=(time.perf_counter() - _body_started) * 1000, failed=False)
         if observed is not None:
             await observer.finish(observed, value=result)
         try:
