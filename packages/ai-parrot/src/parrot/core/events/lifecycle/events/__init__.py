@@ -20,6 +20,7 @@ from parrot.core.events.lifecycle.events.invoke import (
     BeforeInvokeEvent,
     AfterInvokeEvent,
     InvokeFailedEvent,
+    TurnPerformanceEvent,
 )
 from parrot.core.events.lifecycle.events.client import (
     BeforeClientCallEvent,
@@ -59,6 +60,7 @@ __all__ = [
     "BeforeInvokeEvent",
     "AfterInvokeEvent",
     "InvokeFailedEvent",
+    "TurnPerformanceEvent",
     # Client domain
     "BeforeClientCallEvent",
     "AfterClientCallEvent",
