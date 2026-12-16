@@ -2386,6 +2386,16 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         if fcc is not None and getattr(fcc, "mode", None) == types.FunctionCallingConfigMode.ANY:
             fcc.mode = types.FunctionCallingConfigMode.AUTO
 
+    def _efficiency_stop(self, *, round_number: int, complete: bool, pending_required: bool) -> bool:
+        """Consult the active guard. Keep pending confirmations intact.
+
+        # shortcut: Google chat only, expand after parity tests.
+        """
+        guard = self._current_tool_loop_guard()
+        if guard is None:
+            return False
+        return guard.should_synthesize(round_number=round_number, complete=complete, pending_required=pending_required)
+
     @staticmethod
     def _disable_tool_calling_on_config(config: Any) -> None:
         """Disable further tool calling on ``config`` (``mode = NONE``, else ``tools = None``); ``None`` is a no-op."""
@@ -2834,6 +2844,15 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     "Tool-loop guard: every call of round %d was refused or exhausted; disabling tool calls.", iteration
                 )
                 self._disable_tool_calling_on_config(current_config)
+            if guard is not None and guard._efficiency is not None:
+                _complete, _pending = guard._close_efficiency_round()
+                if self._efficiency_stop(round_number=iteration, complete=_complete, pending_required=_pending):
+                    self.logger.info(
+                        "Tool efficiency: round %d %s; disabling tool calls for one synthesis.",
+                        iteration,
+                        "covers the request" if _complete else "reached the tool-round ceiling",
+                    )
+                    self._disable_tool_calling_on_config(current_config)
             name_map = getattr(self, "_sanitized_name_map", None) or {}
 
             # After the first tool round, relax function-calling to AUTO so the
@@ -5397,6 +5416,17 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                                 iteration,
                             )
                             self._disable_tool_calling_on_config(chat._config)
+                        if guard is not None and guard._efficiency is not None:
+                            _complete, _pending = guard._close_efficiency_round()
+                            if self._efficiency_stop(
+                                round_number=iteration, complete=_complete, pending_required=_pending
+                            ):
+                                self.logger.info(
+                                    "Tool efficiency: round %d %s; disabling tool calls for one synthesis.",
+                                    iteration,
+                                    "covers the request" if _complete else "reached the tool-round ceiling",
+                                )
+                                self._disable_tool_calling_on_config(chat._config)
                         name_map = getattr(self, "_sanitized_name_map", None) or {}
 
                         function_response_parts = []
