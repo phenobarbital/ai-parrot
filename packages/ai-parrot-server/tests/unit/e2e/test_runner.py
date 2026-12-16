@@ -290,3 +290,28 @@ def test_collected_node_ids_keep_unplanned_nodes_as_reported() -> None:
     unplanned = ["tests/e2e/test_live.py::test_other", "e2e/other_tests/e2e/test_live.py::test_recall", ""]
 
     assert runner._plan_relative_node_ids(scenario, unplanned) == unplanned
+
+
+def test_bridge_results_match_enumerated_parametrized_cases() -> None:
+    """Each enumerated parameter case maps to its own pytest result; an unreported case stays missing."""
+    azure = "tests/test_flow.py::test_flow[azure]"
+    adfs = "tests/test_flow.py::test_flow[adfs]"
+    scenario = _scenario(node_ids=[azure, adfs])
+    bridge = {
+        "exit_status": 0,
+        "results": [
+            {
+                "node_id": azure,
+                "outcome": "passed",
+                "setup_outcome": "passed",
+                "call_outcome": "passed",
+                "teardown_outcome": "passed",
+                "duration_s": 0.1,
+            }
+        ],
+    }
+
+    results = runner._bridge_results(scenario, bridge, [])
+
+    assert [(result.node_id, result.outcome) for result in results] == [(azure, "passed"), (adfs, "missing")]
+    assert results[1].reason_code == "node_not_collected"

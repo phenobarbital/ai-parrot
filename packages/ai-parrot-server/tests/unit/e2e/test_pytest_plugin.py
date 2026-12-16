@@ -218,6 +218,28 @@ async def test_duplicate_selected_node_id_is_preserved_but_collected_once(tmp_pa
     assert payload["results"][0]["outcome"] == "passed"
 
 
+async def test_parametrized_case_node_id_selects_and_reports_only_that_case(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "test_param.py",
+        "import pytest\n\n"
+        "@pytest.mark.parametrize('provider', ['azure', 'adfs'], ids=['azure', 'adfs'])\n"
+        "def test_flow(provider):\n"
+        "    assert provider\n",
+    )
+    results_path = tmp_path / "results.json"
+    node_id = "test_param.py::test_flow[azure]"
+
+    returncode, _, _ = await _run_pytest(tmp_path, [node_id, "-q"], env_overrides={ENV_RESULTS_PATH: str(results_path)})
+
+    assert returncode == 0
+    payload = json.loads(results_path.read_text(encoding="utf-8"))
+    # The enumerated plan ID is the exact ID pytest selects, collects and reports.
+    assert payload["selected_node_ids"] == [node_id]
+    assert payload["collected_node_ids"] == [node_id]
+    assert [entry["node_id"] for entry in payload["results"]] == [node_id]
+    assert payload["results"][0]["outcome"] == "passed"
+
+
 async def test_teardown_failure_after_a_passing_call_is_never_reported_as_passed(tmp_path: Path) -> None:
     _write(
         tmp_path / "test_teardown.py",

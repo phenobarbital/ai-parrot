@@ -225,11 +225,36 @@ def test_stable_ids_reject_unsafe_slugs(bad_id: str) -> None:
         "tests/e2e/*",  # wildcard
         "tests/e2e/test_mcp_stdio.py::test_*",  # wildcard inside node id
         "tests/e2e/",  # directory
+        "tests/e2e/test_x.py::",  # no test name
+        "tests/e2e/test_x.py::test_y[*]",  # wildcard inside the parameter ID
+        "tests/e2e/test_x.py::test_y[a?]",  # wildcard inside the parameter ID
+        "tests/e2e/test_x.py::test_y[]",  # empty parameter ID is a glob class
+        "tests/e2e/test_x.py::test_y[a][b]",  # more than one bracket group
+        "tests/e2e/test_x.py::test_y[a",  # unterminated bracket
+        "tests/e2e/test_x[a].py::test_y",  # brackets outside the test name
+        "tests/e2e/test_x.py::[a]",  # parameter ID with no test name
     ],
 )
 def test_node_id_rejects_wildcard_and_bare_directory(bad_node_id: str) -> None:
     with pytest.raises(ValidationError):
         _scenario(node_ids=[bad_node_id])
+
+
+@pytest.mark.parametrize(
+    "node_id",
+    [
+        "tests/e2e/test_x.py::test_y[azure]",
+        "tests/e2e/test_x.py::TestFlow::test_y[adfs-1]",
+        "tests/e2e/test_x.py::test_y[a::b/c]",
+    ],
+)
+def test_node_id_accepts_one_enumerated_parameter_case(node_id: str) -> None:
+    assert _scenario(node_ids=[node_id]).node_ids == [node_id]
+
+
+def test_parameter_cases_of_one_test_are_distinct_node_ids() -> None:
+    cases = ["tests/e2e/test_x.py::test_y[azure]", "tests/e2e/test_x.py::test_y[adfs]"]
+    assert _scenario(node_ids=cases).node_ids == cases
 
 
 def test_node_ids_must_be_unique_within_scenario() -> None:
