@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1037 — Agent Turn Performance Metrics
 **Spec**: `sdd/specs/agent-turn-performance-metrics.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -367,4 +367,15 @@ See the `TestSummaryClock` scaffold in the blueprint above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6509
+- Feature: agent-turn-performance-metrics
+- Implementation SHA: ffd724407f183b566e907cfdd7c08fd926cf0fb5
+- Closed at (UTC): 2026-12-16T23:50:07+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 84s · Tokens: 485700/6468 |
