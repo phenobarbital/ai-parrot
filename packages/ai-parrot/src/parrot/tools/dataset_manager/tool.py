@@ -2921,9 +2921,11 @@ class DatasetManager(AbstractToolkit):
         """
         adapter = TypeAdapter(DatasourceSpec)
         registered: list[str] = []
-        for raw in datasources:
+        for index, raw in enumerate(datasources):
+            failure_identifier = f"datasources.{index}"
             try:
                 ds = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
+                failure_identifier = ds.name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
                 common = {"description": ds.description, "metadata": ds.metadata}
                 if ds.kind == "query_slug":
                     await self.add_dataset(
@@ -3020,8 +3022,7 @@ class DatasetManager(AbstractToolkit):
                 self.bind_catalog_source(ds.name, ds.metadata)
                 registered.append(ds.name)
             except Exception as exc:  # noqa: BLE001 — one bad descriptor must not abort the rest
-                name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", "?")
-                self.logger.warning("replay_datasources: skipped %r (%s)", name, type(exc).__name__)
+                self.logger.warning("replay_datasources: skipped %r (%s)", failure_identifier, type(exc).__name__)
         if registered:
             self._notify_change()
         return registered
