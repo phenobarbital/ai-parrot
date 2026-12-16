@@ -94,12 +94,14 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     NativePrep,
     OrphanBranch,
     PlannedTask,
+    RecoverySnapshot,
     RosterConfig,
     RosterSeat,
     SeatProbeResult,
     TaskResult,
     ValidationVerdictModel,
 )
+from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryStore
 from parrot.flows.dev_loop.test_scope.verdict import VERDICT_SCHEMA, render_for_prompt, verdict_to_json
 from parrot.flows.dev_loop.test_scope.runners.registry import load_registry
 from parrot.flows.dev_loop.sdd_coder.optimization_models import (
@@ -730,8 +732,13 @@ class SddCoderEngine:
         durable_root = self._resolve_durable_root(
             effective_dir, strict=effective_dir is not None or bool(conf.DEV_LOOP_CODER_TELEMETRY)
         )
+        # FEAT-1039: private holds + snapshots of unaccepted attempts, beside (never inside) any worktree.
+        self._recovery = RecoveryStore(durable_root)
+        # attempt_uid -> what `capture_attempt` needs to inspect that attempt later.
+        self._recovery_meta: Dict[str, Dict[str, str]] = {}
         if durable_root is not None:
             self._evidence_store = ExecutionEvidenceStore(durable_root)
+            self._recovery = RecoveryStore(durable_root, self._evidence_store)
             self._background_registry = BackgroundRegistry(
                 store=self._evidence_store, owner_instance_id=self._instance_id
             )
@@ -2781,6 +2788,20 @@ class SddCoderEngine:
                     await pool.release(attempt_uid)
                 raise
             await self._write_attempt_scope(path, task.task_id, task.task_file, ctx.feature_branch)
+            try:
+                await self._hold_attempt(
+                    ctx,
+                    task,
+                    attempt_uid=attempt_uid,
+                    branch=self._branch_for(ctx, task.task_id, attempt, execution_id),
+                    path=path,
+                    execution_id=execution_id,
+                )
+            except CoderFailure:
+                if pool is not None and not reused_reservation:
+                    self._native_reservations.pop(reservation_key, None)
+                    await pool.release(attempt_uid)
+                raise
             self._native_inflight.add(worker_id)
             branch = self._branch_for(ctx, task.task_id, attempt, execution_id)
             self._branch_attempts[branch] = (attempt_uid, execution_id or "", path, attempt)
@@ -3380,6 +3401,141 @@ class SddCoderEngine:
         lock_timeout_s: Optional[float] = None,
         execution_id: Optional[str] = None,
     ) -> TaskResult:
+        """Consolidate one attempt and preserve whatever a rejected outcome leaves behind (FEAT-1039).
+
+        Every non-merged outcome (early return, fidelity violation, red validation, empty or conflicted
+        delivery) is inspected under the attempt's recovery lock; the original outcome is never changed,
+        only annotated with ``recovery_state`` / ``attempt_uid`` / ``snapshot_digest``. A merged attempt
+        releases its hold.
+        """
+        result = await self._consolidate_inner(
+            ctx,
+            manager,
+            task,
+            branch=branch,
+            path=path,
+            lock_timeout_s=lock_timeout_s,
+            execution_id=execution_id,
+        )
+        attempt_uid = self._attempt_uid_for(task.task_id, branch)
+        if result.outcome == "merged":
+            await self._recovery.release(attempt_uid)
+            self._recovery_meta.pop(attempt_uid, None)
+            return result
+        state, digest = await self._settle_unaccepted(
+            ctx, task, branch=branch, path=path, attempt_uid=attempt_uid, execution_id=execution_id
+        )
+        return result.model_copy(update={"recovery_state": state, "attempt_uid": attempt_uid, "snapshot_digest": digest})
+
+    async def _hold_attempt(
+        self, ctx: _FeatureCtx, task: PlannedTask, *, attempt_uid: str, branch: str, path: str, execution_id: Optional[str]
+    ) -> None:
+        """Persist the ownership hold of an attempt BEFORE it does any work.
+
+        Raises:
+            CoderFailure: ``recovery_capture_failed`` when the hold cannot be made durable.
+        """
+        self._recovery_meta[attempt_uid] = {
+            "task_id": task.task_id,
+            "task_file": task.task_file,
+            "branch": branch,
+            "path": path,
+            "feature_worktree": ctx.worktree,
+            "feature_branch": ctx.feature_branch,
+            "execution_id": execution_id or "",
+        }
+        try:
+            await self._recovery.hold(
+                attempt_uid, task_id=task.task_id, branch=branch, path=path, execution_id=execution_id or ""
+            )
+        except RecoveryCaptureError as exc:
+            self._recovery_meta.pop(attempt_uid, None)
+            raise CoderFailure("recovery_capture_failed", str(exc), attempt_uid=attempt_uid) from exc
+
+    async def capture_attempt(self, attempt_uid: str) -> RecoverySnapshot:
+        """Resolve owned idle work, persist immutable files and hashes, retain originals on any capture error.
+
+        Args:
+            attempt_uid: An attempt this engine held (``_hold_attempt``).
+
+        Returns:
+            The verified private snapshot (``empty`` when the attempt left nothing).
+
+        Raises:
+            CoderFailure: ``recovery_capture_failed`` for an unknown attempt or any capture error; the
+                attempt's worktree and branch are left exactly as they were.
+        """
+        meta = self._recovery_meta.get(attempt_uid)
+        if meta is None:
+            raise CoderFailure(
+                "recovery_capture_failed", f"attempt {attempt_uid} is not held by this engine", attempt_uid=attempt_uid
+            )
+        try:
+            _rc, fork, err = await _git("merge-base", meta["feature_branch"], meta["branch"], cwd=meta["feature_worktree"])
+            if _rc != 0 or not fork.strip():
+                raise RecoveryCaptureError(f"cannot resolve the fork point of {meta['branch']}: {err.strip()[:200]}")
+            task_md = await asyncio.to_thread(Path(meta["feature_worktree"], meta["task_file"]).read_text, "utf-8")
+            declared = sorted(p for p in parse_task_files(task_md) if not is_protected_sdd_path(p))
+            return await self._recovery.capture(
+                attempt_uid=attempt_uid,
+                task_id=meta["task_id"],
+                branch=meta["branch"],
+                path=meta["path"],
+                base_ref=fork.strip(),
+                declared=declared,
+                execution_id=meta["execution_id"],
+            )
+        except (RecoveryCaptureError, OSError) as exc:
+            raise CoderFailure("recovery_capture_failed", str(exc), attempt_uid=attempt_uid) from exc
+
+    async def _settle_unaccepted(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        *,
+        branch: str,
+        path: str,
+        attempt_uid: str,
+        execution_id: Optional[str],
+    ) -> Tuple[Optional[str], str]:
+        """Inspect one unaccepted attempt; ``("empty", "")`` only when verified to hold nothing.
+
+        Never raises: a capture error yields ``("capture_failed", "")`` and the attempt stays held.
+        An attempt with no sub-worktree on disk never wrote anything, so it is verified empty.
+        """
+        if not path or not await asyncio.to_thread(os.path.isdir, path):
+            await self._recovery.release(attempt_uid)
+            self._recovery_meta.pop(attempt_uid, None)
+            return "empty", ""
+        if attempt_uid not in self._recovery_meta:
+            try:
+                await self._hold_attempt(
+                    ctx, task, attempt_uid=attempt_uid, branch=branch, path=path, execution_id=execution_id
+                )
+            except CoderFailure:
+                return "capture_failed", ""
+        try:
+            snapshot = await self.capture_attempt(attempt_uid)
+        except CoderFailure as exc:
+            self.logger.warning("recovery capture failed for %s (%s): %s", task.task_id, attempt_uid, exc.message)
+            return "capture_failed", ""
+        if snapshot.empty and snapshot.complete:
+            await self._recovery.release(attempt_uid)
+            self._recovery_meta.pop(attempt_uid, None)
+            return "empty", ""
+        return ("captured" if snapshot.complete else "capture_failed"), snapshot.digest
+
+    async def _consolidate_inner(
+        self,
+        ctx: _FeatureCtx,
+        manager: SubWorktreeManager,
+        task: PlannedTask,
+        *,
+        branch: str,
+        path: str,
+        lock_timeout_s: Optional[float] = None,
+        execution_id: Optional[str] = None,
+    ) -> TaskResult:
         """extract+commit declared work -> fidelity (committed diff only) -> locked merge.
 
         Never raises for domain outcomes — except ``merge_busy`` when *lock_timeout_s*
@@ -3746,9 +3902,15 @@ class SddCoderEngine:
         scope = execution_id or ""
         removed: List[str] = []
         kept: List[str] = []
+        held_branches = await self._recovery.held_branches()
         for key, manager in list(self._managers.items()):
             if self._manager_execution.get(key, "") != scope:
                 continue  # a different execution's (or scope's) manager -- never enumerate it
+            held_here = [branch for _path, branch in manager._created.values() if branch in held_branches]  # noqa: SLF001
+            if held_here:
+                # FEAT-1039: a held (unreleased, possibly unrecovered) attempt is never removed by cleanup.
+                kept.extend(branch for _path, branch in manager._created.values())  # noqa: SLF001
+                continue
             if key in self._native_inflight:
                 # A native coder may still be running in there — see `_native_inflight`.
                 kept.extend(branch for _path, branch in manager._created.values())  # noqa: SLF001
@@ -4145,6 +4307,10 @@ class SddCoderEngine:
         error = ""
         assessment: Optional[ComplexityAssessment] = None
         try:
+            # FEAT-1039: ownership hold first, so an interrupted run stays identifiable.
+            await self._hold_attempt(
+                ctx, task, attempt_uid=attempt_uid, branch=branch, path=path, execution_id=execution_id
+            )
             # Admission (spec: "check the constructed dispatch profile's model
             # before dispatcher.dispatch: a missing or changed effective model
             # is ineligible on restricted tasks"). `seat` is the roster's
@@ -5001,6 +5167,34 @@ class SddCoderEngine:
                     job_id=job_id,
                 )
 
+            # FEAT-1039: only a VERIFIED-EMPTY failure may retry. Anything the attempt left behind (or that could
+            # not be inspected) is preserved for review and never handed to another seat.
+            recovery_state, snapshot_digest = await self._settle_unaccepted(
+                ctx, task, branch=branch, path=path, attempt_uid=rec.attempt_uid, execution_id=execution_id
+            )
+            # Exception: a second red task-tier gate (FEAT-709) is the code's failure, not a rejected delivery;
+            # its work is fully snapshotted (and its attempt stays held against cleanup), so the documented
+            # ladder may still hand the task to a different seat.
+            if recovery_state != "empty" and not (validation_red and recovery_state == "captured"):
+                outcome_label = "validation_failed" if validation_red else "failed"
+                await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=outcome_label)
+                self._latest_attempt[task.task_id] = rec
+                return TaskResult(
+                    task_id=task.task_id,
+                    outcome=outcome_label,
+                    branch=branch,
+                    worktree_path=path,
+                    attempts=attempts,
+                    diagnostics="\n".join(a.error for a in attempts if a.error)
+                    + f"\nrecovery_held: attempt {rec.attempt_uid} left work that was retained for review "
+                    f"({recovery_state}); it was not retried",
+                    development_output=out,
+                    validation=last_red_validation if validation_red else None,
+                    recovery_state=recovery_state,  # type: ignore[arg-type]
+                    attempt_uid=rec.attempt_uid,
+                    snapshot_digest=snapshot_digest,
+                )
+
             # FEAT-561/FEAT-987: a retry stays within attempt 1's eligible set --
             # strong seats for complex/unknown, plain seats for standard. `None`
             # means unrestricted (standard task with no strong models configured).
@@ -5140,6 +5334,9 @@ class SddCoderEngine:
                 outcome="validation_failed" if validation_red else "failed",
             )
             self._latest_attempt[task.task_id] = rec
+            final_state, final_digest = await self._settle_unaccepted(
+                ctx, task, branch=branch, path=path, attempt_uid=rec.attempt_uid, execution_id=execution_id
+            )
             return TaskResult(
                 task_id=task.task_id,
                 outcome="validation_failed" if validation_red else "failed",
@@ -5149,6 +5346,9 @@ class SddCoderEngine:
                 diagnostics="\n".join(a.error for a in attempts if a.error),
                 development_output=out,
                 validation=last_red_validation if validation_red else None,
+                recovery_state=final_state,  # type: ignore[arg-type]
+                attempt_uid=rec.attempt_uid,
+                snapshot_digest=final_digest,
             )
 
         result = await self._consolidate(ctx, manager, task, branch=branch, path=path)

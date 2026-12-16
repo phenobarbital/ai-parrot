@@ -105,6 +105,10 @@ ERROR_CODES: frozenset[str] = frozenset(
         "background_status_unavailable",
         "validation_request_conflict",
         "validation_scope_invalid",
+        # FEAT-1039: an invalid task contract is refused before any seat is reserved; a rejected attempt
+        # whose private snapshot could not be stored keeps its original work (never deleted).
+        "invalid_task_contract",
+        "recovery_capture_failed",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -491,6 +495,54 @@ class AttemptRecord(BaseModel):
     """FEAT-709: task-tier validation verdict status for this attempt; empty when no gate ran."""
 
 
+RecoveryState = Literal["empty", "captured", "capture_failed"]
+"""FEAT-1039: ``empty`` = verified nothing to lose (hold released); ``captured`` = a complete private snapshot
+exists and the attempt stays held for review; ``capture_failed`` = the snapshot is partial or unavailable and
+the original work is retained untouched."""
+
+RecoveryLayer = Literal["committed", "staged", "unstaged", "untracked", "ignored"]
+
+
+class RecoveryBlob(BaseModel):
+    """One privately stored piece of an attempt's delivery (metadata only; the bytes live outside Git)."""
+
+    layer: RecoveryLayer
+    kind: Literal["patch", "file", "symlink"]
+    path: str = ""
+    """Repo-relative path for a file/symlink blob; empty for a whole-layer patch."""
+    blob: str = ""
+    """Relative name of the stored blob inside the snapshot directory; empty for a symlink."""
+    sha256: str = ""
+    size: int = 0
+    mode: int = 0
+    link_target: str = ""
+
+
+class RecoveryExcluded(BaseModel):
+    """An item the capture deliberately did not store; it keeps the original attempt held."""
+
+    layer: RecoveryLayer
+    path: str
+    reason: str
+
+
+class RecoverySnapshot(BaseModel):
+    """Immutable, content-addressed record of what a rejected attempt left behind (FEAT-1039)."""
+
+    schema_version: int = 1
+    attempt_uid: str
+    task_id: str = ""
+    branch: str = ""
+    base_ref: str = ""
+    head: str = ""
+    complete: bool = True
+    empty: bool = False
+    blobs: List[RecoveryBlob] = Field(default_factory=list)
+    excluded: List[RecoveryExcluded] = Field(default_factory=list)
+    digest: str = ""
+    """sha256 over the canonical blobs/excluded/head/base_ref, set by the capture."""
+
+
 class TaskResult(BaseModel):
     """Outcome of consolidating one task's latest attempt."""
 
@@ -508,6 +560,12 @@ class TaskResult(BaseModel):
     """FEAT-588: native attempt-2 reservation for `retry_native` outcomes only."""
     validation: Optional[ValidationVerdictModel] = None
     """FEAT-709: engine task-tier validation verdict, when the gate ran."""
+    recovery_state: Optional[RecoveryState] = None
+    """FEAT-1039: set when an unaccepted attempt was inspected for recovery; the original outcome is unchanged."""
+    attempt_uid: str = ""
+    """FEAT-1039: the attempt whose delivery the recovery fields describe."""
+    snapshot_digest: str = ""
+    """FEAT-1039: digest of the private ``RecoverySnapshot`` (never its bytes)."""
 
 
 class NativePrep(BaseModel):
