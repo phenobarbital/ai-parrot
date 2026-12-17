@@ -1,0 +1,54 @@
+{
+  "feature": "datacatalog-shared-store",
+  "feature_id": "BRIEF-datacatalog-shared-store",
+  "spec": "sdd/briefs/datacatalog-shared-store.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-17",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-datacatalog-shared-store-1",
+      "slug": "shared-store-identity",
+      "title": "Share one PgCatalogStore per DSN and compare catalog stores by value identity",
+      "feature_id": "BRIEF-datacatalog-shared-store",
+      "feature": "datacatalog-shared-store",
+      "spec": "sdd/briefs/datacatalog-shared-store.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "task 2 edits pg.py too and builds on shared()",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/datacatalog-shared-store/tasks/HOTFIX-datacatalog-shared-store-1-shared-store-identity.md"
+    },
+    {
+      "id": "HOTFIX-datacatalog-shared-store-2",
+      "slug": "pooled-catalog-store",
+      "title": "Pool catalog connections on shared stores and verify adoption rows in one query",
+      "feature_id": "BRIEF-datacatalog-shared-store",
+      "feature": "datacatalog-shared-store",
+      "spec": "sdd/briefs/datacatalog-shared-store.brief.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-datacatalog-shared-store-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "depends on PgCatalogStore.shared() from task 1",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/datacatalog-shared-store/tasks/HOTFIX-datacatalog-shared-store-2-pooled-catalog-store.md"
+    }
+  ]
+}
