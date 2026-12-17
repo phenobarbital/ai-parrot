@@ -412,7 +412,12 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
    Do not call `coder_status` in the same message as `coder_wait` — the server runs tool calls concurrently, so the
    extra call is not blocked, only wasted. When a native coder's completion notification arrives, call
    `coder_merge(task_id)` for it. A `merge_busy` error from `coder_merge` means another consolidation still holds the
-   feature-worktree merge lock: wait for the running job to settle and call `coder_merge` again. If the job
+   feature-worktree merge lock: wait for the running job to settle and call `coder_merge` again.
+   **Uncommitted coder files are a normal delivery, never a blocker.** A sandboxed coder cannot write `.git`, so it may
+   leave its work in the sub-worktree: `coder_delivery_report` then shows `commits: 0` with `sub_worktree_dirty: true`.
+   Call `coder_merge(task_id)` anyway: the engine runs outside the sandbox and commits the task's declared files itself
+   before merging. Never stop, ask the user, commit there by hand or re-dispatch because the tree is uncommitted; only
+   the `coder_merge` outcome decides (step 4). If the job
    is done but native coders are still out, do NOT busy-wait with `sleep` loops in Bash: print one line
    (`⏳ waiting for native TASK-NNN …`) and end your message — the notification wakes you and the loop resumes there.
    A handle from `coder_run_validation` is DIFFERENT: it raises **no** notification — it is a process the MCP

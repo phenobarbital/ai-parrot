@@ -37,3 +37,11 @@ def test_lint_kind_on_every_ledger_open_list() -> None:
     for twin_path in _MD_TWINS:
         content = (_ROOT / twin_path).read_text()
         assert expected_kind_list in content, f"{twin_path}: missing lint in --kind list"
+
+
+def test_uncommitted_coder_delivery_goes_to_coder_merge() -> None:
+    """Orchestrating twins must merge an uncommitted delivery instead of stopping to ask (FEAT-587)."""
+    for twin_path in (".claude/agents/sdd-worker.md", ".agents/agents/sdd-worker/agent.md"):
+        content = " ".join((_ROOT / twin_path).read_text().split())
+        assert "Uncommitted coder files are a normal delivery, never a blocker." in content, twin_path
+        assert "commits the task's declared files itself before merging" in content, twin_path
