@@ -122,7 +122,7 @@
       "feature_id": "FEAT-1039",
       "feature": "sdd-coder-delivery-recovery",
       "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -132,8 +132,9 @@
       "parallelism_notes": "TASK-6536 supplies verified transfer receipts consumed by the engine.py cleanup guard.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:23:55+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6537-delivery-cleanup-holds.md"
+      "completed_at": "2026-12-17T00:30:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6537-delivery-cleanup-holds.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6538",
