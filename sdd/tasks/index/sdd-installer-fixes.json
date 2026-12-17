@@ -135,10 +135,10 @@
       "feature_id": "FEAT-1043",
       "feature": "sdd-installer-fixes",
       "spec": "sdd/specs/sdd-installer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:39+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T14:51:20+00:00",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -146,7 +146,8 @@
       ],
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6562: documents project_venv_active / the project-venv rung it adds to parrot/mcp/portability.py; edits only the wiki page.",
-      "file": "sdd/tasks/active/TASK-6567-portable-documentation.md"
+      "file": "sdd/tasks/completed/TASK-6567-portable-documentation.md",
+      "verification": "verified"
     }
   ]
 }
