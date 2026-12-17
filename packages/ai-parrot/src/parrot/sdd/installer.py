@@ -57,6 +57,8 @@ GITIGNORE_BLOCK = (
     "/.env\nenv/**/.env\n"
     "# navconfig runtime log directory (LOG_DIR at the project root only)\n/logs/\n"
     "# parrot runtime output (OUTPUT_DIR at the project root: generated charts, files)\n/outputs/\n"
+    "# SDD staging (promoted into sdd/state/<FEAT-ID>/ or pruned)\n"
+    "sdd/state/.brief/\nsdd/state/.intake/\nsdd/state/.design_research/\nsdd/state/.contributions/\n"
     f"{GITIGNORE_END}"
 )
 _WORKTREE_IGNORE_COMMENT = "# SDD feature worktrees (parrot sdd worktree ensure)"

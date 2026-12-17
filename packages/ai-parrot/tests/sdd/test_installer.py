@@ -810,6 +810,24 @@ def test_gitignore_block_ignores_runtime_and_credential_files(empty_repo: Path, 
 @pytest.mark.parametrize(
     "rel",
     [
+        "sdd/state/.brief/x.md",
+        "sdd/state/.intake/x.json",
+        "sdd/state/.design_research/x.md",
+        "sdd/state/.contributions/x.json",
+    ],
+)
+def test_gitignore_block_ignores_sdd_staging(empty_repo: Path, rel: str) -> None:
+    """The managed block ignores every SDD staging dir."""
+    install_sdd_integration(empty_repo, hosts=("codex",))
+    target = empty_repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("staging\n", encoding="utf-8")
+    assert _ignored(empty_repo, rel)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
         "env/.env.example",
         "env/dev/.env.example",
         "etc/config.ini",
