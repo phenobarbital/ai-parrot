@@ -28,6 +28,18 @@ def test_commands_bare_and_baked() -> None:
     )
 
 
+def test_guard_hook_command_bare_in_project_venv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """portable=None, launcher off, root containing sys.prefix → bare; portable=False → baked."""
+    monkeypatch.setattr(installer, "managed_launcher_on_path", lambda: False)
+    monkeypatch.setattr(installer.sys, "prefix", str(tmp_path / ".venv"))
+    assert installer.guard_hook_command(portable=None, root=tmp_path) == (installer.GUARD_HOOK_LINE, "bare")
+    assert installer.dangerous_hook_command(portable=None, root=tmp_path) == (installer.DANGEROUS_HOOK_LINE, "bare")
+    assert installer.agy_hook_command(portable=None, root=tmp_path) == (installer.AGY_HOOK_LINE, "bare")
+    assert installer.guard_hook_command(portable=False, root=tmp_path)[1] == "baked"
+    assert installer.guard_hook_command(portable=None)[1] == "baked"
+    assert installer.guard_hook_command(portable=None, root=tmp_path / "other")[1] == "baked"
+
+
 def test_baked_render_replaces_all_three_lines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     text = (
         f"- command: '{installer.GUARD_HOOK_LINE}'\n- command: '{installer.CODER_GATE_HOOK_LINE}'\n"

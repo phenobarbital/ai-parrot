@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, Literal, Sequence
 from pydantic import BaseModel
 
 from parrot.launcher import managed_launcher_on_path, script_path
+from parrot.mcp.portability import project_venv_active
 from parrot.sdd.audit import EXTERNAL_TOOL_RE, missing_tools, scan_paths  # TASK-4070
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -349,16 +350,17 @@ def _under(path: Path, base: Path) -> bool:
     return path == base or base in path.parents
 
 
-def guard_hook_command(*, portable: bool | None) -> tuple[str, Literal["bare", "baked"]]:
+def guard_hook_command(*, portable: bool | None, root: Path | None = None) -> tuple[str, Literal["bare", "baked"]]:
     """Return the guard-hook command to render and its form (rev 0.6 C25).
 
-    ``bare`` when ``portable`` is true or when it is unspecified and ``parrot`` on PATH resolves under the managed
-    launcher home; otherwise ``baked``: the absolute path of this interpreter's venv ``parrot`` script.
+    ``bare`` when ``portable`` is true or when it is unspecified and either ``parrot`` on PATH resolves under the
+    managed launcher home or the running interpreter's venv lives inside ``root`` (a repo-only install);
+    otherwise ``baked``: the absolute path of this interpreter's venv ``parrot`` script.
     An explicit false value always selects the baked form.
     """
     if portable is True:
         return GUARD_HOOK_LINE, "bare"
-    if portable is None and managed_launcher_on_path():
+    if portable is None and (managed_launcher_on_path() or project_venv_active(root)):
         return GUARD_HOOK_LINE, "bare"
     baked = shlex.quote(script_path(Path(sys.prefix), "parrot").as_posix())
     return baked + _GUARD_HOOK_SUFFIX, "baked"
@@ -373,9 +375,9 @@ _EXPERIENCE_EVENTS = (("PostToolUse", "post"), ("PostToolUseFailure", "post-fail
 _EXPERIENCE_RECEIPT_NAME = "experience"
 
 
-def dangerous_hook_command(*, portable: bool | None) -> tuple[str, Literal["bare", "baked"]]:
+def dangerous_hook_command(*, portable: bool | None, root: Path | None = None) -> tuple[str, Literal["bare", "baked"]]:
     """Return the dangerous-actions guard command and its form; same bare/baked rule as :func:`guard_hook_command`."""
-    guard, form = guard_hook_command(portable=portable)
+    guard, form = guard_hook_command(portable=portable, root=root)
     if form == "bare":
         return DANGEROUS_HOOK_LINE, "bare"
     return guard.removesuffix(_GUARD_HOOK_SUFFIX) + _DANGEROUS_SUFFIX, "baked"
@@ -433,7 +435,7 @@ def _install_dangerous_guard(root: Path, receipt: dict[str, Any], *, portable: b
                 return [
                     f"note: {SETTINGS_PATH} — a dangerous-actions-blocker hook is already registered; guard skipped"
                 ]
-    command, form = dangerous_hook_command(portable=portable)
+    command, form = dangerous_hook_command(portable=portable, root=root)
     ours = [
         hook
         for entry in pre
@@ -694,9 +696,9 @@ _AGY_SETTINGS = (
 )
 
 
-def agy_hook_command(*, portable: bool | None) -> tuple[str, Literal["bare", "baked"]]:
+def agy_hook_command(*, portable: bool | None, root: Path | None = None) -> tuple[str, Literal["bare", "baked"]]:
     """Return the agy hook command and its form; same bare/baked rule as :func:`guard_hook_command`."""
-    guard, form = guard_hook_command(portable=portable)
+    guard, form = guard_hook_command(portable=portable, root=root)
     if form == "bare":
         return AGY_HOOK_LINE, "bare"
     return guard.removesuffix(_GUARD_HOOK_SUFFIX) + _AGY_SUFFIX, "baked"
@@ -881,7 +883,7 @@ def _install_agy_permission_hook(
     data = _read_json_object(path)
     if data is None:
         return False, [f"warning: {AGY_HOOKS_PATH} — not a JSON object; agy hook skipped (fix the file and re-run)"]
-    command, form = agy_hook_command(portable=portable)
+    command, form = agy_hook_command(portable=portable, root=root)
     entry = _agy_hook_entry(command)
     previous = data.get(AGY_HOOK_NAME)
     owned = "agy-permissions" in receipt.get("settings_hooks", [])
@@ -1872,7 +1874,7 @@ def install_sdd_integration(
         config = _apply_branch_overrides(root, config, base_branch=base_branch, hotfix_base=hotfix_base)
         if not (root / "sdd/config.json").exists():
             seed = config
-    hook, form = guard_hook_command(portable=portable)
+    hook, form = guard_hook_command(portable=portable, root=root)
     plan = plan_install(
         root,
         hosts,
@@ -2339,7 +2341,7 @@ def sdd_status(root: Path) -> dict[str, Any]:
     receipt = load_receipt(root)
     entries = load_manifest()
     guard = _guard_hook_report(root)
-    hook = guard["command"] if guard["form"] in {"bare", "baked"} else guard_hook_command(portable=None)[0]
+    hook = guard["command"] if guard["form"] in {"bare", "baked"} else guard_hook_command(portable=None, root=root)[0]
     hosts: dict[str, dict[str, list[str]]] = {}
     for host in SUPPORTED_HOSTS:
         states: dict[str, list[str]] = {"current": [], "outdated": [], "edited": [], "foreign": [], "missing": []}
