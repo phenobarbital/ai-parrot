@@ -287,6 +287,9 @@ enforced at three points:
 - **Retry labels**: `_eligible_retry_labels()` returns the labels of plain seats for a `standard` task when
   `strong_models` is non-empty, and `None` (unrestricted) when it is empty.
 
+A strong seat never receives a standard task during planning or the first attempt. After one plain-seat failure,
+the next attempt runs on a strong seat (see **One-failure escalation** below).
+
 If `strong_models` is empty, every seat is available to `standard` tasks and the rule has no effect. If the
 roster contains only strong seats (no plain seats), `ExecutionPool._roster_warnings()` appends the advisory:
 
@@ -302,17 +305,19 @@ Five signal families, each rated 0–2 points (inclusive at thresholds):
 | Signal | 0 points | 1 point | 2 points | Notes |
 |---|---|---|---|---|
 | Max existing cyclomatic complexity (C901) | 0–10 | 11–20 | ≥21 | Ruff C901 over the functions declared in `contract_symbols`; whole MODIFY file when none is declared |
-| Distinct impacted symbols, depth ≤2 | 0–9 | 10–29 | ≥30 | Static graph estimate; excludes inferred edges |
+| Distinct impacted symbols, depth ≤2 | 0–9 | 10–29 | ≥30 | Static graph estimate; excludes inferred edges; only symbols declared in files the task modifies are queried |
 | Weighted file scope: CREATE + 2×MODIFY | 0–3 | 4–7 | ≥8 | Module (parent directory) count normalized |
 | Distinct parent directories | 0–1 | 2 | ≥3 | CREATE or MODIFY actions |
 | Task acceptance criteria | 0–4 | 5–7 | ≥8 | Checkbox items only; nested/fenced excluded |
-| Transitive downstream tasks | 0–1 | 2–4 | ≥5 | From per-spec index; deduplicated |
 
 **Hard triggers for complex classification** (any of):
 - Total points ≥5
 - Maximum existing cyclomatic complexity ≥21
 - Blast radius (impacted symbols) ≥30
-- Transitive downstream task count ≥5
+
+**What the blast signal measures (FEAT-1040).** Only symbols declared in files the task modifies are queried. Declared
+symbols with none edited give `not_applicable`. The details record `referenced_symbols` and
+`undeclared_modify_paths`. `downstream_tasks` is still collected, but the default policy (`v2`) does not score it.
 
 **What the cyclomatic signal measures.** For each Python `MODIFY` file, only the functions the
 task's Complexity Contract declares in `contract_symbols` are counted: a declared class covers its
@@ -343,6 +348,22 @@ Unknown tasks also require strong-model candidates until evidence is available.
   cannot be retried through a weak seat.
 - Exclusive tasks and ordering are preserved; one seat per chunk, never fill a gap
   with an ineligible coder.
+
+### One-failure escalation (FEAT-1040)
+
+A `standard` task always starts on a plain seat. After one plain seat fails, the next attempt runs on a strong seat.
+
+| Plain-seat result | Next step |
+|---|---|
+| dispatch error, timeout, empty delivery | strong seat |
+| red validation | same-seat repair once (unchanged), then strong seat if still red |
+| `fidelity_violation` | strong seat (today it ends the task) |
+| `merge_conflict`, or any other consolidation result | unchanged: it belongs to the orchestrator |
+
+Admission keeps refusing a `standard` task on a strong seat unless the ladder marks the attempt as escalated, so planning
+cannot use this path. The attempt records `escalated_from` (the failed plain seat), the engine logs a warning, and
+`sdd-worker` prints `⚠️ ESCALATED <task>: <plain seat> failed (<reason>) → <strong seat>` and lists all escalations with
+their count in its final summary. With no strong MCP seat left, the task ends with its original failure, as today.
 
 ### Model identity mapping
 
