@@ -61,43 +61,40 @@ Totals: 3 modules — reuse 1 · stdlib/platform 0 · dependency 1 · single cha
 ## Implementation Examples
 
 These examples show how the Necessity Ladder applies in practice. Each walks through the
-decision process and records the evidence in the required format.
+decision process and records the evidence in the required format. The paths below were
+checked against this checkout; recheck any citation you copy after a rebase.
 
-### R2 Reuse — existing helper with verified semantics
+### R2 Reuse — existing service with verified semantics
 
-A task requires an HTTP client with automatic retry on rate limits. The implementer inspects
-the existing `HTTPService` class and its callers.
+A task asks for a new RSS-style feed fetcher. The implementer inspects `HTTPService` and an
+existing subclass before writing anything.
 
 ```text
-Reuse Assessment | HTTP retry helper | base: HTTPService — verified: `parrot/interfaces/http.py:143` | callers: `parrot/clients/base.py:356`, `parrot/flows/dev_loop/_subagent_defs.py:92`; risks: async behavior, error handling
-Decision | R2 | `HTTPService` — verified: `parrot/interfaces/http.py:143`. No wrapper needed; existing `retry_on_rate_limit` covers the requirement. | `HTTPService` in `parrot/interfaces/http.py` | full fit — no new code
+Reuse Assessment | feed fetcher over HTTP | base: HTTPService — verified: `parrot/interfaces/http.py:143`, `request` at `:696` | affected sites: `parrot/interfaces/rss.py:8` (`RSSInterface(HTTPService)`), `parrot/tools/openapitoolkit.py`; risks: async behavior, error handling
+Decision | R2 | query `HTTPService` under `parrot/` | `RSSInterface(HTTPService)` is the real use; `HTTPService.request` is the definition | full fit — subclass it, no new client
 Close | omitted: none | unverified: none | residual risk: none
 ```
 
-The spec's Necessity Ladder table records `M1: HTTP retry helper | R2 | `HTTPService` — verified: `parrot/interfaces/http.py:143` | AC 1 | none | 0`.
+### R7 Gap — no shared base, rejected alternatives
 
-### R7 Gap — no existing solution, rejected alternatives
-
-A task requires a chat channel notifier. The implementer checks the existing notifiers and
-searches for chat-specific implementations.
+A task asks for a connection notifier for a new chat platform. The implementer checks for a
+shared abstraction first.
 
 ```text
-Reuse Assessment | chat channel notifier | base: AbstractNotifier — verified: `parrot/notify/base.py:NN` | affected sites: `parrot/notify/`; risks: partial coverage, new channel semantics
-Decision | R7 | `AbstractNotifier` — verified: `parrot/notify/base.py:NN`. R2: no chat-specific helper exists. R3: stdlib has no chat protocol. R4: platform has no chat support. R5: no declared dependency covers chat. R6: no single edit at an existing site suffices. Query: `rg -rn "class.*ChannelNotifier" parrot/notify/` → 0 hits. | Does NOT Exist `notify.chat.ChannelNotifier` | minimal new class, 1 method, ~40 LOC
-Close | omitted: none | unverified: none | residual risk: none
+Reuse Assessment | connection notifier for a new platform | base: none shared — existing notifiers are standalone classes: `parrot/integrations/slack/notifier.py:17`, `parrot/integrations/telegram/connection_notifier.py:21`, `parrot/integrations/msteams/connections.py:124` | risks: partial coverage, platform-specific delivery
+Decision | R7 | query `class .*Notif` under `packages/*/src` → the three notifiers above, none with a base class. R2: no shared base to extend. R3/R4: no stdlib or platform equivalent. R5: no declared dependency covers it. R6: no single edit at an existing site covers a new platform | candidates rejected: the three notifiers, each platform-specific | one new class following the existing pattern; any shortcut recorded as `# shortcut:`
+Close | omitted: none | unverified: delivery semantics of the new platform | residual risk: no shared base, so a fourth copy of the pattern
 ```
 
-The spec's Necessity Ladder table records `M1: Channel notifier | R7 | `AbstractNotifier` — verified: `parrot/notify/base.py:NN`. Nothing covers chat channels: Does NOT Exist `notify.chat.ChannelNotifier` (query: `rg -rn "class .*ChannelNotifier" parrot/notify/` → 0 hits) | AC 1 | 1 class, 1 method | ~40`.
+### Conflicting CREATE — mandatory module duplicates an existing service
 
-### Conflicting CREATE — mandatory module duplicates existing service
-
-A task mandates creating a new HTTP client helper. The implementer inspects the existing
-`HTTPService` and its callers, finding it already covers the required semantics.
+A task's CREATE row asks for a new HTTP client helper. The implementer finds that
+`HTTPService` already provides the required `request` behavior.
 
 ```text
-Reuse Assessment | HTTP client helper | base: HTTPService — verified: `parrot/interfaces/http.py:143` | callers: `parrot/clients/base.py:356`, `parrot/flows/dev_loop/_subagent_defs.py:92`; risks: duplicate logic, inconsistent behavior
-Decision | R2 | `HTTPService` — verified: `parrot/interfaces/http.py:143`. No wrapper needed; existing methods cover the requirement. | `HTTPService` in `parrot/interfaces/http.py` | full fit — no new code
-Close | omitted: none | unverified: none | residual risk: none
+Reuse Assessment | HTTP client helper | base: HTTPService — verified: `parrot/interfaces/http.py:143` | affected sites: `parrot/interfaces/rss.py:8`; risks: duplicate logic, inconsistent behavior
+Decision | R2 | query `HTTPService` under `parrot/` | `HTTPService.request` at `parrot/interfaces/http.py:696` | full fit; the CREATE row is redundant
+Close | omitted: no edits made | unverified: none | residual risk: task contract must change before work resumes
 ```
 
 **STOP before edits.** The task's CREATE row conflicts with the verified R2 fit. The implementer
@@ -164,5 +161,3 @@ Human-facing reports end with one or two lines summarizing the assessment:
   Lean Review (§5a); a module a governing decision requires is never cut by the ladder.
 - [Validation Contract](./test-selection-validation-contract.md) — how a spec names the tests that pin
   it; this feature's text is pinned by `tests/sdd_scripts/test_necessity_ladder_contract.py`.
-- [SDD Reuse First](../sdd-tooling/sdd/necessity-ladder.md) — the procedure for inspecting
-  an SDD task and reporting the first safe reuse option before editing.
