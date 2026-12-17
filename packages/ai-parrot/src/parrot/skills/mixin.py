@@ -86,6 +86,12 @@ class SkillRegistryMixin:
     skill_registry_inject_context: bool = False
     skill_routing_threshold: float = 0.44
     skill_embedding_model: Optional[Any] = None
+    share_embedding_model: bool = True
+    """Share compatible encoder weights across live agents through the
+    process-wide embedding registry (FEAT-1035).  Default ``True``; set to
+    ``False`` to give every store its own privately loaded encoder.  An
+    explicitly injected ``skill_embedding_model`` object always stays
+    caller-owned and never enters the shared cache."""
     skill_registry_auto_extract: bool = False  # Expensive, opt-in
     skill_registry_max_context_skills: int = 3
     skill_registry_max_context_tokens: int = 1500
@@ -473,12 +479,18 @@ class SkillRegistryMixin:
         return unique
 
     async def _configure_skill_registry(self) -> None:
-        """Configure skill registry during agent configure()."""
+        """Configure one independent store per agent and share compatible encoders."""
         if not self.enable_skill_registry:
             return
 
         if self._skill_registry is not None:
             return
+
+        # Validate the sharing flag before creating the parent store so the
+        # store makes a single acquisition decision (FEAT-1035).
+        share_embedding_model = self.share_embedding_model
+        if not isinstance(share_embedding_model, bool):
+            raise ValueError(f"share_embedding_model must be a bool, got {share_embedding_model!r}")
 
         agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
         org_id = getattr(self, "org_id", "default")
@@ -493,23 +505,32 @@ class SkillRegistryMixin:
             extraction_llm=getattr(self, "_llm", None),
         )
 
-        await self._skill_registry.configure(embedding_model=self.skill_embedding_model)
+        try:
+            await self._skill_registry.configure(
+                embedding_model=self.skill_embedding_model,
+                share_embedding_model=share_embedding_model,
+            )
 
-        # Add tools
-        if self.skill_registry_expose_tools:
-            await self._add_skill_tools()
+            # Add tools
+            if self.skill_registry_expose_tools:
+                await self._add_skill_tools()
 
-        # Configure file-based skill registry
-        await self._configure_skill_file_registry()
+            # Configure file-based skill registry
+            await self._configure_skill_file_registry()
 
-        if self.tenant_based:
-            await self._configure_tenant_store_registries()
+            if self.tenant_based:
+                await self._configure_tenant_store_registries()
+        except BaseException:
+            # Unwind every store initialized so far (children first, then the
+            # parent) without masking the original failure or cancellation.
+            await self._cleanup_skill_registry()
+            raise
 
         if hasattr(self, "logger"):
             self.logger.info("SkillRegistry configured: %s", namespace)
 
     async def _configure_tenant_store_registries(self) -> None:
-        """Configure one tenant registry per known tenant using the global embedding model."""
+        """Borrow the global encoder for each independent tenant store."""
         if self._skill_registry is None:
             return
 
@@ -529,7 +550,24 @@ class SkillRegistryMixin:
                 persistence_path=tenant_skills_dir(agent_root, tenant),
                 extraction_llm=getattr(self, "_llm", None),
             )
-            await registry.configure(embedding_model=embedding_model)
+            # Borrow the parent's lease solely to pin the shared encoder
+            # during tenant inference; the child never acquires an extra
+            # owner and never releases the parent's lease (FEAT-1035).
+            registry._borrowed_encoder_lease = getattr(self._skill_registry, "_encoder_lease", None)
+            try:
+                await registry.configure(embedding_model=embedding_model)
+            except BaseException:
+                # Unwind the failed child before propagating so a partial
+                # setup never leaks a store or a borrowed pin.
+                try:
+                    await registry.cleanup()
+                except Exception:
+                    self._skill_logger().warning(
+                        "Failed to clean up tenant store %r after setup failure",
+                        tenant,
+                        exc_info=True,
+                    )
+                raise
             self._tenant_store_registries[tenant] = registry
 
     def _current_store_registry(self, tenant: Optional[str] = None) -> Optional[SkillRegistry]:
@@ -996,13 +1034,41 @@ category: {category}
         ]
 
     async def _cleanup_skill_registry(self) -> None:
-        """Cleanup skill registry."""
-        for registry in self._tenant_store_registries.values():
-            await registry.cleanup()
+        """Attempt all child cleanups, then release the owner and preserve errors.
+
+        Every tenant store is attempted even when one save fails; the parent
+        owner is released last, in a ``finally`` path, so a failing child can
+        never leak the shared-encoder lease.  The first failure is
+        re-raised after everything drained and a second cleanup is a no-op.
+        """
+        children = list(self._tenant_store_registries.values())
         self._tenant_store_registries.clear()
-        if self._skill_registry:
-            await self._skill_registry.cleanup()
-            self._skill_registry = None
+        first_error: Optional[BaseException] = None
+        for registry in children:
+            try:
+                await registry.cleanup()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+                self._skill_logger().warning(
+                    "Tenant skill store cleanup failed: %s",
+                    exc,
+                    exc_info=True,
+                )
+        parent, self._skill_registry = self._skill_registry, None
+        if parent is not None:
+            try:
+                await parent.cleanup()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+                self._skill_logger().warning(
+                    "Skill registry cleanup failed: %s",
+                    exc,
+                    exc_info=True,
+                )
+        if first_error is not None:
+            raise first_error
 
 
 class SkillRegistryHooks:

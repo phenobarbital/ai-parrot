@@ -13,7 +13,7 @@ from parrot.knowledge.wiki.google.installer import (
     uninstall_google_integration,
 )
 from parrot.knowledge.wiki.project import WikiConfigError, load_effective_config
-from parrot.launcher import LinkedWorktreeError, install_root, require_primary_checkout, shared_state_root
+from parrot.launcher import InstallTargetError, install_root, require_primary_checkout, shared_state_root
 
 path_option = click.option(
     "--path",
@@ -46,7 +46,7 @@ def _resolve_root(path: Optional[str], *, write: bool = True) -> Path:
         resolved = install_root(Path.cwd(), explicit=explicit)
         if write:
             require_primary_checkout(resolved)
-    except LinkedWorktreeError as exc:
+    except InstallTargetError as exc:
         raise click.ClickException(str(exc)) from exc
     return resolved.root
 

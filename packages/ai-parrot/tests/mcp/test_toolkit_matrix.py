@@ -199,6 +199,7 @@ def test_install_never_pre_authorizes_a_nonexistent_wikitoolkit(tmp_path, monkey
     a phantom approval in `.claude/settings.local.json`.
     """
     monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
     (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {}}), encoding="utf-8")
 
     result = CliRunner().invoke(cli, ["toolkits", "install", "memory", "--host", "claude", "--yes"])

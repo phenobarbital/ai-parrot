@@ -72,6 +72,12 @@ reviewer might push a small follow-up commit after review.
 - **Security**: no secrets in code; tokens never logged; no `shell=True`.
 - **Scope discipline**: the change should touch only what the ticket
   requires — flag unrelated edits.
+- **Reuse (independent)**: inspect the diff before any implementer verdict.
+  For each new helper, wrapper, dependency, config or single-use
+  abstraction cite both the existing candidate and the changed location
+  (file:line), compare behavior and give the smaller remedy. A finding
+  lacking both locations is unverifiable; a partial match with different
+  safety semantics is not a finding; never reject solely by LOC.
 
 ## Steps
 

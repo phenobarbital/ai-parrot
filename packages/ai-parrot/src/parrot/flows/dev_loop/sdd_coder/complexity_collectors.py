@@ -711,8 +711,14 @@ async def _resolve_wiki_plane_root(worktree: Path, policy: ComplexityPolicy) -> 
 async def _collect_wiki_blast(
     worktree: Path, contract: ComplexityContract, policy: ComplexityPolicy, semaphore: asyncio.Semaphore
 ) -> Tuple[Dict[str, MetricEvidence], Dict[str, Optional[str]], Dict[str, str], Dict[str, str], Dict[str, object]]:
-    """Collect blast radius evidence using wikitoolkit."""
+    """Collect blast radius evidence using wikitoolkit over the EDITED symbols.
+
+    `not_applicable` without any subprocess when symbols are declared but none is edited. A failed, stale, truncated
+    or rootless query of an edited symbol keeps the metric `unknown` with the observed count as a lower bound.
+    Details always carry `referenced_symbols` and `undeclared_modify_paths`.
+    """
     async with semaphore:
+        scope_details: Dict[str, object] = {}
         try:
             if not contract.contract_symbols:
                 # `None` (legacy/missing coverage) is unknown; `()` (explicit
@@ -740,6 +746,26 @@ async def _collect_wiki_blast(
                     {},
                 )
 
+            edited, referenced, undeclared = _partition_contract_symbols(contract)
+            scope_details = {
+                "referenced_symbols": list(referenced),
+                "undeclared_modify_paths": list(undeclared),
+            }
+            if not edited:
+                return (
+                    {
+                        "blast_symbols": MetricEvidence(
+                            state="not_applicable",
+                            reason="No declared contract symbol is in a file this task modifies",
+                            source="wiki_collector",
+                        )
+                    },
+                    {},
+                    {},
+                    {},
+                    scope_details,
+                )
+
             # The wiki plane is git-ignored and built only in the MAIN checkout,
             # so a linked worktree has none of its own (issue:9448f28680e0).
             # Resolve it ONCE here: pointing `--path` at the worktree made the
@@ -758,7 +784,7 @@ async def _collect_wiki_blast(
                     {},
                     {},
                     {},
-                    {},
+                    scope_details,
                 )
 
             impacted_ids: set = set()  # UNION across roots, not a sum of per-root lengths
@@ -773,8 +799,8 @@ async def _collect_wiki_blast(
             any_root_unreliable = False
             unreliable_reasons: List[str] = []
 
-            # Analyze each symbol
-            for symbol in contract.contract_symbols:
+            # Analyze each edited symbol
+            for symbol in edited:
                 try:
                     # Run wikitoolkit symbols blast. `--path` is a `symbols
                     # blast`-level option (path_option decorates that leaf
@@ -901,7 +927,7 @@ async def _collect_wiki_blast(
             else:
                 metric_state = "ok"
                 metric_value = total_impacted
-                metric_reason = f"Union of impacted symbols across {len(contract.contract_symbols)} contract symbols"
+                metric_reason = f"Union of impacted symbols across {len(edited)} edited contract symbols"
 
             return (
                 {
@@ -915,7 +941,7 @@ async def _collect_wiki_blast(
                 {},
                 wiki_hashes,
                 {},
-                {"blast_details": all_impacted_details, "unique_files": sorted(all_files)},
+                {"blast_details": all_impacted_details, "unique_files": sorted(all_files), **scope_details},
             )
 
         except asyncio.TimeoutError:
@@ -930,7 +956,7 @@ async def _collect_wiki_blast(
                 {},
                 {},
                 {},
-                {},
+                scope_details,
             )
         except Exception as e:
             return (
@@ -944,7 +970,7 @@ async def _collect_wiki_blast(
                 {},
                 {},
                 {},
-                {},
+                scope_details,
             )
 
 
@@ -1233,6 +1259,29 @@ def _function_qualnames(source: str) -> Dict[int, str]:
 
     visit(ast.parse(source), "")
     return qualnames
+
+
+def _partition_contract_symbols(
+    contract: ComplexityContract,
+) -> Tuple[Tuple[str, ...], Tuple[str, ...], Tuple[str, ...]]:
+    """Split declared symbols by whether the task edits their file.
+
+    Args:
+        contract: The task's parsed complexity contract.
+
+    Returns:
+        `(edited, referenced, undeclared_modify_paths)`, each in declaration order. `edited` holds the
+        symbols whose path equals a MODIFY target; `undeclared_modify_paths` holds the Python MODIFY
+        targets with no declared symbol. A malformed entry is never edited. Pure: no I/O.
+    """
+    symbols = contract.contract_symbols or ()
+    modify_paths = [target.path for target in contract.targets if target.action == "MODIFY"]
+    declared = {path: _declared_qualnames(symbols, path) for path in modify_paths}
+    edited_ids = {f"sym:{path}#{name}" for path, names in declared.items() for name in names}
+    edited = tuple(symbol for symbol in symbols if symbol in edited_ids)
+    referenced = tuple(symbol for symbol in symbols if symbol not in edited_ids)
+    undeclared = tuple(path for path in modify_paths if path.endswith((".py", ".pyi")) and not declared[path])
+    return edited, referenced, undeclared
 
 
 def _declared_qualnames(contract_symbols: Optional[Tuple[str, ...]], path: str) -> Tuple[str, ...]:

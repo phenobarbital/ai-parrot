@@ -1,0 +1,182 @@
+{
+  "feature": "sdd-worker-reuse-first",
+  "feature_id": "FEAT-1038",
+  "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-16T16:43:24+00:00",
+  "completed_at": "2026-12-17T00:44:34+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/sdd_scripts/test_necessity_ladder_contract.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:dae65394d52308a2d20a87437c515fad3f66b0351f713c54522c2377763ba26a"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6526",
+      "slug": "reuse-first-procedure",
+      "title": "Define the shared read-only reuse procedure and skill",
+      "feature_id": "FEAT-1038",
+      "feature": "sdd-worker-reuse-first",
+      "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns the command, skill and generated manifest only.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:25:03+00:00",
+      "completed_at": "2026-12-16T23:21:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6526-reuse-first-procedure.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6527",
+      "slug": "reuse-worker-start",
+      "title": "Require inspection and evidence in worker and direct execution",
+      "feature_id": "FEAT-1038",
+      "feature": "sdd-worker-reuse-first",
+      "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6526"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md. Only worker and direct start prompts.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:25:03+00:00",
+      "completed_at": "2026-12-17T00:02:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6527-reuse-worker-start.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6528",
+      "slug": "reuse-coder",
+      "title": "Require fresh reuse evidence from delegated coders",
+      "feature_id": "FEAT-1038",
+      "feature": "sdd-worker-reuse-first",
+      "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6526"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md. Only the two coder definitions and their packaged copies.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:25:03+00:00",
+      "completed_at": "2026-12-17T00:02:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6528-reuse-coder.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6529",
+      "slug": "reuse-review",
+      "title": "Review in-file duplication and unsafe reuse independently",
+      "feature_id": "FEAT-1038",
+      "feature": "sdd-worker-reuse-first",
+      "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6527",
+        "TASK-6528"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TASK-6527 for .claude/agents/sdd-worker.md and its worker variants (overlapping edits). Needs TASK-6528 for .claude/agents/sdd-coder.md delivery summary. Review only after both evidence channels exist.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:25:03+00:00",
+      "completed_at": "2026-12-17T00:32:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6529-reuse-review.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6530",
+      "slug": "reuse-catalog",
+      "title": "Extend the project reuse catalog with verified primitives",
+      "feature_id": "FEAT-1038",
+      "feature": "sdd-worker-reuse-first",
+      "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Only the three project rule copies. Existing definitions are read-only inputs.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:25:03+00:00",
+      "completed_at": "2026-12-16T23:21:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6530-reuse-catalog.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6531",
+      "slug": "reuse-contract-tests",
+      "title": "Exercise pre-edit ordering, output rules and host parity",
+      "feature_id": "FEAT-1038",
+      "feature": "sdd-worker-reuse-first",
+      "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6526",
+        "TASK-6527",
+        "TASK-6528",
+        "TASK-6529",
+        "TASK-6530"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md and skill manifest. Needs TASK-6527 for .claude/commands/sdd-start.md direct execution hook. Needs TASK-6528 for .claude/agents/sdd-coder.md bounded fallback. Needs TASK-6529 for .claude/agents/code-reviewer.md review checks. Needs TASK-6530 for .claude/rules/codebase-conventions.md catalog. Only the existing contract suite.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:25:03+00:00",
+      "completed_at": "2026-12-17T00:40:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6531-reuse-contract-tests.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6532",
+      "slug": "reuse-documentation",
+      "title": "Documentation — wiki/sdd-tooling/sdd/necessity-ladder.md",
+      "feature_id": "FEAT-1038",
+      "feature": "sdd-worker-reuse-first",
+      "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6526",
+        "TASK-6531"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md public instructions. Needs TASK-6531 for tests/sdd_scripts/test_necessity_ladder_contract.py verified procedure and delivery examples. Owns only the existing wiki page.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:25:03+00:00",
+      "completed_at": "2026-12-17T00:44:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6532-reuse-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

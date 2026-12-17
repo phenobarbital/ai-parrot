@@ -10,7 +10,7 @@ from pathlib import Path
 
 import click
 
-from parrot.launcher import LinkedWorktreeError, install_root, require_primary_checkout
+from parrot.launcher import InstallTargetError, install_root, require_primary_checkout
 from parrot.sdd.installer import (
     SUPPORTED_HOSTS,
     install_sdd_integration,
@@ -54,7 +54,7 @@ def _root(path_: Path | None, *, write: bool = True) -> Path:
     resolved = install_root(Path.cwd(), explicit=path_)
     try:
         return (require_primary_checkout(resolved) if write else resolved).root
-    except LinkedWorktreeError as exc:
+    except InstallTargetError as exc:
         raise click.ClickException(str(exc)) from exc
 
 
@@ -107,6 +107,15 @@ def sdd() -> None:
     is_flag=True,
     help="Do not register the Antigravity (agy) permission hook and rules for the google host.",
 )
+@click.option(
+    "--fix-deny-rules/--no-fix-deny-rules",
+    "fix_deny_rules",
+    default=None,
+    help=(
+        "Narrow Read(...) deny rules in .claude/settings*.json that hide tracked files or installed modules "
+        "(default: ask on a terminal, only warn otherwise)."
+    ),
+)
 @_dry_run_option
 def install(
     path_: Path | None,
@@ -120,15 +129,17 @@ def install(
     no_dangerous_guard: bool,
     no_sdd_coder: bool,
     no_agy_permissions: bool,
+    fix_deny_rules: bool | None,
     dry_run: bool,
 ) -> None:
     """Deploy the packaged SDD assets into the repository, replacing older or edited copies (seeds are kept)."""
     if force and keep_edits:
         raise click.UsageError("--force and --keep-edits are mutually exclusive")
+    root = _root(path_, write=True)
     try:
         _echo_actions(
             install_sdd_integration(
-                _root(path_, write=True),
+                root,
                 hosts or ("claude",),
                 keep_edits=keep_edits,
                 dry_run=dry_run,
@@ -143,6 +154,47 @@ def install(
         )
     except (ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
+    if "claude" in (hosts or ("claude",)):
+        _review_deny_rules(root, fix=fix_deny_rules, dry_run=dry_run)
+
+
+def _review_deny_rules(root: Path, *, fix: bool | None, dry_run: bool) -> None:
+    """Warn about Read(...) deny rules that hide code from a sandboxed session; narrow them only on consent.
+
+    Args:
+        root: Repository root.
+        fix: True narrows without asking, False only warns, None asks when stdin is a terminal.
+        dry_run: Never write; report what would be narrowed.
+    """
+    from parrot.sdd.deny_rules import narrow_deny_rules, scan_deny_rules
+
+    try:
+        findings = scan_deny_rules(root)
+    except (OSError, ValueError) as exc:
+        click.echo(f"  ! warning: could not scan Claude Code deny rules: {exc}", err=True)
+        return
+    if not findings:
+        return
+    for finding in findings:
+        click.echo(f"  ! warning: {finding.describe()} — {finding.remedy()}", err=True)
+    fixable = [f for f in findings if f.replacement and f.settings.is_relative_to(root)]
+    if not fixable or fix is False:
+        return
+    if dry_run:
+        for finding in fixable:
+            click.echo(f"  · plan: narrow {finding.rule} in {finding.settings.relative_to(root).as_posix()}")
+        return
+    if fix is None:
+        interactive = click.get_text_stream("stdin").isatty()
+        if not interactive or not click.confirm(
+            f"Narrow {len(fixable)} deny rule(s) as shown above? This relaxes a read restriction", default=False
+        ):
+            click.echo("  ! note: deny rules left unchanged (re-run with --fix-deny-rules to narrow them)", err=True)
+            return
+    try:
+        _echo_actions(narrow_deny_rules(root, fixable))
+    except OSError as exc:
+        raise click.ClickException(f"could not rewrite the deny rules: {exc}") from exc
 
 
 @sdd.command()
@@ -277,6 +329,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "finalize": ("finalize_task", (), "Finalize a task from its evidence file."),
         "heal": ("heal_orphans", (), "Re-attach orphaned task files to their per-spec index."),
         "graph": ("check_task_graph", (), "Validate a per-spec index task graph."),
+        "complexity": ("task_complexity", (), "Report the strong-seat share of a planned feature."),
         "state": ("check_task_state", (), "Read-only backstop for stalled task files."),
         "review": ("review_checkpoint", (), "Review: prepare | validate | record."),
     },

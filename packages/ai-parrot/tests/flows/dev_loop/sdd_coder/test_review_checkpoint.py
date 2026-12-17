@@ -10,8 +10,10 @@ from pathlib import Path
 
 import pytest
 
+from parrot.flows.dev_loop.sdd_coder import checkpoint as checkpoint_module
 from parrot.flows.dev_loop.sdd_coder.checkpoint import (
     CheckpointBusyError,
+    CheckpointIncompleteError,
     CheckpointStaleError,
     prepare_review_checkpoint,
     validate_review_checkpoint,
@@ -39,10 +41,12 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
 
-def _build_repo(tmp_path: Path) -> Path:
+def _build_repo(tmp_path: Path, *, convention_files: tuple[str, ...] = _CONVENTION_FILES) -> Path:
     """A real, tiny git repo standing in for a feature worktree.
 
-    Layout: per-spec index + spec + three convention files + one 'done' task
+    Layout: per-spec index + spec + `convention_files` (by default the three
+    monorepo convention copies; a repository that only installs ai-parrot
+    carries none of them) + one 'done' task
     (with an Acceptance Criteria section) + one 'pending' task, all in ONE
     commit; a same-tip `origin/<base_branch>` ref stands in for the remote
     the worktree was forked from (a locally-named branch resolves through
@@ -58,7 +62,7 @@ def _build_repo(tmp_path: Path) -> Path:
     (worktree / "sdd" / "specs").mkdir(parents=True)
     (worktree / "sdd" / "specs" / f"{FEATURE_SLUG}.spec.md").write_text("# Spec\n\nDemo spec body.\n", encoding="utf-8")
 
-    for rel_path in _CONVENTION_FILES:
+    for rel_path in convention_files:
         path = worktree / rel_path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"# Conventions for {rel_path}\n", encoding="utf-8")
@@ -229,6 +233,87 @@ def test_stale_head_spec_index_and_conventions(tmp_path: Path, monkeypatch: pyte
     _run_git(["commit", "-q", "-m", "moved on"], cwd=worktree)
     with pytest.raises(CheckpointStaleError):
         asyncio.run(validate_review_checkpoint(checkpoint, worktree=worktree))
+
+
+def test_checkpoint_without_repository_convention_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repository that only installs ai-parrot checkpoints against the package copy, and drift still counts."""
+    worktree = _build_repo(tmp_path, convention_files=())
+    store = ExecutionEvidenceStore(tmp_path / "durable")
+    monkeypatch.setenv("SDD_CODER_TELEMETRY_DIR", str(store.root))
+    _publish_closed_settlement(store, worktree=worktree)
+
+    checkpoint = asyncio.run(
+        prepare_review_checkpoint(feature=FEATURE_SLUG, worktree=worktree, execution_id=EXECUTION_ID, store=store)
+    )
+    assert set(checkpoint.convention_hashes) == {checkpoint_module._PACKAGE_CONVENTION_KEY}
+    asyncio.run(validate_review_checkpoint(checkpoint, worktree=worktree))
+
+    # A repository copy showing up after preparation binds the reviewer to a new document.
+    added = worktree / _CONVENTION_FILES[0]
+    added.parent.mkdir(parents=True)
+    added.write_text("# Conventions added later\n", encoding="utf-8")
+    with pytest.raises(CheckpointStaleError, match="appeared since the checkpoint"):
+        asyncio.run(validate_review_checkpoint(checkpoint, worktree=worktree))
+    added.unlink()
+    asyncio.run(validate_review_checkpoint(checkpoint, worktree=worktree))
+
+    # The installed package copy changing (an ai-parrot upgrade) is drift too.
+    monkeypatch.setattr(checkpoint_module, "_read_package_conventions", lambda: b"# Upgraded conventions\n")
+    with pytest.raises(CheckpointStaleError, match="changed since the checkpoint"):
+        asyncio.run(validate_review_checkpoint(checkpoint, worktree=worktree))
+
+
+def test_checkpoint_binds_only_present_repository_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A partial set of repository copies is hashed as found; losing one later is stale."""
+    present = _CONVENTION_FILES[0]
+    worktree = _build_repo(tmp_path, convention_files=(present,))
+    store = ExecutionEvidenceStore(tmp_path / "durable")
+    monkeypatch.setenv("SDD_CODER_TELEMETRY_DIR", str(store.root))
+    _publish_closed_settlement(store, worktree=worktree)
+
+    checkpoint = asyncio.run(
+        prepare_review_checkpoint(feature=FEATURE_SLUG, worktree=worktree, execution_id=EXECUTION_ID, store=store)
+    )
+    assert set(checkpoint.convention_hashes) == {present, checkpoint_module._PACKAGE_CONVENTION_KEY}
+    asyncio.run(validate_review_checkpoint(checkpoint, worktree=worktree))
+
+    (worktree / present).unlink()
+    with pytest.raises(CheckpointStaleError, match="is unreadable"):
+        asyncio.run(validate_review_checkpoint(checkpoint, worktree=worktree))
+
+
+def test_checkpoint_without_package_conventions_is_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A broken install with no package copy refuses to checkpoint instead of binding nothing."""
+    worktree = _build_repo(tmp_path, convention_files=())
+    store = ExecutionEvidenceStore(tmp_path / "durable")
+    _publish_closed_settlement(store, worktree=worktree)
+
+    def missing_package_copy() -> bytes:
+        raise FileNotFoundError("codebase-conventions.md")
+
+    monkeypatch.setattr(checkpoint_module, "_read_package_conventions", missing_package_copy)
+    with pytest.raises(CheckpointIncompleteError, match="no readable conventions copy"):
+        asyncio.run(
+            prepare_review_checkpoint(feature=FEATURE_SLUG, worktree=worktree, execution_id=EXECUTION_ID, store=store)
+        )
+
+
+def test_prepare_cli_succeeds_without_repository_convention_copies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`review prepare` no longer fails with ENOENT on a repository without convention copies."""
+    worktree = _build_repo(tmp_path, convention_files=())
+    durable_root = tmp_path / "durable"
+    monkeypatch.setenv("SDD_CODER_TELEMETRY_DIR", str(durable_root))
+    _publish_closed_settlement(ExecutionEvidenceStore(durable_root), worktree=worktree)
+
+    exit_code = main(
+        ["prepare", "--feature", FEATURE_SLUG, "--worktree", str(worktree), "--execution-id", EXECUTION_ID]
+    )
+
+    result = json.loads(capsys.readouterr().out)
+    assert exit_code == 0, result
+    assert result["ok"] is True
 
 
 def test_durable_neutral_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

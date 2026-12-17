@@ -1744,9 +1744,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
             base = tool_manager if tool_manager is not None else agent.tool_manager.clone()
             bot_policy = getattr(agent.tool_manager, "execution_policy", None)
             defaults = {spec.slug: spec for spec in (getattr(agent, "_pending_toolkit_specs", None) or [])}
+            file_backed = bool(getattr(agent, "_agent_datasets_contributed", False))
+            dataset_cls = agent._resolve_spec_class("dataset_manager") if file_backed else None
+            session_dm = getattr(agent, "_dataset_manager", None)
             for override in overrides:
                 default_spec = defaults.get(override.slug)
                 if default_spec is None:
+                    continue
+                if file_backed and dataset_cls is not None and override.slug.lower() == "dataset_manager":
+                    # FEAT-1033: a file-backed build never hydrates a generic DatasetManager override;
+                    # the saved record stays dormant and the authorized tools are restored below.
                     continue
                 allowed = set(default_spec.user_overridable)
                 params = await hydrate_params(default_spec)
@@ -1776,6 +1783,26 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         tool = base.get_tool(tool_name)
                         if get_toolkit_owner(tool) is toolkit:
                             bot_policy.apply_to_tool(tool)
+            if file_backed and dataset_cls is not None:
+                # FEAT-1033: on a changed revision drop only the previous generic DatasetManager override
+                # owner, then restore the authorized tools from the session catalog (or the bot's manager).
+                authorized = session_dm if isinstance(session_dm, dataset_cls) else None
+                if authorized is None:
+                    candidate = getattr(agent.tool_manager, "_dataset_manager", None)
+                    authorized = candidate if isinstance(candidate, dataset_cls) else None
+                stale_owners = set()
+                for tool_name in base.list_tools():
+                    owner = get_toolkit_owner(base.get_tool(tool_name))
+                    if isinstance(owner, dataset_cls) and owner is not authorized:
+                        stale_owners.add(owner)
+                for owner in stale_owners:
+                    for tool_name in base.list_tools():
+                        if get_toolkit_owner(base.get_tool(tool_name)) is owner:
+                            base.remove_tool(tool_name)
+                if authorized is not None:
+                    present = {get_toolkit_owner(base.get_tool(tool_name)) for tool_name in base.list_tools()}
+                    if authorized not in present:
+                        base.register_toolkit(authorized)
             request_session[f"{ref}_tool_manager"] = base
             request_session[marker_key] = marker
             return base
@@ -2426,6 +2453,39 @@ class AgentTalk(SafeUploadMixin, BaseView):
         runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
         **kwargs: Any,
     ) -> web.Response:
+        """Run one request, measuring the whole turn when the agent opts in (FEAT-1037).
+
+        Disabled agents take the unmeasured path unchanged. Enabled ones own one recorder from just
+        before the lease to the terminal response; non-streaming responses get a Server-Timing header.
+        """
+        if getattr(agent, "collect_turn_performance", False) is not True:
+            return await self._run_agent_request_unmeasured(agent, runner=runner, **kwargs)
+        from parrot.observability.turn import capture_turn_performance, server_timing_header
+
+        response: Optional[web.StreamResponse] = None
+        recorder = None
+        self._turn_emit_target = agent
+        try:
+            with capture_turn_performance(boundary="agent_talk", streaming=False) as recorder:
+                response = await self._run_agent_request_unmeasured(agent, runner=runner, **kwargs)
+                recorder.streaming = bool(getattr(response, "prepared", False))
+                # A paused turn may already be finished by the inner scope; finish() is then a no-op.
+                recorder.finish("failed" if response.status >= 500 or response.status == 429 else "success")
+        finally:
+            summary = recorder.summary if recorder is not None else None
+            if summary is not None:
+                if response is not None and not getattr(response, "prepared", False):
+                    response.headers["Server-Timing"] = server_timing_header(summary)
+                await self._turn_emit_target._emit_turn_performance(summary)
+        return response
+
+    async def _run_agent_request_unmeasured(
+        self,
+        agent: AbstractBot,
+        *,
+        runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
+        **kwargs: Any,
+    ) -> web.Response:
         """Run one request on the caller's scoped instance of ``agent`` (FEAT-969).
 
         ``runner`` replaces the chat body (``_post_with_agent``) with another operation on the leased
@@ -2440,6 +2500,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         from ..manager.manager import ScopedBotBuildError
         from ..manager.scoped import ScopedBotLimitError
 
+        from parrot.observability.turn import current_turn_recorder
+
+        _lease_started = time.perf_counter()
         try:
             entry = await self._lease_scoped_agent(
                 agent,
@@ -2460,7 +2523,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 status=503,
                 headers={"Cache-Control": "no-store"},
             )
+        finally:
+            rec = current_turn_recorder()
+            if rec is not None:
+                rec.add("scoped_setup_ms", (time.perf_counter() - _lease_started) * 1000)
         target = entry.bot if entry is not None else agent
+        if rec is not None:
+            self._turn_emit_target = target
         try:
             return await self._run_locked(target, runner=runner, **kwargs)
         finally:

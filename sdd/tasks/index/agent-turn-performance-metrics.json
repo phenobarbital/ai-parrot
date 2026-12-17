@@ -1,0 +1,207 @@
+{
+  "feature": "agent-turn-performance-metrics",
+  "feature_id": "FEAT-1037",
+  "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-16T02:07:21+00:00",
+  "completed_at": "2026-12-17T00:21:53+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/unit/observability/test_metrics_subscriber.py",
+          "packages/ai-parrot/tests/unit/clients/test_emit_round_event.py",
+          "packages/ai-parrot-client-google/tests/unit/test_gemini_multiround_usage.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py",
+          "packages/ai-parrot-server/tests/handlers/test_dataset_refresh_sessions.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:e3e714b45e44e4ebbe3dc23a59d9e8a66c285b03a926bc0cec9fb224c3c8182a"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6509",
+      "slug": "turn-performance-recorder",
+      "title": "Turn performance recorder and summary model",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "root task; creates parrot/observability/turn.py used by every other task",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-16T23:50:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6509-turn-performance-recorder.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6510",
+      "slug": "turn-performance-event-metrics",
+      "title": "TurnPerformanceEvent and MetricsSubscriber turn histograms",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6509"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs TurnPerformanceMetrics from TASK-6509 (observability/turn.py) in tests; both modify tests/unit/observability/test_metrics_subscriber.py",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:01:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6510-turn-performance-event-metrics.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6511",
+      "slug": "bot-turn-lifecycle",
+      "title": "Bot turn lifecycle — opt-in flag, hook and direct/stream binding",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6509",
+        "TASK-6510"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports capture_turn_performance/current_turn_recorder from TASK-6509 (observability/turn.py) and TurnPerformanceEvent from TASK-6510 (events/invoke.py)",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:12:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6511-bot-turn-lifecycle.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6512",
+      "slug": "agenttalk-turn-boundary",
+      "title": "AgentTalk turn boundary and Server-Timing header",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6511"
+      ],
+      "parallel": true,
+      "parallelism_notes": "calls AbstractBot._emit_turn_performance/collect_turn_performance from TASK-6511 (bots/abstract.py); both modify tests/manager/test_scoped_bot_lifecycle.py",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:18:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6512-agenttalk-turn-boundary.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6513",
+      "slug": "client-attempt-tool-body-recording",
+      "title": "Provider-attempt and tool-body recording hooks",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6509"
+      ],
+      "parallel": true,
+      "parallelism_notes": "reads current_turn_recorder from TASK-6509 (observability/turn.py)",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:01:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6513-client-attempt-tool-body-recording.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6514",
+      "slug": "google-provider-attempts",
+      "title": "Google chat and stream provider attempts",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6513"
+      ],
+      "parallel": true,
+      "parallelism_notes": "calls AbstractClient._record_provider_attempt from TASK-6513 (clients/base.py)",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:13:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6514-google-provider-attempts.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6515",
+      "slug": "catalog-encoder-attribution",
+      "title": "Catalog and encoder attribution",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6509"
+      ],
+      "parallel": true,
+      "parallelism_notes": "reads current_turn_recorder from TASK-6509 (observability/turn.py); EXTERNAL gate: FEAT-1034 and FEAT-1035 must be merged into dev (Step 0 in task file)",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:01:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6515-catalog-encoder-attribution.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6516",
+      "slug": "turn-performance-documentation",
+      "title": "Documentation — wiki/architecture/10-observability.md",
+      "feature_id": "FEAT-1037",
+      "feature": "agent-turn-performance-metrics",
+      "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6510",
+        "TASK-6512",
+        "TASK-6514",
+        "TASK-6515"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents TurnPerformanceEvent metrics (TASK-6510), Server-Timing (TASK-6512), Google accounting (TASK-6514) and data phases (TASK-6515)",
+      "assigned_to": null,
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:21:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6516-turn-performance-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

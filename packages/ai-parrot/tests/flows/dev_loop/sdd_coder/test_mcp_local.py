@@ -29,6 +29,9 @@ EXPECTED = {
         # FEAT-584 TASK-3561: read-only task context and delivery report projections.
         "task_context",
         "delivery_report",
+        # FEAT-1039: complete, owner-bound review of a rejected attempt snapshot.
+        "recovery_report",
+        "resolve_recovery",
         # FEAT-584 TASK-3562: paginated read of a durable evidence artifact.
         "read_artifact",
         # FEAT-584 TASK-3565: background job status and validation-handle gates.

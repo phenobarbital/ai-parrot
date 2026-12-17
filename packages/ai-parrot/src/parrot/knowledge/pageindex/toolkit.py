@@ -3175,6 +3175,7 @@ class PageIndexToolkit(AbstractToolkit):
         with_doc_description: bool = False,
         doc_id: Optional[str] = None,
         structure_mode: str = "auto",
+        extraction_mode: str = "layout",
     ) -> dict[str, Any]:
         """Build a PageIndex subtree from a PDF and splice it into ``tree_name``.
 
@@ -3191,6 +3192,10 @@ class PageIndexToolkit(AbstractToolkit):
             with_doc_description: When ``True`` (and summaries run), also generate a document description.
             doc_id: Explicit document id; derived from the file name when ``None``.
             structure_mode: ``"auto"`` | ``"layout"`` | ``"llm"``.
+            extraction_mode: ``"layout"`` (default), ``"text"`` to bypass
+                geometric extraction, or ``"auto"`` to use plain text when
+                a page contains at least 50000 characters. Page addresses are
+                retained; text extraction does not reconstruct table layout.
 
         Returns: {tree_name, new_node_ids, doc_name, doc_description, doc_id, revision,
                   structure_source, structure_confidence, structure_report}
@@ -3206,6 +3211,7 @@ class PageIndexToolkit(AbstractToolkit):
                 "if_add_doc_description": "yes" if with_doc_description and not self._optimize_on_import else "no",
                 "if_add_node_id": "yes",
                 "structure_mode": structure_mode,
+                "extraction_mode": extraction_mode,
             },
             light_adapter=self._light_adapter,
         )
@@ -3218,6 +3224,7 @@ class PageIndexToolkit(AbstractToolkit):
         built_segments = subtree.pop("_segments", None)
         structure_source = subtree.pop("structure_source", None)
         structure_report = subtree.pop("structure_report", None)
+        extraction_method = subtree.pop("extraction_method", None)
         segments = (
             list(built_segments)
             if built_segments is not None
@@ -3298,6 +3305,7 @@ class PageIndexToolkit(AbstractToolkit):
             "structure_source": structure_source,
             "structure_confidence": (structure_report or {}).get("confidence"),
             "structure_report": structure_report,
+            "extraction_method": extraction_method,
             **imported,
         }
 

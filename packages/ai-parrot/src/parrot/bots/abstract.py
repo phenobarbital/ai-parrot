@@ -7,6 +7,8 @@ from typing import Any, ClassVar, Dict, List, Sequence, Tuple, Type, Union, Opti
 from collections.abc import Callable
 from abc import ABC, abstractmethod
 from dataclasses import replace
+import functools
+import inspect
 import os
 import re
 import uuid
@@ -21,12 +23,12 @@ import copy
 import time
 from datetime import timezone
 from aiohttp import web
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from navconfig.logging import logging
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from parrot.interfaces.database import DBInterface
 from ..exceptions import ConfigError, find_public_error
-from ..core.exceptions import BudgetError, BudgetExhausted
+from ..core.exceptions import BudgetError, BudgetExhausted, HumanInteractionInterrupt
 from ..conf import EMBEDDING_DEFAULT_MODEL, KB_DEFAULT_MODEL, PROMPT_CACHING_ENABLED, REDIS_HISTORY_EXPLICIT
 from ..embeddings import get_model_recommendations
 from .prompts import (
@@ -38,6 +40,7 @@ from .prompts import (
     DEFAULT_RATIONALE,
 )
 from ..clients.base import LLM_PRESETS, AbstractClient
+from ..clients.tool_loop_guard import ToolEfficiencyPolicy, ToolLoopGuard, _policy_round_target
 from ..clients.models import LLMConfig, ResiliencePolicy
 from ..models import AIMessage, MultiSearch, SourceDocument, StructuredOutputConfig
 from ..tools.ambient_context import (
@@ -46,6 +49,7 @@ from ..tools.ambient_context import (
     scoped_permission_context,
 )
 from ..tools import AbstractTool
+from ..tools.abstract import ToolResult
 from ..tools.manager import ToolManager, ToolDefinition
 from ..tools.sources import source_documents_from_results
 from ..tools.context_bound import ContextBoundAttribute
@@ -115,7 +119,7 @@ from ..models.status import AgentStatus
 from ..auth.permission import PermissionContext, identity_eval_context
 from ..auth.session_pdp import check_access_fresh, unmet_assurance_conditions
 from ..auth.session_profile import UserdataConfig, SessionProfileResolver, render_userdata
-from .prompts.layers import USERDATA_LAYER
+from .prompts.layers import USERDATA_LAYER, LayerPriority, PromptLayer, RenderPhase
 
 # FEAT-111: StoreRouter integration (optional — fail-open if routing package absent)
 try:
@@ -165,6 +169,103 @@ from parrot.core.events.lifecycle.events import (
     Stage2CompactionNeededEvent,
 )
 from parrot.core.events.lifecycle.legacy_bridge import _LegacyEventBridge
+from parrot.observability.turn import (
+    TurnPerformanceMetrics,
+    TurnPerformanceRecorder,
+    capture_turn_performance,
+    current_turn_recorder,
+    _current_recorder as _current_recorder_var,
+)
+
+
+def measured_turn(*, streaming: bool):
+    """Bind one per-turn recorder around a bot entry point when ``collect_turn_performance`` is on (FEAT-1037).
+
+    Disabled bots and nested calls (an active recorder already bound) pass straight through with no
+    recorder, so exactly one summary is emitted per logical turn (AC1). The async-generator form
+    creates the recorder lazily at the first ``__anext__`` and binds/resets the ContextVar around
+    EACH step — never across a ``yield`` — so a stream closed from another task never leaks context.
+    Only the OWNER of the recorder emits; a nested ``ask`` borrows and emits nothing.
+    """
+
+    def decorator(func):
+        if inspect.isasyncgenfunction(func):
+
+            @functools.wraps(func)
+            async def stream_wrapper(self, *args, **kwargs):
+                if not getattr(self, "collect_turn_performance", False) or current_turn_recorder() is not None:
+                    async for item in func(self, *args, **kwargs):
+                        yield item
+                    return
+                recorder = TurnPerformanceRecorder(boundary="direct", streaming=True)
+                stream = func(self, *args, **kwargs)
+                started_ns = time.perf_counter_ns()
+                first_chunk_seen = False
+                status: Optional[str] = None
+                try:
+                    while True:
+                        token = _current_recorder_var.set(recorder)
+                        try:
+                            item = await stream.__anext__()
+                        except StopAsyncIteration:
+                            status = "success"
+                            break
+                        except asyncio.CancelledError:
+                            status = "cancelled"
+                            raise
+                        except GeneratorExit:
+                            status = "closed"
+                            raise
+                        except HumanInteractionInterrupt:
+                            status = "paused"
+                            raise
+                        except BaseException:
+                            status = "failed"
+                            raise
+                        finally:
+                            _current_recorder_var.reset(token)
+                        if not first_chunk_seen and isinstance(item, str) and item:
+                            recorder.add("first_chunk_ms", (time.perf_counter_ns() - started_ns) / 1_000_000)
+                            first_chunk_seen = True
+                        yield item
+                finally:
+                    if status is None:
+                        # The generator was closed without a step observing GeneratorExit
+                        # (e.g. ``aclose()`` delivered between steps).
+                        status = "closed"
+                    summary = recorder.finish(status)
+                    try:
+                        await self._emit_turn_performance(summary)
+                    finally:
+                        token = _current_recorder_var.set(recorder)
+                        try:
+                            await stream.aclose()
+                        finally:
+                            _current_recorder_var.reset(token)
+
+            return stream_wrapper
+
+        @functools.wraps(func)
+        async def wrapper(self, *args, **kwargs):
+            if not getattr(self, "collect_turn_performance", False) or current_turn_recorder() is not None:
+                return await func(self, *args, **kwargs)  # disabled or nested: no new recorder (AC1)
+            recorder = None
+            try:
+                with capture_turn_performance(boundary="direct", streaming=False) as recorder:
+                    try:
+                        return await func(self, *args, **kwargs)
+                    except HumanInteractionInterrupt:
+                        # A paused (HITL) turn finishes with status="paused"; a resumed request
+                        # starts a new measurement (spec §2).
+                        recorder.finish("paused")
+                        raise
+            finally:
+                if recorder is not None and recorder.summary is not None:
+                    await self._emit_turn_performance(recorder.summary)
+
+        return wrapper
+
+    return decorator
 
 # PBAC (Policy-Based Access Control) — optional dependency, fail-open if absent
 try:
@@ -322,6 +423,53 @@ def _validate_safe_agent_id(agent_id: str) -> str:
     return cleaned
 
 
+_TOOL_EFFICIENCY_GUIDANCE: Dict[str, str] = {
+    "fast": "Answer with the fewest tool calls possible.",
+    "balanced": "Use tools deliberately and stop once the answer is supported.",
+    "thorough": "Investigate as needed, but avoid repeating work you already have.",
+}
+
+
+def tool_efficiency_layer(policy: ToolEfficiencyPolicy) -> PromptLayer:
+    """Build the request-phase ``tool_efficiency`` layer from validated settings only.
+
+    The layer is rendered only for requests that use tools (its condition reads the request-only
+    ``tool_efficiency_active`` flag). It describes desired behaviour and never claims a limit is enforced.
+
+    Args:
+        policy: Validated tool-efficiency settings.
+
+    Returns:
+        A literal, request-phase ``PromptLayer`` named ``tool_efficiency``.
+    """
+    lines = [
+        "<tool_efficiency>",
+        _TOOL_EFFICIENCY_GUIDANCE[policy.mode],
+    ]
+    if policy.prefer_specialized_tools:
+        lines.append("Prefer a specialized tool whose semantics match the complete question over a generic one.")
+    lines.extend(
+        [
+            "Reuse evidence already supplied in the conversation instead of fetching it again.",
+            "Combine related calculations into a single call when possible.",
+            "Batch independent read-only work in one step when the tools permit it.",
+            "Stop calling tools once the answer is supported by the results you have.",
+            "Do not call a tool only to present or format data when the schema can be serialized locally.",
+            "Still load any skill that is required, and keep investigating when an answer is incomplete, "
+            "inconsistent or uncertain.",
+            "</tool_efficiency>",
+        ]
+    )
+    return PromptLayer(
+        name="tool_efficiency",
+        priority=LayerPriority.TOOLS + 1,
+        template="\n".join(lines),
+        phase=RenderPhase.REQUEST,
+        condition=lambda ctx: bool(ctx.get("tool_efficiency_active")),
+        literal=True,
+    )
+
+
 class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin, ToolInterface, VectorInterface, ABC):
     """AbstractBot.
 
@@ -339,6 +487,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     """True puts the host-authenticated caller (id, login, tenant, roles) in ``<user_session>`` on every turn."""
     finish_turn_on_disconnect: bool = False
     """True keeps reading the agent's stream after the AgentTalk client disconnects, writing nothing more (FEAT-973)."""
+    collect_turn_performance: bool = False
+    """True emits one sanitized performance summary per turn: log, ``on_turn_performance`` and TurnPerformanceEvent (FEAT-1037)."""
     # Define system prompt template
     system_prompt_template = BASIC_SYSTEM_PROMPT
     # PBAC policy rules — class-level declaration (optional).
@@ -562,6 +712,15 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         self.tool_manager.set_server_param_source(kwargs.pop("server_param_source", None))
         self.tool_threshold = tool_threshold
         self.enable_tools: bool = kwargs.get("enable_tools", kwargs.get("use_tools", True))
+        # FEAT-1036: opt-in tool efficiency (validated lazily by _tool_efficiency_policy()).
+        self.tool_efficiency: bool = bool(kwargs.get("tool_efficiency", getattr(self, "tool_efficiency", False)))
+        self.tool_efficiency_mode: str = kwargs.get(
+            "tool_efficiency_mode", getattr(self, "tool_efficiency_mode", "balanced")
+        )
+        self.max_tool_rounds: Optional[int] = kwargs.get("max_tool_rounds", getattr(self, "max_tool_rounds", None))
+        self.prefer_specialized_tools: bool = bool(
+            kwargs.get("prefer_specialized_tools", getattr(self, "prefer_specialized_tools", True))
+        )
         # Opt-in: put the host-authenticated caller (id, login, tenant, roles) in <user_session>.
         if "expose_caller_identity" in kwargs:
             self.expose_caller_identity = bool(kwargs["expose_caller_identity"])
@@ -1951,6 +2110,36 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 served_by=self._response_info(response),
             )
 
+    def on_turn_performance(self, performance: TurnPerformanceMetrics) -> None:
+        """Receive one sanitized terminal value. Log locally by default. Contain callback failures without replay."""
+        self.logger.info(
+            "turn performance", extra={"performance": performance.model_dump(exclude_none=True)}
+        )
+
+    async def _emit_turn_performance(self, performance: TurnPerformanceMetrics) -> None:
+        """Emit the terminal summary once: hook, then TurnPerformanceEvent. Never raises except cancellation."""
+        from parrot.core.events.lifecycle import TraceContext
+        from parrot.core.events.lifecycle.events import TurnPerformanceEvent
+        from .base import _emit_terminal  # lazy: base imports abstract
+
+        try:
+            self.on_turn_performance(performance)
+        except Exception as exc:  # noqa: BLE001 — a sink failure must not change the response
+            self.logger.warning("on_turn_performance failed: %s", type(exc).__name__)
+        try:
+            event = TurnPerformanceEvent(
+                trace_context=TraceContext.new_root(),
+                agent_name=self.name,
+                source_type="agent",
+                source_name=self.name,
+                performance=performance.model_dump(),
+            )
+            await _emit_terminal(self.events, event)
+        except asyncio.CancelledError:
+            raise  # never hide the caller's own cancellation
+        except Exception as exc:  # noqa: BLE001 — a sink failure is logged and contained, never replayed
+            self.logger.warning("TurnPerformanceEvent emission failed: %s", type(exc).__name__)
+
     async def _execute_llm_call_once(
         self,
         client: AbstractClient,
@@ -2090,6 +2279,112 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """Set the composable prompt builder."""
         self._prompt_builder = builder
 
+    def _tool_efficiency_policy(self) -> Optional[ToolEfficiencyPolicy]:
+        """Return the validated policy, ``None`` when disabled; raise ``ConfigError`` on invalid settings."""
+        # getattr: subclasses/test doubles that skip AbstractBot.__init__ stay disabled.
+        if not getattr(self, "tool_efficiency", False):
+            return None
+        try:
+            return ToolEfficiencyPolicy(
+                mode=getattr(self, "tool_efficiency_mode", "balanced"),
+                max_tool_rounds=getattr(self, "max_tool_rounds", None),
+                prefer_specialized_tools=getattr(self, "prefer_specialized_tools", True),
+            )
+        except ValidationError as exc:
+            raise ConfigError(f"Invalid tool efficiency settings for '{self.name}': {exc}") from exc
+
+    def _tool_efficiency_prompt_kwargs(self, use_tools: bool, kwargs: Dict[str, Any]) -> Dict[str, Any]:
+        """Return the request-only prompt flag for tool-enabled requests, ``{}`` otherwise.
+
+        A caller-supplied ``tool_efficiency_active`` is discarded so it can never force the layer on.
+        """
+        kwargs.pop("tool_efficiency_active", None)
+        if use_tools and self._tool_efficiency_policy() is not None and self.has_tools():
+            return {"tool_efficiency_active": True}
+        return {}
+
+    def tool_result_covers_request(
+        self, question: str, round_results: Sequence[Tuple[AbstractTool, ToolResult]]
+    ) -> bool:
+        """Return ``False`` unless trusted, local validation confirms every requested deliverable.
+
+        Synchronous and side-effect free; receives every ``(tool, result)`` of the round. Fail closed on ambiguity.
+        """
+        return False
+
+    def _build_efficiency_guard(
+        self, client: AbstractClient, question: str, *, use_tools: bool, caller_max_rounds: Optional[int] = None
+    ) -> Optional[ToolLoopGuard]:
+        """Build a request guard carrying the efficiency state, or ``None`` when it does not apply."""
+        policy = self._tool_efficiency_policy()
+        if policy is None or not use_tools:
+            return None
+        # Router-enabled PandasAgent holds its data tools out of the persistent ToolManager and injects them
+        # per request (FEAT-931), so tool_count() is 0 even though the request runs a tool loop.
+        _deferred = getattr(self, "_deferred_data_tools", None)
+        if not self.has_tools() and not _deferred:
+            return None
+        if not hasattr(client, "bind_tool_loop_guard") or not hasattr(client, "reset_tool_loop_guard"):
+            return None
+        target = _policy_round_target(policy)
+        ceiling = min(target, caller_max_rounds) if caller_max_rounds else target
+        guard = ToolLoopGuard(getattr(client, "_tool_loop_guard_config", None))
+        guard._attach_efficiency(
+            policy,
+            max_rounds=ceiling,
+            coverage=lambda records: self.tool_result_covers_request(question, records),
+        )
+        return guard
+
+    def _bind_tool_efficiency(
+        self, client: AbstractClient, question: str, *, use_tools: bool, caller_max_rounds: Optional[int] = None
+    ) -> Optional[Any]:
+        """Bind a guard carrying this request's efficiency state on ``client``; return the token or ``None``."""
+        guard = self._build_efficiency_guard(client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds)
+        if guard is None:
+            return None
+        return client.bind_tool_loop_guard(guard)
+
+    def _reset_tool_efficiency(self, client: AbstractClient, token: Optional[Any]) -> None:
+        """Restore the guard bound before ``_bind_tool_efficiency``; ``None`` is a no-op."""
+        if token is not None:
+            client.reset_tool_loop_guard(token)
+
+    async def _scoped_tool_efficiency_stream(
+        self,
+        client: AbstractClient,
+        question: str,
+        stream: AsyncIterator[Any],
+        *,
+        use_tools: bool,
+        caller_max_rounds: Optional[int] = None,
+    ) -> AsyncIterator[Any]:
+        """Re-yield ``stream`` with one request guard bound around each step, never across a ``yield``."""
+        guard = self._build_efficiency_guard(client, question, use_tools=use_tools, caller_max_rounds=caller_max_rounds)
+        if guard is None:
+            try:
+                async for item in stream:
+                    yield item
+            finally:
+                await stream.aclose()
+            return
+        try:
+            while True:
+                token = client.bind_tool_loop_guard(guard)
+                try:
+                    item = await stream.__anext__()
+                except StopAsyncIteration:
+                    return
+                finally:
+                    client.reset_tool_loop_guard(token)
+                yield item
+        finally:
+            token = client.bind_tool_loop_guard(guard)
+            try:
+                await stream.aclose()
+            finally:
+                client.reset_tool_loop_guard(token)
+
     async def _configure_prompt_builder(self) -> None:
         """Phase 1: Resolve static variables in CONFIGURE-phase layers.
 
@@ -2170,6 +2465,13 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
             # CONFIGURE layer survives partial_render() and _build_prompt() forwards
             # **kwargs into build(), so a request-time `language=` could reactivate it.
             self._prompt_builder.remove("output_language")
+
+        # Called unbound: stand-ins that borrow this method need not inherit AbstractBot.
+        _eff_policy = AbstractBot._tool_efficiency_policy(self)
+        if _eff_policy is not None and configure_context["has_tools"]:
+            self._prompt_builder.add(tool_efficiency_layer(_eff_policy))
+        else:
+            self._prompt_builder.remove("tool_efficiency")
 
         self._prompt_builder.configure(configure_context)
 

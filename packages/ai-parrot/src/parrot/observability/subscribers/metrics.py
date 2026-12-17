@@ -27,6 +27,7 @@ from parrot.core.events.lifecycle.events import (
     ClientRoundEvent,
     InvokeFailedEvent,
     ToolCallFailedEvent,
+    TurnPerformanceEvent,
 )
 from parrot.observability.attributes import TENANT_ATTR, resolve_gen_ai_system, tenant_label
 
@@ -165,6 +166,17 @@ class MetricsSubscriber:
             unit="s",
             description="Duration of agent invoke in seconds.",
         )
+        # FEAT-1037: per-turn summary histograms. Labels are bounded (see _on_turn_performance).
+        self._turn_duration = meter.create_histogram(
+            "parrot.agent.turn.duration",
+            unit="s",
+            description="Wall-clock duration of one logical agent turn in seconds.",
+        )
+        self._turn_phase_duration = meter.create_histogram(
+            "parrot.agent.turn.phase.duration",
+            unit="s",
+            description="Measured phase time inside one agent turn in seconds (phases may overlap).",
+        )
 
     @property
     def buckets(self) -> list[float]:
@@ -192,6 +204,7 @@ class MetricsSubscriber:
         registry.subscribe(ToolCallFailedEvent, self._on_tool_fail)
         registry.subscribe(AfterInvokeEvent, self._on_invoke_after)
         registry.subscribe(InvokeFailedEvent, self._on_invoke_fail)
+        registry.subscribe(TurnPerformanceEvent, self._on_turn_performance)
         # NOTE: ClientStreamChunkEvent is NEVER subscribed.
 
     # ------------------------------------------------------------------
@@ -356,3 +369,36 @@ class MetricsSubscriber:
                 TENANT_ATTR: tenant_label(event.tenant),
             },
         )
+
+    _TURN_PHASES = (
+        "scoped_setup_ms",
+        "catalog_resolution_ms",
+        "dataset_fetch_ms",
+        "snapshot_wait_ms",
+        "embedding_acquisition_ms",
+        "llm_duration_ms",
+        "tool_duration_ms",
+        "first_chunk_ms",
+    )
+
+    async def _on_turn_performance(self, event: TurnPerformanceEvent) -> None:
+        """Record turn and phase durations. Labels: agent_name, boundary, streaming, status, coverage."""
+        perf = event.performance or {}
+        if "total_ms" not in perf:
+            return
+        base = {
+            "parrot.agent.name": event.agent_name or "unknown",
+            "parrot.turn.boundary": str(perf.get("boundary")),
+            "parrot.turn.streaming": bool(perf.get("streaming")),
+            "parrot.turn.status": str(perf.get("status")),
+            "parrot.turn.coverage": str(perf.get("coverage")),
+        }
+        self._turn_duration.record(perf["total_ms"] / 1000.0, attributes=base)
+        for phase in self._TURN_PHASES:
+            value = perf.get(phase)
+            if value is None:
+                continue
+            self._turn_phase_duration.record(
+                value / 1000.0,
+                attributes={**base, "parrot.turn.phase": phase[:-3]},
+            )

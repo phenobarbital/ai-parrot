@@ -58,6 +58,7 @@ def test_uv_layout_check_is_informational(isolated_home: Path) -> None:
 
 def test_runtime_only_includes_uv_layout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Runtime-only doctor output includes the legacy layout diagnostic."""
+    monkeypatch.setattr(doctor, "project_runtime", lambda: None)
     monkeypatch.setattr(doctor, "_check_uv", lambda: doctor.DoctorCheck(name="uv", ok=True))
     monkeypatch.setattr(doctor, "_check_uv_layout", lambda: doctor.DoctorCheck(name="uv layout", ok=True))
     monkeypatch.setattr(doctor, "_check_python", lambda: doctor.DoctorCheck(name="python", ok=True))
@@ -280,6 +281,76 @@ def test_toolkit_missing_env_and_dist(isolated_home: Path, tmp_path: Path, monke
 def test_run_doctor_never_raises_on_empty_home(isolated_home: Path, tmp_path: Path) -> None:
     checks = doctor.run_doctor(tmp_path)
     assert all(isinstance(c, doctor.DoctorCheck) for c in checks)
+
+
+def _fake_venv(root: Path, scripts: tuple[str, ...]) -> Path:
+    """A venv-shaped directory holding empty console scripts."""
+    venv = root / "project" / ".venv"
+    bin_dir = doctor.script_path(venv, "python").parent
+    bin_dir.mkdir(parents=True)
+    for name in scripts:
+        doctor.script_path(venv, name).write_text("", encoding="utf-8")
+    return venv
+
+
+def test_project_runtime_detects_repo_only_install(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No managed runtime + a non-managed venv interpreter = repo-only; any managed leftover turns it off."""
+    venv = isolated_home / "project" / ".venv"
+    monkeypatch.setattr(doctor.sys, "prefix", str(venv))
+    monkeypatch.setattr(doctor.sys, "base_prefix", "/usr")
+    assert doctor.project_runtime() == venv
+
+    monkeypatch.setattr(doctor.sys, "base_prefix", str(venv))  # not a venv at all
+    assert doctor.project_runtime() is None
+    monkeypatch.setattr(doctor.sys, "base_prefix", "/usr")
+
+    shim = isolated_home / "parrot-home" / "bin" / ("parrot.exe" if os.name == "nt" else "parrot")
+    shim.parent.mkdir(parents=True)
+    shim.write_text("", encoding="utf-8")  # half-installed managed runtime: keep the managed checks
+    assert doctor.project_runtime() is None
+    shim.unlink()
+
+    managed = isolated_home / "parrot-home" / "venv"
+    managed.mkdir()
+    assert doctor.project_runtime() is None
+    monkeypatch.setattr(doctor.sys, "prefix", str(managed))  # running from the managed venv itself
+    assert doctor.project_runtime() is None
+
+
+def test_repo_only_runtime_checks_target_project_venv(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repo-only install passes the runtime scope without any ~/.parrot layout."""
+    venv = _fake_venv(isolated_home, doctor.RUNTIME_ENTRYPOINTS)
+    probed: list[Path | None] = []
+    monkeypatch.setattr(doctor, "project_runtime", lambda: venv)
+    monkeypatch.setattr(doctor, "_check_uv", lambda: doctor.DoctorCheck(name="uv", ok=True))
+    monkeypatch.setattr(
+        doctor, "_check_tools_wiki", lambda v=None: probed.append(v) or doctor.DoctorCheck(name="tools", ok=True)
+    )
+    monkeypatch.setattr(
+        doctor, "_check_runtime_lockstep", lambda v=None: probed.append(v) or doctor.DoctorCheck(name="lock", ok=True)
+    )
+    checks = doctor.run_doctor(isolated_home, scope="runtime-only")
+    assert not doctor.failed(checks)
+    assert probed == [venv, venv]
+    names = [check.name for check in checks]
+    assert "PATH" not in names and "uv layout" not in names
+    python = next(check for check in checks if check.name == "python")
+    assert python.informational and str(venv) in python.detail and "repo-only" in python.detail
+
+
+def test_repo_only_reports_missing_project_entrypoints(isolated_home: Path) -> None:
+    """A console script missing from the project venv still fails, with a project-venv fix."""
+    venv = _fake_venv(isolated_home, ("parrot",))
+    check = doctor._check_project_entrypoints(venv)
+    assert not check.ok and "wikitoolkit" in check.detail and "bookstore" in check.detail
+    assert str(venv) in check.fix and "install-parrot" not in check.fix
+
+
+def test_repo_only_uv_failure_is_informational(isolated_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An out-of-range uv never fails a repo-only install nor sends the user to the global installer."""
+    monkeypatch.setattr(doctor, "resolve_uv", lambda: (_ for _ in ()).throw(FileNotFoundError("no compatible uv")))
+    uv = doctor._project_runtime_checks(_fake_venv(isolated_home, ()))[0]
+    assert not uv.ok and uv.informational and "install-parrot" not in uv.fix + uv.detail
 
 
 @pytest.mark.parametrize(

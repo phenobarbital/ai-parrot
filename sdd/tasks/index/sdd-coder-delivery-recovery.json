@@ -1,0 +1,187 @@
+{
+  "feature_id": "FEAT-1039",
+  "feature": "sdd-coder-delivery-recovery",
+  "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-16T16:45:43+00:00",
+  "completed_at": "2026-12-17T00:56:58+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_fidelity.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:8a28ddf0b4315ee315d5b971320b8e9ba4bdfa2bff0105d9b6d1b57032777361"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6533",
+      "slug": "delivery-contract-admission",
+      "title": "Validate implementation targets before seat allocation",
+      "feature_id": "FEAT-1039",
+      "feature": "sdd-coder-delivery-recovery",
+      "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns the first engine.py edit. Reads existing task files and fidelity parser only.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:23:55+00:00",
+      "completed_at": "2026-12-16T17:34:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6533-delivery-contract-admission.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6534",
+      "slug": "delivery-snapshot",
+      "title": "Preserve rejected attempts and mixed Git layers",
+      "feature_id": "FEAT-1039",
+      "feature": "sdd-coder-delivery-recovery",
+      "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6533"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6533 supplies the contract digest and edits engine.py before capture.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:23:55+00:00",
+      "completed_at": "2026-12-16T17:58:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6534-delivery-snapshot.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6535",
+      "slug": "delivery-review-tools",
+      "title": "Require complete recovery review through MCP",
+      "feature_id": "FEAT-1039",
+      "feature": "sdd-coder-delivery-recovery",
+      "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6534"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6534 creates recovery.py, the snapshot schema and shared recovery tests.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:23:55+00:00",
+      "completed_at": "2026-12-17T00:01:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6535-delivery-review-tools.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6536",
+      "slug": "delivery-verified-transfer",
+      "title": "Recover reviewed changes into a verified candidate",
+      "feature_id": "FEAT-1039",
+      "feature": "sdd-coder-delivery-recovery",
+      "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6535"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6535 provides RecoveryResolution, receipts and the transfer_pending transition in engine.py.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:23:55+00:00",
+      "completed_at": "2026-12-17T00:12:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6536-delivery-verified-transfer.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6537",
+      "slug": "delivery-cleanup-holds",
+      "title": "Enforce durable retention across cleanup and restart",
+      "feature_id": "FEAT-1039",
+      "feature": "sdd-coder-delivery-recovery",
+      "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6536"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6536 supplies verified transfer receipts consumed by the engine.py cleanup guard.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:23:55+00:00",
+      "completed_at": "2026-12-17T00:30:23+00:00",
+      "file": "sdd/tasks/completed/TASK-6537-delivery-cleanup-holds.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6538",
+      "slug": "delivery-worker-guidance",
+      "title": "Align host and packaged worker recovery instructions",
+      "feature_id": "FEAT-1039",
+      "feature": "sdd-coder-delivery-recovery",
+      "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6537"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6537 supplies the recovery_pending cleanup and restart behavior taught to both hosts.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:23:55+00:00",
+      "completed_at": "2026-12-17T00:53:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6538-delivery-worker-guidance.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6539",
+      "slug": "delivery-recovery-documentation",
+      "title": "Documentation — wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md",
+      "feature_id": "FEAT-1039",
+      "feature": "sdd-coder-delivery-recovery",
+      "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6533",
+        "TASK-6534",
+        "TASK-6535",
+        "TASK-6536",
+        "TASK-6537",
+        "TASK-6538"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6533 defines admission, TASK-6534 captures layers, TASK-6535 registers both tools, TASK-6536 verifies transfer, TASK-6537 enforces retention and TASK-6538 defines host steps.",
+      "assigned_to": null,
+      "started_at": "2026-12-16T17:23:55+00:00",
+      "completed_at": "2026-12-17T00:56:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6539-delivery-recovery-documentation.md",
+      "verification": "verified"
+    }
+  ]
+}

@@ -46,6 +46,12 @@ Everything below is re-exported from [`parrot.skills`](ref:parrot.skills).
 - [`parrot.skills.tools`](ref:parrot.skills.tools) — `SkillFileToolkit`, `SkillRegistryToolkit` and the
   `create_skill_tools(...)` factory.
 - [`parrot.skills.mixin`](ref:parrot.skills.mixin) — `SkillRegistryMixin` and `SkillRegistryHooks`.
+- [`parrot.skills.store`](ref:parrot.skills.store) — the DB backed `SkillRegistry`;
+  `await configure(extraction_llm=None, embedding_model=None, *, share_embedding_model=False)`
+  and `await cleanup()`.
+- [`parrot.embeddings.registry`](ref:parrot.embeddings.registry) — `EmbeddingRegistry`, whose
+  `await acquire_skill_encoder(model_name, *, loader)` returns a `SkillEncoderLease`
+  used by the store to share local encoder weights.
 - `parrot.skills.middleware` exposes `create_skill_trigger_middleware`, and
   `parrot.skills.prompt` exposes `render_skills_prompt_layer`; both are
   re-exported from [`parrot.skills`](ref:parrot.skills), along with the per tenant helpers
@@ -151,7 +157,8 @@ It indexes skills by name and by trigger. Collisions are resolved by dropping:
 | `skill_trigger_cacheable` | `False` | Make an active `/trigger` body cache-eligible when prompt caching is on. |
 | `skill_registry_inject_context` | `False` | Opt in to question-routed skill context. |
 | `skill_routing_threshold` | `0.44` | Minimum cosine similarity for routed skills. |
-| `skill_embedding_model` | `None` | Embedding model forwarded to `SkillRegistry.configure()`. |
+| `skill_embedding_model` | `None` | Embedding model object forwarded to `SkillRegistry.configure()`. An injected object is caller-owned: it is used as is, never enters the shared cache and is never freed by the store. |
+| `share_embedding_model` | `True` | Reuse a compatible local encoder in this process. Set to `False` for a private encoder. Must be a `bool`. |
 | `skill_registry_auto_extract` | `False` | Auto extract skills from conversations (expensive). |
 | `skill_registry_max_context_skills` | `3` | Context injection limit. |
 | `skill_registry_max_context_tokens` | `1500` | Context injection token budget. |
@@ -180,6 +187,37 @@ arguments. The agents directory comes from `self._agents_dir` if set, else
 4. The `<available_skills>` layer is installed into `_prompt_builder`.
 5. A `SkillFileToolkit` is registered whenever a file registry exists, even an
    empty one, because `save_learned_skill` can add skills mid session.
+
+### Encoder sharing and ownership
+
+Sharing reuses only the loaded encoder weights (and their inference limit)
+inside one process. Each agent still owns its own FAISS index, persistence
+directory, permissions and skills; there is no shared tenant index and no
+cross process model cache.
+
+| Situation | Who owns the encoder |
+|---|---|
+| Mixin agent, defaults (`share_embedding_model = True`, `skill_embedding_model = None`) | The store acquires a lease on the shared encoder for the default trusted name `sentence-transformers/all-mpnet-base-v2` (default backend, device and precision) and releases it in `_cleanup_skill_registry()`. |
+| Mixin agent with `share_embedding_model = False` | A private encoder, loaded off the event loop. |
+| Standalone `SkillRegistry.configure()` | Private by default (`share_embedding_model=False`); pass `share_embedding_model=True` to opt in. |
+| Injected object (`skill_embedding_model=...` or a non string `embedding_model=` constructor argument) | Caller owned: never shared, never freed by the store. |
+| Tenant stores (`tenant_based = True`) | They borrow the global store's encoder and pin it while they run inference; they take no extra owner and never release the parent's lease. |
+
+```python
+from parrot.skills import SkillRegistry
+
+# Standalone, explicit opt in with the trusted default name.
+registry = SkillRegistry(namespace="my_org/my_agent")
+await registry.configure(share_embedding_model=True)
+
+# Private encoder.
+class PrivateAgent(SkillRegistryMixin, Agent):
+    share_embedding_model = False
+```
+
+The lease is released on `cleanup()` exactly once, even if cleanup is called
+twice. Queued or running inference keeps the weights alive until it finishes;
+the model is freed only after the last owner and the last in-flight use exit.
 
 ### Per tenant skills
 
@@ -280,7 +318,59 @@ tools = create_skill_tools(
 )
 ```
 
+### Verify encoder sharing
+
+Two agents alive at the same time, each with its own directory and its own
+skills:
+
+```python
+class AgentA(SkillRegistryMixin, Agent):
+    name = "agent_a"
+
+class AgentB(SkillRegistryMixin, Agent):
+    name = "agent_b"
+
+a, b = AgentA(), AgentB()
+a._agents_dir, b._agents_dir = Path("/tmp/a"), Path("/tmp/b")  # separate trees
+await a._configure_skill_registry()
+await b._configure_skill_registry()
+
+assert a._skill_registry._embedding_model is b._skill_registry._embedding_model  # one load
+await a._skill_registry.upload_skill(name="only-a", content="alpha", agent_id="a")
+hits = await b._skill_registry.search_skills("alpha")
+assert all(h.skill.metadata.name != "only-a" for h in hits)  # retrieval stays isolated
+
+await a._cleanup_skill_registry()          # b keeps working
+await b._skill_registry.search_skills("alpha")
+await b._cleanup_skill_registry()
+```
+
+Reproducible offline measurement (a counting stub replaces the real model, so
+no download is needed):
+
+```bash
+pytest packages/ai-parrot/tests/unit/test_skill_tenant_mixin.py -k test_two_agents_one_encoder -s
+```
+
+Expected: three sessions per mode. With sharing, `constructions=1` after every
+session; with `share_embedding_model = False`, `constructions` grows 1, 2, 3.
+Each line also prints the session setup latency and process RSS. Those timings
+and RSS values are diagnostics only; they are not acceptance criteria and make
+no promise about production memory savings.
+
 ## Gotchas
+
+- **Raw encoder cap.** Shared raw encoders are counted separately from the
+  wrapper cache and capped by the same `EMBEDDING_REGISTRY_MAX_MODELS` value
+  (default 10). When every slot is taken, or the key is being retired by
+  `EmbeddingRegistry.clear()`, acquisition signals `skill_encoder_busy`; the
+  store logs a warning and loads a private encoder instead. A new agent never
+  fails because of it.
+- **Retirement.** After `clear()` the existing owners and in-flight uses keep
+  the model; it is freed after the last one exits.
+- **Dimension mismatch.** The store reads the real encoder dimension. Persisted
+  embeddings of a different size raise `ValueError` during `configure()`; the
+  failed store unwinds its lease and leaves the saved files untouched.
 
 - **`triggers` must exist.** A skill whose frontmatter lacks the `triggers` key
   fails to parse and is skipped with a warning; use `triggers: []` for a skill

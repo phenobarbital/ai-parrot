@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 from contextvars import ContextVar, Token
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any, List, Optional
 
 import pytest
 from pydantic import ValidationError
 
 from parrot.clients.tool_loop_guard import (
+    ToolEfficiencyPolicy,
     ToolGuardDecision,
     ToolLoopGuard,
     ToolLoopGuardConfig,
+    _active_efficiency_guard,
+    _bind_active_guard,
+    _policy_round_target,
+    _reset_active_guard,
     canonical_call_signature,
     classify_tool_outcome,
     take_round_decision,
@@ -511,3 +518,545 @@ async def test_entry_adapter_reuses_bound_guard_and_is_idempotent() -> None:
     finally:
         owner.reset_tool_loop_guard(token)
     assert owner._current_tool_loop_guard() is None
+
+
+def _ok_result(payload: Any = None) -> ToolResult:
+    """A trusted, successful ToolResult with a small JSON payload."""
+    return ToolResult(success=True, status="success", result={"rows": [1]} if payload is None else payload)
+
+
+def _sufficient_tool() -> Any:
+    """Tool stand-in flagged as sufficient for the final answer (the real flag arrives in TASK-6503)."""
+    return SimpleNamespace(name="t", result_sufficient_for_answer=True)
+
+
+def test_policy_profiles_and_limits() -> None:
+    """Profiles map to 2/5/10 rounds, explicit max wins, invalid limits and extra keys are rejected."""
+    policy = ToolEfficiencyPolicy()
+    assert policy.mode == "balanced"
+    assert policy.max_tool_rounds is None
+    assert policy.prefer_specialized_tools is True
+
+    assert _policy_round_target(ToolEfficiencyPolicy(mode="fast")) == 2
+    assert _policy_round_target(ToolEfficiencyPolicy(mode="balanced")) == 5
+    assert _policy_round_target(ToolEfficiencyPolicy(mode="thorough")) == 10
+    # An explicit positive limit wins over the profile default.
+    assert _policy_round_target(ToolEfficiencyPolicy(mode="fast", max_tool_rounds=7)) == 7
+    assert _policy_round_target(ToolEfficiencyPolicy(max_tool_rounds=1)) == 1
+    assert _policy_round_target(ToolEfficiencyPolicy(max_tool_rounds=50)) == 50
+
+    with pytest.raises(ValidationError):
+        ToolEfficiencyPolicy(max_tool_rounds=0)
+    with pytest.raises(ValidationError):
+        ToolEfficiencyPolicy(max_tool_rounds=-3)
+    with pytest.raises(ValidationError):
+        ToolEfficiencyPolicy(max_tool_rounds=51)
+    with pytest.raises(ValidationError):
+        ToolEfficiencyPolicy(mode="ludicrous")
+    with pytest.raises(ValidationError):
+        ToolEfficiencyPolicy(unknown_flag=True)
+
+    # Frozen: neither mutation nor extra keys are possible after construction.
+    with pytest.raises(ValidationError):
+        policy.mode = "fast"
+
+
+def test_should_synthesize_requires_trusted_coverage() -> None:
+    """Disabled/unattached guards never synthesize; pending wins; complete or ceiling triggers synthesis."""
+    # A guard without efficiency state never synthesizes (AC1: unchanged behavior).
+    guard = ToolLoopGuard()
+    assert guard.should_synthesize(round_number=1, complete=True, pending_required=False) is False
+    assert guard.should_synthesize(round_number=99, complete=False, pending_required=False) is False
+
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=2, coverage=lambda records: True)
+    # Round 1 below the ceiling and not complete: keep going.
+    assert guard.should_synthesize(round_number=1, complete=False, pending_required=False) is False
+    # Trusted completion triggers synthesis immediately.
+    assert guard.should_synthesize(round_number=1, complete=True, pending_required=False) is True
+    # Pending required work always wins over completion and over the ceiling (AC2).
+    assert guard.should_synthesize(round_number=1, complete=True, pending_required=True) is False
+    assert guard.should_synthesize(round_number=5, complete=False, pending_required=True) is False
+    # The ceiling triggers synthesis on its own.
+    assert guard.should_synthesize(round_number=2, complete=False, pending_required=False) is True
+    assert guard.should_synthesize(round_number=3, complete=False, pending_required=False) is True
+
+    # A suspended guard behaves exactly as before: never synthesizes.
+    guard.suspend()
+    assert guard.should_synthesize(round_number=1, complete=True, pending_required=False) is False
+    assert guard.should_synthesize(round_number=9, complete=False, pending_required=False) is False
+
+    # A disabled guard never synthesizes either.
+    disabled = ToolLoopGuard(ToolLoopGuardConfig(enabled=False))
+    disabled._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=1, coverage=lambda records: True)
+    assert disabled.should_synthesize(round_number=5, complete=True, pending_required=False) is False
+
+
+def test_close_round_fails_closed() -> None:
+    """Missing coverage, raising coverage, untrusted record or no sufficient tool all yield complete=False."""
+    # No efficiency state: the neutral (False, False) answer.
+    guard = ToolLoopGuard()
+    assert guard._close_efficiency_round() == (False, False)
+
+    # An empty round is never complete.
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=lambda records: True)
+    assert guard._close_efficiency_round() == (False, False)
+
+    # Happy path: trusted success, a sufficient tool and a confirming coverage callback.
+    guard._record_round_result(_sufficient_tool(), _ok_result())
+    assert guard._close_efficiency_round() == (True, False)
+    # The round was drained: the next close starts from an empty round.
+    assert guard._close_efficiency_round() == (False, False)
+
+    # A missing coverage callback fails closed.
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=None)
+    guard._record_round_result(_sufficient_tool(), _ok_result())
+    assert guard._close_efficiency_round() == (False, False)
+
+    # A raising coverage callback fails closed (and is logged at debug, not raised).
+    def raising_coverage(records: Any) -> bool:
+        raise RuntimeError("boom")
+
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=raising_coverage)
+    guard._record_round_result(_sufficient_tool(), _ok_result())
+    assert guard._close_efficiency_round() == (False, False)
+
+    # A coverage callback that does not confirm every deliverable fails closed.
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=lambda records: False)
+    guard._record_round_result(_sufficient_tool(), _ok_result())
+    assert guard._close_efficiency_round() == (False, False)
+
+    # A non-ToolResult record is untrusted: never complete.
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=lambda records: True)
+    guard._record_round_result(_sufficient_tool(), {"hits": [{"id": 1}]})
+    assert guard._close_efficiency_round() == (False, False)
+
+    # A failed ToolResult is untrusted: never complete.
+    guard._record_round_result(_sufficient_tool(), ToolResult(success=False, status="error", result=None, error="nope"))
+    assert guard._close_efficiency_round() == (False, False)
+
+    # No tool flagged result_sufficient_for_answer: never complete.
+    guard._record_round_result(SimpleNamespace(name="plain"), _ok_result())
+    assert guard._close_efficiency_round() == (False, False)
+
+    # Pending required work wins over everything and is reported (AC2: approvals are never skipped).
+    guard._record_round_result(_sufficient_tool(), _ok_result())
+    guard._record_round_result(
+        _sufficient_tool(), ToolResult(success=False, status="authorization_required", result=None)
+    )
+    assert guard._close_efficiency_round() == (False, True)
+
+    guard._record_round_result(_sufficient_tool(), ToolResult(success=False, status="pending", result=None))
+    assert guard._close_efficiency_round() == (False, True)
+
+
+def test_success_memo_bounds_and_copies() -> None:
+    """Memo keeps 16 entries, rejects >32 KiB / unserializable / file results, and returns deep copies."""
+    # No state: get returns None, put returns False, invalidate is a no-op.
+    guard = ToolLoopGuard()
+    assert guard._memo_get("k") is None
+    assert guard._memo_put("k", _ok_result()) is False
+    guard._memo_invalidate()
+
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=None)
+
+    # Qualifying results are stored and returned as deep copies.
+    original = _ok_result({"rows": [{"id": 1}]})
+    assert guard._memo_put("read:1", original) is True
+    hit = guard._memo_get("read:1")
+    assert hit is not None and hit == original and hit is not original
+    hit.result["rows"][0]["id"] = 999
+    again = guard._memo_get("read:1")
+    assert again is not None and again.result["rows"][0]["id"] == 1
+    # Mutating the caller's object after put does not leak into the memo either.
+    original.result["rows"][0]["id"] = 555
+    assert guard._memo_get("read:1").result["rows"][0]["id"] == 1
+
+    # Unsafe or non-qualifying results are never stored.
+    assert guard._memo_put("err", ToolResult(success=False, status="error", result=None, error="x")) is False
+    assert guard._memo_put("neutral", ToolResult(success=False, status="authorization_required", result=None)) is False
+    assert guard._memo_put("with-error", ToolResult(success=True, status="success", result={}, error="x")) is False
+    files_result = _ok_result()
+    files_result.files = ["/tmp/out.csv"]
+    assert guard._memo_put("with-files", files_result) is False
+    images_result = _ok_result()
+    images_result.images = ["/tmp/out.png"]
+    assert guard._memo_put("with-images", images_result) is False
+    assert guard._memo_get("err") is None
+    assert guard._memo_get("with-files") is None
+
+    # Unserializable payloads (no default= fallback) are rejected.
+    assert guard._memo_put("unserializable", _ok_result({"when": datetime(2026, 12, 15)})) is False
+    assert guard._memo_get("unserializable") is None
+
+    # Payloads over 32 KiB of JSON are rejected; payloads at the bound are stored.
+    oversized = _ok_result({"blob": "x" * (32 * 1024)})
+    assert guard._memo_put("oversized", oversized) is False
+    assert guard._memo_get("oversized") is None
+
+    # The memo keeps at most 16 entries and evicts the oldest.
+    for index in range(18):
+        assert guard._memo_put(f"k{index}", _ok_result({"n": index})) is True
+    assert guard._memo_get("k0") is None
+    assert guard._memo_get("k1") is None
+    assert guard._memo_get("k17") is not None
+
+    # Invalidate drops every stored read.
+    guard._memo_invalidate()
+    assert guard._memo_get("k17") is None
+
+    # A suspended guard behaves as before: no reads, no writes.
+    guard._memo_put("after", _ok_result())
+    guard.suspend()
+    assert guard._memo_get("after") is None
+    assert guard._memo_put("never", _ok_result()) is False
+
+
+def test_active_guard_handoff_is_request_local() -> None:
+    """The active-guard ContextVar exposes only enabled guards with efficiency state and resets cleanly."""
+    assert _active_efficiency_guard() is None
+
+    # A guard without efficiency state is not exposed.
+    plain = ToolLoopGuard()
+    token = _bind_active_guard(plain)
+    try:
+        assert _active_efficiency_guard() is None
+    finally:
+        _reset_active_guard(token)
+
+    guard = ToolLoopGuard()
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=None)
+    token = _bind_active_guard(guard)
+    try:
+        assert _active_efficiency_guard() is guard
+        # A suspended guard is no longer exposed.
+        guard.suspend()
+        assert _active_efficiency_guard() is None
+    finally:
+        _reset_active_guard(token)
+    assert _active_efficiency_guard() is None
+
+    # A token from another context restores the value it captured instead of raising.
+    foreign_token: Optional[Token] = None
+
+    def bind_in_context() -> None:
+        nonlocal foreign_token
+        foreign_token = _bind_active_guard(guard)
+
+    ctx = contextvars.Context()
+    ctx.run(bind_in_context)
+    assert foreign_token is not None
+    assert _active_efficiency_guard() is None
+    _reset_active_guard(foreign_token)  # must not raise
+    assert _active_efficiency_guard() is None
+
+
+# ── FEAT-1036 M2: authorized success reuse in ToolManager (TASK-6503) ──────────
+
+import asyncio  # noqa: E402
+
+from parrot.tools.abstract import AbstractTool  # noqa: E402
+from parrot.tools.manager import ToolManager  # noqa: E402
+
+
+class _CountingReadTool(AbstractTool):
+    """Minimal read-only, deterministic tool that counts executions and returns a small ToolResult."""
+
+    name = "counting_read"
+    description = "Counting read tool."
+    read_only = True
+    deterministic = True
+
+    def __init__(self, scope: Optional[str] = "v1", **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.exec_count = 0
+        self._scope = scope
+
+    def evidence_scope(self) -> Optional[str]:
+        return self._scope
+
+    async def _execute(self, **kwargs: Any) -> ToolResult:
+        self.exec_count += 1
+        return ToolResult(success=True, status="success", result={"rows": [self.exec_count]})
+
+
+class _CountingWriteTool(AbstractTool):
+    """Minimal mutating tool (not read-only) that counts executions."""
+
+    name = "counting_write"
+    description = "Counting write tool."
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.exec_count = 0
+
+    async def _execute(self, **kwargs: Any) -> ToolResult:
+        self.exec_count += 1
+        return ToolResult(success=True, status="success", result={"written": self.exec_count})
+
+
+def _memo_manager(*tools: AbstractTool) -> ToolManager:
+    """A fresh ToolManager with the given tools registered and no resolver/output guards."""
+    manager = ToolManager()
+    for tool in tools:
+        manager._tools[tool.name] = tool
+    return manager
+
+
+def _efficiency_guard() -> ToolLoopGuard:
+    """A ToolLoopGuard with efficiency state attached, as a request would carry it."""
+    guard = ToolLoopGuard()
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=None)
+    return guard
+
+
+@pytest.mark.asyncio
+async def test_success_memo() -> None:
+    """Same read and argument-order variants reuse one result; write, version, revocation invalidate."""
+    read_tool = _CountingReadTool()
+    write_tool = _CountingWriteTool()
+    manager = _memo_manager(read_tool, write_tool)
+    guard = _efficiency_guard()
+
+    token = _bind_active_guard(guard)
+    try:
+        # Two identical dispatches execute the tool once; the second is a memo hit.
+        first = await manager.execute_tool("counting_read", {"q": "x", "opts": {"a": 1, "b": 2}})
+        second = await manager.execute_tool("counting_read", {"opts": {"b": 2, "a": 1}, "q": "x"})
+        assert read_tool.exec_count == 1
+        assert first == second == {"rows": [1]}
+
+        # A version change (new evidence scope) re-executes.
+        read_tool._scope = "v2"
+        third = await manager.execute_tool("counting_read", {"q": "x", "opts": {"a": 1, "b": 2}})
+        assert read_tool.exec_count == 2
+        assert third == {"rows": [2]}
+
+        # A non-read-only dispatch invalidates the memo: the next identical read re-executes.
+        await manager.execute_tool("counting_write", {"q": "x"})
+        assert write_tool.exec_count == 1
+        fourth = await manager.execute_tool("counting_read", {"q": "x", "opts": {"a": 1, "b": 2}})
+        assert read_tool.exec_count == 3
+        assert fourth == {"rows": [3]}
+
+        # A different authorization identity (user_id) never reuses another user's entry.
+        ctx = SimpleNamespace(user_id="user-2", tenant_id=None, channel=None, trace_context=None)
+        fifth = await manager.execute_tool(
+            "counting_read", {"q": "x", "opts": {"a": 1, "b": 2}}, permission_context=ctx
+        )
+        assert read_tool.exec_count == 4
+        assert fifth == {"rows": [4]}
+        # ...but the same user repeating the same read hits their own entry.
+        sixth = await manager.execute_tool(
+            "counting_read", {"q": "x", "opts": {"a": 1, "b": 2}}, permission_context=ctx
+        )
+        assert read_tool.exec_count == 4
+        assert sixth == {"rows": [4]}
+    finally:
+        _reset_active_guard(token)
+
+
+@pytest.mark.asyncio
+async def test_unsafe_repeats() -> None:
+    """No reuse for scope None, resolver set, output guards, files, oversized, error, refusals, model flags."""
+    # evidence_scope() -> None bypasses reuse entirely.
+    unscoped = _CountingReadTool(scope=None)
+    manager = _memo_manager(unscoped)
+    guard = _efficiency_guard()
+    token = _bind_active_guard(guard)
+    try:
+        await manager.execute_tool("counting_read", {"q": "x"})
+        await manager.execute_tool("counting_read", {"q": "x"})
+        assert unscoped.exec_count == 2
+
+        # Model-provided flags in the arguments never grant reuse (AC3).
+        flagged = _CountingReadTool()
+        flagged.read_only = False  # the server-side class does NOT declare trust
+        flagged.deterministic = False
+        manager._tools["flagged"] = flagged
+        await manager.execute_tool("flagged", {"read_only": True, "deterministic": True})
+        await manager.execute_tool("flagged", {"read_only": True, "deterministic": True})
+        assert flagged.exec_count == 2
+
+        # A Layer 2 resolver runs inside tool.execute(), so the memo is bypassed.
+        resolved = _CountingReadTool()
+        manager._tools["resolved"] = resolved
+        manager._resolver = object()
+        await manager.execute_tool("resolved", {"q": "x"})
+        await manager.execute_tool("resolved", {"q": "x"})
+        assert resolved.exec_count == 2
+        manager._resolver = None
+
+        # Active TOOL_OUTPUT guards (redaction) run inside execution: bypass the memo.
+        guarded = _CountingReadTool()
+        manager._tools["guarded"] = guarded
+        manager.enable_redaction = True
+        await manager.execute_tool("guarded", {"q": "x"})
+        await manager.execute_tool("guarded", {"q": "x"})
+        assert guarded.exec_count == 2
+        manager.enable_redaction = False
+
+        # Results carrying files are never stored, so the repeat re-executes.
+        class _FileTool(_CountingReadTool):
+            name = "file_read"
+
+            async def _execute(self, **kwargs: Any) -> ToolResult:
+                self.exec_count += 1
+                result = ToolResult(success=True, status="success", result={"rows": [1]})
+                result.files = ["/tmp/out.csv"]
+                return result
+
+        file_tool = _FileTool()
+        manager._tools["file_read"] = file_tool
+        await manager.execute_tool("file_read", {"q": "x"})
+        await manager.execute_tool("file_read", {"q": "x"})
+        assert file_tool.exec_count == 2
+
+        # Oversized payloads (>32 KiB of JSON) are never stored.
+        class _BigTool(_CountingReadTool):
+            name = "big_read"
+
+            async def _execute(self, **kwargs: Any) -> ToolResult:
+                self.exec_count += 1
+                return ToolResult(success=True, status="success", result={"blob": "x" * (40 * 1024)})
+
+        big_tool = _BigTool()
+        manager._tools["big_read"] = big_tool
+        await manager.execute_tool("big_read", {"q": "x"})
+        await manager.execute_tool("big_read", {"q": "x"})
+        assert big_tool.exec_count == 2
+
+        # Error results are never stored; the repeat re-executes (and raises the same way).
+        class _FailTool(_CountingReadTool):
+            name = "fail_read"
+
+            async def _execute(self, **kwargs: Any) -> ToolResult:
+                self.exec_count += 1
+                return ToolResult(success=False, status="error", result=None, error="boom")
+
+        fail_tool = _FailTool()
+        manager._tools["fail_read"] = fail_tool
+        for _ in range(2):
+            with pytest.raises(ValueError, match="boom"):
+                await manager.execute_tool("fail_read", {"q": "x"})
+        assert fail_tool.exec_count == 2
+
+        # The existing failure dedup still blocks an identical failed call (untouched by the memo).
+        blocking_guard = ToolLoopGuard()
+        blocking_guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=None)
+        blocking_guard.record_outcome("fail_read", {"q": "x"}, ValueError("boom"))
+        refusal = blocking_guard.check_blocked("fail_read", {"q": "x"})
+        assert refusal is not None and refusal["status"] == "duplicate_blocked"
+    finally:
+        _reset_active_guard(token)
+
+
+@pytest.mark.asyncio
+async def test_budget_and_batch() -> None:
+    """Parallel calls form one round, keep call order, explicit stop precedence and cancellation."""
+    read_tool = _CountingReadTool()
+    write_tool = _CountingWriteTool()
+    manager = _memo_manager(read_tool, write_tool)
+    guard = _efficiency_guard()
+
+    token = _bind_active_guard(guard)
+    try:
+        # Two different dispatches gathered under one guard are two round records, in call order.
+        await asyncio.gather(
+            manager.execute_tool("counting_read", {"q": "a"}),
+            manager.execute_tool("counting_write", {"q": "b"}),
+        )
+        records = guard._efficiency.round_records
+        assert [tool.name for tool, _ in records] == ["counting_read", "counting_write"]
+        assert all(isinstance(record, ToolResult) for _, record in records)
+
+        # A memo hit is still recorded for the round (one tool response per requested call ID).
+        guard._efficiency.round_records.clear()
+        await asyncio.gather(
+            manager.execute_tool("counting_read", {"q": "a"}),
+            manager.execute_tool("counting_read", {"q": "c"}),
+        )
+        records = guard._efficiency.round_records
+        assert [tool.name for tool, _ in records] == ["counting_read", "counting_read"]
+        # The write above invalidated the memo, so the first call re-executed and re-stored; the
+        # second call (different arguments) executed too — both are recorded exactly once.
+        assert read_tool.exec_count == 3
+    finally:
+        _reset_active_guard(token)
+
+    # Cancellation propagates and leaves no active guard bound.
+    class _SlowTool(_CountingReadTool):
+        name = "slow_read"
+
+        async def _execute(self, **kwargs: Any) -> ToolResult:
+            await asyncio.sleep(60)
+            return ToolResult(success=True, status="success", result={})
+
+    slow_tool = _SlowTool()
+    manager._tools["slow_read"] = slow_tool
+    token = _bind_active_guard(guard)
+    try:
+        task = asyncio.ensure_future(manager.execute_tool("slow_read", {"q": "x"}))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        _reset_active_guard(token)
+    assert _active_efficiency_guard() is None
+
+
+# --- FEAT-1036 review fixes: partial rounds, final verdict, nested isolation -------------------------------------
+
+
+def _efficiency_guard_with(coverage):
+    from parrot.clients.tool_loop_guard import ToolEfficiencyPolicy, ToolLoopGuard, ToolLoopGuardConfig
+
+    guard = ToolLoopGuard(ToolLoopGuardConfig())
+    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=5, coverage=coverage)
+    return guard
+
+
+def test_partial_round_is_never_complete() -> None:
+    """A sibling call that was refused (never recorded) keeps the round incomplete."""
+    from types import SimpleNamespace
+
+    from parrot.tools.abstract import ToolResult
+
+    guard = _efficiency_guard_with(lambda records: True)
+    tool = SimpleNamespace(result_sufficient_for_answer=True)
+    guard._record_round_result(tool, ToolResult(status="success", result={"ok": 1}))
+    assert guard._close_efficiency_round(expected=2) == (False, False)
+
+    guard._record_round_result(tool, ToolResult(status="success", result={"ok": 1}))
+    assert guard._close_efficiency_round(expected=1) == (True, False)
+
+
+def test_final_round_verdict_reuses_last_closed_round() -> None:
+    """After the client closed the round, the request-level verdict still reports it."""
+    from types import SimpleNamespace
+
+    from parrot.tools.abstract import ToolResult
+
+    guard = _efficiency_guard_with(lambda records: True)
+    guard._record_round_result(SimpleNamespace(result_sufficient_for_answer=True), ToolResult(status="success", result={}))
+    guard._close_efficiency_round(expected=1)
+    assert guard._final_round_verdict() == (True, False)
+
+
+def test_active_guard_binding_can_be_cleared_for_nested_dispatch() -> None:
+    """Binding ``None`` hides an outer request's guard from a nested dispatch and restores it afterwards."""
+    from parrot.clients.tool_loop_guard import _active_efficiency_guard, _bind_active_guard, _reset_active_guard
+
+    outer = _efficiency_guard_with(None)
+    outer_token = _bind_active_guard(outer)
+    try:
+        assert _active_efficiency_guard() is outer
+        inner_token = _bind_active_guard(None)
+        try:
+            assert _active_efficiency_guard() is None
+        finally:
+            _reset_active_guard(inner_token)
+        assert _active_efficiency_guard() is outer
+    finally:
+        _reset_active_guard(outer_token)
+    assert _active_efficiency_guard() is None

@@ -212,6 +212,20 @@ def _retry_job(n_tasks: int, *, feedback: str, briefing: str) -> CoderJobView:
     return view
 
 
+async def test_compact_attempt_keeps_escalated_from(tmp_path: Path) -> None:
+    """The escalated_from field survives the compact projection (FEAT-1040)."""
+    store = ExecutionEvidenceStore(tmp_path)
+    job = _job_view_with_heavy_attempts(1, turns_per_task=2)
+
+    # Set escalated_from on the single attempt
+    job.tasks[0].attempts[0].escalated_from = "native"
+
+    compact = await project_response(job, mode="compact", execution_id=EXECUTION_ID, store=store)
+
+    # Assert the field is preserved in the compact view
+    assert compact["tasks"][0]["attempts"][0]["escalated_from"] == "native"
+
+
 async def test_compact_keeps_native_retry_reservation(tmp_path: Path) -> None:
     """The reservation the orchestrator launches from survives the projection (issue:edea156035e9)."""
     store = ExecutionEvidenceStore(tmp_path)

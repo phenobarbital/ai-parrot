@@ -28,7 +28,7 @@ from ..outputs.a2ui.emission import _wrap_create_surface, finalize_a2ui_response
 from ..utils.helpers import RequestContext, _current_ctx
 from .prompts import OUTPUT_SYSTEM_PROMPT
 from .prompts.segments import CacheableSegment
-from .abstract import AbstractBot
+from .abstract import AbstractBot, measured_turn
 from ..models.status import AgentStatus
 from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope
 from parrot.memory.agent_memory.attribution import (
@@ -1437,6 +1437,7 @@ class BaseBot(AbstractBot):
         response.context_sources = filenames
 
     @scoped_permission_context
+    @measured_turn(streaming=False)
     async def ask(
         self,
         question: str,
@@ -1872,6 +1873,7 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
                 tools_enabled=use_tools,
+                **self._tool_efficiency_prompt_kwargs(use_tools, kwargs),
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
@@ -1970,7 +1972,13 @@ class BaseBot(AbstractBot):
 
                     phase_started = time.perf_counter()
                     try:
-                        response = await self.execute_llm_call(client, "ask", **llm_kwargs)
+                        _eff_token = self._bind_tool_efficiency(
+                            client, question, use_tools=use_tools, caller_max_rounds=kwargs.get("max_iterations")
+                        )
+                        try:
+                            response = await self.execute_llm_call(client, "ask", **llm_kwargs)
+                        finally:
+                            self._reset_tool_efficiency(client, _eff_token)
                     except BudgetExhausted as _bx:
                         if _budget_is_child:
                             raise  # propagate budget control to the owner (spec §2.3)
@@ -2422,6 +2430,7 @@ class BaseBot(AbstractBot):
         return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
 
     @scoped_permission_context
+    @measured_turn(streaming=True)
     async def ask_stream(
         self,
         question: str,
@@ -2748,6 +2757,7 @@ class BaseBot(AbstractBot):
                 memory_context=_routed_skill_context or None,
                 permission_context=permission_context,
                 tools_enabled=use_tools,
+                **self._tool_efficiency_prompt_kwargs(use_tools, kwargs),
                 **kwargs,
             )
             system_prompt = self._with_prompt_addition(system_prompt, system_prompt_addition)
@@ -2899,7 +2909,13 @@ class BaseBot(AbstractBot):
                         _stream_blocked = False
                         try:
                             _last_call_cost.set(None)
-                            async for chunk in self.execute_llm_stream(client, **llm_kwargs):
+                            async for chunk in self._scoped_tool_efficiency_stream(
+                                client,
+                                question,
+                                self.execute_llm_stream(client, **llm_kwargs),
+                                use_tools=use_tools,
+                                caller_max_rounds=kwargs.get("max_iterations"),
+                            ):
                                 if isinstance(chunk, AIMessage):
                                     ai_message = chunk
                                     _backfill_estimated_cost(ai_message)

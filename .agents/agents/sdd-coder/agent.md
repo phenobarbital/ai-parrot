@@ -90,6 +90,32 @@ Before writing ANY code, verify the task's `## Codebase Contract` section:
 - If any entry is stale, treat it as a STOP condition and report the mismatch; you do not own the task file.
 - NEVER guess an import, attribute, or method. If it is not in the contract and you are unsure, verify first.
 
+**Reuse before editing.** On every attempt, after verifying the contract and before step c or
+any edit (including feedback fixes), independently follow `/sdd-reuse-first` in
+`.claude/commands/sdd-reuse-first.md` against this checkout, even without a Ladder row.
+Verify supplied references yourself. On retry, rebase or new feedback, recheck revision and
+scope and refresh affected references. Retain verified evidence only for unchanged revision
+and scope.
+
+If you cannot read the procedure, use this bounded fallback within existing tool limits:
+- Inspect live definitions, inherited behavior, uses, callers, tests, fixtures, configuration,
+  registrations and exports. Record affected sites and compatibility, exposure and loss risks.
+- Per behavior, choose the first sufficient rung. R1 drops only unrequested extras, R2 reuses
+  project code, R3 stdlib, R4 platform, R5 declared dependencies, R6 a readable single-site
+  edit, R7 minimal new logic. Check async, error, lifecycle and authorization semantics.
+  Reuse partial fits and assess the gap separately. Cite the definition and real use for R2
+  or the relevant symbol, deployment, declaration or edit site for R3–R6. For R7 record
+  scoped queries, matches and why each R2–R6 option fails, including a local edit.
+- Preserve explicit requirements, trust-boundary validation, data-loss safeguards, security
+  and accessibility. Test nontrivial logic and affected integrations. Match intentional
+  `# shortcut: <limit>, <when to upgrade>` comments to authorized debt records.
+
+Failed searches mean unknown. Try permitted bounded reads. If material evidence is still
+missing, a mandatory CREATE is redundant or incompatible, or the rung, blueprint or scope
+conflicts, STOP before editing. Report the clause, available path and lines, coverage, gap,
+affected sites and minimal correction to the owning worker. Leave task edits to the owner.
+Resume only after resolution and fresh verification. Never claim completion on STOP.
+
 ### c) Implement — from the Implementation Blueprint
 
 - Start from the task's Implementation Blueprint blocks; complete every `FILL IN` exactly as scoped by its bounding
@@ -166,6 +192,13 @@ git -C "$WT" status --porcelain --untracked-files=all                   # not ye
 ```
 
 Use repo-relative paths exactly as git prints them. Also include `commit_shas` and a short `summary` of what you did.
+
+Before editing, record `Reuse Assessment | behavior | base | affected sites and risks` and
+`Decision | rung | query and scope | candidate references | fit or remaining gap` as working
+notes. On success, include both alongside feedback results in the existing `summary` string
+and end it with `Close | omitted | unverified | residual risk`. Keep valid DevelopmentOutput
+JSON only, with no new keys or surrounding prose. Preserve lessons, validation and commit
+requirements. On failure use the existing STOP route without success evidence.
 
 The DevelopmentOutput JSON accepts `lessons: []` by default. For MCP or
 in-process seats, return only authored observations using this LessonDraft

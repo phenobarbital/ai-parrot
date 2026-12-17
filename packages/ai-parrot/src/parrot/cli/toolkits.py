@@ -13,7 +13,7 @@ from pathlib import Path
 
 import click
 
-from parrot.launcher import LinkedWorktreeError, install_root, require_primary_checkout
+from parrot.launcher import InstallTargetError, install_root, require_primary_checkout
 
 host_option = click.option(
     "--host",
@@ -93,7 +93,7 @@ def _root(path_: Path | None = None, *, write: bool) -> Path:
         resolved = install_root(Path.cwd(), explicit=path_)
         if write:
             require_primary_checkout(resolved)
-    except LinkedWorktreeError as exc:
+    except InstallTargetError as exc:
         raise click.ClickException(str(exc)) from exc
     return resolved.root
 

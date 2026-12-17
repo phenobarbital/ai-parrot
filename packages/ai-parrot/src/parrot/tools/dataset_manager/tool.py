@@ -13,6 +13,8 @@ from __future__ import annotations
 import contextlib
 import io
 import re
+import time
+import weakref
 import warnings
 from collections import OrderedDict
 from collections.abc import AsyncIterator
@@ -47,6 +49,12 @@ from ...conf import REDIS_DATASET_URL
 from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource
 from .sources.base import DataSource
 from .refresh import DatasetRefreshError, DatasetRefreshStatus
+from .catalog_snapshots import (
+    CatalogSnapshotCache,
+    DatasetCachePolicy,
+    _canonical_fingerprint,
+    _jsonable,
+)
 from parrot.datacatalog.caller import CallerScope, current_caller
 
 # Runtime import (not TYPE_CHECKING): these contracts are referenced as string
@@ -815,6 +823,9 @@ class DatasetManager(AbstractToolkit):
     #: FEAT-593 — JSON Schema source for Agent Studio; datasources are replayed in memory.
     config_model = DatasetManagerConfig
     secret_params = frozenset({"dsn", "credentials", "api_key", "access_token"})
+    #: FEAT-1034 (spec §2) — declarative public-snapshot policy. ``None`` or a disabled
+    #: policy preserves the existing lazy behavior; an explicit instance setting wins.
+    dataset_cache_policy: DatasetCachePolicy | None = None
     _BASE_EXCLUDED_TOOLS: Tuple[str, ...] = (
         "setup",
         "add_dataset",
@@ -934,6 +945,9 @@ class DatasetManager(AbstractToolkit):
         self._pending_descriptors: List[Any] = []  # context descriptors still to register
         self._redis_owner: Optional["DatasetManager"] = None  # manager whose Redis client is reused
         self._datasets: Dict[str, DatasetEntry] = {}
+        # FEAT-1034 (spec §2, M2): seed provenance — exposed name -> (fingerprint, weakref to the
+        # seeded entry, weakref to the exact adopted frame). A name maps to at most one seed.
+        self._snapshot_seeds: Dict[str, Tuple[str, "weakref.ref[DatasetEntry]", "weakref.ref[pd.DataFrame]"]] = {}
         self._query_loader: Optional[Any] = None
         self._on_change_callback: Optional[Callable[[], None]] = None
         self._last_change_notification_error: Optional[Exception] = None
@@ -2868,6 +2882,279 @@ class DatasetManager(AbstractToolkit):
             description=description,
         )
 
+    # ── FEAT-1034 (spec §2, M2): private snapshot adoption ────────────────
+
+    @staticmethod
+    def _snapshot_frame_is_safe(frame: pd.DataFrame) -> bool:
+        """Return True when no cell holds a nested mutable Python object.
+
+        A frame with mutable cells is never shared: a borrower's in-place edit would
+        mutate the owner's published version and every sibling (spec §2, M2 step 3).
+        """
+        for column in frame.columns:
+            series = frame[column]
+            if series.dtype != object:
+                continue
+            for value in series:
+                if isinstance(value, (dict, list, set, bytearray)):
+                    return False
+        return True
+
+    def _snapshot_frame_for_adoption(self, frame: pd.DataFrame, policy: DatasetCachePolicy) -> Optional[pd.DataFrame]:
+        """Return the frame a session may hold for one published version, or None to skip.
+
+        Copy-on-write is used only where pandas verifies zero-copy isolation; otherwise an
+        independent deep copy protects the owner and sibling sessions.
+        """
+        if not self._snapshot_frame_is_safe(frame):
+            return None
+        if policy.copy_on_write:
+            try:
+                return frame.copy(deep=False)
+            except Exception:  # noqa: BLE001 - fall back to an independent copy
+                pass
+        try:
+            return frame.copy(deep=True)
+        except Exception:  # noqa: BLE001 - an uncopyable frame is never adopted
+            return None
+
+    def _snapshot_binding_candidate(self, entry: Optional[DatasetEntry]) -> Optional[Tuple[str, Any, Optional[str]]]:
+        """Return ``(entry_id, source, catalog_tenant)`` of an adoptable server-created binding, or None.
+
+        Fails closed for governed, masked, private, user-added, refresh-bound or unregistered
+        entries, for unrepresentable filters, and when no server-side catalog can verify the binding.
+        """
+        from .sources.query_slug import QuerySlugSource
+
+        if entry is None or entry.protected or entry._refresh_bound() is not None:
+            return None
+        source = getattr(entry, "source", None)
+        source = getattr(source, "_inner", source)  # look through the data-plane guard wrapper
+        if source is None or getattr(source, "self_governed", False):
+            return None
+        if not isinstance(source, QuerySlugSource):
+            return None
+        metadata = entry.metadata if isinstance(entry.metadata, dict) else {}
+        entry_id = metadata.get("catalog_entry_id")
+        if not isinstance(entry_id, str) or not entry_id:
+            return None  # user-added or unregistered: a bare name never grants access
+        catalog_tenant = metadata.get("catalog_tenant")
+        if catalog_tenant is not None and not isinstance(catalog_tenant, str):
+            return None
+        if not _jsonable(source._permanent_filter or {}):
+            return None  # unrepresentable identities bypass sharing
+        if getattr(self, "data_catalog", None) is None:
+            return None  # a catalog binding cannot be verified without the server-side catalog
+        return entry_id, source, catalog_tenant
+
+    async def _load_stored_catalog_rows(self) -> Dict[str, Any]:
+        """Read the stored catalog row of every adoptable binding through the async ``CatalogStore.get``.
+
+        Every store implements that call (Postgres and in-memory alike), and the rows are the
+        server's source of truth, never supplied metadata. A failed read leaves its id out, so
+        that binding fails closed.
+
+        Returns:
+            The stored rows keyed by catalog entry id.
+        """
+        import asyncio
+
+        store = getattr(getattr(self, "data_catalog", None), "store", None)
+        if store is None:
+            return {}
+        entry_ids = sorted(
+            {
+                candidate[0]
+                for entry in list(self._datasets.values())
+                if (candidate := self._snapshot_binding_candidate(entry)) is not None
+            }
+        )
+        if not entry_ids:
+            return {}
+        results = await asyncio.gather(*(store.get(entry_id) for entry_id in entry_ids), return_exceptions=True)
+        rows: Dict[str, Any] = {}
+        for entry_id, result in zip(entry_ids, results, strict=True):
+            if isinstance(result, BaseException):
+                if not isinstance(result, Exception):
+                    raise result
+                self.logger.warning("Catalog snapshot binding could not be verified: %s", type(result).__name__)
+                continue
+            if result is not None:
+                rows[entry_id] = result
+        return rows
+
+    def _snapshot_binding_fingerprint(
+        self, name: str, entry: DatasetEntry, cache: CatalogSnapshotCache, stored_rows: Mapping[str, Any]
+    ) -> Optional[str]:
+        """Recompute the canonical §2 fingerprint of the server-created binding under ``name``.
+
+        The identity is derived from the bound source and the catalog entry id recorded at
+        replay time — never from client-supplied names or metadata. Returns None (fail
+        closed) for governed, masked, private, user-added, refresh-bound or unregistered
+        entries, and for any identity the cache did not publish.
+
+        Args:
+            name: The exposed dataset name.
+            entry: The registered dataset entry.
+            cache: The borrowed snapshot cache.
+            stored_rows: Stored catalog rows read by :meth:`_load_stored_catalog_rows` for this pass.
+        """
+        candidate = self._snapshot_binding_candidate(entry)
+        if candidate is None:
+            return None
+        entry_id, source, catalog_tenant = candidate
+        catalog = self.data_catalog
+        # Verify the server binding independently of the supplied metadata: the stored entry
+        # must still exist, stay active and keep the exact slug, tenant and filter the owner
+        # published — a name or a stale descriptor never grants access.
+        stored = stored_rows.get(entry_id)
+        if stored is None or not stored.is_active or stored.payload.kind != "query_slug":
+            return None
+        if stored.payload.slug != source.slug or stored.source_tenant != source.tenant:
+            return None
+        if dict(stored.payload.permanent_filter or {}) != dict(source._permanent_filter or {}):
+            return None
+        grant = getattr(catalog, "grant", None)
+        # The identity uses THIS manager's trusted policy, never the cache owner's: a session
+        # that still trusts a superseded source revision computes a different fingerprint and
+        # therefore never adopts the republished version.
+        policy = self.dataset_cache_policy
+        if policy is None:
+            return None
+        revision = policy.source_revisions.get(entry_id)
+        if entry_id in policy.source_revisions and revision is None:
+            return None
+        return _canonical_fingerprint(
+            {
+                "namespace": policy.scope,
+                "grant": (
+                    tuple(sorted(grant.categories)) if grant is not None and grant.categories is not None else None,
+                    tuple(sorted(grant.data_types)) if grant is not None and grant.data_types is not None else None,
+                    tuple(sorted(grant.products)) if grant is not None and grant.products is not None else None,
+                    tuple(sorted(grant.names)) if grant is not None and grant.names is not None else None,
+                    grant.tenant if grant is not None else None,
+                ),
+                "entry_id": entry_id,
+                "exposed_name": name,
+                "catalog_tenant": catalog_tenant,
+                "source_tenant": source.tenant,
+                "slug": source.slug,
+                "revision": revision,
+                "version": stored.version,
+                "permanent_filter": dict(source._permanent_filter or {}),
+                "allowed_columns": None,
+                "computation": "replay",
+            }
+        )
+
+    def _seeded_entry_unchanged(self, name: str, entry: DatasetEntry, fingerprint: str) -> bool:
+        """Return True when ``entry`` is still the exact seed (entry and frame) recorded for ``name``."""
+        provenance = self._snapshot_seeds.get(name)
+        if provenance is None or provenance[0] != fingerprint:
+            return False
+        _, entry_ref, frame_ref = provenance
+        seeded_entry = entry_ref()
+        seeded_frame = frame_ref()
+        return seeded_entry is entry and seeded_frame is not None and entry._df is seeded_frame
+
+    def release_public_snapshots(self) -> Tuple[str, ...]:
+        """Drop every still-unchanged seeded frame so the next turn adopts the current version or none.
+
+        A frame the session replaced is preserved. Nothing is written to any cache or other session.
+
+        Returns:
+            The sorted names whose seeded frame was evicted.
+        """
+        released: list[str] = []
+        for name, (fingerprint, _entry_ref, _frame_ref) in list(self._snapshot_seeds.items()):
+            entry = self._datasets.get(name)
+            if entry is not None and self._seeded_entry_unchanged(name, entry, fingerprint):
+                entry.evict()
+                released.append(name)
+            self._snapshot_seeds.pop(name, None)
+        return tuple(sorted(released))
+
+    def _record_catalog_adoption(self, *, hits: int, misses: int, wait_ms: float) -> None:
+        """Count eligible entries only. Never record names, filters or policy outcomes."""
+        from parrot.observability.turn import current_turn_recorder
+
+        recorder = current_turn_recorder()
+        if recorder is None:
+            return
+        recorder.add("dataset_cache_hits", hits)
+        recorder.add("dataset_cache_misses", misses)
+        recorder.add("snapshot_wait_ms", wait_ms)
+
+    async def seed_public_snapshot(self, cache: CatalogSnapshotCache) -> Tuple[str, ...]:
+        """Adopt only exact authorized bindings, drop obsolete seeds and preserve local replacements. Fail closed.
+
+        For every lazy catalog-bound entry on this private manager, recompute the canonical
+        owner fingerprint from the server-created binding (never from supplied metadata) and
+        adopt the published frame only on an exact match. The stored catalog rows that verify
+        the bindings are read first through the async store API; the adoption pass after that
+        read awaits nothing. A previously seeded frame whose
+        binding no longer matches a published version is evicted (withdrawal or expiry), a
+        frame the session replaced is preserved, and a miss stays lazy. Nothing here writes
+        to the owner cache or to another session.
+
+        Args:
+            cache: The worker-local :class:`CatalogSnapshotCache` borrowed from the owner.
+
+        Returns:
+            The sorted names whose current published version this manager now holds.
+        """
+        policy = self.dataset_cache_policy
+        if policy is None or not policy.enabled:
+            return ()
+        if not isinstance(cache, CatalogSnapshotCache):
+            return ()
+        wait_started = time.perf_counter()
+        stored_rows = await self._load_stored_catalog_rows()
+        wait_ms = (time.perf_counter() - wait_started) * 1000
+        adopted: list[str] = []
+        hits = 0
+        misses = 0
+        for name, entry in list(self._datasets.items()):
+            fingerprint = self._snapshot_binding_fingerprint(name, entry, cache, stored_rows)
+            if fingerprint is None:
+                # Protected, governed, private, user-added or refresh-bound entries never adopt.
+                # A seed whose binding can no longer be verified (withdrawn or changed at the
+                # server) is obsolete: evict it only while it is still the exact unchanged seed.
+                provenance = self._snapshot_seeds.get(name)
+                if provenance is not None and self._seeded_entry_unchanged(name, entry, provenance[0]):
+                    entry.evict()
+                    self._snapshot_seeds.pop(name, None)
+                continue
+            seeded_unchanged = self._seeded_entry_unchanged(name, entry, fingerprint)
+            if entry._df is not None and not seeded_unchanged:
+                self._snapshot_seeds.pop(name, None)
+                continue  # preserve a replacement owned by the session; it bypasses adoption accounting
+            version = cache.snapshot(fingerprint)
+            if version is None:
+                misses += 1
+                # Withdrawn or expired: evict an unchanged obsolete seed, keep a session replacement.
+                if self._seeded_entry_unchanged(name, entry, fingerprint):
+                    entry.evict()
+                self._snapshot_seeds.pop(name, None)
+                continue
+            if seeded_unchanged:
+                if version.frame is entry._df:
+                    adopted.append(name)  # already pinned to the current version
+                    hits += 1
+                continue  # an unchanged seed of a superseded version waits for its next turn
+            frame = self._snapshot_frame_for_adoption(version.frame, policy)
+            if frame is None:
+                continue  # unsafe or uncopyable cells stay lazy
+            entry._df = frame
+            entry._column_types = self.categorize_columns(frame) if self.auto_detect_types else None
+            entry.metadata["columns"] = {col: dict(info) for col, info in version.column_metadata.items()}
+            self._snapshot_seeds[name] = (fingerprint, weakref.ref(entry), weakref.ref(frame))
+            adopted.append(name)
+            hits += 1
+        if hits or misses:
+            self._record_catalog_adoption(hits=hits, misses=misses, wait_ms=wait_ms)
+        return tuple(sorted(adopted))
+
     async def load_catalog(self, caller: CallerScope | None = None) -> list[str]:
         """Resolve the view for ``caller`` and replay its descriptors on this manager.
 
@@ -2887,7 +3174,16 @@ class DatasetManager(AbstractToolkit):
             return []
         resolved_caller = caller if caller is not None else current_caller()
         view = await self.data_catalog.resolve(resolved_caller)
-        return await self.replay_datasources(view.datasources())
+        policy = self.dataset_cache_policy
+        if policy is None or not policy.enabled:
+            return await self.replay_datasources(view.datasources())
+        # Provenance comes from the resolved view itself, never from descriptor metadata.
+        trusted = {
+            resolved.exposed_name: resolved.entry.entry_id
+            for resolved in view.entries
+            if resolved.entry.payload.kind == "query_slug" and resolved.entry.entry_id
+        }
+        return await self._replay_datasources(view.datasources(), trusted_slugs=trusted)
 
     def bind_catalog_source(self, name: str, metadata: Optional[Dict[str, Any]]) -> None:
         """Apply a catalog entry's restrictions to the source registered under ``name``.
@@ -2919,13 +3215,75 @@ class DatasetManager(AbstractToolkit):
         Returns:
             Names of datasource descriptors registered successfully.
         """
+        return await self._replay_datasources(datasources)
+
+    def _register_lazy_catalog_slug(self, ds: Any) -> None:
+        """Register a trusted catalog query slug as an unloaded, unprotected entry (FEAT-1034).
+
+        The guarded ``QuerySlugSource`` keeps the source tenant, permanent filter and filterability. No
+        frame is created: the data arrives from an exact public snapshot or the normal lazy fetch.
+        """
+        from .sources.query_slug import QuerySlugSource
+
+        if self._is_protected(ds.name):
+            raise ValueError(f"Cannot overwrite protected dataset '{ds.name}'.")
+        metadata = dict(ds.metadata or {})
+        existing = self._datasets.get(ds.name)
+        if existing is not None:
+            current = getattr(existing.source, "_inner", existing.source)
+            if (
+                isinstance(current, QuerySlugSource)
+                and (existing.metadata or {}).get("catalog_entry_id") == metadata.get("catalog_entry_id")
+                and current.slug == ds.slug
+                and dict(current._permanent_filter or {}) == dict(ds.permanent_filter or {})
+                and current.tenant == metadata.get("catalog_source_tenant")
+            ):
+                existing.is_active = ds.is_active
+                return  # keep the loaded or seeded frame of an unchanged binding
+        source = self._make_source(
+            QuerySlugSource(
+                slug=ds.slug,
+                permanent_filter=ds.permanent_filter,
+                tenant=metadata.get("catalog_source_tenant"),
+                require_filterable=bool(metadata.get("catalog_filtered")),
+            )
+        )
+        self._snapshot_seeds.pop(ds.name, None)
+        self._datasets[ds.name] = DatasetEntry(
+            name=ds.name,
+            description=ds.description,
+            source=source,
+            metadata=metadata,
+            is_active=ds.is_active,
+            auto_detect_types=self.auto_detect_types,
+        )
+
+    async def _replay_datasources(
+        self, datasources: Sequence[Any], *, trusted_slugs: Optional[Mapping[str, str]] = None
+    ) -> list[str]:
+        """Replay descriptors; ``trusted_slugs`` maps exposed names to catalog entry ids of a resolved view.
+
+        Only a descriptor whose name and ``catalog_entry_id`` both match the trusted mapping registers lazily.
+        Everything else, including any descriptor carrying spoofed catalog metadata, takes the ordinary path.
+        """
         adapter = TypeAdapter(DatasourceSpec)
         registered: list[str] = []
-        for raw in datasources:
+        for index, raw in enumerate(datasources):
+            failure_identifier = f"datasources.{index}"
+            fetch_started: Optional[float] = None
             try:
                 ds = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
+                failure_identifier = ds.name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
                 common = {"description": ds.description, "metadata": ds.metadata}
-                if ds.kind == "query_slug":
+                if (
+                    ds.kind == "query_slug"
+                    and trusted_slugs is not None
+                    and trusted_slugs.get(ds.name) == (ds.metadata or {}).get("catalog_entry_id")
+                    and (ds.metadata or {}).get("catalog_entry_id")
+                ):
+                    self._register_lazy_catalog_slug(ds)
+                elif ds.kind == "query_slug":
+                    fetch_started = time.perf_counter()
                     await self.add_dataset(
                         ds.name,
                         query_slug=ds.slug,
@@ -2939,6 +3297,7 @@ class DatasetManager(AbstractToolkit):
                     # add_dataset()'s "exactly one of query_slug/query/table/dataframe" selector
                     # is `query=`, not `sql=` (`sql=` is only a `table`-mode refinement there) —
                     # confirmed by code review.
+                    fetch_started = time.perf_counter()
                     await self.add_dataset(
                         ds.name,
                         query=ds.sql,
@@ -2965,6 +3324,7 @@ class DatasetManager(AbstractToolkit):
                     if ds.name in self._datasets:
                         self._datasets[ds.name].is_active = ds.is_active
                 elif isinstance(ds, FileDatasource) and ds.is_parquet:
+                    fetch_started = time.perf_counter()
                     await self.create_deltatable_from_parquet(
                         ds.name,
                         ds.path,
@@ -2973,6 +3333,7 @@ class DatasetManager(AbstractToolkit):
                         description=ds.description,
                     )
                 elif ds.kind == "file":
+                    fetch_started = time.perf_counter()
                     await self.load_file(ds.name, ds.path, metadata=ds.metadata)
                 elif ds.kind == "airtable":
                     await self.add_airtable_source(
@@ -3020,8 +3381,14 @@ class DatasetManager(AbstractToolkit):
                 self.bind_catalog_source(ds.name, ds.metadata)
                 registered.append(ds.name)
             except Exception as exc:  # noqa: BLE001 — one bad descriptor must not abort the rest
-                name = raw.get("name") if isinstance(raw, dict) else getattr(raw, "name", "?")
-                self.logger.warning("replay_datasources: skipped %r (%s)", name, type(exc).__name__)
+                self.logger.warning("replay_datasources: skipped %r (%s)", failure_identifier, type(exc).__name__)
+            finally:
+                if fetch_started is not None:
+                    from parrot.observability.turn import current_turn_recorder
+
+                    recorder = current_turn_recorder()
+                    if recorder is not None:
+                        recorder.add("dataset_fetch_ms", (time.perf_counter() - fetch_started) * 1000)
         if registered:
             self._notify_change()
         return registered

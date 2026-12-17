@@ -15,6 +15,7 @@ def repo_with_hosts(tmp_path, monkeypatch):
     verified: google/assets.py:59). Redirecting it here — rather than in each test —
     makes it impossible for a case to write into the developer's real home.
     """
+    (tmp_path / ".git").mkdir()  # implicit installs refuse a directory that is not a repository
     (tmp_path / ".mcp.json").write_text(
         json.dumps({"mcpServers": {"wikitoolkit": {"command": "/bin/true", "args": ["mcp"], "env": {}}}}),
         encoding="utf-8",

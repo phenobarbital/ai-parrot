@@ -186,6 +186,24 @@ async def test_kb_and_skills_written_where_the_core_hooks_read_them(configure, r
     assert not (directory / "a1" / "identity").exists()           # identity is a constructor kwarg, not a file
 
 
+async def test_durable_agent_datasets_dir_survives_version_rebuilds(configure, root, tmp_path, monkeypatch):
+    """FEAT-1033: the builder stamps the durable UUID datasets directory before configure."""
+    from parrot.conf import AGENTS_DIR
+
+    agents = Path(AGENTS_DIR)
+    monkeypatch.setenv("STUDIO_RUNTIME_DIR", str(tmp_path / "rt"))
+    snap = _snapshot(assets=[("kb", "k.md", "x")])
+    bot, directory = await _builder(studio_runtime_dir()).build(snap, web.Application(), part=GLOBAL)
+    expected = agents / str(snap.record.agent_id)
+    assert bot._agent_datasets_dir == expected
+    assert bot._agent_datasets_dir != directory
+    # Rebuild a new version: the durable directory is identical, the runtime directory is not.
+    newer = _snapshot(agent_id=snap.record.agent_id, version=2, assets=[("kb", "k.md", "y")])
+    bot2, directory2 = await _builder(studio_runtime_dir()).build(newer, web.Application(), part=GLOBAL)
+    assert bot2._agent_datasets_dir == expected
+    assert directory2 != directory
+
+
 async def test_runtime_dir_not_in_agents_dir(configure, tmp_path, monkeypatch):
     from parrot.conf import AGENTS_DIR
 

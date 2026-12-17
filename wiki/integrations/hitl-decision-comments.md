@@ -95,6 +95,12 @@ The `hitl:question` payload advertises `comment_mode`, `comment_enforcement`, `c
 
 - `soft`: the tap records the decision as today. If the requirement is not `none`, the bot then sends a reason prompt with an inline *Skip* button, and the reply goes to `attach_comment`.
 - `strict` + `required`: the tap holds the decision, and decision plus reason are submitted together when the reply arrives.
+- Expiry: A pending comment prompt expires after `comment_reply_ttl` seconds (default 900 s). An expired strict hold submits nothing, and the decision button can be tapped again.
+- `/cancel` dismisses a pending reason prompt, even when no tracked interaction remains.
+- A terminal resolution (timeout, another respondent, cancellation) releases a strict hold.
+- Skip only clears the prompt it belongs to (bound to its own nonce).
+- When a free-text prompt is also open in the chat, only a reply that quotes the reason prompt counts as the reason.
+- A failed strict submit (audit unavailable or not recorded) keeps the hold; the human sends the reason again.
 
 ### CLI
 
@@ -112,7 +118,7 @@ To migrate:
 
 ## Gotchas
 
-- **Telegram in-memory state**: Telegram's "record now, add the reason afterwards" flow holds the decision in memory. If the process restarts before the reason is submitted, the held decision is lost and the interaction falls to its timeout.
+- **Telegram in-memory state**: Telegram's "record now, add the reason afterwards" flow holds the decision in memory. If the process restarts before the reason is submitted, the held decision is lost and the interaction falls to its timeout. Additionally, an unanswered prompt or hold expires after `comment_reply_ttl`.
 - **Old Teams clients**: Teams clients that do not support the new card schema will not render the comment inputs. The interaction will behave as if `comment_mode="none"`.
 - **Escalate ignores comments**: The Escalate action never carries a comment, even when the interaction requires one. The escalation note is deferred.
 - **get_result() omits amendments**: The `InteractionResult` returned by `get_result()` does not include late comments attached via `attach_comment`. Read the journal for the full history.

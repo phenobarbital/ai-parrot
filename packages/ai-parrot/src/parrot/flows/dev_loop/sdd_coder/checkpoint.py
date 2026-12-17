@@ -45,6 +45,7 @@ import logging
 import os
 import re
 import uuid
+from importlib import resources
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -82,16 +83,32 @@ _FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _MAX_CHECKPOINT_BRIEF_BYTES = 8192
 _MAX_BRIEF_ITEMS = 25
 
-#: The three byte-identical copies FEAT-553 established as the binding
-#: convention set (CLAUDE.md "FEAT-553 coder conventions + turn budget").
+#: The three byte-identical repository copies FEAT-553 established as the
+#: binding convention set (CLAUDE.md "FEAT-553 coder conventions + turn budget").
 #: Hardcoded rather than discovered by glob: a checkpoint's hash must cover
 #: exactly the documents a reviewer is bound by, never an accidental extra
 #: match under a worktree the caller does not fully control.
+#:
+#: Every repository copy is OPTIONAL. Only the ai-parrot monorepo carries all
+#: three; a repository that merely installs ai-parrot usually carries none (no
+#: installer deploys `codebase-conventions.md`, and the `packages/ai-parrot/`
+#: path cannot exist there at all). An absent copy is left out of
+#: `convention_hashes`; `validate_review_checkpoint` treats it appearing later
+#: as drift, exactly like a present copy changing or disappearing.
 _CONVENTION_FILES: Tuple[str, ...] = (
     ".claude/rules/codebase-conventions.md",
     ".agent/rules/codebase-conventions.md",
     "packages/ai-parrot/src/parrot/flows/_rules_data/codebase-conventions.md",
 )
+
+#: `convention_hashes` key of the copy shipped INSIDE the installed ai-parrot
+#: package (`parrot/flows/_rules_data/`): the fallback
+#: `parrot.flows.conventions.load_project_conventions` injects into every
+#: external coder when a repository has no `.agent/rules/` copy. Always bound,
+#: so a checkpoint prepared outside the monorepo still covers the conventions in
+#: force. Not a path: `_read_convention_bytes` resolves it through
+#: `importlib.resources`, never against the worktree.
+_PACKAGE_CONVENTION_KEY = "package:parrot.flows/_rules_data/codebase-conventions.md"
 
 #: Mirrors `scripts.sdd.finalize_task._TELEMETRY_ROOT_ENV`: the durable root
 #: override `validate_review_checkpoint` reads directly, since its blueprint
@@ -181,6 +198,55 @@ def _confined_read_bytes(worktree: Path, relative_path: str) -> bytes:
 
 def _confined_read_text(worktree: Path, relative_path: str) -> str:
     return _confined_path(worktree, relative_path).read_text(encoding="utf-8")
+
+
+def _read_package_conventions() -> bytes:
+    """Read the convention copy shipped inside the installed ai-parrot package.
+
+    Raises:
+        OSError: the package ships no such resource (a broken install).
+    """
+    return (resources.files("parrot.flows") / "_rules_data" / "codebase-conventions.md").read_bytes()
+
+
+def _read_convention_bytes(worktree: Path, key: str) -> bytes:
+    """Read one `convention_hashes` entry: the package copy, or a repository copy confined to *worktree*."""
+    if key == _PACKAGE_CONVENTION_KEY:
+        return _read_package_conventions()
+    return _confined_read_bytes(worktree, key)
+
+
+def _convention_present(worktree: Path, relative_path: str) -> bool:
+    """Whether the repository convention copy *relative_path* exists as a file under *worktree*."""
+    return _confined_path(worktree, relative_path).is_file()
+
+
+def _hash_conventions_sync(worktree: Path) -> Dict[str, str]:
+    """Hash the package convention copy plus every repository copy present in *worktree*.
+
+    An absent repository copy is skipped, never an error (see `_CONVENTION_FILES`).
+
+    Raises:
+        CheckpointIncompleteError: a present repository copy, or the package
+            copy, cannot be read.
+    """
+    hashes: Dict[str, str] = {}
+    for rel_path in _CONVENTION_FILES:
+        if not _convention_present(worktree, rel_path):
+            continue
+        try:
+            data = _confined_read_bytes(worktree, rel_path)
+        except OSError as exc:
+            raise CheckpointIncompleteError(f"convention file {rel_path} is unreadable: {exc}") from exc
+        hashes[rel_path] = hashlib.sha256(data).hexdigest()
+    try:
+        package_data = _read_package_conventions()
+    except OSError as exc:
+        raise CheckpointIncompleteError(
+            f"the installed ai-parrot package has no readable conventions copy (broken install?): {exc}"
+        ) from exc
+    hashes[_PACKAGE_CONVENTION_KEY] = hashlib.sha256(package_data).hexdigest()
+    return hashes
 
 
 def _index_path(worktree: Path, feature: str) -> Path:
@@ -509,10 +575,7 @@ async def prepare_review_checkpoint(
     spec_bytes = await asyncio.to_thread(_confined_read_bytes, worktree, spec_rel)
     spec_hash = hashlib.sha256(spec_bytes).hexdigest()
 
-    convention_hashes: Dict[str, str] = {}
-    for rel_path in _CONVENTION_FILES:
-        data = await asyncio.to_thread(_confined_read_bytes, worktree, rel_path)
-        convention_hashes[rel_path] = hashlib.sha256(data).hexdigest()
+    convention_hashes = await asyncio.to_thread(_hash_conventions_sync, worktree)
 
     rc, branch_out, err = await _git("rev-parse", "--abbrev-ref", "HEAD", cwd=worktree)
     if rc != 0:
@@ -655,13 +718,23 @@ async def validate_review_checkpoint(checkpoint: ReviewCheckpoint, *, worktree: 
     if hashlib.sha256(spec_bytes).hexdigest() != checkpoint.spec_hash:
         raise CheckpointStaleError(f"checkpoint_stale: spec at {spec_rel} changed since the checkpoint")
 
-    for rel_path, expected_hash in checkpoint.convention_hashes.items():
+    for rel_path in _CONVENTION_FILES:
+        if rel_path in checkpoint.convention_hashes:
+            continue
         try:
-            data = await asyncio.to_thread(_confined_read_bytes, worktree, rel_path)
+            appeared = await asyncio.to_thread(_convention_present, worktree, rel_path)
         except (OSError, ValueError) as exc:
             raise CheckpointStaleError(f"checkpoint_stale: convention file {rel_path} is unreadable: {exc}") from exc
+        if appeared:
+            raise CheckpointStaleError(f"checkpoint_stale: convention file {rel_path} appeared since the checkpoint")
+
+    for key, expected_hash in checkpoint.convention_hashes.items():
+        try:
+            data = await asyncio.to_thread(_read_convention_bytes, worktree, key)
+        except (OSError, ValueError) as exc:
+            raise CheckpointStaleError(f"checkpoint_stale: convention file {key} is unreadable: {exc}") from exc
         if hashlib.sha256(data).hexdigest() != expected_hash:
-            raise CheckpointStaleError(f"checkpoint_stale: convention file {rel_path} changed since the checkpoint")
+            raise CheckpointStaleError(f"checkpoint_stale: convention file {key} changed since the checkpoint")
 
     configured_root = os.environ.get(_TELEMETRY_ROOT_ENV) or None
     durable_root = resolve_durable_root(configured_root, worktree_base_path=str(worktree))

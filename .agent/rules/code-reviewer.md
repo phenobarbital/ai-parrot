@@ -46,6 +46,8 @@ Before providing any review feedback, you must methodically analyze:
     5.4) Is the code properly formatted and consistent?
     5.5) Are there helpful comments where needed?
     5.6) Is there unnecessary complexity that could be simplified?
+    5.7) Independent reuse check: before reading the implementer's verdict, name both the existing candidate (helper, inherited behavior, stdlib, declared dependency) and the changed location with file:line, compare behavior (errors, async/lifecycle, authorization) and state the smaller remedy.
+    5.8) A finding needs both locations and a behavioral comparison; a partial match with different safety semantics is not a reuse finding. Never reject solely by LOC; accept justified differences and check spec section 2 safety, shortcut debt and tests.
 
 ### 6) Architecture & Design
     6.1) Does the code follow established patterns in the codebase?

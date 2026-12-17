@@ -7,11 +7,14 @@ Never import ``parrot.clients.base`` here: ``base`` imports this module.
 
 from __future__ import annotations
 
+import copy
 import functools
 import inspect
 import json
 import logging
-from dataclasses import dataclass
+from collections import OrderedDict
+from contextvars import ContextVar, Token
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -43,6 +46,38 @@ class ToolLoopGuardConfig(BaseModel):
         default=2, ge=1, le=50, description="1-based tool round from which the budget loop_note is attached."
     )
     extra_loop_hint: Optional[str] = Field(default=None, description="Domain-specific suffix for notes and prompts.")
+
+
+_PROFILE_ROUNDS: Dict[str, int] = {"fast": 2, "balanced": 5, "thorough": 10}
+_MEMO_MAX_ENTRIES = 16
+_MEMO_MAX_BYTES = 32 * 1024
+
+
+class ToolEfficiencyPolicy(BaseModel):
+    """Validated, immutable tool-efficiency settings (FEAT-1036). Invalid settings fail at configuration time."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    mode: Literal["fast", "balanced", "thorough"] = "balanced"
+    max_tool_rounds: Optional[int] = Field(default=None, ge=1, le=50)
+    prefer_specialized_tools: bool = True
+
+
+def _policy_round_target(policy: ToolEfficiencyPolicy) -> int:
+    """Return the policy's round target: an explicit ``max_tool_rounds`` wins over the profile default."""
+    return policy.max_tool_rounds if policy.max_tool_rounds is not None else _PROFILE_ROUNDS[policy.mode]
+
+
+@dataclass
+class _EfficiencyState:
+    """Request-local efficiency state owned by one ToolLoopGuard; never shared between requests."""
+
+    policy: ToolEfficiencyPolicy
+    max_rounds: int
+    coverage: Optional[Callable[[Sequence[Tuple[Any, ToolResult]]], bool]]
+    memo: "OrderedDict[str, ToolResult]" = field(default_factory=OrderedDict)
+    round_records: List[Tuple[Any, Optional[ToolResult]]] = field(default_factory=list)
+    last_verdict: Tuple[bool, bool] = (False, False)
 
 
 @dataclass(frozen=True)
@@ -130,6 +165,7 @@ class ToolLoopGuard:
         self._consecutive: Dict[str, int] = {}
         self._exhausted: Set[str] = set()
         self._round: List[ToolGuardDecision] = []
+        self._efficiency: Optional[_EfficiencyState] = None
 
     @property
     def enabled(self) -> bool:
@@ -240,6 +276,117 @@ class ToolLoopGuard:
             and all(d.duplicate_blocked or d.exhausted for d in round_decisions)
         )
 
+    def _attach_efficiency(
+        self,
+        policy: ToolEfficiencyPolicy,
+        *,
+        max_rounds: int,
+        coverage: Optional[Callable[[Sequence[Tuple[Any, ToolResult]]], bool]],
+    ) -> None:
+        """Attach request-local efficiency state; ``max_rounds`` is already the minimum of every ceiling."""
+        self._efficiency = _EfficiencyState(policy=policy, max_rounds=max(1, max_rounds), coverage=coverage)
+
+    def _memo_get(self, key: str) -> Optional[ToolResult]:
+        """Return a deep copy of a stored successful read, or ``None`` (no state, disabled, or miss)."""
+        if not self.enabled or self._efficiency is None:
+            return None
+        stored = self._efficiency.memo.get(key)
+        if stored is None:
+            return None
+        return stored.model_copy(deep=True)
+
+    def _memo_put(self, key: str, result: ToolResult) -> bool:
+        """Store a qualifying result; return ``False`` when it is not stored (unsafe, oversized or unserializable)."""
+        if not self.enabled or self._efficiency is None:
+            return False
+        if (
+            not result.success
+            or result.status != "success"
+            or result.error is not None
+            or result.files
+            or result.images
+        ):
+            return False
+        try:
+            payload = json.dumps(result.result)
+        except (TypeError, ValueError):
+            return False
+        if len(payload.encode("utf-8")) > _MEMO_MAX_BYTES:
+            return False
+        memo = self._efficiency.memo
+        memo[key] = copy.deepcopy(result)
+        memo.move_to_end(key)
+        while len(memo) > _MEMO_MAX_ENTRIES:
+            memo.popitem(last=False)
+        return True
+
+    def _memo_invalidate(self) -> None:
+        """Drop every stored read (a mutation, manifest or scope change happened)."""
+        if self._efficiency is not None:
+            self._efficiency.memo.clear()
+
+    def _record_round_result(self, tool: Any, result: Any) -> None:
+        """Record one dispatch of the current round; a non-ToolResult is recorded as untrusted (``None``)."""
+        if self._efficiency is not None:
+            self._efficiency.round_records.append((tool, result if isinstance(result, ToolResult) else None))
+
+    def _close_efficiency_round(self, expected: Optional[int] = None) -> Tuple[bool, bool]:
+        """Return ``(complete, pending_required)`` for the round just executed and start a new round.
+
+        ``expected`` is the number of calls the model requested this round. A call that never reached the
+        recording point (refused, blocked, raised or unknown) leaves fewer records than ``expected``: that
+        is a partial round and is never complete.
+        """
+        if self._efficiency is None:
+            return False, False
+        records, self._efficiency.round_records = self._efficiency.round_records, []
+        verdict = self._judge_round(records, expected)
+        self._efficiency.last_verdict = verdict
+        return verdict
+
+    def _final_round_verdict(self) -> Tuple[bool, bool]:
+        """Verdict for the request's last round: close pending records, else reuse the last closed verdict."""
+        if self._efficiency is None:
+            return False, False
+        if self._efficiency.round_records:
+            return self._close_efficiency_round()
+        return self._efficiency.last_verdict
+
+    def _judge_round(
+        self, records: List[Tuple[Any, Optional[ToolResult]]], expected: Optional[int]
+    ) -> Tuple[bool, bool]:
+        """Judge one round's trusted records (fail closed)."""
+        pending_required = any(
+            record is not None and (record.status in _NEUTRAL_TOOL_STATUSES or record.status == "pending")
+            for _, record in records
+        )
+        if pending_required or not records:
+            return False, pending_required
+        if expected is not None and len(records) < expected:
+            return False, False
+        if any(record is None or not record.success or record.status != "success" for _, record in records):
+            return False, False
+        if not any(getattr(tool, "result_sufficient_for_answer", False) is True for tool, _ in records):
+            return False, False
+        coverage = self._efficiency.coverage
+        if coverage is None:
+            return False, False
+        try:
+            complete = bool(coverage(records))
+        except Exception as exc:  # fail closed: an untrusted coverage callback never completes a round
+            self.logger.warning("Efficiency coverage callback raised; treating the round as incomplete: %s", exc)
+            complete = False
+        return complete, False
+
+    def should_synthesize(self, *, round_number: int, complete: bool, pending_required: bool) -> bool:
+        """Return ``True`` when tools must be disabled for one final synthesis generation.
+
+        Honors stricter ceilings and pending actions. Never converts a refusal or a pending approval into success.
+        """
+        if not self.enabled or self._efficiency is None or pending_required:
+            return False
+        return complete or round_number >= self._efficiency.max_rounds
+
     def build_loop_note(
         self,
         iteration: int,
@@ -336,6 +483,35 @@ def take_round_decision(pending: List[ToolGuardDecision], tool_name: str, args: 
         if decision.call_signature == signature:
             return pending.pop(index)
     return next((d for d in reversed(pending) if d.tool_name == tool_name), None)
+
+
+_ACTIVE_EFFICIENCY_GUARD: ContextVar[Optional["ToolLoopGuard"]] = ContextVar(
+    "parrot_active_efficiency_guard", default=None
+)
+
+
+def _bind_active_guard(guard: Optional[ToolLoopGuard]) -> Token:
+    """Expose ``guard`` to ToolManager for one dispatch; return the reset token."""
+    return _ACTIVE_EFFICIENCY_GUARD.set(guard)
+
+
+def _reset_active_guard(token: Token) -> None:
+    """Restore the previous active guard; tolerate a token from another context."""
+    try:
+        _ACTIVE_EFFICIENCY_GUARD.reset(token)
+    except ValueError:
+        # The token belongs to another Context: restore the guard it captured rather than clearing an
+        # outer scope's binding (mirrors AbstractClient.reset_tool_loop_guard, clients/base.py:1945).
+        previous = token.old_value
+        _ACTIVE_EFFICIENCY_GUARD.set(None if previous is Token.MISSING else previous)
+
+
+def _active_efficiency_guard() -> Optional[ToolLoopGuard]:
+    """Return the guard of the current dispatch only when it carries enabled efficiency state."""
+    guard = _ACTIVE_EFFICIENCY_GUARD.get()
+    if guard is None or not guard.enabled or guard._efficiency is None:
+        return None
+    return guard
 
 
 def tool_loop_guard_entry(method: Callable) -> Callable:

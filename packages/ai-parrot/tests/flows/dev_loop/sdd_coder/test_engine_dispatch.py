@@ -12,7 +12,7 @@ import pytest
 from parrot.flows.dev_loop.models import DevelopmentOutput
 from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
-from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
+from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat, TaskResult
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
 from parrot.flows.dev_loop.session_state import DispatchCompleted
 
@@ -439,8 +439,11 @@ async def test_run_attempt_turns_banned_import_into_attempt_error(git_sandbox_fe
 
     task = result.tasks[0]
     assert task.attempts[0].error.startswith("BannedImport:")
-    assert task.attempts[1].seat_label == "b"
-    assert task.outcome == "merged"
+    # FEAT-1039: the rejected attempt committed work, so it is held for review and NOT retried on seat b.
+    assert len(task.attempts) == 1
+    assert task.outcome == "failed"
+    assert task.recovery_state == "captured"
+    assert task.snapshot_digest
 
 
 async def test_telemetry_collector_captures_usage():
@@ -970,8 +973,8 @@ class TestComplexityDispatchAdmission:
             assert plan.assessments[task.task_id].classification == "standard"
             assert task.seat_label == "plain"
 
-    async def test_retry_labels_standard_excludes_strong_seats(self, git_sandbox_feature, noop_probe):
-        """FEAT-987 AC7: standard retries are restricted to plain seats; None without strong models."""
+    async def test_retry_labels_escalate_standard_to_strong_seats(self, git_sandbox_feature, noop_probe):
+        """FEAT-1040: a standard retry is restricted to strong seats; None without strong models."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
         seats = [
             RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"),
@@ -994,10 +997,9 @@ class TestComplexityDispatchAdmission:
         planned_std = next(task for chunk in plan_restricted.chunks for task in chunk.tasks)
 
         labels = await restricted_engine._eligible_retry_labels(ctx, planned_std)  # noqa: SLF001
-        assert labels == {"plain-a", "plain-b"}
-        assert "strong" not in labels
+        assert labels == {"strong"}
 
-        # End-to-end check: a failed standard attempt with only a strong seat remaining never retries on it.
+        # End-to-end check: a failed standard attempt on the plain seat escalates to the strong seat and merges.
         builder = fake_builder_factory({"nova": "fail"})
         single_plain_roster = RosterConfig(
             seats=[
@@ -1019,10 +1021,11 @@ class TestComplexityDispatchAdmission:
         await single_plain_engine.plan("demo", str(worktree))
         job = await single_plain_engine.run_chunk("demo", str(worktree), ["TASK-0001"])
         result = await single_plain_engine.wait(job.job_id, 5)
-        assert result.tasks[0].outcome == "failed"
-        assert len(result.tasks[0].attempts) == 1
-        assert "codex" not in builder.dispatchers
-        assert "standard_seat_unavailable" in result.tasks[0].diagnostics
+        assert result.tasks[0].outcome == "merged"
+        assert len(result.tasks[0].attempts) == 2
+        assert result.tasks[0].attempts[1].seat_label == "strong"
+        assert result.tasks[0].attempts[1].escalated_from == "plain-a"
+        assert "codex" in builder.dispatchers
 
         # Empty ComplexityPolicy keeps unrestricted (None) retry behavior (AC3).
         unrestricted_roster = RosterConfig(seats=seats, complexity=ComplexityPolicy())
@@ -1034,18 +1037,16 @@ class TestComplexityDispatchAdmission:
         assert await unrestricted_engine._eligible_retry_labels(ctx, planned_unrestricted) is None  # noqa: SLF001
 
     async def test_standard_failure_has_no_native_handoff(self, git_sandbox_feature, noop_probe):
-        """FEAT-987: a failed standard task fails with its attempt kept, even with a plain native seat left."""
+        """FEAT-987: a failed standard task fails with its attempt kept; the only strong seat is native."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
         roster = RosterConfig(
             seats=[
-                RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"),
+                RosterSeat(label="opus", kind="native", model="opus"),
                 RosterSeat(label="plain", backend="nova", model="qwen"),
                 RosterSeat(label="haiku", kind="native", model="haiku"),
             ],
             complexity=ComplexityPolicy(
-                strong_models=(
-                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
-                )
+                strong_models=(StrongModelIdentity(canonical_model="opus-4", backend="native", model="opus"),)
             ),
         )
         engine = SddCoderEngine(
@@ -1063,6 +1064,119 @@ class TestComplexityDispatchAdmission:
         assert task_result.native_retry is None
         assert len(task_result.attempts) == 1
         assert "standard_seat_unavailable" in task_result.diagnostics
+
+    @staticmethod
+    def _escalation_roster(*, with_strong: bool = True) -> RosterConfig:
+        seats = [
+            RosterSeat(label="plain-a", backend="nova", model="qwen"),
+            RosterSeat(label="plain-b", backend="google-compat", model="gemini"),
+        ]
+        if with_strong:
+            seats.append(RosterSeat(label="strong", backend="codex", model="gpt-5.6-sol"))
+        return RosterConfig(
+            seats=seats,
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
+                )
+            ),
+        )
+
+    async def test_standard_failure_escalates_to_strong_seat(self, git_sandbox_feature, noop_probe, caplog):
+        """FEAT-1040 AC13/AC15: after one plain failure attempt 2 runs on the strong seat, never a second plain."""
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        builder = fake_builder_factory({"nova": "fail", "google-compat": "fail"})
+        engine = SddCoderEngine(
+            roster=self._escalation_roster(),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        await engine.plan("demo", str(worktree))
+        with caplog.at_level("WARNING"):
+            job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+            result = await engine.wait(job.job_id, 5)
+
+        task_result = result.tasks[0]
+        assert task_result.outcome == "merged"
+        assert [a.seat_label for a in task_result.attempts][1:] == ["strong"]
+        first = task_result.attempts[0].seat_label
+        assert task_result.attempts[1].escalated_from == first
+        assert task_result.attempts[0].escalated_from == ""
+        assert "google-compat" not in builder.dispatchers or first == "plain-b"
+        assert len({a.seat_label for a in task_result.attempts}) == 2
+        warnings = [r.getMessage() for r in caplog.records if "ESCALATED" in r.getMessage()]
+        assert len(warnings) == 1
+        assert "TASK-0001" in warnings[0] and first in warnings[0] and "strong" in warnings[0]
+
+    async def test_fidelity_violation_escalates_standard_task(self, git_sandbox_feature, noop_probe, monkeypatch):
+        """FEAT-1040: a plain seat's fidelity violation escalates without suspending; no strong seat -> unchanged."""
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        with_strong = SddCoderEngine(
+            roster=self._escalation_roster(),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({"nova": "extra", "google-compat": "extra"}),
+        )
+        classify_calls: list = []
+
+        async def spy(**kwargs):
+            classify_calls.append(kwargs)
+
+        monkeypatch.setattr(with_strong, "_classify_and_suspend", spy)
+        await with_strong.plan("demo", str(worktree))
+        ctx = await with_strong._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        task = next(t for c in (await with_strong.plan("demo", str(worktree))).chunks for t in c.tasks)
+        plain = next(s for s in with_strong.seats if s.label == task.seat_label)
+
+        async def fidelity_consolidate(ctx_, manager, task_, *, branch, path):
+            return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+
+        monkeypatch.setattr(with_strong, "_consolidate", fidelity_consolidate)
+        result = await with_strong._run_task_attempts(ctx, task, plain, job_id="job-1")  # noqa: SLF001
+        assert len(result.attempts) == 2
+        assert result.attempts[1].seat_label == "strong"
+        assert result.attempts[1].escalated_from == plain.label
+        assert "fidelity_violation" in result.attempts[0].error
+        assert classify_calls == []
+
+        # No strong MCP seat: the original fidelity result is returned unchanged.
+        no_strong = SddCoderEngine(
+            roster=self._escalation_roster(with_strong=False),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({}),
+        )
+        await no_strong.plan("demo", str(worktree))
+        ctx2 = await no_strong._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        monkeypatch.setattr(no_strong, "_consolidate", fidelity_consolidate)
+        plain2 = next(s for s in no_strong.seats if s.label == task.seat_label)
+        result2 = await no_strong._run_task_attempts(ctx2, task, plain2, job_id="job-2")  # noqa: SLF001
+        assert result2.outcome == "fidelity_violation"
+        assert len(result2.attempts) == 1
+
+    async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
+        """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        engine = SddCoderEngine(
+            roster=self._escalation_roster(),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({}),
+        )
+        plan = await engine.plan("demo", str(worktree))
+        engine._plan_cache["FEAT-549"] = _force_classification(plan, "TASK-0001", "complex")  # noqa: SLF001
+        ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        task = next(t for c in plan.chunks for t in c.tasks if t.task_id == "TASK-0001")
+        strong = next(s for s in engine.seats if s.label == "strong")
+
+        async def fidelity_consolidate(ctx_, manager, task_, *, branch, path):
+            return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+
+        monkeypatch.setattr(engine, "_consolidate", fidelity_consolidate)
+        result = await engine._run_task_attempts(ctx, task, strong, job_id="job-3")  # noqa: SLF001
+        assert result.outcome == "fidelity_violation"
+        assert len(result.attempts) == 1
 
     async def test_run_attempt_refuses_standard_on_strong_seat(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-987 AC8: dispatch admission refuses a standard task on a strong seat."""

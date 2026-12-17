@@ -6,11 +6,12 @@ title: "Global install: the parrot managed runtime (reference)"
 
 > The install and first-use guide is [docs/getting-started.md](https://phenobarbital.github.io/ai-parrot/docs/getting-started/); this page holds the detail.
 
-`--global` installs AI-Parrot once per machine under `~/.parrot` (or `$PARROT_HOME`): a pinned `uv`, a
+`--global` installs AI-Parrot once per machine under `~/.parrot` (or `$PARROT_HOME`): a `uv` to manage it
+(yours when it is compatible, otherwise a private pinned copy - see [Which uv is used](#which-uv-is-used)), a
 uv-managed Python 3.12, `~/.parrot/venv` (`ai-parrot` plus `ai-parrot-tools` at the same version, which
 `wikitoolkit mcp` needs) and `parrot` / `wikitoolkit` / `bookstore` on PATH. Your existing `~/.parrot` data
 (`wikis.json`, `library/`, `skills/`, `brains/`, `parrot.db`) is never touched; the installer adds `bin/`,
-`venv/` and `python/` and, only when they are missing, `env/.env` and `etc/config.ini` (see
+`venv/`, `python/` and `libexec/` and, only when they are missing, `env/.env` and `etc/config.ini` (see
 [Credentials](#credentials-parrot_homeenvenv)). A failed run removes only what it created.
 
 > **Supported platforms.** The global install is officially supported on **Linux x86_64** only. Linux aarch64 (ARM
@@ -33,18 +34,40 @@ Before writing anything the installer runs a read-only gate, in this order:
 
 A failure prints `preflight: <what> - fix: <how>` and exits before any file is created. A missing `python3` is
 only a warning: the managed runtime brings its own Python, but the SDD workflow commands run `python3` snippets. Then the script prints
-its plan, which reads:
+its plan. The first lines depend on which uv it will use (see [Which uv is used](#which-uv-is-used)); with a
+compatible uv on your PATH the plan reads:
 
 ```text
-This installer will download uv 0.11.28 from <url> and verify it against <url>.sha256,
+This installer will use your uv <version> at <path> (inside >=0.11.28,<0.12) and record its
+path in $PARROT_HOME/libexec/uv-path; no uv is downloaded.
 create $PARROT_HOME/{bin,venv,python} (a uv-managed Python 3.12 and a venv with <ai-parrot spec>),
 and add $PARROT_HOME/bin to PATH via a marker block in your shell profile.
 If missing, it writes a commented-out credentials file $PARROT_HOME/env/.env (mode 0600)
 and an empty navconfig $PARROT_HOME/etc/config.ini.
-A uv already on your PATH is never used or modified. Existing $PARROT_HOME data is never touched.
+Your own uv is never modified, moved or removed; uv/uvx that an older parrot installer left in $PARROT_HOME/bin are removed after a successful install. Existing $PARROT_HOME data is never touched.
 Prefer not to pipe a download into bash? Fetch <raw>/install-parrot.sh and
 <raw>/SHA256SUMS, run 'sha256sum -c --ignore-missing SHA256SUMS', read the script, then run it.
 ```
+
+### Which uv is used
+
+The installer does not put a `uv` on your PATH (one exception, below). It picks one, in this order, and says which in the first lines of
+the plan:
+
+| Case | What the installer does | First lines of the plan |
+|---|---|---|
+| `$PARROT_HOME/libexec/uv` exists and is `>=0.11.28,<0.12` | reuses it | `This installer will reuse uv at $PARROT_HOME/libexec/uv.` |
+| a `uv` on your PATH (outside `$PARROT_HOME/bin` and `libexec`) is `>=0.11.28,<0.12` | uses yours and records its path in `$PARROT_HOME/libexec/uv-path`; downloads nothing | `This installer will use your uv <version> at <path> ...` |
+| anything else (no uv, or one outside that range) | downloads the pinned uv 0.11.28 into `$PARROT_HOME/libexec` and checks it against the SHA-256 pinned in the installer script | `This installer will download pinned uv 0.11.28 from <url> and verify it against the SHA-256 pinned in this script, into $PARROT_HOME/libexec (never on PATH).` |
+
+In the last case a uv of yours that is outside the range is named in the plan and left as it is. Your own uv is
+never modified, moved or removed in any case. A `uv`/`uvx` that an older parrot installer placed in
+`$PARROT_HOME/bin` (where it shadowed your own) is removed after a successful install.
+
+The exception: when the `ai-parrot` release being installed predates this layout (it has no `parrot.self_.uv`),
+its doctor still needs uv 0.11.28 in `$PARROT_HOME/bin`, so the installer places it there and prints a warning
+that it shadows any uv on your PATH. Re-running the installer, or `parrot self update`, with a newer release
+moves it off PATH.
 
 After installing it runs `parrot self doctor --runtime-only`. Only runtime failures (uv, Python, entry points,
 PATH) roll the run back; repository readiness never does.
@@ -129,7 +152,10 @@ parrot self uninstall --yes
 - `self env` prints the venv the launcher resolves, the rule that picked it, and versions. `--init` creates the
   navconfig files instead (see above).
 - `self doctor` diagnoses the runtime, host configs and toolkit requirements; it exits 1 only when a
-  non-informational check in the selected scope fails. `--sdd` forces the repository-readiness checks (origin
+  non-informational check in the selected scope fails. In a repo-only install (nothing of the managed runtime
+  under `~/.parrot`, and the doctor running from another venv such as the project `.venv`) the runtime checks
+  target that venv: entry points, `parrot_tools.wiki` and the version lockstep are probed there, and the
+  `~/.parrot/bin` checks (`uv layout`, `PATH`) are dropped. `--sdd` forces the repository-readiness checks (origin
   remote, base branch, committed ledger, worktrees ignore, `.gitattributes` block, ledger git hooks, `gh` auth,
   `jq` and `python3` while the installed commands use them, SDD files current; host CLIs informational). `--runtime-only` is the bootstrap's scope (managed uv,
   Python, entry points, PATH) and is mutually exclusive with `--sdd`.
@@ -266,6 +292,23 @@ parrot sdd uninstall --stalled --dry-run    # stale files + stale MCP entries, c
   installed, they stop with a one-line message. `parrot sdd install` warns when it is null.
 - `sdd/CONVENTIONS.md` is a seed with `## Repository layout` and `## Project areas`; created once, never
   overwritten. `/sdd-insight` is not installed.
+
+### Claude Code: `Read(...)` deny rules that hide code
+
+<!-- verify: flag=sdd install:--fix-deny-rules -->
+Claude Code's native sandbox applies each `permissions.deny` `Read(<pattern>)` rule as a read block, so a rule
+written for secrets can hide ordinary files of the same name: `Read(**/credentials*)` hides
+`redis/credentials.py` in the venv (`import redis` fails) and the repository's own `credentials.py` modules
+(`git status` then shows them as modified). `parrot self doctor` reports every such rule in
+`.claude/settings.json`, `.claude/settings.local.json` and `~/.claude/settings.json` as `sdd: deny rules`, with
+the tracked files and installed modules it hides. It fails only when the rule hides code and the SDD sandbox
+mode is `required` or `preferred`; elsewhere it is informational.
+
+`parrot sdd install` prints the same warning and, for a `name*` rule, offers a strictly narrower replacement
+(`name.json`, `name.y*ml`, `name.toml`, …, keeping only the forms that hide nothing). It rewrites the rule only
+with consent: a `y` at the prompt on a terminal, or `--fix-deny-rules`; `--no-fix-deny-rules` only warns. It
+never edits `~/.claude/settings.json`, and a dotfile family such as `Read(**/.env*)` is reported but left for
+you to narrow by hand.
 
 ### Antigravity (agy): permission hook and rules
 

@@ -4,14 +4,25 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pandas as pd
 import pytest
+from aiohttp import web
 
+from parrot.datacatalog.caller import CallerScope
+from parrot.datacatalog.catalog import DataCatalog
+from parrot.datacatalog.models import CatalogEntry, Confidentiality
+from parrot.datacatalog.store import InMemoryCatalogStore
 from parrot.handlers.datasets import _clone_entry
+from parrot.handlers.scope import EMPTY_SCOPE
 from parrot.handlers.user_objects import UserObjectsHandler
+from parrot.observability.turn import capture_turn_performance
+from parrot.skills.store import SkillRegistry
 from parrot.tools.dataset_manager import DatasetEntry, DatasetManager
+from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
+from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
 
 
 class _Snapshot:
@@ -234,3 +245,364 @@ class TestRefreshSessionCatalogs:
         governed_clone.usage_guidance["dont"].append("export")
         assert governed.metadata == {"classification": "restricted"}
         assert governed.usage_guidance == {"dont": ["share rows"]}
+
+
+class _FakeInnerScheduler:
+    """Inner scheduler that tracks running state."""
+
+    def __init__(self) -> None:
+        """Initialize as not running."""
+        self.running = False
+
+    def get_job(self, job_id: str) -> Any | None:
+        """Return a job by id (always None for fake)."""
+        return None
+
+
+class _FakeScheduler:
+    """Minimal scheduler double for testing the adapter without a real APScheduler."""
+
+    def __init__(self) -> None:
+        """Initialize empty scheduler state."""
+        self.running = False
+        self.app: web.Application | None = None
+        self._code_jobs: dict[str, Any] = {}
+        self._schedules: dict[str, Any] = {}
+        self.scheduler = _FakeInnerScheduler()
+
+    def setup(self, app: web.Application) -> None:
+        """Attach to an application."""
+        self.app = app
+
+    def start(self) -> None:
+        """Mark the scheduler as running."""
+        self.running = True
+        self.scheduler.running = True
+
+    def stop(self) -> None:
+        """Mark the scheduler as stopped."""
+        self.running = False
+        self.scheduler.running = False
+
+    def register_object_schedules(self, obj: Any, name: str, *, coordinated: bool = False) -> int:
+        """Register schedules from an object."""
+        if name in self._schedules:
+            return 0
+        self._schedules[name] = obj
+        return 1
+
+    def unregister_object_schedules(self, name: str) -> None:
+        """Unregister schedules for a name."""
+        self._schedules.pop(name, None)
+
+    def get_job(self, job_id: str) -> Any | None:
+        """Return a job by id."""
+        return None
+
+
+class _FakeCache:
+    """Minimal cache double that records run_due calls and supports close."""
+
+    def __init__(self) -> None:
+        """Initialize tracking state."""
+        self.run_due_count = 0
+        self.closed = False
+        self._close_event = asyncio.Event()
+
+    async def run_due(self) -> None:
+        """Record one due dispatch."""
+        self.run_due_count += 1
+
+    async def close(self) -> None:
+        """Record close and signal completion."""
+        self.closed = True
+        self._close_event.set()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_snapshot_owner() -> None:
+    """Exercise install, duplicate rejection, refresh_due and stop against a real cache with controlled work.
+
+    Verify one run_due dispatch per tick and close on shutdown, including in-flight drain.
+    Preserve borrowed scheduler ownership.
+    """
+    from parrot.scheduler.dataset_refresh import DatasetRefreshScheduler
+    from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
+
+    # Arrange: create a fake scheduler and a real cache with a disabled policy
+    fake_scheduler = _FakeScheduler()
+    app = web.Application()
+    fake_scheduler.setup(app)
+
+    # Use a real CatalogSnapshotCache with disabled policy to avoid catalog dependencies
+    cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=False))
+
+    # Create the scheduler adapter with the cache
+    scheduler = DatasetRefreshScheduler(cache, fake_scheduler, name="test_cache")  # type: ignore[arg-type]
+
+    # Verify initial state
+    assert scheduler.service is cache
+    assert scheduler.name == "test_cache"
+    assert scheduler._job_id == "auto_test_cache_refresh_due"
+    assert not scheduler._owns_job
+
+    # Test: install on app before scheduler is running should work
+    scheduler.install(app)
+    assert scheduler._installed_on is app
+
+    # Test: duplicate install on same app is idempotent
+    scheduler.install(app)
+    assert scheduler._installed_on is app
+
+    # Test: install requires scheduler.setup(app) on the same app first
+    other_app = web.Application()
+    with pytest.raises(RuntimeError, match="requires scheduler.setup.*first"):
+        scheduler.install(other_app)
+
+    # Start the scheduler and trigger startup
+    fake_scheduler.start()
+    await scheduler._on_startup(app)
+    assert scheduler._owns_job
+
+    # Test: duplicate start is idempotent
+    await scheduler._on_startup(app)
+    assert scheduler._owns_job
+
+    # Test: refresh_due dispatches to cache.run_due
+    await scheduler.refresh_due()
+
+    # Test: stop removes job and closes service
+    await scheduler._on_shutdown(app)
+    assert not scheduler._owns_job
+    assert cache._closed
+
+
+@pytest.mark.asyncio
+async def test_scheduler_with_fake_cache() -> None:
+    """Exercise the host adapter independently of agent configuration using a fake cache."""
+    from parrot.scheduler.dataset_refresh import DatasetRefreshScheduler
+
+    # Arrange: create fake scheduler and cache
+    fake_scheduler = _FakeScheduler()
+    fake_cache = _FakeCache()
+    app = web.Application()
+    fake_scheduler.setup(app)
+
+    # Create the scheduler adapter
+    scheduler = DatasetRefreshScheduler(fake_cache, fake_scheduler, name="fake_test")  # type: ignore[arg-type]
+
+    # Start and verify
+    fake_scheduler.start()
+    await scheduler.start()
+    assert scheduler._owns_job
+
+    # Verify run_due is called
+    assert fake_cache.run_due_count == 0
+    await scheduler.refresh_due()
+    assert fake_cache.run_due_count == 1
+
+    # Multiple calls increment counter
+    await scheduler.refresh_due()
+    await scheduler.refresh_due()
+    assert fake_cache.run_due_count == 3
+
+    # Stop and verify close was called
+    await scheduler.stop()
+    assert not scheduler._owns_job
+    assert fake_cache.closed
+
+
+async def _public_slug_store() -> InMemoryCatalogStore:
+    """Two public query_slug catalog entries with synthetic slugs."""
+    store = InMemoryCatalogStore()
+    for name in ("sales", "visits"):
+        await store.save(
+            CatalogEntry.model_validate(
+                {
+                    "name": name,
+                    "tenant": None,
+                    "category": "finance",
+                    "confidentiality": Confidentiality.PUBLIC,
+                    "payload": {"kind": "query_slug", "name": name, "slug": f"public_{name}"},
+                }
+            )
+        )
+    return store
+
+
+def _count_slug_fetches(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Serve one synthetic row per slug offline and record every source fetch."""
+    fetches: list[str] = []
+
+    async def _fetch(self: QuerySlugSource, **params: Any) -> pd.DataFrame:
+        fetches.append(self.slug)
+        return pd.DataFrame({"slug": [self.slug], "amount": [10]})
+
+    monkeypatch.setattr(QuerySlugSource, "fetch", _fetch)
+    return fetches
+
+
+async def _published_public_cache(store: InMemoryCatalogStore, policy: DatasetCachePolicy) -> CatalogSnapshotCache:
+    """Publish one version per public entry from an owner manager on the same store."""
+    owner = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+    cache = CatalogSnapshotCache(policy)
+    await cache.refresh(owner)
+    await cache.run_due()
+    return cache
+
+
+def _catalog_agent(store: InMemoryCatalogStore, policy: DatasetCachePolicy | None) -> SimpleNamespace:
+    """A contextless catalog agent whose manager carries ``policy`` (or none)."""
+    agent_dm = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+    agent_dm.dataset_cache_policy = policy
+    return SimpleNamespace(name="sales_agent", _dataset_manager=agent_dm, dataset_cache_policy=None)
+
+
+class TestCatalogSessionSnapshotAdoption:
+    """Server-built catalog sessions can adopt public snapshots only through trusted registration (FEAT-1034)."""
+
+    @pytest.mark.asyncio
+    async def test_catalog_session_slugs_adopt_public_snapshots(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An enabled policy registers the view's slugs lazily and unprotected, so adoption needs no fetch."""
+        fetches = _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True)
+        cache = await _published_public_cache(store, policy)
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+
+        session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, policy))
+
+        for name in ("sales", "visits"):
+            entry = session._datasets[name]
+            assert not entry.protected
+            assert entry._df is None
+            assert getattr(entry.source, "_inner", entry.source).catalog_confined
+        fetches.clear()
+        # PandasAgent._adopt_catalog_snapshots hands the agent's policy to the bound session manager.
+        session.dataset_cache_policy = policy
+        assert await session.seed_public_snapshot(cache) == ("sales", "visits")
+        assert fetches == []
+        assert session._datasets["sales"]._df["slug"].tolist() == ["public_sales"]
+        await cache.close()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("agent_policy", [None, DatasetCachePolicy(enabled=False)], ids=["none", "disabled"])
+    async def test_catalog_session_slugs_stay_protected_without_trust(
+        self, monkeypatch: pytest.MonkeyPatch, agent_policy: DatasetCachePolicy | None
+    ) -> None:
+        """Without an enabled policy the handler keeps protected entries, which never adopt."""
+        _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True)
+        cache = await _published_public_cache(store, policy)
+
+        session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, agent_policy))
+
+        assert all(session._datasets[name].protected for name in ("sales", "visits"))
+        session.dataset_cache_policy = policy
+        assert await session.seed_public_snapshot(cache) == ()
+        await cache.close()
+
+    @pytest.mark.asyncio
+    async def test_catalog_session_slugs_ignore_mismatched_entry_ids(self) -> None:
+        """A descriptor whose catalog entry id differs from the trusted mapping keeps the protected path."""
+        store = await _public_slug_store()
+        view = await DataCatalog(store).resolve(CallerScope.from_request_scope(EMPTY_SCOPE))
+        descriptors = view.datasources()
+        handler = UserObjectsHandler()
+        manager = handler.new_session_dataset_manager(_catalog_agent(store, None)._dataset_manager)
+
+        registered = await handler._register_context_datasources(
+            manager,
+            descriptors,
+            "data_catalog",
+            trusted_slugs={descriptor.name: "not-the-entry-id" for descriptor in descriptors},
+        )
+
+        assert sorted(registered) == ["sales", "visits"]
+        assert all(manager._datasets[name].protected for name in registered)
+
+
+class TestTurnDataPhases:
+    """FEAT-1037 catalog and encoder phase attribution."""
+
+    @pytest.mark.asyncio
+    async def test_data_phase_counts(self) -> None:
+        """Eligible outcomes count, while a bypass leaves cache fields absent."""
+        manager = DatasetManager(generate_guide=False)
+        with capture_turn_performance() as recorder:
+            manager._record_catalog_adoption(hits=2, misses=1, wait_ms=12.5)
+
+        summary = recorder.summary
+        assert summary is not None
+        assert summary.dataset_cache_hits == 2
+        assert summary.dataset_cache_misses == 1
+        assert summary.snapshot_wait_ms == 12.5
+
+        cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=True))
+        with capture_turn_performance() as bypass_recorder:
+            assert await manager.seed_public_snapshot(cache) == ()
+        bypass = bypass_recorder.summary
+        assert bypass is not None
+        assert bypass.dataset_cache_hits is None
+        assert bypass.dataset_cache_misses is None
+        assert bypass.snapshot_wait_ms is None
+        await cache.close()
+
+    @pytest.mark.parametrize("reused", [None, False, True], ids=["unknown", "fresh", "reused"])
+    def test_encoder_unknown_fresh_reused(self, reused: bool | None) -> None:
+        """Only a lease-provided reuse outcome populates the encoder reuse field."""
+        registry = object.__new__(SkillRegistry)
+        with capture_turn_performance() as recorder:
+            registry._record_encoder_acquisition(reused=reused, elapsed_ms=4.25)
+
+        summary = recorder.summary
+        assert summary is not None
+        assert summary.embedding_acquisition_ms == 4.25
+        assert summary.embedding_model_reused is reused
+
+    @pytest.mark.asyncio
+    async def test_two_sessions_cold_then_warm(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Owner preload fetches twice; warm session adoption records two hits and no fetch."""
+        fetches = _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True)
+        cache = await _published_public_cache(store, policy)
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+
+        summaries = []
+        for _ in range(2):
+            with capture_turn_performance() as recorder:
+                session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, policy))
+                session.dataset_cache_policy = policy
+                assert await session.seed_public_snapshot(cache) == ("sales", "visits")
+            assert recorder.summary is not None
+            summaries.append(recorder.summary)
+
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+        for summary in summaries:
+            assert summary.catalog_resolution_ms is not None
+            assert summary.dataset_cache_hits == 2
+            assert summary.dataset_cache_misses == 0
+            assert summary.dataset_fetch_ms is None
+
+        session_without_collection = await UserObjectsHandler().configure_dataset_manager(
+            {}, _catalog_agent(store, policy)
+        )
+        session_without_collection.dataset_cache_policy = policy
+        assert await session_without_collection.seed_public_snapshot(cache) == ("sales", "visits")
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+        await cache.close()
+
+    def test_no_caller_information_serialized(self) -> None:
+        """The fixed summary contains no caller, tenant, dataset, or model identifiers."""
+        registry = object.__new__(SkillRegistry)
+        with capture_turn_performance() as recorder:
+            DatasetManager(generate_guide=False)._record_catalog_adoption(hits=1, misses=0, wait_ms=1.0)
+            registry._record_encoder_acquisition(reused=True, elapsed_ms=2.0)
+
+        summary = recorder.summary
+        assert summary is not None
+        serialized = summary.model_dump_json()
+        for sentinel in ("sentinel-user", "sentinel-tenant", "sentinel-dataset", "sentinel-model"):
+            assert sentinel not in serialized

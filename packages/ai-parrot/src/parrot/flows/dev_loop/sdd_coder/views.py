@@ -127,6 +127,7 @@ def _compact_attempt(attempt: Dict[str, Any]) -> Dict[str, Any]:
         "error_class": attempt.get("error_class"),
         "terminal": attempt.get("terminal"),
         "turns": attempt.get("turns"),
+        "escalated_from": attempt.get("escalated_from", ""),
     }
 
 

@@ -22,6 +22,7 @@ def _mcp(root):
 
 def test_remote_flag_writes_http_entry(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
     (tmp_path / ".parrot").mkdir()
     save_project_config(tmp_path, WikiProjectConfig(wiki_name="w"))
     args = [*BASE, "--remote", "--remote-url", "https://h/mcp/w", "--token-env", "WT"]
@@ -39,6 +40,7 @@ def test_remote_flag_writes_http_entry(tmp_path, monkeypatch):
 
 def test_remote_from_config_and_missing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
     (tmp_path / ".parrot").mkdir()
     save_project_config(tmp_path, WikiProjectConfig(wiki_name="w", remote=WikiRemoteConfig(url="https://cfg/mcp/w")))
     r = CliRunner().invoke(claude, [*BASE, "--remote"])

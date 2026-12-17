@@ -228,3 +228,108 @@ class TestNecessityLadderContract:
         text = _read("wiki/sdd-tooling/sdd/necessity-ladder.md")
         for marker in ("| R1 |", "| R7 |", "Lean Review", "**Ladder**:", "# shortcut:", "Reuse first"):
             assert marker in text, marker
+
+    def test_reuse_first_procedure(self) -> None:
+        """Check rung order, required evidence, safeguards and scope conflict handling."""
+        # Check that the procedure file exists and contains the required sections
+        procedure_text = _read(".claude/commands/sdd-reuse-first.md")
+
+        # Verify the procedure has all required sections in order
+        _assert_order(
+            procedure_text,
+            (
+                "1. **Read before writing.**",
+                "2. **Choose per behavior.**",
+                "3. **Prove the choice.**",
+                "4. **Resolve conflicts before edits.**",
+                "5. **Protect the result.**",
+                "## Evidence",
+            ),
+            ".claude/commands/sdd-reuse-first.md",
+        )
+
+        # Verify key evidence format is present
+        _assert_contains(
+            procedure_text,
+            (
+                "Reuse Assessment | behavior | base | affected sites and risks",
+                "Decision | rung | query and scope | candidate references | fit or remaining gap",
+                "Close | omitted | unverified | residual risk",
+            ),
+            ".claude/commands/sdd-reuse-first.md",
+        )
+
+        # Verify rung definitions are present
+        for rung in ["R1", "R2", "R3", "R4", "R5", "R6", "R7"]:
+            assert rung in procedure_text, f".claude/commands/sdd-reuse-first.md: missing {rung}"
+
+        # Verify safeguards are mentioned
+        _assert_contains(
+            procedure_text,
+            (
+                "Preserve validation at trust boundaries",
+                "errors preventing data loss",
+                "security",
+                "accessibility",
+            ),
+            ".claude/commands/sdd-reuse-first.md",
+        )
+
+    def test_reuse_first_delivery(self) -> None:
+        """Check pre-edit ordering, output constraints, review coverage and packaged parity."""
+        # Check that the coder agent includes the procedure before editing
+        coder_text = _read(".claude/agents/sdd-coder.md")
+
+        # Verify the procedure is referenced in the coder agent
+        _assert_contains(
+            coder_text,
+            (
+                "Reuse before editing.",
+                "/sdd-reuse-first",
+                "before step c or",
+            ),
+            ".claude/agents/sdd-coder.md",
+        )
+
+        # Verify the procedure order is correct in coder agent
+        reuse_section = _section(coder_text, "### b) Verify Codebase Contract (MANDATORY — Anti-Hallucination)")
+        assert (
+            "Reuse before editing." in reuse_section
+        ), ".claude/agents/sdd-coder.md: reuse before editing not in contract section"
+
+        # Check that the reviewer agent includes review checks
+        reviewer_text = _read(".claude/agents/code-reviewer.md")
+
+        # Verify reviewer has the necessary checks
+        _assert_contains(
+            reviewer_text,
+            (
+                "both locations and a behavioral comparison",
+                "Reuse evidence:",
+                "duplicate inside an approved method",
+            ),
+            ".claude/agents/code-reviewer.md",
+        )
+
+        # Check conventions catalog includes the required entries
+        conventions_text = _read(".claude/rules/codebase-conventions.md")
+        conventions_reuse = _section(conventions_text, "## Reuse first — check these before writing new code")
+
+        # Verify the catalog has the expected entries
+        for entry in ["HTTPService", "AbstractClient", "@tool", "AbstractTool", "AbstractToolkit", "AgentCrew"]:
+            assert (
+                entry in conventions_reuse
+            ), f".claude/rules/codebase-conventions.md: missing {entry} in reuse section"
+
+        # Packaged mirrors must stay byte-identical to their tracked Claude sources.
+        mirror_root = "packages/ai-parrot/src/parrot/sdd/_assets/claude/"
+        for source in (
+            ".claude/commands/sdd-reuse-first.md",
+            ".claude/agents/sdd-coder.md",
+            ".claude/agents/sdd-worker.md",
+            ".claude/agents/code-reviewer.md",
+            ".claude/commands/sdd-start.md",
+            ".claude/commands/sdd-codereview.md",
+        ):
+            mirror = mirror_root + source.removeprefix(".claude/")
+            assert _read(mirror) == _read(source), f"{mirror}: diverges from {source}"

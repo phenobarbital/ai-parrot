@@ -224,6 +224,12 @@ Output:
 > You MUST proceed to actually implement the task code NOW.
 > The kickoff summary is just informational; the real work starts here.
 
+> **Reuse preflight (before any edit or writer handoff).** After verifying the contract, run
+> `/sdd-reuse-first` (`.claude/commands/sdd-reuse-first.md`) inspect-only. Hand a targeted writer only a
+> prechecked blueprint. A redundant CREATE or changed rung blocks the task for its owner: never correct it
+> as a stale reference or close it as successful. Carry the `Reuse Assessment` / `Decision` evidence
+> into the summary and end it with the `Close` line (omissions, unchecked work, risk).
+
 Follow the **Agent Instructions** section in the task file:
 
 1. Read the spec for full context.

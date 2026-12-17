@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1032 — Telegram HITL reason flow: keep, expire and release pending comment state
 **Spec**: `sdd/specs/fixgroup-a0c627655385.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -503,10 +503,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6477
+- Feature: fixgroup-a0c627655385
+- Implementation SHA: 389cb8ef57f18f0542332386fa8df43b57aaa454
+- Closed at (UTC): 2026-12-15T02:11:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 244.9s · Tokens: 1703856 in / 10845 out |
