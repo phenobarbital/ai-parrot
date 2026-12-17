@@ -737,6 +737,31 @@ async def test_transfer_applies_one_patch_layer_and_refuses_drift_and_ambiguity(
     assert not list(attempt_dir.glob(".candidate-*"))
 
 
+async def test_transfer_refuses_patch_layer_when_an_earlier_layer_changed_the_same_path(tmp_path: Path) -> None:
+    """A staged patch replayed on the base would drop the committed change and invent a version never held."""
+    repo = _init_repo(tmp_path / "attempt")
+    lines = [f"line{i}" for i in range(1, 21)]
+    (repo / "a.txt").write_text("\n".join(lines) + "\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "a.txt").write_text("\n".join(["COMMITTED"] + lines[1:]) + "\n")
+    _git("commit", "-am", "attempt commit", cwd=repo)
+    (repo / "a.txt").write_text("\n".join(["COMMITTED"] + lines[1:19] + ["STAGED"]) + "\n")
+    _git("add", "a.txt", cwd=repo)
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    res = await _decide(store, {("a.txt", "staged")})
+    with pytest.raises(RecoveryReviewError) as refused:
+        await store.transfer(UID, OWNER, res, base_cwd=str(repo), current_ref=base)
+    assert refused.value.code == "recovery_scope_mismatch"
+    assert store.is_held(UID), "the last usable copy survives a refused transfer"
+    assert not list(store._attempt_dir(UID).glob("candidate-*"))
+
+
 async def test_transfer_refuses_foreign_owner_without_invalidating(tmp_path: Path) -> None:
     repo, store = await _patch_attempt(tmp_path)
     res = await _decide(store, {("b.txt", "unstaged")})

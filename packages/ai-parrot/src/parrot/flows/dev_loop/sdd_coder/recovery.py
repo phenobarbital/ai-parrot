@@ -44,6 +44,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
 )
 
 RECOVERY_DIRNAME = "recovery"
+_PATCH_LAYER_ORDER = ("committed", "staged", "unstaged")
 MAX_BLOB_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 GIT_CAPTURE_TIMEOUT_S = 120.0
@@ -1107,6 +1108,16 @@ class RecoveryStore:
         if patch_blob is None:
             raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: no {layer} version in the snapshot")
         section = self._patch_section((directory / patch_blob.blob).read_bytes(), rel)
+        # A staged/unstaged patch is relative to HEAD/the index, not to ``base_ref``: replaying it on the base
+        # would silently drop an earlier layer's change to the same path and invent a version that never existed.
+        header = f"diff --git a/{rel} b/{rel}".encode("utf-8", "surrogateescape")
+        for earlier in _PATCH_LAYER_ORDER[: _PATCH_LAYER_ORDER.index(layer)] if layer in _PATCH_LAYER_ORDER else ():
+            other = next((b for b in snapshot.blobs if b.layer == earlier and b.kind == "patch"), None)
+            if other is not None and header in (directory / other.blob).read_bytes():
+                raise RecoveryReviewError(
+                    "recovery_scope_mismatch",
+                    f"{rel}: also changed in the {earlier} layer; the {layer} patch alone is not a version the attempt had",
+                )
         try:
             base = await _git_bytes(["show", f"{snapshot.base_ref}:{rel}"], base_cwd)
         except RecoveryCaptureError:
