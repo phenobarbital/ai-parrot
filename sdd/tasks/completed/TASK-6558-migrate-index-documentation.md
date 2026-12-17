@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1041 — migrate-index honours sdd/config.json and the spec frontmatter
 **Spec**: `sdd/specs/scripts-migrate-index-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6557
@@ -158,10 +158,15 @@ Confirm that the PLAN line format and the WARN text in the bullet match the code
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6558
+- Feature: scripts-migrate-index-fixes
+- Implementation SHA: 35a7a97f023fe31de8f69b7fcce3765c26019aa5
+- Closed at (UTC): 2026-12-17T14:44:17+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 64.5s · Tokens: 389773 in / 1237 out |
