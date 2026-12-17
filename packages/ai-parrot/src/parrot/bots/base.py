@@ -28,7 +28,7 @@ from ..outputs.a2ui.emission import _wrap_create_surface, finalize_a2ui_response
 from ..utils.helpers import RequestContext, _current_ctx
 from .prompts import OUTPUT_SYSTEM_PROMPT
 from .prompts.segments import CacheableSegment
-from .abstract import AbstractBot
+from .abstract import AbstractBot, measured_turn
 from ..models.status import AgentStatus
 from parrot.memory.agent_memory.models import MemoryEvent, MemoryRequestScope
 from parrot.memory.agent_memory.attribution import (
@@ -1437,6 +1437,7 @@ class BaseBot(AbstractBot):
         response.context_sources = filenames
 
     @scoped_permission_context
+    @measured_turn(streaming=False)
     async def ask(
         self,
         question: str,
@@ -2429,6 +2430,7 @@ class BaseBot(AbstractBot):
         return RequestToolPreparation(use_tools=use_tools, structured_output=structured_output)
 
     @scoped_permission_context
+    @measured_turn(streaming=True)
     async def ask_stream(
         self,
         question: str,

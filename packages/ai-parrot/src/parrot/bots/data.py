@@ -37,7 +37,7 @@ from ..human.ingress import current_hitl_message, hitl_message_scope
 from .agent import BasicAgent
 from .base import BaseBot, RequestToolPreparation, with_call_identity
 from .mixins.intent_router import IntentRouterMixin
-from .abstract import _OUTPUT_BLOCKED_TEXT
+from .abstract import _OUTPUT_BLOCKED_TEXT, measured_turn
 from .guardrails.base import GuardrailContext, GuardrailStage
 from .internal_call import in_internal_llm_call
 from ..registry.capabilities.models import IntentRouterConfig
@@ -2179,6 +2179,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         )
 
     @functools.wraps(BasicAgent.ask_stream)
+    @measured_turn(streaming=True)
     async def ask_stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
         """Pin the session's adopted public versions for the whole stream, releasing them in ``finally``.
 
@@ -2558,6 +2559,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         return response
 
     @with_call_identity
+    @measured_turn(streaming=False)
     async def ask(
         self,
         question: str,

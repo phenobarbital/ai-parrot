@@ -1023,3 +1023,137 @@ async def test_concurrent_database_rebuilds_do_not_race_on_class_connection(stub
     bm._build_database_bot = AsyncMock(return_value=_Bot("x"))
     await asyncio.gather(*(bm._rebuild_database_agent(f"a{i}") for i in range(4)))
     assert seen_mismatch == []
+
+
+# ── FEAT-1037: per-turn performance measurement (test_turn_scope, direct parts) ────────────────
+
+from parrot.bots.abstract import measured_turn  # noqa: E402
+from parrot.core.events.lifecycle.events import TurnPerformanceEvent  # noqa: E402
+from parrot.core.exceptions import HumanInteractionInterrupt  # noqa: E402
+from parrot.observability.turn import TurnPerformanceMetrics  # noqa: E402
+
+
+class _TurnBot(_Bot):
+    """``_Bot`` with measured entry points and a hook that records every summary it receives."""
+
+    def __init__(self, name: str = "agent", *, collect: bool = True, **kwargs):
+        super().__init__(name, **kwargs)
+        self.logger = logging.getLogger(f"{name}.TurnBot")
+        self.collect_turn_performance = collect
+        self.summaries: list[TurnPerformanceMetrics] = []
+        self.hook_errors: list[BaseException] = []
+
+    def on_turn_performance(self, performance: TurnPerformanceMetrics) -> None:
+        self.summaries.append(performance)
+
+    @measured_turn(streaming=False)
+    async def ask(self, question: str = "q", **kwargs):
+        return AIMessage(
+            input=question, output="ok", response="ok", model="stub", provider="turn-scope", usage=CompletionUsage()
+        )
+
+    @measured_turn(streaming=True)
+    async def ask_stream(self, question: str = "q", **kwargs):
+        yield "chunk-one"
+        yield "chunk-two"
+
+    @measured_turn(streaming=False)
+    async def outer_ask(self, question: str = "q", **kwargs):
+        # A nested decorated call borrows the outer recorder and emits nothing of its own.
+        return await self.ask(question, **kwargs)
+
+    @measured_turn(streaming=False)
+    async def failing_ask(self, question: str = "q", **kwargs):
+        raise RuntimeError("boom")
+
+    @measured_turn(streaming=False)
+    async def pausing_ask(self, question: str = "q", **kwargs):
+        raise HumanInteractionInterrupt(prompt="need a human")
+
+
+class TestTurnScopeDirect:
+    """FEAT-1037 test_turn_scope — direct and stream paths."""
+
+    @pytest.mark.asyncio
+    async def test_disabled_emits_nothing(self):
+        bot = _TurnBot(collect=False)
+        result = await bot.ask("hello")
+        assert result.output == "ok"
+        assert bot.summaries == []  # no recorder, no hook (AC1)
+
+    @pytest.mark.asyncio
+    async def test_two_users_on_one_bot_are_independent(self):
+        bot = _TurnBot()
+        first, second = await asyncio.gather(bot.ask("from-u1"), bot.ask("from-u2"))
+        assert first.output == second.output == "ok"
+        assert len(bot.summaries) == 2  # two turns, two summaries — no shared counters
+        assert all(s.status == "success" and s.boundary == "direct" and not s.streaming for s in bot.summaries)
+        assert len({id(s) for s in bot.summaries}) == 2
+
+    @pytest.mark.asyncio
+    async def test_nested_ask_emits_once(self):
+        bot = _TurnBot()
+        result = await bot.outer_ask("nested")
+        assert result.output == "ok"
+        assert len(bot.summaries) == 1  # the nested decorated ask borrows and emits nothing (AC1)
+        assert bot.summaries[0].status == "success"
+
+    @pytest.mark.asyncio
+    async def test_stream_close_from_other_task_and_first_chunk(self):
+        bot = _TurnBot()
+        stream = bot.ask_stream("stream")
+        first = await stream.__anext__()
+        assert first == "chunk-one"
+        # Close from another task: the step-scoped ContextVar binding must not leak (AC2).
+        closer = asyncio.get_running_loop().create_task(stream.aclose())
+        await closer
+        assert len(bot.summaries) == 1
+        summary = bot.summaries[0]
+        assert summary.status == "closed"
+        assert summary.streaming is True
+        assert summary.first_chunk_ms is not None and summary.first_chunk_ms >= 0
+        # A repeated close does not mutate the finished turn (AC2).
+        await stream.aclose()
+        assert len(bot.summaries) == 1 and bot.summaries[0] is summary
+
+    @pytest.mark.asyncio
+    async def test_thrown_sink_preserves_response(self):
+        bot = _TurnBot()
+
+        def _boom(performance: TurnPerformanceMetrics) -> None:
+            bot.summaries.append(performance)
+            raise ValueError("sink exploded")
+
+        bot.on_turn_performance = _boom
+        result = await bot.ask("still fine")  # a hook failure never replaces the response (AC5)
+        assert result.output == "ok"
+        assert len(bot.summaries) == 1 and bot.summaries[0].status == "success"
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await bot.failing_ask("fails")  # the original error is preserved on the failure path
+        assert len(bot.summaries) == 2 and bot.summaries[1].status == "failed"
+
+    @pytest.mark.asyncio
+    async def test_paused_turn_finishes_paused(self):
+        bot = _TurnBot()
+        with pytest.raises(HumanInteractionInterrupt):
+            await bot.pausing_ask("pause me")
+        assert len(bot.summaries) == 1
+        assert bot.summaries[0].status == "paused"  # spec §2: a paused (HITL) turn finishes paused
+
+    @pytest.mark.asyncio
+    async def test_turn_performance_event_emitted(self):
+        bot = _TurnBot()
+        events: list[TurnPerformanceEvent] = []
+
+        async def _collect(event: TurnPerformanceEvent) -> None:
+            events.append(event)
+
+        bot.events.subscribe(TurnPerformanceEvent, _collect)
+        await bot.ask("evented")
+        assert len(events) == 1
+        event = events[0]
+        assert event.agent_name == "agent" and event.source_type == "agent"
+        assert event.performance["status"] == "success"
+        # The summary carries no identity fields (AC2).
+        assert not {"user_id", "session_id", "tenant", "question"} & set(event.performance)
