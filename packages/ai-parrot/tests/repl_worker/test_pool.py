@@ -106,6 +106,57 @@ class TestWorkerPool:
         finally:
             await pool.shutdown()
 
+    async def test_idle_pool_evicts_prewarmed_spares(self, report_dir):
+        """Once the last session goes idle, its spares are stopped with it."""
+        config = WorkerConfig(deadline_ms=5_000, max_workers=2, idle_ttl_seconds=3, prewarm_pool_size=1)
+        pool = WorkerPool(config, output_dir=report_dir)
+        try:
+            bound = await pool.acquire("a")
+            for _ in range(300):
+                if pool._prewarmed:
+                    break
+                await pool.release("a")  # keep the session active while the spare boots
+                await asyncio.sleep(0.1)
+            assert pool._prewarmed, "prewarmed worker did not spawn in time"
+            spare = pool._prewarmed[0]
+
+            # Wait past the TTL + one maintenance-sweep interval.
+            await asyncio.sleep(config.idle_ttl_seconds + 2)
+
+            assert bound.is_alive is False
+            assert spare.is_alive is False
+            assert pool._prewarmed == []
+
+            # The pool stays usable afterwards.
+            again = await pool.acquire("a")
+            assert again.is_alive
+        finally:
+            await pool.shutdown()
+
+    async def test_spares_survive_while_a_session_is_active(self, report_dir):
+        """Evicting one idle session leaves the spares of a pool still in use."""
+        config = WorkerConfig(deadline_ms=5_000, max_workers=3, idle_ttl_seconds=60, prewarm_pool_size=1)
+        pool = WorkerPool(config, output_dir=report_dir)
+        try:
+            idle = await pool.acquire("idle")
+            active = await pool.acquire("active")
+            for _ in range(300):
+                if pool._prewarmed:
+                    break
+                await asyncio.sleep(0.1)
+            assert pool._prewarmed, "prewarmed worker did not spawn in time"
+            spare = pool._prewarmed[0]
+
+            pool._last_active["idle"] -= config.idle_ttl_seconds + 1
+            await pool._evict_idle()
+
+            assert idle.is_alive is False
+            assert active.is_alive
+            assert spare.is_alive
+            assert pool._prewarmed == [spare]
+        finally:
+            await pool.shutdown()
+
     async def test_pool_prewarm(self, report_dir):
         """A prewarmed worker is assigned without paying the pandas import (AC10)."""
         config = WorkerConfig(deadline_ms=5_000, max_workers=2, idle_ttl_seconds=30, prewarm_pool_size=1)
