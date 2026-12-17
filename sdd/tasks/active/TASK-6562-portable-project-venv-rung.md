@@ -52,6 +52,7 @@ and a baked note that points to `--portable`.
 | `packages/ai-parrot/src/parrot/knowledge/wiki/claude_code/installer.py` | MODIFY | `root=root` at :864 and :1411 |
 | `packages/ai-parrot/tests/knowledge/wiki/test_portable_mode_parity.py` | MODIFY | 2 tests: predicate and rung |
 | `packages/ai-parrot/tests/sdd/test_installer_coder_gate.py` | MODIFY | 1 test: guard bare in a project venv |
+| `packages/ai-parrot/tests/sdd/test_installer.py` | MODIFY | `test_guard_hook_quoting_space_and_quote`: call `install_sdd_integration(empty_repo, portable=False)`; the test exercises the baked path with a hostile venv path, and the venv now lies inside `empty_repo` (`tmp_path`) so the project-venv rung would otherwise pick the bare form. `sdd_status(empty_repo)` takes no `portable` argument and classifies the installed form, so it needs no change |
 
 ---
 
@@ -108,7 +109,8 @@ def agy_hook_command(*, portable: bool | None) -> ...:        # :697 → same ca
     {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/google/installer.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/claude_code/installer.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/knowledge/wiki/test_portable_mode_parity.py", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/tests/sdd/test_installer_coder_gate.py", "action": "MODIFY"}
+    {"path": "packages/ai-parrot/tests/sdd/test_installer_coder_gate.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/sdd/test_installer.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/mcp/portability.py#resolve_portable_mode",
