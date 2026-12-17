@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-17T00:00:46+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-17T00:51:24+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -202,8 +202,8 @@
       "id": "TASK-6555",
       "title": "Teach /sdd-task to segment by high-impact symbol",
       "slug": "segmentation-rules",
-      "file": "sdd/tasks/active/TASK-6555-segmentation-rules.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6555-segmentation-rules.md",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -213,7 +213,8 @@
       "parallelism_notes": "Documents the `parrot sdd task complexity` verb created by TASK-6550 (task_complexity.py); the foreign-repo test needs its SCENARIOS entry.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:51:22+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",
@@ -222,8 +223,8 @@
       "id": "TASK-6556",
       "title": "Documentation — sdd-coder-orchestrator wiki page",
       "slug": "orchestrator-docs",
-      "file": "sdd/tasks/active/TASK-6556-orchestrator-docs.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6556-orchestrator-docs.md",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -235,7 +236,8 @@
       "parallelism_notes": "Documents the v2 policy from TASK-6549 (complexity_models.py), the report from TASK-6550 (task_complexity.py) and the escalation rule from TASK-6553 (engine.py).",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:51:24+00:00",
+      "verification": "verified"
     }
   ]
 }

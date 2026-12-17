@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1040 — Complexity routing measures what a task edits
 **Spec**: `sdd/specs/sdd-complexity-blast-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6549, TASK-6550, TASK-6553
@@ -127,10 +127,15 @@ No new test. Also run `parrot sdd techwiki check --spec sdd/specs/sdd-complexity
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6556
+- Feature: sdd-complexity-blast-scope
+- Implementation SHA: da62d36003fac337dfa6bd6dfda833a9eeb8d95b
+- Closed at (UTC): 2026-12-17T00:51:24+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 · Duration: 102.4s · Tokens: 1256174/6470 |
