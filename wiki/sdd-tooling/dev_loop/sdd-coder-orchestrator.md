@@ -600,6 +600,12 @@ the `sdd-coder` body. The native seat reads the same file from `.claude/rules/`.
 retry on another seat) and again at the merge boundary (`fidelity_violation`, also for
 native tasks and re-merges).
 
+When `.agent/rules/codebase-conventions.md` is missing, agents receive a neutral block
+pointing to `sdd/CONVENTIONS.md` and the repository's own `CLAUDE.md`/`AGENTS.md`, never
+ai-parrot's rules; a WARNING is logged. `parrot sdd install` prints a `note: project
+conventions` and `parrot self doctor --sdd` shows the informational `sdd: project
+conventions` check, including for an unfilled `sdd/CONVENTIONS.md`.
+
 ## Telemetry
 
 Every attempt also records `cost_usd` (`total_cost_usd` in the journal), `cost_source` and `cost_coverage`, and
