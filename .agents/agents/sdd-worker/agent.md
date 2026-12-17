@@ -446,6 +446,9 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      `git merge --no-ff <branch>` in this worktree yourself, then continue as `merged`.
    - `failed` with `diagnostics` starting `empty_delivery:` → the seat delivered no file change (the engine never
      answers `merged` for an empty branch). On `coder_run_chunk` the retry ladder already ran; treat as `failed` below.
+   - Any attempt with a non-empty `escalated_from` (FEAT-1040) → a plain seat failed this `standard` task and the engine
+     sent it to a strong seat. Print at once, whatever the outcome:
+     `⚠️ ESCALATED <task>: <escalated_from> failed (<reason>) → <seat_label>`. The reason is the previous attempt's `error`.
    - `fidelity_violation` → treat as `failed` (a coder touched `sdd/tasks/`/`sdd/ledger/` or unlisted files — a declared `sdd/` doc such as `sdd/WORKFLOW.md` is fine —, OR its diff adds a banned import — `diagnostics` starts with `BannedImport:`; never merge it by hand, fix it yourself in attempt 3).
    - `validation_failed` → the task's validation gate was red; `coder_run_validation(tier="task")` is available to iterate before merge. The engine re-dispatches the **same seat** once in a fresh session with the verdict under `## Validation verdict`; fix exactly those failures.
    - `failed` → attempt 3 is yours, but **only for a `standard` classification with confirmed evidence**: implement the
@@ -455,8 +458,9 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      not find an available seat.
    - `plan_stale` → replan the task with the current pool generation; do not consume an attempt.
    - `not_dispatched` → keep the task pending; do not treat it as completed.
-   - `retry_native` → the task's attempt 2 was reserved on a NATIVE seat because no MCP strong seat was
-     left (FEAT-588). The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
+   - `retry_native` → a `complex` or `unknown` task's attempt 2 was reserved on a NATIVE strong seat because no
+     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when no strong MCP
+     seat is left it ends `failed`. The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
      Dispatch it exactly like a planned native coder — `invoke_subagent(TypeName="sdd-coder",
      Role="coder", Prompt="Implement <native_retry.task_file> in worktree
      <native_retry.worktree_path> (branch <native_retry.branch>). Work only there. Complexity
@@ -828,6 +832,9 @@ After all tasks are done, at the development-to-review boundary:
      gemini         2      1        0        14m12s       62k/19k
      codex-spark    2      0        1        17m40s       n/a
      haiku(native)  1      0        0         6m03s       n/a
+
+   Escalations (plain → strong): <N>
+     ⚠️ TASK-<NNN>: <plain seat> failed (<reason>) → <strong seat>   (one line each; "none" when N is 0)
 
    Do NOT compute the Seats rows by hand from `attempts[*]`: every
    `coder_status` / `coder_wait` result carries a `seats` array (one
