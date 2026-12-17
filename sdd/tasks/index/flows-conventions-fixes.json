@@ -40,16 +40,17 @@
       "feature_id": "FEAT-1042",
       "feature": "flows-conventions-fixes",
       "spec": "sdd/specs/flows-conventions-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:36+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T14:45:07+00:00",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: owns conventions.py, the checkpoint.py comment and test_conventions.py; shares no file with TASK-6560.",
-      "file": "sdd/tasks/active/TASK-6559-conventions-neutral-fallback.md"
+      "file": "sdd/tasks/completed/TASK-6559-conventions-neutral-fallback.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6560",
