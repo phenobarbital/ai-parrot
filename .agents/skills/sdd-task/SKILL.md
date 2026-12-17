@@ -87,6 +87,7 @@ them to the spec's base branch. This command creates no worktree (FEAT-552);
      extensions, dependency manifests/lockfiles, shared DDL or loaded conftest.py
    - write per-task `parallelism_notes` naming each dependency ID and the
      consumed symbol/file, or the shared resource requiring exclusivity
+5. Segment by high-impact symbol (FEAT-1040): put each edit to a symbol with blast ≥ 30 in its own minimal task; consumers, tests and docs go in separate tasks that modify other files; never split a task only to make it smaller
 6. For every task, build a task-specific Codebase Contract:
    - copy relevant verified imports/signatures from the spec
    - re-read each referenced file to verify freshness
@@ -158,11 +159,9 @@ a JSON block with `schema_version: 1`.
 - **`targets`**: A list of objects with `path` (repo-relative path) and
   `action` (`"CREATE"` or `"MODIFY"`, uppercase) matching the "Files to
   Create / Modify" table exactly.
-- **`contract_symbols`**: A list of exact symbol IDs referenced by the
-  Codebase Contract (e.g.,
-  `"sym:<src>/<pkg>/module.py#ClassName"`).
-  If there are no existing symbol references, use an empty list `[]` (do not
-  omit the field — an absent list means legacy/unknown coverage).
+- **`contract_symbols`**: The exact IDs of the existing symbols this task edits or references (e.g.,
+  `"sym:<src>/<pkg>/module.py#ClassName.method"`). Include **every** existing symbol the task edits, at the narrowest
+  qualname: the method, not its class. Only symbols in a `MODIFY` file count towards the blast radius.
 - Legacy tasks without this section default to unknown complexity.
   Natural-language assurances cannot downgrade this — the deterministic
   evaluator, not the task author's prose, decides classification.
@@ -200,6 +199,11 @@ Example:
      and validation, with the two-key evidence required by `$sdd-fix`.
      Deprecated (FEAT-572): prefer `sdd-fix <issue-id>`, which routes the issue's group to
      the Fast or SDD lane; `--from-issue` stays for one deprecation cycle only.
+7. Validate the task graph and report complexity:
+   - `parrot sdd task graph sdd/tasks/index/<feature-slug>.json`
+   - `parrot sdd task complexity sdd/tasks/index/<feature-slug>.json` (advisory, exits 0)
+   - Above 40% strong, revise the split around high-impact symbols or state the reason in the final output
+   - Declare a missed symbol for each path listed as undeclared
 8. Create task files:
    - directory: `sdd/tasks/active/`
    - template: `sdd/templates/task.md`
