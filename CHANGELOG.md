@@ -7,6 +7,24 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- `DatabaseQueryToolkit` and `QuerySourceToolkit` log a startup warning when no `data_catalog` is
+  configured (every call is denied since 3.0.0).
+
+### Upgrade notes
+- **Breaking — `ai-parrot-loaders[audio]` no longer installs WhisperX.** `whisperx` moved out of the
+  `audio` extra (and so out of `all`) into its own `whisperx` extra: `whisperx==3.8.7rc1` contradicts
+  the torch>=2.10 security floor and requires `pyannote-audio>=4` (whose `lightning` dependency was
+  removed from PyPI), so `[audio]`/`[all]` could not be resolved by consumers — workspace
+  `override-dependencies` are not shipped in wheels. Audio/video transcription users must install
+  `ai-parrot-loaders[audio,whisperx]` and add these overrides to their own project
+  (uv: `[tool.uv] override-dependencies`):
+  `torch>=2.10,<2.11`, `torchaudio>=2.10,<2.11`, `torchvision>=0.25,<0.26`, `torchcodec>=0.10,<0.11`,
+  `pyannote-audio ; sys_platform == 'never'`. Speaker diarization stays unavailable until upstream
+  republishes `lightning`.
+- `ai-parrot-visualizations[infographic|all]` plus `ai-parrot[db]` needs a consumer override
+  `reportlab>=4.4.3,<5` (svglib vs querysource's `reportlab==4.1.0` pin).
+
 ---
 
 ## [3.0.2] — 2026-12-17 — Shared embedding/dataset caches, tool efficiency, turn metrics, SDD coder recovery

@@ -41,6 +41,10 @@ plotly = ["plotly>=5.0"]
 altair = ["altair>=5.0"]
 echarts = []  # JS-based — ECharts bundled as static asset (assets/echarts.min.js); no Python deps
 map = ["folium>=0.14"]
+# NOTE: svglib>=2.3.1 requires reportlab>=4.4.3, while querysource (pulled by
+# ai-parrot[db]/[integrations]) pins reportlab==4.1.0. Consumers that install both
+# must override it in their own project (uv: [tool.uv] override-dependencies =
+# ["reportlab>=4.4.3,<5"]); the workspace does, but overrides are not shipped in wheels.
 infographic = ["cairosvg", "svglib>=2.3.1", "reportlab"]
 jinja2 = ["jinja2>=3.0"]
 streamlit = ["streamlit>=1.30"]
