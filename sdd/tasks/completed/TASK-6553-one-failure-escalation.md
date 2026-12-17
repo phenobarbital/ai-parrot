@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1040 — Complexity routing measures what a task edits
 **Spec**: `sdd/specs/sdd-complexity-blast-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: TASK-6552
@@ -212,10 +212,15 @@ Update, do not delete:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6553
+- Feature: sdd-complexity-blast-scope
+- Implementation SHA: 02a5a08c059ee2f5346579c382248009e9f7476b
+- Closed at (UTC): 2026-12-17T00:24:30+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |

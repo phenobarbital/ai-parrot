@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1040 — Complexity routing measures what a task edits
 **Spec**: `sdd/specs/sdd-complexity-blast-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6548
@@ -174,10 +174,15 @@ class ComplexityPolicy(BaseModel):  # line 103; version at 128, bands at 130; va
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6549
+- Feature: sdd-complexity-blast-scope
+- Implementation SHA: 02a5a08c059ee2f5346579c382248009e9f7476b
+- Closed at (UTC): 2026-12-17T00:24:28+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 231.9s · Tokens: 3968062/11483 |

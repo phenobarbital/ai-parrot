@@ -531,6 +531,7 @@ SCENARIOS: dict[str, Scenario] = {
             "<path>": "<repo>/README.md",
         },
     ),
+    "task_complexity": Scenario(prepare=_seed_feature),
     "test_report": Scenario(prepare=_seed_worktree),
     "worktree_environment": Scenario(
         prepare=_seed_venv_marker,

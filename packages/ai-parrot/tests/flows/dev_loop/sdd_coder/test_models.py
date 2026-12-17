@@ -155,20 +155,23 @@ class TestComplexityModels:
 
     def test_complexity_policy_default_bands_match_spec(self):
         policy = ComplexityPolicy()
-        # Verify spec §2 default bands
+        # Verify spec §2 default bands (v2: downstream_tasks is evidence-only,
+        # no longer a scored metric -- FEAT-1040 G2/AC5-AC6).
         assert policy.bands["cyclomatic_max"] == (0, 10)
         assert policy.bands["blast_symbols"] == (0, 9)
         assert policy.bands["weighted_files"] == (0, 3)
         assert policy.bands["modules"] == (0, 1)
         assert policy.bands["acceptance_criteria"] == (0, 4)
-        assert policy.bands["downstream_tasks"] == (0, 1)
+        assert "downstream_tasks" not in policy.bands
+        assert "downstream_tasks" not in policy.two_point_thresholds
+        assert policy.version == "v2"
 
     def test_complexity_policy_default_hard_limits_match_spec(self):
         policy = ComplexityPolicy()
-        # Verify spec §2 hard limits
+        # Verify spec §2 hard limits (v2: no downstream hard trigger).
         assert policy.hard_limits["cyclomatic_max"] == 21
         assert policy.hard_limits["blast_symbols"] == 30
-        assert policy.hard_limits["downstream_tasks"] == 5
+        assert "downstream_tasks" not in policy.hard_limits
 
     def test_complexity_policy_rejects_negative_bands(self):
         with pytest.raises(ValidationError, match="negative bound"):
@@ -340,7 +343,7 @@ class TestBackwardCompatibility:
         old_json = '{"seats": [{"label": "test", "kind": "native"}]}'
         config = RosterConfig.model_validate_json(old_json)
         assert config.complexity is not None  # Gets default
-        assert config.complexity.version == "v1"
+        assert config.complexity.version == "v2"
 
     def test_planned_task_without_assessment_id(self):
         """Old planned task without assessment_id should deserialize."""
@@ -374,7 +377,7 @@ class TestBackwardCompatibility:
         config = RosterConfig(seats=[RosterSeat(label="s1", kind="native")])
         json_str = config.model_dump_json()
         restored = RosterConfig.model_validate_json(json_str)
-        assert restored.complexity.version == "v1"
+        assert restored.complexity.version == "v2"
         assert restored.complexity.score_threshold == 5
 
         task = PlannedTask(task_id="TASK-1", task_file="x.md", seat_label="s1", assessment_id="assess-1")

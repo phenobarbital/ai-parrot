@@ -22,6 +22,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_collectors import (
     _extract_task_id,
     _function_qualnames,
     _git_common_dir,
+    _partition_contract_symbols,
     _resolve_wiki_plane_root,
     _extract_json_object,
     _run_subprocess,
@@ -616,6 +617,140 @@ async def test_wiki_blast_reads_nested_symbol_id():
 
     assert metrics["blast_symbols"].state == "ok"
     assert metrics["blast_symbols"].value == 1
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1040 / TASK-6548 -- M1: the blast collector queries only the symbols
+# the task actually EDITS (spec §2 "Edited symbols (G1)", AC1-AC4).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_blast_queries_only_edited_symbols(tmp_path):
+    """AC1/AC4: one edited and one referenced symbol -> one subprocess call,
+    for the edited one; `referenced_symbols` lists the other."""
+    contract = ComplexityContract(
+        schema_version=1,
+        targets=(ComplexityTarget(path="src/sample.py", action="MODIFY"),),
+        contract_symbols=(
+            "sym:src/sample.py#SampleClass",
+            "sym:src/other.py#OtherClass",
+        ),
+    )
+    run_mock = AsyncMock(return_value=SubprocessResult(0, _BLAST_JSON, ""))
+    with patch(
+        "parrot.flows.dev_loop.sdd_coder.complexity_collectors._resolve_wiki_plane_root",
+        new=AsyncMock(return_value=tmp_path),
+    ):
+        with patch(
+            "parrot.flows.dev_loop.sdd_coder.complexity_collectors._run_subprocess",
+            new=run_mock,
+        ):
+            metrics, _, _, _, details = await _collect_wiki_blast(
+                tmp_path, contract, ComplexityPolicy(), asyncio.Semaphore(1)
+            )
+
+    assert metrics["blast_symbols"].state == "ok"
+    assert run_mock.await_count == 1
+    cmd = run_mock.await_args.args[0]
+    assert cmd[-1] == "sym:src/sample.py#SampleClass"
+    assert details["referenced_symbols"] == ["sym:src/other.py#OtherClass"]
+    assert details["undeclared_modify_paths"] == []
+
+
+@pytest.mark.asyncio
+async def test_blast_not_applicable_when_no_symbol_is_edited(tmp_path):
+    """AC2: MODIFY target is a `.md` -> `not_applicable`; neither the resolver
+    nor the subprocess is called."""
+    contract = ComplexityContract(
+        schema_version=1,
+        targets=(ComplexityTarget(path="docs/guide.md", action="MODIFY"),),
+        contract_symbols=("sym:src/sample.py#SampleClass",),
+    )
+    resolver_mock = AsyncMock(return_value=tmp_path)
+    run_mock = AsyncMock(return_value=SubprocessResult(0, _BLAST_JSON, ""))
+    with patch(
+        "parrot.flows.dev_loop.sdd_coder.complexity_collectors._resolve_wiki_plane_root",
+        new=resolver_mock,
+    ):
+        with patch(
+            "parrot.flows.dev_loop.sdd_coder.complexity_collectors._run_subprocess",
+            new=run_mock,
+        ):
+            metrics, _, _, _, details = await _collect_wiki_blast(
+                tmp_path, contract, ComplexityPolicy(), asyncio.Semaphore(1)
+            )
+
+    assert metrics["blast_symbols"].state == "not_applicable"
+    assert metrics["blast_symbols"].reason == "No declared contract symbol is in a file this task modifies"
+    resolver_mock.assert_not_called()
+    run_mock.assert_not_called()
+    assert details["referenced_symbols"] == ["sym:src/sample.py#SampleClass"]
+    assert details["undeclared_modify_paths"] == []
+
+
+@pytest.mark.asyncio
+async def test_blast_failure_of_edited_symbol_is_still_unknown(tmp_path):
+    """AC3: two edited symbols, one exits 1 -> `unknown` and the other's count
+    as value (observed union is a lower bound)."""
+    contract = ComplexityContract(
+        schema_version=1,
+        targets=(
+            ComplexityTarget(path="src/sample.py", action="MODIFY"),
+            ComplexityTarget(path="src/other.py", action="MODIFY"),
+        ),
+        contract_symbols=(
+            "sym:src/sample.py#SampleClass",
+            "sym:src/other.py#OtherClass",
+        ),
+    )
+    run_mock = AsyncMock(
+        side_effect=[
+            SubprocessResult(0, _BLAST_JSON, ""),
+            SubprocessResult(1, "", "boom"),
+        ]
+    )
+    with patch(
+        "parrot.flows.dev_loop.sdd_coder.complexity_collectors._resolve_wiki_plane_root",
+        new=AsyncMock(return_value=tmp_path),
+    ):
+        with patch(
+            "parrot.flows.dev_loop.sdd_coder.complexity_collectors._run_subprocess",
+            new=run_mock,
+        ):
+            metrics, _, _, _, details = await _collect_wiki_blast(
+                tmp_path, contract, ComplexityPolicy(), asyncio.Semaphore(1)
+            )
+
+    assert metrics["blast_symbols"].state == "unknown"
+    assert metrics["blast_symbols"].value == 1
+    assert "exit 1" in metrics["blast_symbols"].reason
+    assert run_mock.await_count == 2
+    assert details["referenced_symbols"] == []
+    assert details["undeclared_modify_paths"] == []
+
+
+def test_partition_records_undeclared_modify_paths():
+    """AC4: undeclared `.py` listed, `.md` not; a malformed entry is in
+    `referenced`."""
+    contract = ComplexityContract(
+        schema_version=1,
+        targets=(
+            ComplexityTarget(path="src/sample.py", action="MODIFY"),
+            ComplexityTarget(path="src/undeclared.py", action="MODIFY"),
+            ComplexityTarget(path="docs/guide.md", action="MODIFY"),
+        ),
+        contract_symbols=(
+            "sym:src/sample.py#SampleClass",
+            "not-a-symbol-id",
+        ),
+    )
+
+    edited, referenced, undeclared = _partition_contract_symbols(contract)
+
+    assert edited == ("sym:src/sample.py#SampleClass",)
+    assert referenced == ("not-a-symbol-id",)
+    assert undeclared == ("src/undeclared.py",)
 
 
 @pytest.mark.asyncio

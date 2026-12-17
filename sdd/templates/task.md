@@ -86,7 +86,8 @@ class ExistingClass(BaseClass):
 > `contract_symbols` MUST list every exact `sym:<repo-relative-path>#<qualname>`
 > identifier the Codebase Contract above verified as an existing reference —
 > use `[]` (not `null`) when there are none; `null` means legacy/unknown
-> coverage and is only for tasks predating this section.
+> coverage and is only for tasks predating this section. Include **every** existing symbol the task edits, at the narrowest
+> qualname: the method, not its class. Only symbols in a `MODIFY` file count towards the blast radius.
 
 ```json
 {
