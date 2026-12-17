@@ -635,7 +635,11 @@ async def test_recovery_matrix_failed_handoff_then_selective_transfer(git_sandbo
     items, last = await _read_pages(engine, worktree, task)
     with pytest.raises(CoderFailure) as refused:
         await engine.resolve_recovery(
-            "demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid,
+            "demo",
+            str(worktree),
+            task.task_id,
+            EXEC_ID,
+            task.attempt_uid,
             _decision(items, last, "req-bad-0001", {"pkg/t1.py", "notes.txt"}),
         )
     assert refused.value.code == "recovery_scope_mismatch"
@@ -649,7 +653,11 @@ async def test_recovery_matrix_failed_handoff_then_selective_transfer(git_sandbo
     # 2. Back in review: only the declared deliverable is selected and transferred, byte for byte.
     items, last = await _read_pages(engine, worktree, task)
     out = await engine.resolve_recovery(
-        "demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid,
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
         _decision(items, last, "req-good-0001", {"pkg/t1.py"}),
     )
     transfer = out["transfer"]
@@ -690,7 +698,9 @@ async def _decide(store: RecoveryStore, reuse, layers=None):
         last,
         paths=[
             RecoveryPathDisposition(
-                path=i["path"], layer=i["layer"], action="reuse" if (i["path"], i["layer"]) in reuse else "exclude",
+                path=i["path"],
+                layer=i["layer"],
+                action="reuse" if (i["path"], i["layer"]) in reuse else "exclude",
                 reason="reviewed",
             )
             for i in items

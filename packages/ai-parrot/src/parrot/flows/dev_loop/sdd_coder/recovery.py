@@ -947,7 +947,9 @@ class RecoveryStore:
             if prior is not None:
                 return prior  # replay of a completed transfer
             try:
-                record = await self._transfer_locked(attempt_uid, resolution, base_cwd, current_ref, snapshot, directory)
+                record = await self._transfer_locked(
+                    attempt_uid, resolution, base_cwd, current_ref, snapshot, directory
+                )
             except RecoveryReviewError as exc:
                 await asyncio.to_thread(self._fail_transfer_sync, attempt_uid, exc.code, exc.message)
                 raise
@@ -1047,9 +1049,7 @@ class RecoveryStore:
             files[rel] = await self._materialize(snapshot, directory, tmp, layer, rel, base_cwd)
         await asyncio.to_thread(self._verify_candidate_sync, tmp, files)
         final = attempt_dir / f"candidate-{payload_digest[:16]}"
-        excluded = [
-            {"layer": d.layer, "path": d.path, "reason": d.reason} for d in res.paths if d.action == "exclude"
-        ]
+        excluded = [{"layer": d.layer, "path": d.path, "reason": d.reason} for d in res.paths if d.action == "exclude"]
         manifest = {
             "state": "verified",
             "attempt_uid": attempt_uid,
@@ -1140,7 +1140,9 @@ class RecoveryStore:
                     raise RecoveryCaptureError(f"unexpected non-regular candidate entry {full.name}")
                 found.add(str(full.relative_to(cand)))
         if found != set(files):
-            raise RecoveryCaptureError(f"candidate content differs from the selection: {sorted(found ^ set(files))[:5]}")
+            raise RecoveryCaptureError(
+                f"candidate content differs from the selection: {sorted(found ^ set(files))[:5]}"
+            )
         for rel, meta in files.items():
             if hashlib.sha256((cand / rel).read_bytes()).hexdigest() != meta["sha256"]:
                 raise RecoveryCaptureError(f"{rel}: candidate bytes failed verification")
