@@ -1,0 +1,323 @@
+# TASK-6565: Replace inline python3 in /sdd-done, /sdd-start and /sdd-fix with parrot subcommands
+
+**Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
+**Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
+**Status**: pending
+**Priority**: medium
+**Estimated effort**: M (2-4h)
+**Depends-on**: none
+**Assigned-to**: unassigned
+**Discovered-from**: `issue:5a4ab52d2495` (ledger, severity minor) — "Shipped SDD assets need python3 on PATH, which the global runtime does not provide"
+
+---
+
+## Context
+
+Executed snippets in the shipped `/sdd-done` (the hook-context writer), `/sdd-start` (the
+`task.started` event) and `/sdd-fix` (the actor token) run `python3`. A minimal or Node-only
+host has none, and the managed runtime does not put it on PATH. This task implements spec
+Module 4. Removing the `/sdd-start` snippet should also let `issue:0c9abe206d31` be closed by
+its own lane; do not close it here.
+
+---
+
+## Scope
+
+**Ladder**: R7 · reuses the heredoc bodies (`.claude/commands/sdd-done.md:207`, `.claude/commands/sdd-start.md:131`), `LedgerEvent` / `LedgerLog.append` / `find_shared_root`, the `VERBS` dispatch · est. 70 LOC
+
+- Create `parrot/sdd/scripts/hook_context.py` and `parrot/sdd/scripts/task_started.py`, with
+  the spec §3 M4 skeletons.
+- Add the rows `closeout.context` and `task.started` to `VERBS` in `parrot/sdd/cli.py`.
+- Rewrite the seven asset sources:
+  - `sdd-done`: claude and agent;
+  - `sdd-start`: claude and agent;
+  - `sdd-fix`: claude, agent and the codex skill.
+- Run `scripts/sdd/check_asset_sync.py --write`.
+- Add `Scenario` entries `hook_context` and `task_started` to
+  `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py`.
+- Create `tests/sdd_scripts/test_python_free_snippets.py` with the three M4 tests.
+
+**NOT in scope**: the `python3` mentions in `sdd-worker` (uuid, it already has a fallback) and
+in `sdd/templates/task.md`; the `sdd-brief` copies (TASK-6566).
+
+---
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `packages/ai-parrot/src/parrot/sdd/scripts/hook_context.py` | CREATE | `build_context` + `main` |
+| `packages/ai-parrot/src/parrot/sdd/scripts/task_started.py` | CREATE | `main` (best-effort event) |
+| `packages/ai-parrot/src/parrot/sdd/cli.py` | MODIFY | Two `VERBS` rows |
+| `.claude/commands/sdd-done.md` | MODIFY | Heredoc → `parrot sdd closeout context` |
+| `.agent/workflows/sdd-done.md` | MODIFY | Same |
+| `.claude/commands/sdd-start.md` | MODIFY | Heredoc → `parrot sdd task started` |
+| `.agent/workflows/sdd-start.md` | MODIFY | Same |
+| `.claude/commands/sdd-fix.md` | MODIFY | Token via `od` |
+| `.agent/workflows/sdd-fix.md` | MODIFY | Same |
+| `.agents/skills/sdd-fix/SKILL.md` | MODIFY | Same |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md` | MODIFY | Regenerated |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md` | MODIFY | Regenerated |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-start.md` | MODIFY | Regenerated |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-start.md` | MODIFY | Regenerated |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md` | MODIFY | Regenerated |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md` | MODIFY | Regenerated |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md` | MODIFY | Regenerated |
+| `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | Two `Scenario` entries |
+| `tests/sdd_scripts/test_python_free_snippets.py` | CREATE | Three tests |
+
+---
+
+## Codebase Contract (Anti-Hallucination)
+
+### Verified Imports
+```python
+from parrot.knowledge.wiki.ledger.events import LedgerEvent  # verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:117
+from parrot.knowledge.wiki.ledger.log import LedgerLog  # verified: packages/ai-parrot/src/parrot/knowledge/wiki/ledger/log.py:13 (append :28)
+from parrot.knowledge.wiki.project import find_shared_root  # verified: packages/ai-parrot/src/parrot/knowledge/wiki/project.py:1602
+```
+
+### Existing Signatures to Use
+```python
+# Heredoc to port — .claude/commands/sdd-done.md:201-226 (write_hook_context); env in: FEAT_ID BRANCH BASE_BRANCH
+#   WORKTREE_PATH SPEC_PATH TEST_REPORT_MD GATE_JSON PR_URL MERGE_SHA HOOK_ABORT_REASON DRY_RUN; out keys: feat_id,
+#   spec_path, branch, base_branch, worktree, pr_url (None if ""), merge_sha (None if ""), test_report_md (file text
+#   or None), e2e_gate (json or None), abort_reason (None if ""), dry_run (DRY_RUN == "1")
+# Heredoc to port — .claude/commands/sdd-start.md:131-150: LedgerEvent(kind="task.started", subject=f"task:{task_id}",
+#   actor="agent:sdd-start", payload={"feature": feature_slug}); ledger dir = (find_shared_root(Path.cwd()) or Path.cwd())
+#   / ".parrot" / "ledger" (mkdir parents); LedgerLog(str(dir / "events.jsonl")).append(event); on any Exception print
+#   "⚠️  task.started ledger emission skipped: {exc}" to stderr
+# packages/ai-parrot/src/parrot/sdd/cli.py — VERBS "task" table :327-335 ("close" row :328); "closeout" :382-385 ("run" row :383)
+# packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py:387 class Scenario(placeholders, prepare, expect_exit,
+#   tools, stdin, expect_stdout, …); SCENARIOS dict :436; example "run_closeout_hooks" :497 with placeholders
+#   {"$HOOKS_DIR": "<repo>/hooks"} and prepare=_seed_hook_context; the test requires a Scenario per documented helper (:772-773)
+```
+
+### Does NOT Exist
+- ~~`parrot sdd run`~~: helpers are `VERBS` rows only.
+- ~~`parrot sdd closeout context`~~, ~~`parrot sdd task started`~~: this task adds them.
+
+---
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {"path": "packages/ai-parrot/src/parrot/sdd/scripts/hook_context.py", "action": "CREATE"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/scripts/task_started.py", "action": "CREATE"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/cli.py", "action": "MODIFY"},
+    {"path": ".claude/commands/sdd-done.md", "action": "MODIFY"},
+    {"path": ".agent/workflows/sdd-done.md", "action": "MODIFY"},
+    {"path": ".claude/commands/sdd-start.md", "action": "MODIFY"},
+    {"path": ".agent/workflows/sdd-start.md", "action": "MODIFY"},
+    {"path": ".claude/commands/sdd-fix.md", "action": "MODIFY"},
+    {"path": ".agent/workflows/sdd-fix.md", "action": "MODIFY"},
+    {"path": ".agents/skills/sdd-fix/SKILL.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-start.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-start.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py", "action": "MODIFY"},
+    {"path": "tests/sdd_scripts/test_python_free_snippets.py", "action": "CREATE"}
+  ],
+  "contract_symbols": [
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/log.py#LedgerLog.append",
+    "sym:packages/ai-parrot/src/parrot/knowledge/wiki/project.py#find_shared_root"
+  ]
+}
+```
+
+---
+
+## Implementation Blueprint
+
+### Steps (in order)
+1. Create the two scripts and the `VERBS` rows. *Why*: the `parrot` launcher runs them with the
+   managed or project interpreter, never `python3` from PATH.
+2. Rewrite the snippets in the seven asset sources, then `check_asset_sync.py --write`.
+   *Why*: sources are the truth (ci.yml:172-173).
+3. Add the two `Scenario` entries and the new test file; run the Validation Commands and
+   `check_asset_sync.py --check`.
+
+### `packages/ai-parrot/src/parrot/sdd/scripts/hook_context.py` (CREATE)
+```python
+"""Write the /sdd-done closeout hook context JSON (FEAT-1043; replaces the inline python3 heredoc)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+_REQUIRED = ("FEAT_ID", "SPEC_PATH", "BRANCH", "BASE_BRANCH", "WORKTREE_PATH")
+
+
+def build_context(env: Mapping[str, str]) -> dict[str, Any]:
+    """Return the /sdd-done hook context: the keys of spec §2 Data Models, from the heredoc's env variables.
+
+    Raises:
+        KeyError: a required variable (FEAT_ID, SPEC_PATH, BRANCH, BASE_BRANCH, WORKTREE_PATH) is missing.
+    """
+    # FILL IN: port the heredoc at .claude/commands/sdd-done.md:208-225 exactly (_text, _gate, the 11 keys) — bounded by AC6
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``parrot sdd closeout context <out.json>``: write ``build_context(os.environ)``; 0, or 2 with ``ERROR:`` on a missing variable."""
+    parser = argparse.ArgumentParser(prog="hook_context", description=__doc__)
+    parser.add_argument("out", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        ctx = build_context(os.environ)
+    except KeyError as exc:
+        print(f"ERROR: missing environment variable {exc}", file=sys.stderr)
+        return 2
+    args.out.write_text(json.dumps(ctx), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+### `packages/ai-parrot/src/parrot/sdd/scripts/task_started.py` (CREATE)
+```python
+"""Record a best-effort ``task.started`` event in the shared SDD ledger (FEAT-1043; replaces the /sdd-start heredoc)."""
+from __future__ import annotations
+
+import argparse
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``parrot sdd task started <TASK-ID> <feature-slug>``: best-effort task.started ledger event; always 0."""
+    parser = argparse.ArgumentParser(prog="task_started", description=__doc__)
+    parser.add_argument("task_id")
+    parser.add_argument("feature_slug")
+    args = parser.parse_args(argv)
+    try:
+        # FILL IN: port .claude/commands/sdd-start.md:136-148 (imports inside the try, same event, same ledger dir) — bounded by AC6
+        pass
+    except Exception as exc:  # noqa: BLE001 — ledger emission never blocks /sdd-start
+        print(f"⚠️  task.started ledger emission skipped: {exc}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+### `packages/ai-parrot/src/parrot/sdd/cli.py` (MODIFY)
+```python
+# AFTER `        "close": ("close_task", (), "Close a task: move it to completed/ and stamp the per-spec index."),` (cli.py:328, occurrences 1)
+        "started": ("task_started", (), "Record a best-effort task.started ledger event."),
+# AFTER `        "run": ("run_closeout_hooks", (), "Dispatch /sdd-done closeout hooks."),` (cli.py:383, occurrences 1)
+        "context": ("hook_context", (), "Write the /sdd-done closeout hook context JSON."),
+```
+
+### Asset sources (MODIFY)
+```bash
+# sdd-done (claude :207, agent :206; occurrences 1 each): keep the env-variable prefix lines; replace
+#   `… DRY_RUN="${DRY_RUN:-}" python3 - "$HOOKS_DIR/context.json" <<'PY'` + the Python body + `PY` with
+#   `… DRY_RUN="${DRY_RUN:-}" parrot sdd closeout context "$HOOKS_DIR/context.json"`
+# sdd-start (claude :131, agent :128; occurrences 1 each): replace the `python3 - … <<'PYEOF' || true` block through
+#   its closing `PYEOF` with: parrot sdd task started "<TASK-NNN>" "<feature-slug>" || true
+# sdd-fix (claude :65, agent :69, codex skill :76; occurrences 1 each): replace
+#   `python3 -c "import secrets; print(secrets.token_hex(4))"` with `od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`
+# FILL IN: keep each surrounding sentence grammatical; then run `python scripts/sdd/check_asset_sync.py --write` — bounded by AC7
+```
+
+### `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` (MODIFY)
+```python
+# Inside SCENARIOS (:436), next to "run_closeout_hooks" (:497):
+    "hook_context": Scenario(  # FILL IN: placeholders {"$HOOKS_DIR": "<repo>/hooks"} and the env the documented line sets; expect_exit (0,) — bounded by AC6
+    ),
+    "task_started": Scenario(prepare=_seed_feature, expect_exit=(0,)),
+```
+
+### `tests/sdd_scripts/test_python_free_snippets.py` (CREATE)
+```python
+"""FEAT-1043 M4: the shipped /sdd-done, /sdd-start and /sdd-fix need no python3."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from parrot.sdd.scripts import hook_context, task_started
+
+_ASSETS = Path(__file__).resolve().parents[2] / "packages/ai-parrot/src/parrot/sdd/_assets"
+
+
+def test_hook_context_matches_heredoc_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The 11 keys and their types; a missing FEAT_ID → main returns 2."""
+    # FILL IN: bounded by AC6
+
+
+def test_task_started_is_best_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """One task.started event in a tmp shared root; an unwritable root → exit 0 and a ⚠️ line."""
+    # FILL IN: bounded by AC6
+
+
+def test_shipped_snippets_need_no_python3() -> None:
+    """No python3 in any host twin of sdd-done, sdd-start or sdd-fix under _assets/."""
+    # FILL IN: glob _ASSETS for **/sdd-done*.md, **/sdd-start*.md, **/sdd-fix*.md and the sdd-done/sdd-start/sdd-fix SKILL.md; assert "python3" not in text — bounded by AC7
+```
+
+### FILL IN checklist
+- [ ] `hook_context.build_context`; bounded by AC6
+- [ ] `task_started.main` body; bounded by AC6
+- [ ] the asset rewrites and the regeneration; bounded by AC7
+- [ ] the `hook_context` Scenario; bounded by AC6
+- [ ] the three test bodies; bounded by AC6, AC7
+
+---
+
+## Acceptance Criteria
+
+- [ ] Spec AC6 and AC7 hold; `check_asset_sync.py --check` passes.
+- [ ] `ruff check` is clean on the new and changed Python files.
+
+## Validation Commands
+
+- `pytest tests/sdd_scripts/test_python_free_snippets.py -q`
+- `pytest tests/sdd_scripts/test_check_asset_sync.py -q`
+
+(Run `pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q` once before
+closing. It builds a wheel, so it is not in the per-task loop.)
+
+---
+
+## Test Specification
+
+See spec §4 Unit Tests, M4 rows.
+
+---
+
+## Agent Instructions
+
+1. Work in the feature worktree; this task shares no file with TASK-6562..6564 or TASK-6566.
+2. Re-run each `grep -c`; implement; regenerate `_assets/`; run the Validation Commands.
+3. Commit only this task's files; close with `parrot sdd task close TASK-6565 sdd-installer-fixes verified`.
+
+---
+
+## Completion Note
+
+*(Agent fills this in when done)*
+
+**Completed by**: <session or agent ID>
+**Date**: YYYY-MM-DD
+**Notes**: What was implemented, any deviations from scope, issues encountered.
+
+**Deviations from spec**: none | describe if any

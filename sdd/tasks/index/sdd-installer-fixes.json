@@ -1,0 +1,151 @@
+{
+  "feature": "sdd-installer-fixes",
+  "feature_id": "FEAT-1043",
+  "spec": "sdd/specs/sdd-installer-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-17T05:00:09+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/wiki/test_portable_mode_parity.py",
+          "packages/ai-parrot/tests/sdd/test_installer_coder_gate.py",
+          "packages/ai-parrot/tests/sdd/test_installer.py",
+          "tests/sdd_scripts/test_check_asset_sync.py",
+          "tests/sdd_scripts/test_python_free_snippets.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:770ec1855f3c86925797fb0f1e4fe8ebfc3b988410692336c3f8978dd5eab33a"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6562",
+      "slug": "portable-project-venv-rung",
+      "title": "Default to the portable form when the installer runs from the repository's own venv",
+      "feature_id": "FEAT-1043",
+      "feature": "sdd-installer-fixes",
+      "spec": "sdd/specs/sdd-installer-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: first of the installer.py chain (TASK-6563 and TASK-6564 also modify packages/ai-parrot/src/parrot/sdd/installer.py).",
+      "file": "sdd/tasks/active/TASK-6562-portable-project-venv-rung.md"
+    },
+    {
+      "id": "TASK-6563",
+      "slug": "coder-gate-fail-closed",
+      "title": "Coder-gate hook fails closed when the engine was verified reachable",
+      "feature_id": "FEAT-1043",
+      "feature": "sdd-installer-fixes",
+      "spec": "sdd/specs/sdd-installer-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6562"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6562: both modify packages/ai-parrot/src/parrot/sdd/installer.py and packages/ai-parrot/tests/sdd/test_installer_coder_gate.py.",
+      "file": "sdd/tasks/active/TASK-6563-coder-gate-fail-closed.md"
+    },
+    {
+      "id": "TASK-6564",
+      "slug": "gitignore-sdd-staging",
+      "title": "Managed .gitignore block ignores the SDD staging dirs",
+      "feature_id": "FEAT-1043",
+      "feature": "sdd-installer-fixes",
+      "spec": "sdd/specs/sdd-installer-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6563"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6563: both modify packages/ai-parrot/src/parrot/sdd/installer.py (GITIGNORE_BLOCK vs CODER_GATE_HOOK_LINE).",
+      "file": "sdd/tasks/active/TASK-6564-gitignore-sdd-staging.md"
+    },
+    {
+      "id": "TASK-6565",
+      "slug": "python-free-snippets",
+      "title": "Replace inline python3 in /sdd-done, /sdd-start and /sdd-fix with parrot subcommands",
+      "feature_id": "FEAT-1043",
+      "feature": "sdd-installer-fixes",
+      "spec": "sdd/specs/sdd-installer-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns the two new scripts, sdd/cli.py, the sdd-done/sdd-start/sdd-fix sources and their _assets copies, and test_wheel_only_foreign_repo.py.",
+      "file": "sdd/tasks/active/TASK-6565-python-free-snippets.md"
+    },
+    {
+      "id": "TASK-6566",
+      "slug": "sdd-brief-jira-fetch",
+      "title": "/sdd-brief names a Jira fetch that exists, and CI fails on nonexistent CLIs",
+      "feature_id": "FEAT-1043",
+      "feature": "sdd-installer-fixes",
+      "spec": "sdd/specs/sdd-installer-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns the three sdd-brief sources, their _assets copies and .github/workflows/ci.yml.",
+      "file": "sdd/tasks/active/TASK-6566-sdd-brief-jira-fetch.md"
+    },
+    {
+      "id": "TASK-6567",
+      "slug": "portable-documentation",
+      "title": "Documentation — wiki/operations/install/global-runtime.md (project-venv default)",
+      "feature_id": "FEAT-1043",
+      "feature": "sdd-installer-fixes",
+      "spec": "sdd/specs/sdd-installer-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6562"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6562: documents project_venv_active / the project-venv rung it adds to parrot/mcp/portability.py; edits only the wiki page.",
+      "file": "sdd/tasks/active/TASK-6567-portable-documentation.md"
+    }
+  ]
+}
