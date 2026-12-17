@@ -1,0 +1,94 @@
+{
+  "feature": "flows-conventions-fixes",
+  "feature_id": "FEAT-1042",
+  "spec": "sdd/specs/flows-conventions-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-17T04:47:18+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/test_conventions.py",
+          "packages/ai-parrot/tests/test_coding_agents.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_rules_parity.py",
+          "packages/ai-parrot/tests/sdd/test_installer.py",
+          "packages/ai-parrot/tests/self_/test_doctor_sdd.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:5dbe5a9e48350ae911f5ab697ade54245775a90c998a7a1b90951f2db314062b"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6559",
+      "slug": "conventions-neutral-fallback",
+      "title": "Neutral conventions block for repositories without .agent/rules",
+      "feature_id": "FEAT-1042",
+      "feature": "flows-conventions-fixes",
+      "spec": "sdd/specs/flows-conventions-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns conventions.py, the checkpoint.py comment and test_conventions.py; shares no file with TASK-6560.",
+      "file": "sdd/tasks/active/TASK-6559-conventions-neutral-fallback.md"
+    },
+    {
+      "id": "TASK-6560",
+      "slug": "conventions-gap-report",
+      "title": "Report missing repository conventions at install time and in doctor",
+      "feature_id": "FEAT-1042",
+      "feature": "flows-conventions-fixes",
+      "spec": "sdd/specs/flows-conventions-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns installer.py, doctor.py, test_installer.py and test_doctor_sdd.py; imports nothing from conventions.py.",
+      "file": "sdd/tasks/active/TASK-6560-conventions-gap-report.md"
+    },
+    {
+      "id": "TASK-6561",
+      "slug": "conventions-documentation",
+      "title": "Documentation — wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md (neutral conventions block)",
+      "feature_id": "FEAT-1042",
+      "feature": "flows-conventions-fixes",
+      "spec": "sdd/specs/flows-conventions-fixes.spec.md",
+      "status": "pending",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6559",
+        "TASK-6560"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6559 (documents the _NEUTRAL_RULE block in conventions.py) and TASK-6560 (documents project_conventions_gaps / the `sdd: project conventions` doctor check); edits only the orchestrator wiki page.",
+      "file": "sdd/tasks/active/TASK-6561-conventions-documentation.md"
+    }
+  ]
+}
