@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1044 (label `a2ui-catalog-epson-executive-summary`)
 **Date**: 2026-12-17
 **Author**: Emmanuel Arroyo (with Claude)
-**Status**: draft
+**Status**: approved (Emmanuel, 2026-12-17)
 **Target version**: `parrot-catalog` **1.9.0**, released by this feature together with FEAT-985's three gates
 (Juan, 2026-12-17: we take FEAT-985 TASK-6201).
 **Source brainstorm**: navigator-svelte `sdd/proposals/epson-executive-summary-a2ui.brainstorm.md`
