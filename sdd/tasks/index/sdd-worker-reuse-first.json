@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-16T16:43:24+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-17T00:44:34+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -163,7 +163,7 @@
       "feature_id": "FEAT-1038",
       "feature": "sdd-worker-reuse-first",
       "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -174,8 +174,9 @@
       "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md public instructions. Needs TASK-6531 for tests/sdd_scripts/test_necessity_ladder_contract.py verified procedure and delivery examples. Owns only the existing wiki page.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:25:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6532-reuse-documentation.md"
+      "completed_at": "2026-12-17T00:44:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6532-reuse-documentation.md",
+      "verification": "verified"
     }
   ]
 }
