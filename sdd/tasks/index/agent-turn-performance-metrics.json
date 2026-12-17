@@ -102,7 +102,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "calls AbstractBot._emit_turn_performance/collect_turn_performance from TASK-6511 (bots/abstract.py); both modify tests/manager/test_scoped_bot_lifecycle.py",
       "assigned_to": null,
       "started_at": "2026-12-16T23:45:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6512-agenttalk-turn-boundary.md"
+      "completed_at": "2026-12-17T00:18:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6512-agenttalk-turn-boundary.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6513",
