@@ -57,14 +57,14 @@
       "title": "Count only edited symbols in blast_symbols",
       "slug": "edited-only-blast",
       "file": "sdd/tasks/active/TASK-6548-edited-only-blast.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Only task that changes complexity_collectors.py and its test module.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -75,7 +75,7 @@
       "title": "Take downstream_tasks out of the classification",
       "slug": "downstream-evidence-only",
       "file": "sdd/tasks/active/TASK-6549-downstream-evidence-only.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -84,7 +84,7 @@
       "parallel": true,
       "parallelism_notes": "test_doc_task_routes_to_plain_seat exercises the edited-only blast of _collect_wiki_blast from TASK-6548 (complexity_collectors.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -95,7 +95,7 @@
       "title": "Add the `parrot sdd task complexity` planning report",
       "slug": "task-complexity-report",
       "file": "sdd/tasks/active/TASK-6550-task-complexity-report.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -105,7 +105,7 @@
       "parallel": true,
       "parallelism_notes": "Reads referenced/undeclared detail keys created by TASK-6548 (complexity_collectors.py) and reports the v2 default policy from TASK-6549 (complexity_models.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -116,7 +116,7 @@
       "title": "Add the complexity policy replay script",
       "slug": "policy-replay",
       "file": "sdd/tasks/active/TASK-6551-policy-replay.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -126,7 +126,7 @@
       "parallel": true,
       "parallelism_notes": "Imports _partition_contract_symbols from TASK-6548 (complexity_collectors.py) and compares against the v2 policy from TASK-6549 (complexity_models.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -137,14 +137,14 @@
       "title": "Record escalated_from on attempts",
       "slug": "escalated-from-field",
       "file": "sdd/tasks/active/TASK-6552-escalated-from-field.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Adds one field to models.py and one key to views.py; no other task edits them.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -155,7 +155,7 @@
       "title": "Escalate a standard task to a strong seat after one plain failure",
       "slug": "one-failure-escalation",
       "file": "sdd/tasks/active/TASK-6553-one-failure-escalation.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -164,7 +164,7 @@
       "parallel": true,
       "parallelism_notes": "Sets AttemptRecord.escalated_from, created by TASK-6552 (models.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -175,7 +175,7 @@
       "title": "Show escalations in the sdd-worker prompts",
       "slug": "worker-escalation-warning",
       "file": "sdd/tasks/active/TASK-6554-worker-escalation-warning.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -185,7 +185,7 @@
       "parallel": true,
       "parallelism_notes": "Documents AttemptRecord.escalated_from from TASK-6552 (models.py) and the ladder behaviour implemented by TASK-6553 (engine.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -196,7 +196,7 @@
       "title": "Teach /sdd-task to segment by high-impact symbol",
       "slug": "segmentation-rules",
       "file": "sdd/tasks/active/TASK-6555-segmentation-rules.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -205,7 +205,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the `parrot sdd task complexity` verb created by TASK-6550 (task_complexity.py); the foreign-repo test needs its SCENARIOS entry.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     },
     {
@@ -216,7 +216,7 @@
       "title": "Documentation — sdd-coder-orchestrator wiki page",
       "slug": "orchestrator-docs",
       "file": "sdd/tasks/active/TASK-6556-orchestrator-docs.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -227,7 +227,7 @@
       "parallel": true,
       "parallelism_notes": "Documents the v2 policy from TASK-6549 (complexity_models.py), the report from TASK-6550 (task_complexity.py) and the escalation rule from TASK-6553 (engine.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-17T00:03:59+00:00",
       "completed_at": null
     }
   ]
