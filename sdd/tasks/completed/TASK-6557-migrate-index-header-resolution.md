@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1041 — migrate-index honours sdd/config.json and the spec frontmatter
 **Spec**: `sdd/specs/scripts-migrate-index-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -386,10 +386,15 @@ gives the fixture, the helpers and the first test.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6557
+- Feature: scripts-migrate-index-fixes
+- Implementation SHA: 795e05c2131a26a4afda0e4531fa648306a2c509
+- Closed at (UTC): 2026-12-17T14:41:45+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: opus · Backend: native · Model: opus · Attempts: 2 · Duration: n/a · Tokens: n/a |

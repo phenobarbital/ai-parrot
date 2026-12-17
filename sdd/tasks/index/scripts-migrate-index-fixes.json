@@ -36,16 +36,17 @@
       "feature_id": "FEAT-1041",
       "feature": "scripts-migrate-index-fixes",
       "spec": "sdd/specs/scripts-migrate-index-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:39+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T14:41:46+00:00",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: owns migrate_index.py and tests/sdd_scripts/test_migrate_index.py alone.",
-      "file": "sdd/tasks/active/TASK-6557-migrate-index-header-resolution.md"
+      "file": "sdd/tasks/completed/TASK-6557-migrate-index-header-resolution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6558",
