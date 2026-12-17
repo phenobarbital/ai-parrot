@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
 **Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -266,10 +266,16 @@ See spec §4 Unit Tests, M1 rows.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6562
+- Feature: sdd-installer-fixes
+- Implementation SHA: 87a4a02c15d62ea7a55ad458e7c3d877d09cbe61
+- Closed at (UTC): 2026-12-17T14:49:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Host-approved scope extension: packages/ai-parrot/tests/sdd/test_installer.py (test_guard_hook_quoting_space_and_quote now uses portable=False). Merge-tier validation: only the 3 baseline reds owned by TASK-6560. AC10 follow-up ledger issue (baked installs should list the tracked files they changed) is filed by the orchestrator. |
+| seat_summary | Seat: opus · Backend: native · Model: opus · Attempts: 2 (attempt 1 rejected by the engine only because ruff was missing; attempt 2 merged) · Duration: n/a · Tokens: n/a |
