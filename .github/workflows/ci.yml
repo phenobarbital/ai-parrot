@@ -176,7 +176,7 @@ jobs:
           uv run --no-sync python -m parrot.sdd.audit
           packages/ai-parrot/src/parrot/sdd/_assets
           --root packages/ai-parrot/src/parrot/sdd/_assets
-          --fail-on org-data,claude-md-ref,branch-literal,bare-python,worktree-artifact
+          --fail-on org-data,claude-md-ref,branch-literal,bare-python,worktree-artifact,nonexistent-cli
 
       # FEAT-712: sdd/ledger/issues.jsonl has silently lost open issues twice
       # (ccbfef606, 769ca8516 — 25 issues, 14 of them open, including a
