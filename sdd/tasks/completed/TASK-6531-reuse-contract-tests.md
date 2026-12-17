@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1038 - Reuse existing code before implementing an SDD task
 **Spec**: `sdd/specs/sdd-worker-reuse-first.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6526, TASK-6527, TASK-6528, TASK-6529, TASK-6530
@@ -138,4 +138,15 @@ Use the feature worktree and read §2, §3 and §5 of the spec. Verify dependenc
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6531
+- Feature: sdd-worker-reuse-first
+- Implementation SHA: e2b29c6ad412eae9c0449b7d6268d10d406983bc
+- Closed at (UTC): 2026-12-17T00:40:02+00:00
+- Fix commits: e2b29c6ad412eae9c0449b7d6268d10d406983bc
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 170s · Tokens: 1241241 in / 4473 out |

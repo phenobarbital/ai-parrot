@@ -138,7 +138,7 @@
       "feature_id": "FEAT-1038",
       "feature": "sdd-worker-reuse-first",
       "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -152,8 +152,9 @@
       "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md and skill manifest. Needs TASK-6527 for .claude/commands/sdd-start.md direct execution hook. Needs TASK-6528 for .claude/agents/sdd-coder.md bounded fallback. Needs TASK-6529 for .claude/agents/code-reviewer.md review checks. Needs TASK-6530 for .claude/rules/codebase-conventions.md catalog. Only the existing contract suite.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:25:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6531-reuse-contract-tests.md"
+      "completed_at": "2026-12-17T00:40:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6531-reuse-contract-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6532",
