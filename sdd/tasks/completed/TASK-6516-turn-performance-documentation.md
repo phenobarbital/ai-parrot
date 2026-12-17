@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1037 — Agent Turn Performance Metrics
 **Spec**: `sdd/specs/agent-turn-performance-metrics.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6510, TASK-6512, TASK-6514, TASK-6515
@@ -162,4 +162,15 @@ Documentation task — validated by `parrot sdd techwiki check`.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6516
+- Feature: agent-turn-performance-metrics
+- Implementation SHA: 8a982984996707bbb09a502c4df8faf2c54ad54a
+- Closed at (UTC): 2026-12-17T00:21:53+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 · Duration: 152s · Tokens: 1913095/10100 |
