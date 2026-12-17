@@ -765,6 +765,8 @@ After all tasks are done, at the development-to-review boundary:
      and follow the project's conventions (from `sdd/CONVENTIONS.md`)?
    ```
 
+   **Independent reuse review.** Add one neutral line to the brief asking the reviewer to inspect the diff for duplicated behavior and unsafe reuse before anything else, citing both the existing candidate and the changed location (file:line) with a behavioral comparison and a smaller remedy. Do not disclose your own reuse verdict or the implementer's evidence in the brief. After the reviewer answers, compare it with the coder's reuse evidence: request missing proof, accept justified differences, preserve the severity channels and check spec §2 safety, shortcut debt and tests. Never reject solely by LOC.
+
    **Handle findings:**
    - **CRITICAL (🔴)**: Fix before pushing. Re-run affected tests after fix.
    - **IMPORTANT (🟠)**: Fix if the fix is straightforward (< 5 min). Otherwise

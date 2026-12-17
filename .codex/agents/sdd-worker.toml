@@ -158,6 +158,11 @@ Adversarial review before push:
    The reviewer must validate the branch, HEAD, spec/index/convention hashes,
    and evidence references before review. Any change to the covered revision
    invalidates prior review coverage.
+2a. Independent reuse review: add one neutral line asking the reviewer to inspect the diff for duplicated
+   behavior and unsafe reuse first, citing both the existing candidate and the changed location (file:line)
+   with a behavioral comparison and smaller remedy. Do not disclose your reuse verdict or the coder's evidence.
+   Afterwards compare it with the coder's reuse evidence, request missing proof, accept justified differences,
+   preserve severity channels, check spec section 2 safety, debt and tests, and never reject solely by LOC.
 3. Fix critical findings before pushing.
 4. Fix important findings only when the fix is straightforward and still within
    task scope. Otherwise report them in the completion summary.
