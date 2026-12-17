@@ -49,7 +49,9 @@ def test_baked_render_replaces_all_three_lines(tmp_path: Path, monkeypatch: pyte
     )
     entry = _payload(tmp_path, text, monkeypatch)
     out = installer._rendered_payload(entry, "/v/parrot sdd worktree guard --hook || exit 2").decode()
-    assert '/v/parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2' in out
+    assert (
+        '/v/parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2' in out
+    )
     assert "/v/parrot sdd hooks coder-mark --hook || true" in out
     assert "'parrot sdd" not in out
 
@@ -77,4 +79,6 @@ def test_coder_gate_line_fails_closed_only_when_reachable() -> None:
         line = installer.CODER_GATE_HOOK_LINE.replace("parrot sdd hooks coder-gate --hook", cmd)
         env = {**os.environ, "PARROT_SDD_CODER_PREFLIGHT": preflight}
         result = subprocess.run(["sh", "-c", line], env=env)
-        assert result.returncode == expected, f"cmd={cmd}, preflight={preflight}, expected={expected}, got={result.returncode}"
+        assert (
+            result.returncode == expected
+        ), f"cmd={cmd}, preflight={preflight}, expected={expected}, got={result.returncode}"

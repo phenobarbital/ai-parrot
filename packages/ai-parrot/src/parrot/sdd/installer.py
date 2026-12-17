@@ -384,7 +384,9 @@ def dangerous_hook_command(*, portable: bool | None, root: Path | None = None) -
 
 
 #: HOTFIX-worker-coder-fallback-gate-3 — the coder fallback gate (PreToolUse) and engine mark (PostToolUse) lines.
-CODER_GATE_HOOK_LINE = 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
+CODER_GATE_HOOK_LINE = (
+    'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
+)
 _CODER_GATE_SUFFIX = ' sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
 CODER_MARK_HOOK_LINE = "parrot sdd hooks coder-mark --hook || true"
 _CODER_MARK_SUFFIX = " sdd hooks coder-mark --hook || true"
