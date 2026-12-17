@@ -55,6 +55,7 @@ from .models import (
     SkillVersion,
 )
 
+from parrot.conf import SKILL_EMBEDDING_MODEL
 from parrot.embeddings.registry import EmbeddingRegistry
 
 _SYNC_EMBEDDING_CONCURRENCY = 4
@@ -76,7 +77,12 @@ def _load_skill_encoder(model_name: str) -> Any:
         package_name="sentence-transformers",
         extra="embeddings",
     )
-    return module.SentenceTransformer(model_name)
+    try:
+        # Cached model: no Hugging Face Hub requests at boot, and it works offline.
+        return module.SentenceTransformer(model_name, local_files_only=True)
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).info("Skill encoder %s is not cached (%s); downloading it", model_name, exc)
+        return module.SentenceTransformer(model_name)
 
 
 def _sync_embedding_gate(model: Any) -> threading.BoundedSemaphore:
@@ -260,7 +266,7 @@ class SkillRegistry:
     def __init__(
         self,
         namespace: str = "default",
-        embedding_model: str | Any = "sentence-transformers/all-mpnet-base-v2",
+        embedding_model: str | Any = SKILL_EMBEDDING_MODEL,
         dimension: int = 768,
         redis_url: str | None = None,
         persistence_path: Path | None = None,
@@ -272,7 +278,7 @@ class SkillRegistry:
 
         Args:
             namespace: Namespace for skill isolation (org_id/agent_id)
-            embedding_model: Model for vector search
+            embedding_model: Model for vector search (default: ``SKILL_EMBEDDING_MODEL`` setting)
             dimension: Embedding dimension
             redis_url: Redis URL for storage
             persistence_path: Path for file-based persistence

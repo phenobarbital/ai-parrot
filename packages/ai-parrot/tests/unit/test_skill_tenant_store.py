@@ -115,7 +115,7 @@ class FakeEncoder:
 def _fake_st_module(dimension: int = 8, counter: dict | None = None) -> SimpleNamespace:
     """Build a fake ``sentence_transformers`` module."""
 
-    def factory(model_name: str) -> FakeEncoder:
+    def factory(model_name: str, **kwargs) -> FakeEncoder:
         if counter is not None:
             counter["loads"] = counter.get("loads", 0) + 1
         return FakeEncoder(model_name, dimension=dimension)
