@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1042 — repositories without their own rules stop receiving ai-parrot's conventions
 **Spec**: `sdd/specs/flows-conventions-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -223,10 +223,15 @@ See spec §4 Unit Tests, M1 rows, and the blueprint above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6559
+- Feature: flows-conventions-fixes
+- Implementation SHA: fdae00fd051a405c77ae2d2f9d402932724cd8c5
+- Closed at (UTC): 2026-12-17T14:45:07+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: opus · Backend: native · Model: opus · Attempts: 1 · Duration: ~1m · Tokens: n/a (attempt captured on missing ruff, adopted via recovery review, merged after ruff installed) |

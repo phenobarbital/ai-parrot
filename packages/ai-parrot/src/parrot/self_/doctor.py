@@ -408,6 +408,7 @@ def _check_sdd(root: Path) -> list[DoctorCheck]:
     checks.append(_check_ledger_hooks(root))
     checks.append(_check_guard_hook(status))
     checks.append(_check_worktree_tests(root))
+    checks.append(_check_project_conventions(root))
     checks.extend(_check_deny_rules(root))
     return checks
 
@@ -471,6 +472,24 @@ def _check_worktree_tests(root: Path) -> DoctorCheck:
         return DoctorCheck(name=name, ok=True, informational=True,
                            detail="no worktree test-isolation issue detected (pytest pythonpath, test_command, "
                                   "or not a Python project)")
+    cause, _, fix = problem.partition("; ")
+    return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
+
+
+def _check_project_conventions(root: Path) -> DoctorCheck:
+    """Informational: the repository lacks its own coder rules or still has the unfilled CONVENTIONS.md seed."""
+    name = "sdd: project conventions"
+    try:
+        from parrot.sdd.installer import project_conventions_gaps  # FEAT-1042 — lazy, like _check_worktree_tests
+    except ImportError:
+        return DoctorCheck(
+            name=name, ok=True, informational=True, detail="parrot.sdd.installer unavailable in this build"
+        )
+    problem = project_conventions_gaps(root)
+    if problem is None:
+        return DoctorCheck(
+            name=name, ok=True, informational=True, detail="repository rules and sdd/CONVENTIONS.md are in place"
+        )
     cause, _, fix = problem.partition("; ")
     return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
 
