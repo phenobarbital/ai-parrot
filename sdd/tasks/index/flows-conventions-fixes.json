@@ -59,16 +59,17 @@
       "feature_id": "FEAT-1042",
       "feature": "flows-conventions-fixes",
       "spec": "sdd/specs/flows-conventions-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:36+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T14:45:14+00:00",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: owns installer.py, doctor.py, test_installer.py and test_doctor_sdd.py; imports nothing from conventions.py.",
-      "file": "sdd/tasks/active/TASK-6560-conventions-gap-report.md"
+      "file": "sdd/tasks/completed/TASK-6560-conventions-gap-report.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6561",
