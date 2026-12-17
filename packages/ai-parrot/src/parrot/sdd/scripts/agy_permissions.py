@@ -1148,7 +1148,7 @@ _SPEC_VERBS = frozenset(
 #: the `parrot sdd <noun> <verb>` surface the four agy SDD skills use; None = every verb
 _PARROT_SDD: dict[str, frozenset[str] | None] = {
     "worktree": frozenset({"ensure", "root", "status", "list", "baseline", "sync-base"}),
-    "task": frozenset({"close", "finalize", "graph", "state", "review", "heal"}),
+    "task": frozenset({"close", "complexity", "finalize", "graph", "state", "review", "heal"}),
     "ids": frozenset({"reserve", "check", "ledger"}),
     "spec": _SPEC_VERBS,
     "brief": frozenset({"plan", "write-index"}),

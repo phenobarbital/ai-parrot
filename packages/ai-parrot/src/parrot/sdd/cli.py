@@ -329,6 +329,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "finalize": ("finalize_task", (), "Finalize a task from its evidence file."),
         "heal": ("heal_orphans", (), "Re-attach orphaned task files to their per-spec index."),
         "graph": ("check_task_graph", (), "Validate a per-spec index task graph."),
+        "complexity": ("task_complexity", (), "Report the strong-seat share of a planned feature."),
         "state": ("check_task_state", (), "Read-only backstop for stalled task files."),
         "review": ("review_checkpoint", (), "Review: prepare | validate | record."),
     },
