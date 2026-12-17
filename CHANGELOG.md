@@ -9,6 +9,22 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.0.2] — 2026-12-17 — Shared embedding/dataset caches, tool efficiency, turn metrics, SDD coder recovery
+
+### Added
+- **Shared embedding model registry** (FEAT-1035): raw encoder loads are coordinated with lease lifetimes; agents and `SkillRegistry` acquire shared encoders with tenant isolation and cleanup.
+- **Shared catalog dataset snapshots**: private managers adopt authorized snapshots, the owner is polled and drained through `DatasetRefreshScheduler`, and server-resolved catalog query slugs are registered for adoption. Snapshot coalescing, change fencing, stale limits and failed-load back-off are enforced.
+- **Adaptive tool-execution efficiency** (FEAT-1036): tool trust flags and authorized success reuse in `ToolManager`. Deferred PandasAgent data tools are counted.
+- **Per-turn performance metrics** (FEAT-1037): turn performance recorder, `TurnPerformanceEvent` and turn histograms in `MetricsSubscriber`.
+- SDD tooling: shared reuse-first procedure and skill with independent review (FEAT-1038); coder delivery recovery tools for `sdd-worker` (FEAT-1039); complexity planning report via `parrot sdd task complexity`, and `escalated_from` recorded on attempts (FEAT-1040).
+
+### Fixed
+- Recovery snapshots are protected, credential rename chains are excluded, and patch-layer transfer is refused when an earlier layer changed the path.
+- SDD sandbox baseline checkout works without Git admin writes, and relative baseline scratch paths are handled.
+- E2E accepts enumerated parametrized pytest node IDs. The SDD review checkpoint tolerates missing repository convention copies.
+
+---
+
 ## [3.0.1] — 2026-12-15 — Odoo field-service toolkit, prompt caching, dataset REPL sync
 
 ### Added
