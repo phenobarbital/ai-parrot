@@ -241,4 +241,9 @@ def test_setup_registers_catalog_store_cleanup():  # AC-9
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 3 · Duration: ~780s
+
+Pooled PgCatalogStore (`_connection()`, `get_many`, `aclose`, `close_shared_catalog_stores`), `_load_stored_catalog_rows` prefers `get_many` and fails closed, and BotManager closes the shared pools on app cleanup. Attempts 1-2 were rejected: attempt 2 left an undeclared 0-byte `base_tool.py` and its `get_many` test fed non-string ids into the new `isinstance(str)` filter. I recovery-reviewed both, excluded the stray file, and the repair attempt 3 fixed the test and merged.
+
+Validation: datacatalog + manager tests 223 pass; the 3 failures (test_caller, 2x test_sql_toolkit_gate) fail on the base too. ruff clean. The merge-tier sweep reported `failed` (260 failures across unrelated PandasAgent/ontology suites); re-running those suites on a baseline tree and on this branch gave identical results (3 failed, 197 passed), so no new red was attributable to this change, but the sweep's own verdict was not green.
+
