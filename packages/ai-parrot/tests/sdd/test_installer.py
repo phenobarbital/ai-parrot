@@ -25,6 +25,7 @@ from parrot.sdd.installer import (
     guard_hook_command,
     install_sdd_integration,
     load_manifest,
+    project_conventions_gaps,
     sdd_status,
     uninstall_sdd_integration,
 )
@@ -1066,6 +1067,58 @@ def test_install_prints_worktree_tests_note(empty_repo: Path) -> None:
     actions = install_sdd_integration(empty_repo, hosts=("codex",))
     assert any(a.startswith("note: worktree tests") and "pythonpath" in a for a in actions)
     assert not any(a.startswith("note: worktree tests") for a in install_sdd_integration(empty_repo, dry_run=True))
+
+
+def _seed_text() -> str:
+    from importlib import resources
+
+    return (resources.files("parrot.sdd") / "_assets" / "sdd" / "CONVENTIONS.md").read_text(encoding="utf-8")
+
+
+def _write(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode("utf-8"))
+
+
+def test_project_conventions_gaps_missing_rule(empty_repo: Path) -> None:
+    """No .agent/rules file, filled CONVENTIONS.md: the cause names the rule file."""
+    _write(empty_repo, "sdd/CONVENTIONS.md", "# Real rules\n")
+    gap = project_conventions_gaps(empty_repo)
+    assert gap is not None
+    cause, _, fix = gap.partition("; ")
+    assert ".agent/rules/codebase-conventions.md" in cause
+    assert "unfilled template" not in cause
+    assert ".agent/rules/codebase-conventions.md" in fix and "sdd/CONVENTIONS.md" in fix
+
+
+def test_project_conventions_gaps_seed_conventions(empty_repo: Path) -> None:
+    """Rule present, CONVENTIONS.md equal to the seed (LF and CRLF): the cause names sdd/CONVENTIONS.md."""
+    _write(empty_repo, ".agent/rules/codebase-conventions.md", "rules\n")
+    seed = _seed_text()
+    for text in (seed, seed.replace("\r\n", "\n").replace("\n", "\r\n") + "\n"):
+        _write(empty_repo, "sdd/CONVENTIONS.md", text)
+        gap = project_conventions_gaps(empty_repo)
+        assert gap is not None
+        cause, _, _fix = gap.partition("; ")
+        assert "sdd/CONVENTIONS.md is still the unfilled template" in cause
+        assert ".agent/rules" not in cause
+    (empty_repo / "sdd" / "CONVENTIONS.md").unlink()
+    gap = project_conventions_gaps(empty_repo)
+    assert gap is not None and "sdd/CONVENTIONS.md is missing" in gap.partition("; ")[0]
+
+
+def test_project_conventions_gaps_none_when_filled(empty_repo: Path) -> None:
+    """Both present and the CONVENTIONS.md differs from the seed: None."""
+    _write(empty_repo, ".agent/rules/codebase-conventions.md", "rules\n")
+    _write(empty_repo, "sdd/CONVENTIONS.md", _seed_text() + "\n- Use tabs.\n")
+    assert project_conventions_gaps(empty_repo) is None
+
+
+def test_install_prints_project_conventions_note(empty_repo: Path) -> None:
+    """install_sdd_integration on a fresh repository notes the missing conventions."""
+    actions = install_sdd_integration(empty_repo, hosts=("codex",))
+    assert any(a.startswith("note: project conventions — ") for a in actions)
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
