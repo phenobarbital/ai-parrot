@@ -241,3 +241,135 @@ bot.events.subscribe(InvokeFailedEvent, log_turn)
 
 `TurnCompletedEvent` (FEAT-886) carries the saved turn too, but it is published to the turn bus only, never
 to the lifecycle `EventRegistry`, and it is not emitted for failed turns; it is not the audit event.
+
+## 10.6 Per-turn performance summary (FEAT-1037)
+
+### Purpose
+
+Investigating a Verizon chat 504 required instrumenting the client, tools and scoped setup separately. Ten main calls fell to three, while a parallel auxiliary call was visible on a repeat. Two subsequent sessions with warm datasets and encoder took 5.68 and 5.57 seconds through the calculation, including about 4.6 seconds resolving the view. Those sessions excluded LLM and HTTP time. A timeout alone cannot identify resource exhaustion.
+
+To address this, AI-Parrot exposes one opt-in, privacy-preserving performance summary per logical turn across direct calls and AgentTalk, including cold setup, model rounds, tools, datasets and embedding reuse. The feature is **opt-in** via `AbstractBot.collect_turn_performance=True` (default off) and records only numeric, bounded fields — never prompts, payloads, identities or dataset names. When enabled, the system emits a `TurnPerformanceEvent` lifecycle event, logs a local `performance` entry, and invokes the overridable `on_turn_performance` hook.
+
+### Public API
+
+- [`TurnPerformanceMetrics`](ref:parrot.observability.turn) — frozen per-turn summary with bounded fields
+- [`capture_turn_performance`](ref:parrot.observability.turn) — context manager for direct callers to own or borrow a turn measurement
+- [`AbstractBot.collect_turn_performance`](ref:parrot.bots.abstract) — opt-in flag (default `False`)
+- [`AbstractBot.on_turn_performance`](ref:parrot.bots.abstract) — hook to receive the sanitized terminal value
+- [`AgentTalk`](ref:parrot.handlers.agent) — `agent_talk` boundary and `Server-Timing` header
+
+### Configuration & Parameters
+
+**Opt-in flag**
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `collect_turn_performance` | `bool` | `False` | Enable per-turn performance collection on the bot |
+
+**Metrics fields**
+
+| Field | Unit | Meaning | Null vs zero |
+|---|---|---|---|
+| `boundary` | — | `direct` or `agent_talk` | — |
+| `streaming` | — | `True` for streaming responses | — |
+| `status` | — | `success`, `failed`, `paused`, `cancelled`, `closed` | — |
+| `coverage` | — | `complete` or `partial` | `partial` when observations are lost |
+| `total_ms` | ms | Wall-clock duration of the turn | — |
+| `scoped_setup_ms` | ms | Scoped agent construction time | `None` = not measured |
+| `catalog_resolution_ms` | ms | Catalog view resolution time | `None` = not measured |
+| `dataset_fetch_ms` | ms | Dataset snapshot fetch time | `None` = not measured |
+| `snapshot_wait_ms` | ms | Time waiting for a snapshot lock | `None` = not measured |
+| `embedding_acquisition_ms` | ms | Encoder lease or load time | `None` = not measured |
+| `llm_duration_ms` | ms | Total LLM API call time | `None` = not measured |
+| `tool_duration_ms` | ms | Total tool body execution time | `None` = not measured |
+| `first_chunk_ms` | ms | Time to first nonempty output | `None` = not measured |
+| `llm_rounds` | count | Primary generations (including final response) | `None` = unknown |
+| `tool_rounds` | count | Primary responses requesting tools | `None` = unknown |
+| `provider_attempts` | count | Actual SDK send attempts | `None` = unknown |
+| `retries` | count | Retries of the same logical generation | `None` = unknown |
+| `auxiliary_calls` | count | Non-primary LLM calls | `None` = unknown |
+| `repair_calls` | count | LLM calls for reformatting | `None` = unknown |
+| `tool_dispatches` | count | Tool dispatch attempts | `None` = unknown |
+| `tool_calls` | count | Actual tool body starts | `None` = unknown |
+| `tool_failures` | count | Failed tool executions | `None` = unknown |
+| `dataset_cache_hits` | count | Catalog snapshot cache hits | `None` = unknown |
+| `dataset_cache_misses` | count | Catalog snapshot cache misses | `None` = unknown |
+| `embedding_model_reused` | — | `True` on reuse, `False` on cold load | `None` = unavailable |
+
+**Boundaries**
+
+- `direct`: Starts at entry to `ask` or consumption of `ask_stream`; ends on terminal response, error, pause, cancellation or explicit close.
+- `agent_talk`: Starts just before leasing the scoped agent (includes queueing and cold construction); ends on terminal response.
+
+Phase totals may overlap (e.g., `llm_duration_ms` and `tool_duration_ms` run concurrently). `total_ms` is wall time.
+
+### Usage Examples
+
+**Enabling on an agent**
+
+```python
+from parrot.bots.abstract import AbstractBot
+
+bot = MyAgent(name="my-agent", collect_turn_performance=True)
+result = await bot.ask("hello")
+```
+
+**Overriding `on_turn_performance`**
+
+```python
+from parrot.observability.turn import TurnPerformanceMetrics
+
+class MyAgent(AbstractBot):
+    async def on_turn_performance(self, performance: TurnPerformanceMetrics) -> None:
+        # Custom handling: send to external system, enrich with business context, etc.
+        self.logger.info("turn performance", extra={"performance": performance.model_dump()})
+```
+
+**Direct caller with `capture_turn_performance`**
+
+```python
+from parrot.observability.turn import capture_turn_performance
+
+async def my_function():
+    with capture_turn_performance(boundary="direct", streaming=False) as recorder:
+        # ... do work ...
+        recorder.add("llm_duration_ms", 123.4)
+        recorder.add("tool_calls", 1)
+    # `recorder.summary` is available after the context exits
+```
+
+**Sample sanitized summary**
+
+The two-call fixture (primary calculation + formatting) yields:
+
+```json
+{"llm_rounds":2,"tool_rounds":1,"tool_calls":1,"provider_attempts":2}
+```
+
+**Sample `Server-Timing` header**
+
+Non-streaming AgentTalk responses include a header listing measured, non-null durations:
+
+```
+Server-Timing: app;dur=5680.2, setup;dur=12.0, catalog;dur=4600.5, llm;dur=830.1, tool;dur=210.4
+```
+
+**PromQL for turn duration**
+
+```promql
+histogram_quantile(0.95, sum(rate(parrot_agent_turn_duration_bucket{agent_name="my-agent"}[5m])) by (le))
+```
+
+### Gotchas
+
+- **Phase overlap**: Phase totals (`llm_duration_ms`, `tool_duration_ms`, etc.) may overlap because they measure wall time, not CPU time.
+- **504 never carries the header**: A gateway-replaced 504 response never reaches the client, so the `Server-Timing` header is absent; use the log/metric for timeouts.
+- **Streams carry no header**: Streaming responses send headers before the turn ends and never include `Server-Timing`.
+- **Provider coverage**: Google provides exact generation accounting (Known Shortcut); other providers may report partial totals, in which case `coverage` becomes `partial`.
+- **M4 fields need FEAT-1034/1035**: `dataset_cache_hits`, `dataset_cache_misses`, `snapshot_wait_ms` and `embedding_model_reused` require FEAT-1034 (dataset snapshots) and FEAT-1035 (shared encoder) to be merged.
+- **No identifiers anywhere**: The `TurnPerformanceEvent` carries no user, session, tenant, prompt, dataset or model identifiers — only `agent_name` and the frozen summary.
+- **Unknown vs zero**: `None` denotes an unknown or unmeasured value; `0` denotes an observed absence (e.g., `tool_calls=0` means no tools were executed).
+
+### Related
+
+- [10.5 Invoke events](#105-invoke-events-carry-the-turn-question-response-turn-id)
