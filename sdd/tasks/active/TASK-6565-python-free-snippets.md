@@ -28,14 +28,18 @@ its own lane; do not close it here.
 - Create `parrot/sdd/scripts/hook_context.py` and `parrot/sdd/scripts/task_started.py`, with
   the spec §3 M4 skeletons.
 - Add the rows `closeout.context` and `task.started` to `VERBS` in `parrot/sdd/cli.py`.
-- Rewrite the seven asset sources:
-  - `sdd-done`: claude and agent;
-  - `sdd-start`: claude and agent;
-  - `sdd-fix`: claude, agent and the codex skill.
-- Run `scripts/sdd/check_asset_sync.py --write`.
 - Add `Scenario` entries `hook_context` and `task_started` to
   `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py`.
-- Create `tests/sdd_scripts/test_python_free_snippets.py` with the three M4 tests.
+- Create `tests/sdd_scripts/test_python_free_snippets.py` with the first two M4 tests
+  (`test_hook_context_matches_heredoc_keys`, `test_task_started_is_best_effort`).
+- **Instruction text is applied from the host, not by this task's coder.** A worker sandbox cannot
+  write `.claude/commands/` (`protected_paths.py`).
+  - `sdd-fix` (claude, agent, codex skill + mirrors): already applied, commit `8340331317`.
+  - `sdd-done` and `sdd-start` (claude, agent + mirrors) and the third test
+    `test_shipped_snippets_need_no_python3`: applied from the host **after** this task's code merges.
+    They name `parrot sdd closeout context` / `parrot sdd task started`, and
+    `test_installer.py::test_sdd_flow_in_foreign_repo` (in the feature's test contract) fails while a
+    documented `(noun, verb)` pair is missing from `VERBS`.
 
 **NOT in scope**: the `python3` mentions in `sdd-worker` (uuid, it already has a fallback) and
 in `sdd/templates/task.md`; the `sdd-brief` copies (TASK-6566).
@@ -49,22 +53,8 @@ in `sdd/templates/task.md`; the `sdd-brief` copies (TASK-6566).
 | `packages/ai-parrot/src/parrot/sdd/scripts/hook_context.py` | CREATE | `build_context` + `main` |
 | `packages/ai-parrot/src/parrot/sdd/scripts/task_started.py` | CREATE | `main` (best-effort event) |
 | `packages/ai-parrot/src/parrot/sdd/cli.py` | MODIFY | Two `VERBS` rows |
-| `.claude/commands/sdd-done.md` | MODIFY | Heredoc → `parrot sdd closeout context` |
-| `.agent/workflows/sdd-done.md` | MODIFY | Same |
-| `.claude/commands/sdd-start.md` | MODIFY | Heredoc → `parrot sdd task started` |
-| `.agent/workflows/sdd-start.md` | MODIFY | Same |
-| `.claude/commands/sdd-fix.md` | MODIFY | Token via `od` |
-| `.agent/workflows/sdd-fix.md` | MODIFY | Same |
-| `.agents/skills/sdd-fix/SKILL.md` | MODIFY | Same |
-| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-start.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-start.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md` | MODIFY | Regenerated |
 | `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | Two `Scenario` entries |
-| `tests/sdd_scripts/test_python_free_snippets.py` | CREATE | Three tests |
+| `tests/sdd_scripts/test_python_free_snippets.py` | CREATE | Two tests (the host adds the third) |
 
 ---
 
@@ -108,20 +98,6 @@ from parrot.knowledge.wiki.project import find_shared_root  # verified: packages
     {"path": "packages/ai-parrot/src/parrot/sdd/scripts/hook_context.py", "action": "CREATE"},
     {"path": "packages/ai-parrot/src/parrot/sdd/scripts/task_started.py", "action": "CREATE"},
     {"path": "packages/ai-parrot/src/parrot/sdd/cli.py", "action": "MODIFY"},
-    {"path": ".claude/commands/sdd-done.md", "action": "MODIFY"},
-    {"path": ".agent/workflows/sdd-done.md", "action": "MODIFY"},
-    {"path": ".claude/commands/sdd-start.md", "action": "MODIFY"},
-    {"path": ".agent/workflows/sdd-start.md", "action": "MODIFY"},
-    {"path": ".claude/commands/sdd-fix.md", "action": "MODIFY"},
-    {"path": ".agent/workflows/sdd-fix.md", "action": "MODIFY"},
-    {"path": ".agents/skills/sdd-fix/SKILL.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-start.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-start.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-fix.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-fix.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-fix/SKILL.md", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py", "action": "MODIFY"},
     {"path": "tests/sdd_scripts/test_python_free_snippets.py", "action": "CREATE"}
   ],
@@ -139,10 +115,10 @@ from parrot.knowledge.wiki.project import find_shared_root  # verified: packages
 ### Steps (in order)
 1. Create the two scripts and the `VERBS` rows. *Why*: the `parrot` launcher runs them with the
    managed or project interpreter, never `python3` from PATH.
-2. Rewrite the snippets in the seven asset sources, then `check_asset_sync.py --write`.
-   *Why*: sources are the truth (ci.yml:172-173).
-3. Add the two `Scenario` entries and the new test file; run the Validation Commands and
-   `check_asset_sync.py --check`.
+2. Add the two `Scenario` entries and the new test file (two tests); run the Validation Commands.
+3. (Host, after this task's merge.) The `sdd-done` / `sdd-start` snippets are rewritten to call the two
+   new verbs, `_assets/` is regenerated and `test_shipped_snippets_need_no_python3` is added. *Why*: the
+   sources are protected, and the text may only name verbs that are already in `VERBS`.
 
 ### `packages/ai-parrot/src/parrot/sdd/scripts/hook_context.py` (CREATE)
 ```python
@@ -224,16 +200,15 @@ if __name__ == "__main__":
         "context": ("hook_context", (), "Write the /sdd-done closeout hook context JSON."),
 ```
 
-### Asset sources (MODIFY)
+### Asset sources (applied from the host — do not edit)
 ```bash
-# sdd-done (claude :207, agent :206; occurrences 1 each): keep the env-variable prefix lines; replace
-#   `… DRY_RUN="${DRY_RUN:-}" python3 - "$HOOKS_DIR/context.json" <<'PY'` + the Python body + `PY` with
-#   `… DRY_RUN="${DRY_RUN:-}" parrot sdd closeout context "$HOOKS_DIR/context.json"`
-# sdd-start (claude :131, agent :128; occurrences 1 each): replace the `python3 - … <<'PYEOF' || true` block through
-#   its closing `PYEOF` with: parrot sdd task started "<TASK-NNN>" "<feature-slug>" || true
-# sdd-fix (claude :65, agent :69, codex skill :76; occurrences 1 each): replace
-#   `python3 -c "import secrets; print(secrets.token_hex(4))"` with `od -An -N4 -tx1 /dev/urandom | tr -d ' \n'`
-# FILL IN: keep each surrounding sentence grammatical; then run `python scripts/sdd/check_asset_sync.py --write` — bounded by AC7
+# sdd-fix: done (8340331317). After this task's merge the host replaces, in sdd-done (claude, agent):
+#   `… DRY_RUN="${DRY_RUN:-}" python3 - "$HOOKS_DIR/context.json" <<'PY'` … `PY`
+#   with `… DRY_RUN="${DRY_RUN:-}" parrot sdd closeout context "$HOOKS_DIR/context.json"`
+# and in sdd-start (claude, agent): the `python3 - … <<'PYEOF' || true` … `PYEOF` block
+#   with `parrot sdd task started "<TASK-NNN>" "<feature-slug>" || true`.
+# So `closeout context` reads every variable from the environment and takes the output path as its only
+# argument; `task started` takes exactly the two positional arguments.
 ```
 
 ### `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` (MODIFY)
@@ -256,8 +231,6 @@ import pytest
 
 from parrot.sdd.scripts import hook_context, task_started
 
-_ASSETS = Path(__file__).resolve().parents[2] / "packages/ai-parrot/src/parrot/sdd/_assets"
-
 
 def test_hook_context_matches_heredoc_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The 11 keys and their types; a missing FEAT_ID → main returns 2."""
@@ -269,23 +242,22 @@ def test_task_started_is_best_effort(tmp_path: Path, monkeypatch: pytest.MonkeyP
     # FILL IN: bounded by AC6
 
 
-def test_shipped_snippets_need_no_python3() -> None:
-    """No python3 in any host twin of sdd-done, sdd-start or sdd-fix under _assets/."""
-    # FILL IN: glob _ASSETS for **/sdd-done*.md, **/sdd-start*.md, **/sdd-fix*.md and the sdd-done/sdd-start/sdd-fix SKILL.md; assert "python3" not in text — bounded by AC7
+# test_shipped_snippets_need_no_python3 (AC7) is appended by the host together with the sdd-done /
+# sdd-start text, after this task's merge — do not add it here.
 ```
 
 ### FILL IN checklist
 - [ ] `hook_context.build_context`; bounded by AC6
 - [ ] `task_started.main` body; bounded by AC6
-- [ ] the asset rewrites and the regeneration; bounded by AC7
 - [ ] the `hook_context` Scenario; bounded by AC6
-- [ ] the three test bodies; bounded by AC6, AC7
+- [ ] the two test bodies; bounded by AC6
 
 ---
 
 ## Acceptance Criteria
 
-- [ ] Spec AC6 and AC7 hold; `check_asset_sync.py --check` passes.
+- [ ] Spec AC6 holds; `check_asset_sync.py --check` passes.
+- [ ] Spec AC7 holds once the host has applied the `sdd-done` / `sdd-start` text and the third test.
 - [ ] `ruff check` is clean on the new and changed Python files.
 
 ## Validation Commands
@@ -307,8 +279,12 @@ See spec §4 Unit Tests, M4 rows.
 ## Agent Instructions
 
 1. Work in the feature worktree; this task shares no file with TASK-6562..6564 or TASK-6566.
-2. Re-run each `grep -c`; implement; regenerate `_assets/`; run the Validation Commands.
-3. Commit only this task's files; close with `parrot sdd task close TASK-6565 sdd-installer-fixes verified`.
+2. Re-run each `grep -c`; implement; run the Validation Commands. Do not touch `_assets/` or any `.claude/`, `.agent/`, `.agents/` file.
+3. Commit only this task's files.
+4. **After this task's merge, do not close it yet.** Stop and ask the host operator to apply the
+   `sdd-done` / `sdd-start` text and `test_shipped_snippets_need_no_python3`. When that commit is on
+   the feature branch, run the Validation Commands again (three tests now), then close with
+   `parrot sdd task close TASK-6565 sdd-installer-fixes verified`.
 
 ---
 
