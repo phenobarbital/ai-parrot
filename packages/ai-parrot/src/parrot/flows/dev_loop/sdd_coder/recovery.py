@@ -256,8 +256,20 @@ class RecoveryStore:
 
     # -- holds ---------------------------------------------------------------
 
-    async def hold(self, attempt_uid: str, *, task_id: str, branch: str, path: str, execution_id: str = "") -> None:
+    async def hold(
+        self,
+        attempt_uid: str,
+        *,
+        task_id: str,
+        branch: str,
+        path: str,
+        execution_id: str = "",
+        meta: Optional[Dict[str, str]] = None,
+    ) -> None:
         """Persist the ownership hold BEFORE the attempt does any work.
+
+        ``meta`` (feature worktree/branch, task file) is stored so a restarted engine can resume the review under
+        the same authenticated ownership.
 
         Raises:
             RecoveryCaptureError: the hold could not be made durable.
@@ -270,6 +282,7 @@ class RecoveryStore:
             "path": path,
             "execution_id": execution_id,
             "snapshot_digest": "",
+            "meta": dict(meta or {}),
             "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         async with self.lock_for(attempt_uid):
@@ -1153,3 +1166,200 @@ class RecoveryStore:
             shutil.rmtree(final)  # a previous failed run of the same decision; never the source or the snapshot
         os.replace(tmp, final)
         _atomic_write(attempt_dir / "transfer.json", _canonical(manifest))
+
+    # -- durable retention across cleanup and restart (FEAT-1039 M5) -------------------------------------
+
+    def _inventory_sync(self) -> Dict[str, Dict[str, Any]]:
+        """Classify every attempt directory: ``held`` / ``released`` / ``unknown`` (never a reason to delete)."""
+        out: Dict[str, Dict[str, Any]] = {}
+        if self.root is None or not self.root.is_dir():
+            return out
+        for child in sorted(self.root.iterdir()):
+            if not child.is_dir():
+                continue
+            rec = self._read_json(child / "hold.json")
+            valid = (
+                rec is not None
+                and rec.get("state") in ("held", "released")
+                and str(rec.get("attempt_uid", "")) == child.name
+                and _ATTEMPT_UID_RE.match(child.name) is not None
+            )
+            if not valid:
+                out[child.name] = {"state": "unknown", "attempt_uid": child.name}
+                continue
+            assert rec is not None
+            raw = (child / "hold.json").read_bytes() if (child / "hold.json").exists() else b""
+            out[child.name] = dict(rec, fingerprint=hashlib.sha256(raw).hexdigest())
+        return out
+
+    async def inventory(self) -> Dict[str, Dict[str, Any]]:
+        """``attempt_uid -> record`` for every attempt directory, merged with in-memory holds."""
+        found = await asyncio.to_thread(self._inventory_sync)
+        for uid, rec in self._held.items():
+            if uid not in found and rec.get("state") == "held":
+                found[uid] = dict(rec)
+        return found
+
+    @staticmethod
+    def owned_by(record: Dict[str, Any], execution_id: str) -> bool:
+        """True when *record* belongs to *execution_id* (the legacy no-execution scope owns empty-owner holds)."""
+        return str(record.get("execution_id", "")) == (execution_id or "")
+
+    async def reconstruct(
+        self, execution_id: str, *, active_tasks: Set[str], worktree: str
+    ) -> Dict[str, Dict[str, Any]]:
+        """Rebuild the in-memory holds of *execution_id* from durable evidence after a restart.
+
+        Only a readable, held record owned by this exact execution, whose task is verifiably inactive and whose
+        recorded feature worktree is *worktree*, is adopted. Unknown, foreign, active or unverifiable records are
+        left untouched on disk (and keep blocking removal); a timeout never changes that.
+
+        Returns:
+            The adopted ``attempt_uid -> record`` map.
+        """
+        adopted: Dict[str, Dict[str, Any]] = {}
+        for uid, rec in (await self.inventory()).items():
+            if rec.get("state") != "held" or not self.owned_by(rec, execution_id) or not execution_id:
+                continue
+            if str(rec.get("task_id", "")) in active_tasks:
+                self.logger.warning("recovery hold %s has unknown activity; not adopted", uid)
+                continue
+            if rec.get("meta", {}).get("feature_worktree") not in ("", None, worktree):
+                continue
+            async with self.lock_for(uid):
+                self._held.setdefault(uid, {k: v for k, v in rec.items() if k != "fingerprint"})
+            adopted[uid] = rec
+        return adopted
+
+    @contextlib.asynccontextmanager
+    async def retention_gate(self, execution_id: str):
+        """Serialize with capture/resolution/transfer of every unreleased attempt and recheck their hashes.
+
+        Yields the inventory observed UNDER the attempt locks, so a decision racing the caller is either complete
+        before the caller looks or waits until the caller is done.
+
+        Raises:
+            RecoveryReviewError: ``recovery_stale`` when the durable state keeps changing under the locks.
+        """
+        for _ in range(3):
+            first = await self.inventory()
+            uids = sorted(uid for uid, rec in first.items() if rec.get("state") != "released")
+            async with contextlib.AsyncExitStack() as stack:
+                for uid in uids:
+                    await stack.enter_async_context(self.lock_for(uid))
+                second = await self.inventory()
+                if {u: second.get(u, {}).get("fingerprint") for u in uids} == {
+                    u: first[u].get("fingerprint") for u in uids
+                } and {u for u, r in second.items() if r.get("state") != "released"} == set(uids):
+                    yield second
+                    return
+        raise RecoveryReviewError("recovery_stale", "recovery state kept changing; retry once it settles")
+
+    async def release_branch(self, branch: str) -> None:
+        """Release every unreleased hold recorded for *branch* (it was merged, so nothing is left to review)."""
+        for uid, rec in (await self.inventory()).items():
+            if rec.get("state") == "held" and rec.get("branch") == branch and not rec.get("snapshot_digest"):
+                await self.release(uid)
+
+    async def annotate(self, attempt_uid: str, **fields: str) -> None:
+        """Merge attribution (``cause``/``backend``/``model``) into an existing hold; never creates one."""
+        async with self.lock_for(attempt_uid):
+            record = self._held.get(attempt_uid)
+            if record is None and self.root is not None:
+                record = await asyncio.to_thread(self._read_json, self._hold_path(attempt_uid))
+            if not isinstance(record, dict) or record.get("state") not in ("held", "released"):
+                return
+            merged = dict(record, **{k: v for k, v in fields.items() if v})
+            if self.root is not None:
+                try:
+                    await asyncio.to_thread(self._write_hold_sync, attempt_uid, merged)
+                except OSError:
+                    self.logger.warning("could not annotate hold of %s", attempt_uid, exc_info=True)
+                    return
+            if record.get("state") == "held":
+                self._held[attempt_uid] = merged
+
+    def _purge_sync(self, attempt_uid: str) -> bool:
+        directory = self._attempt_dir(attempt_uid)
+        record = self._read_json(directory / "hold.json")
+        if not record or record.get("state") != "released":
+            return False  # never purge a hold that is not provably released
+        decision = self._read_json(directory / "decision.json") or {}
+        transfer = self._read_json(directory / "transfer.json") or {}
+        audit = {
+            "attempt_uid": attempt_uid,
+            "task_id": record.get("task_id", ""),
+            "execution_id": record.get("execution_id", ""),
+            "cause": record.get("cause", ""),
+            "backend": record.get("backend", ""),
+            "model": record.get("model", ""),
+            "decision": decision.get("decision", ""),
+            "path_count": decision.get("path_count", 0),
+            "selected": len(transfer.get("files", {})) if transfer.get("state") == "verified" else 0,
+            "excluded": len(transfer.get("excluded", [])) if transfer.get("state") == "verified" else 0,
+            "failed_transfer": transfer.get("state") == "failed",
+            "purged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        _atomic_write(directory / "audit.json", _canonical(audit))
+        shutil.rmtree(directory / "snapshots", ignore_errors=True)  # private source bytes; receipts stay
+        return True
+
+    async def purge(self, attempt_uids: Sequence[str]) -> int:
+        """Delete the private snapshot bytes of released attempts whose removal already succeeded."""
+        purged = 0
+        for uid in attempt_uids:
+            async with self.lock_for(uid):
+                with contextlib.suppress(OSError, RecoveryCaptureError):
+                    purged += 1 if await asyncio.to_thread(self._purge_sync, uid) else 0
+        return purged
+
+    def _metrics_sync(self) -> Dict[str, Any]:
+        counts: Dict[Tuple[str, str, str, str], int] = {}
+        out: Dict[str, Any] = {"pending": 0, "unknown": 0, "selected": 0, "excluded": 0, "failed_transfers": 0}
+        if self.root is None or not self.root.is_dir():
+            return dict(out, by=[])
+        for child in sorted(self.root.iterdir()):
+            if not child.is_dir():
+                continue
+            rec = self._read_json(child / "hold.json")
+            if not rec or rec.get("state") not in ("held", "released") or rec.get("attempt_uid") != child.name:
+                out["unknown"] += 1
+                continue
+            decision = self._read_json(child / "decision.json")
+            audit = self._read_json(child / "audit.json") or {}
+            transfer = self._read_json(child / "transfer.json") or {}
+            if rec.get("state") == "held" or not decision:
+                if rec.get("state") == "held":
+                    out["pending"] += 1
+                continue  # a final decision is counted once, from its single compare-and-swap receipt
+            key = (
+                str(rec.get("cause") or "unknown"),
+                str(decision.get("decision", "")),
+                str(rec.get("backend") or "unknown"),
+                str(rec.get("model") or "unknown"),
+            )
+            counts[key] = counts.get(key, 0) + 1
+            if audit:
+                out["selected"] += int(audit.get("selected", 0))
+                out["excluded"] += int(audit.get("excluded", 0))
+                out["failed_transfers"] += 1 if audit.get("failed_transfer") else 0
+            elif transfer.get("state") == "verified":
+                out["selected"] += len(transfer.get("files", {}))
+                out["excluded"] += len(transfer.get("excluded", []))
+            elif transfer.get("state") == "failed":
+                out["failed_transfers"] += 1
+        out["by"] = [
+            {"cause": c, "decision": d, "backend": b, "model": m, "count": n}
+            for (c, d, b, m), n in sorted(counts.items())
+        ]
+        return out
+
+    async def metrics(self) -> Dict[str, Any]:
+        """Unique-receipt counts by cause, decision, backend and model; pending and unknown reported apart.
+
+        ``feedback_eligible`` counts only verified implementation defects: an invalid contract or an
+        infrastructure cause alone never justifies model feedback or suspension.
+        """
+        data = await asyncio.to_thread(self._metrics_sync)
+        data["feedback_eligible"] = sum(r["count"] for r in data["by"] if r["cause"] == "implementation_defect")
+        return data
