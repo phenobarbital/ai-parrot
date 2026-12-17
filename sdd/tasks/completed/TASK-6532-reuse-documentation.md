@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1038 - Reuse existing code before implementing an SDD task
 **Spec**: `sdd/specs/sdd-worker-reuse-first.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6526, TASK-6531
@@ -108,4 +108,15 @@ Use the feature worktree and read §2, §3 and §5 of the spec. Verify dependenc
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6532
+- Feature: sdd-worker-reuse-first
+- Implementation SHA: d0ae770a89b3596f380f9200ebcedff29d0d1dbf
+- Closed at (UTC): 2026-12-17T00:44:34+00:00
+- Fix commits: d0ae770a89b3596f380f9200ebcedff29d0d1dbf
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 · Duration: 117s · Tokens: 864336 in / 5628 out |

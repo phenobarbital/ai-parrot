@@ -61,6 +61,7 @@ Evaluate the implementation across these dimensions:
 - **DRY**: Is there duplicated logic that should be extracted?
 - **SOLID**: Does the code respect single responsibility, open/closed, etc.?
 - **Abstraction level**: Are abstractions appropriate, or over/under-engineered?
+- **Reuse (independent)**: Inspect the diff before reading the implementer's verdict. For each new helper, wrapper, dependency, config or single-use abstraction, cite both the existing candidate (helper, inheritance, stdlib, declared dependency) and the changed location with file:line, compare behavior (errors, async/lifecycle, authorization) and give the smaller remedy. A finding without both locations and a comparison is unverifiable; a partial match with different safety semantics is not a finding; never reject solely by LOC. Then compare with the implementer's assessment, request missing proof, accept justified differences and check spec §2 safety, shortcut debt and tests.
 
 #### Performance
 - Any N+1 query patterns or unnecessary loops?

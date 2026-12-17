@@ -112,6 +112,9 @@ Any changed covered revision invalidates the checkpoint and previous approval.
 - [ ] Naming — follows project conventions (discovered from the project instructions file)
 - [ ] Error messages — informative, include context for debugging
 - [ ] Type hints — on all public functions and return types (if project uses them)
+- [ ] Reuse (independent): inspect the diff before reading the implementer's verdict. For each new helper, wrapper, dependency, config or single-use abstraction, name BOTH the candidate (existing helper, inherited behavior, stdlib or declared dependency) and the changed location, with file:line for each. Compare behavior (inputs, errors, async/lifecycle, authorization) and state the smaller remedy. A duplicate inside an approved method is a finding even when the file list is faithful.
+- [ ] Reuse evidence: a finding without both locations and a behavioral comparison is unverifiable and is not reported. A partial match with different safety semantics (authorization, trust-boundary validation, data-loss safeguards) is NOT a reuse finding. Never reject solely by LOC.
+- [ ] After your own inspection, compare with the implementer's reuse assessment: request missing proof, accept justified differences, keep the severity channels and check spec §2 safety, shortcut debt and tests.
 
 ### Testing (🟡 Important)
 - [ ] Tests cover the changed code paths

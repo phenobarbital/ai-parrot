@@ -58,6 +58,103 @@ Totals: 3 modules — reuse 1 · stdlib/platform 0 · dependency 1 · single cha
 - A deliberately limited solution carries `# shortcut: <limit>, <when to upgrade>` in code and a
   Known Shortcuts row in the spec; the reviewer flags one without the other.
 
+## Implementation Examples
+
+These examples show how the Necessity Ladder applies in practice. Each walks through the
+decision process and records the evidence in the required format. The paths below were
+checked against this checkout; recheck any citation you copy after a rebase.
+
+### R2 Reuse — existing service with verified semantics
+
+A task asks for a new RSS-style feed fetcher. The implementer inspects `HTTPService` and an
+existing subclass before writing anything.
+
+```text
+Reuse Assessment | feed fetcher over HTTP | base: HTTPService — verified: `parrot/interfaces/http.py:143`, `request` at `:696` | affected sites: `parrot/interfaces/rss.py:8` (`RSSInterface(HTTPService)`), `parrot/tools/openapitoolkit.py`; risks: async behavior, error handling
+Decision | R2 | query `HTTPService` under `parrot/` | `RSSInterface(HTTPService)` is the real use; `HTTPService.request` is the definition | full fit — subclass it, no new client
+Close | omitted: none | unverified: none | residual risk: none
+```
+
+### R7 Gap — no shared base, rejected alternatives
+
+A task asks for a connection notifier for a new chat platform. The implementer checks for a
+shared abstraction first.
+
+```text
+Reuse Assessment | connection notifier for a new platform | base: none shared — existing notifiers are standalone classes: `parrot/integrations/slack/notifier.py:17`, `parrot/integrations/telegram/connection_notifier.py:21`, `parrot/integrations/msteams/connections.py:124` | risks: partial coverage, platform-specific delivery
+Decision | R7 | query `class .*Notif` under `packages/*/src` → the three notifiers above, none with a base class. R2: no shared base to extend. R3/R4: no stdlib or platform equivalent. R5: no declared dependency covers it. R6: no single edit at an existing site covers a new platform | candidates rejected: the three notifiers, each platform-specific | one new class following the existing pattern; any shortcut recorded as `# shortcut:`
+Close | omitted: none | unverified: delivery semantics of the new platform | residual risk: no shared base, so a fourth copy of the pattern
+```
+
+### Conflicting CREATE — mandatory module duplicates an existing service
+
+A task's CREATE row asks for a new HTTP client helper. The implementer finds that
+`HTTPService` already provides the required `request` behavior.
+
+```text
+Reuse Assessment | HTTP client helper | base: HTTPService — verified: `parrot/interfaces/http.py:143` | affected sites: `parrot/interfaces/rss.py:8`; risks: duplicate logic, inconsistent behavior
+Decision | R2 | query `HTTPService` under `parrot/` | `HTTPService.request` at `parrot/interfaces/http.py:696` | full fit; the CREATE row is redundant
+Close | omitted: no edits made | unverified: none | residual risk: task contract must change before work resumes
+```
+
+**STOP before edits.** The task's CREATE row conflicts with the verified R2 fit. The implementer
+reports the conflict to the owning worker with the proposed correction: change the task's
+CREATE to a MODIFY that uses `HTTPService` directly. The worker reconciles the task and
+resumes with a clean diff.
+
+## Evidence Format
+
+The evidence convention is a compact text format carried in delivery summaries and review
+reports. Omit empty details when the category is inapplicable.
+
+```text
+Reuse Assessment | behavior | base | affected sites and risks
+Decision | rung | query and scope | candidate references | fit or remaining gap
+Close | omitted | unverified | residual risk
+```
+
+- **Reuse Assessment**: describes the behavior being evaluated, the base implementation
+  (with verified path), and lists affected sites and potential risks (async behavior,
+  errors, lifecycle, authorization, data exposure, partial failure).
+- **Decision**: records the chosen rung, the search query and scope, candidate references
+  (with real uses and definitions), and the fit assessment or remaining gap.
+- **Close**: documents omissions (e.g., "bounded reads only"), unverified checks (e.g.,
+  "reused evidence at same revision"), and residual risk (e.g., "none" or "partial
+  coverage, new branch needed").
+
+End human-facing reports with one or two lines covering omissions, checks skipped and risk.
+Keep strict JSON responses valid by placing the closing text inside the existing summary.
+Never log secrets, raw payloads or private reasoning. An unsuccessful attempt uses its
+existing STOP channel and cannot produce completion evidence.
+
+## Closing Lines
+
+Human-facing reports end with one or two lines summarizing the assessment:
+
+- **Success**: `Close | omitted: none | unverified: none | residual risk: none`
+- **Bounded inspection**: `Close | omitted: bounded reads only | unverified: none | residual risk: none`
+- **Partial fit**: `Close | omitted: none | unverified: new branch semantics | residual risk: partial coverage`
+- **Legacy task**: `Close | omitted: legacy task, no spec update | unverified: none | residual risk: none`
+- **Static test limits**: `Close | omitted: static tests only, behavioral replay pending | unverified: none | residual risk: none`
+
+## Gotchas
+
+- Never cut: validation at trust boundaries, error handling that prevents data loss, security,
+  accessibility, anything a governing decision or the user requires.
+- A capability the brainstorm, proposal or intake requires is kept; doubting it opens a §8 question.
+- "Est. LOC" is a reference: around twice the estimate is a review finding to explain, never a blocker.
+- A deliberately limited solution carries `# shortcut: <limit>, <when to upgrade>` in code and a
+  Known Shortcuts row in the spec; the reviewer flags one without the other.
+- **Static tests alone cannot verify reuse decisions.** The procedure requires inspecting
+  actual implementations, callers, tests and configuration. A citation that cannot be checked
+  is insufficient. Behavioral cases in disposable worktrees are required for a full claim.
+- **Restricted access.** Some implementations live in private repositories or require
+  special permissions. If the source is inaccessible, use permitted bounded reads or STOP.
+  Report the missing evidence and proposed correction to the owning worker.
+- **Legacy tasks.** Older tasks may lack a Ladder row or have stale references. Recheck
+  the checkout and refresh affected references after rebase, retry or new feedback. Resume
+  only from a reconciled task with fresh verification.
+
 ## Related
 
 - [Decision Audit](./decision-audit.md) — its consequence gate (`/sdd-spec` §5b) runs right after the

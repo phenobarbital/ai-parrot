@@ -94,6 +94,14 @@ Per-task execution:
 2. Extract exact create/modify file list, required names/signatures, acceptance
    criteria, and test commands.
 3. Verify the Codebase Contract with rg and targeted source reads.
+3a. Reuse preflight: after the contract check and before any edit, run the shared `/sdd-reuse-first`
+   procedure (`.claude/commands/sdd-reuse-first.md`; `$sdd-reuse-first` on skill hosts), inspect-only and
+   on every path (direct, brief, hotfix, legacy, fallback). In coordinator mode delegate inspection to a
+   seat with source access and hand a targeted writer only a prechecked blueprint. Verify returned
+   evidence against the diff, request what is missing, and carry the Reuse Assessment / Decision lines
+   into the Completion Note and terminal report, ending with the Close line (omissions, unchecked work,
+   risk). A stale path may be corrected only when equivalent; a redundant CREATE or changed rung blocks
+   the task for the owner with that evidence.
 4. Record the task base SHA with `git rev-parse HEAD`, then edit only scoped files.
 5. Run the task's acceptance checks. Persist long test logs under
    ${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/<FEAT-ID>/ (outside the worktree) when saving logs.
@@ -150,6 +158,11 @@ Adversarial review before push:
    The reviewer must validate the branch, HEAD, spec/index/convention hashes,
    and evidence references before review. Any change to the covered revision
    invalidates prior review coverage.
+2a. Independent reuse review: add one neutral line asking the reviewer to inspect the diff for duplicated
+   behavior and unsafe reuse first, citing both the existing candidate and the changed location (file:line)
+   with a behavioral comparison and smaller remedy. Do not disclose your reuse verdict or the coder's evidence.
+   Afterwards compare it with the coder's reuse evidence, request missing proof, accept justified differences,
+   preserve severity channels, check spec section 2 safety, debt and tests, and never reject solely by LOC.
 3. Fix critical findings before pushing.
 4. Fix important findings only when the fix is straightforward and still within
    task scope. Otherwise report them in the completion summary.

@@ -34,6 +34,10 @@ validate it, and close it in the same branch/worktree.
 - Touch only files listed in the task unless the user approves a scope update.
 - Use `parrot.sdd.scripts.finalize_task`; do not hand-copy active tasks to completed.
 - Commit only scoped files at each step.
+- Before any edit or writer handoff, run `$sdd-reuse-first` (inspect-only) after the contract check. Hand a
+  writer only a prechecked blueprint. A redundant CREATE or changed rung blocks the task for its owner;
+  it is never a stale-reference correction or a successful close. Carry the Reuse Assessment / Decision
+  evidence into the summary and end with the Close line (omissions, unchecked work, risk).
 
 ## Workflow
 

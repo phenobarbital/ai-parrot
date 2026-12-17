@@ -33,6 +33,7 @@ Reads the task file from `sdd/tasks/completed/`, loads all referenced source fil
 - Verify the chain of thought and code anchors: check actual files, classes, methods, and line ranges.
 - Treat reviewer second-opinions as advisory: confirm, reject, or escalate each finding.
 - Never report an unverifiable claim as a finding.
+- Reuse review is independent: inspect the diff before the implementer's verdict; cite both the existing candidate and the changed location (file:line) with a behavioral comparison and a smaller remedy; a partial match with different safety semantics is not a finding; never reject solely by LOC; then compare assessments and request missing proof.
 
 ## Workflow
 

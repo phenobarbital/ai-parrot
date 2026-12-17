@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1038 - Reuse existing code before implementing an SDD task
 **Spec**: `sdd/specs/sdd-worker-reuse-first.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -147,4 +147,5 @@ Use the feature worktree and read §2, §3 and §5 of the spec. Verify dependenc
 
 ## Completion Note
 
-Reserved for verified task finalization.
+Implemented by codex gpt-5.6-sol (attempt 1, 195 s), merged by the engine (`3d584f60f0`, merge `797bbfbfb9`). Adds the reuse-first rows to the three convention copies. Validation: merge-tier necessity-ladder contract tests, 7 passed. Review: no fixes.
+Closed manually with `parrot sdd task close ... verified` (operator-approved): `finalize` failed because the review was recorded at HEAD `78fec37ee5` (TASK-6526 commit), which is not an ancestor of this task's implementation commit. No model defect.
