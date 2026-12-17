@@ -490,6 +490,9 @@ on that task even after restart or with keep_conflicted=false.
    - `merge_conflict` or `branch_not_merged:` → stop and report the merge block. Never merge by hand.
    - `failed` (including `empty_delivery:`), `fidelity_violation` (including `BannedImport:`) or
      `validation_failed` → apply mandatory recovery review above before any retry or fallback.
+     For `validation_failed` the engine has already re-dispatched the **same seat** once, in a fresh session,
+     with the verdict under `## Validation verdict` (FEAT-709 `same_seat_repair`); a red that reaches you is
+     the second one.
      Check validation diagnostics with `coder_run_validation(tier="task")` on the authorized candidate.
      Only after confirmed empty delivery or resolved discard may a confirmed `standard` task use
      steps c)–g) of the Fallback loop. Wait and report unavailable assessments, `complex_model_unavailable`,
