@@ -226,6 +226,8 @@ Fresh host configurations use portable commands when the managed launcher is on 
 Otherwise the installer writes baked paths and prints a note explaining how to migrate.
 Existing managed configurations keep their form until --portable or --no-portable is supplied.
 
+When installing from the repository's own virtual environment (a repo-only install), the portable mode is automatically selected as the project-venv rung takes precedence over the baked fallback. The rung order is: explicit choice → sticky setting → managed launcher on PATH → project virtual environment → baked fallback. In this case, hosts write the bare, committable form without absolute paths. Sessions must then start with that venv active to maintain portability. An install that is already baked stays baked until `--portable` is explicitly provided. The updated baked note now recommends using `--portable` with the repository's venv active, rather than suggesting the global installer alone.
+
 - Claude Code: `.mcp.json` entries and the `PreToolUse` hook use bare commands; no `PARROT_PROJECT` pin is
   emitted, the host's cwd scopes the project.
 - Codex: bare `wikitoolkit` / `parrot` commands and the relative toolkit `--config`, no absolute `cwd`;
