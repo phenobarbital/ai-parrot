@@ -221,9 +221,7 @@ async def test_red_after_same_seat_repair_escalates(git_sandbox_feature):
             strong_models=(StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),)
         ),
     )
-    engine = _engine(
-        base_path, fake_builder_factory({}), FakeSupervisor(["failed", "failed", "passed"]), roster=roster
-    )
+    engine = _engine(base_path, fake_builder_factory({}), FakeSupervisor(["failed", "failed", "passed"]), roster=roster)
     task = await _run_one(engine, worktree)
 
     assert task.outcome == "merged", task.diagnostics
