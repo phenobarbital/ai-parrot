@@ -401,6 +401,9 @@ class Scenario:
     prose: tuple[str, ...] = ()
     #: Documented flags not passed to the helper (see the owning scenario for why).
     drop_flags: tuple[str, ...] = ()
+    #: Extra environment for helpers that take their input from variables the documented line sets inline
+    #: (e.g. ``FEAT_ID=… parrot sdd closeout context <out>``); the collector sees only the argv after the verb.
+    env: dict[str, str] = field(default_factory=dict)
 
 
 _FEATURE = Scenario(prepare=_seed_feature)
@@ -509,8 +512,21 @@ SCENARIOS: dict[str, Scenario] = {
     "hook_context": Scenario(
         prepare=_seed_hook_context,
         placeholders={"$HOOKS_DIR": "<repo>/hooks"},
+        env={
+            "FEAT_ID": FEAT,
+            "SPEC_PATH": f"sdd/specs/{SLUG}.spec.md",
+            "BRANCH": f"feat-{FEAT}-{SLUG}",
+            "BASE_BRANCH": "dev",
+            "WORKTREE_PATH": ".",
+            "TEST_REPORT_MD": "",
+            "GATE_JSON": "",
+            "PR_URL": "",
+            "MERGE_SHA": "",
+            "HOOK_ABORT_REASON": "",
+            "DRY_RUN": "",
+        },
     ),
-    "task_started": Scenario(prepare=_seed_feature, expect_exit=(0,)),
+    "task_started": Scenario(prepare=_seed_feature, placeholders={"<TASK-NNN>": "TASK-001"}, expect_exit=(0,)),
     "sdd_meta": Scenario(
         prepare=_seed_proposal,
         placeholders={
@@ -800,7 +816,12 @@ def test_install_then_every_documented_helper_invocation(
         stdin = scenario.stdin(clone) if scenario.stdin else None
         verb_argv = argv if argv == ["--help"] else argv[len(prefix) :]  # the verb injects its own prefix
         result = subprocess.run(
-            ["parrot", "sdd", noun, verb, *verb_argv], cwd=clone, env=env, input=stdin, capture_output=True, text=True
+            ["parrot", "sdd", noun, verb, *verb_argv],
+            cwd=clone,
+            env={**env, **scenario.env},
+            input=stdin,
+            capture_output=True,
+            text=True,
         )
         expected = (
             scenario.expect_exit if argv != ["--help"] else (0, 1, 2)
@@ -855,8 +876,9 @@ def test_installed_hook_denies_shared_environment_write(
 def test_installed_hook_project_venv_only(
     wheel: Path, tools_dir: Path, foreign_repo: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """C25: ai-parrot lives ONLY in ``<repo>/.venv`` (no managed launcher on PATH). The install bakes that venv's
-    `parrot` into the guard hook, and the installed command still denies a shared-environment write."""
+    """C25: ai-parrot lives ONLY in ``<repo>/.venv`` (no managed launcher on PATH). Since FEAT-1043 (AC2) the install
+    writes the bare, portable guard hook there, and with that venv active the installed command still denies a
+    shared-environment write."""
     repo, _ = foreign_repo
     venv = repo / ".venv"
     subprocess.run(["uv", "venv", str(venv), "--python", _python_for(wheel)], check=True, capture_output=True)
@@ -877,10 +899,11 @@ def test_installed_hook_project_venv_only(
     line = next(ln for ln in front.splitlines() if "worktree guard --hook" in ln)
     command = line.split("command:", 1)[1].strip()
     command = command[1:-1].replace("''", "'") if command.startswith("'") else command
-    assert command != GUARD_LINE and command.startswith(str(venv / "bin/parrot")), command
+    assert command == GUARD_LINE, command
+    active = {**env, "PATH": f"{venv / 'bin'}{os.pathsep}{env['PATH']}", "VIRTUAL_ENV": str(venv)}
     denied = {"cwd": str(repo), "tool_name": "Write", "tool_input": {"file_path": str(venv / "x.py")}}
     result = subprocess.run(
-        ["sh", "-c", command], cwd=repo, env=env, input=json.dumps(denied), capture_output=True, text=True
+        ["sh", "-c", command], cwd=repo, env=active, input=json.dumps(denied), capture_output=True, text=True
     )
     decision = json.loads(result.stdout)["hookSpecificOutput"].get("permissionDecision")
     assert decision == "deny", f"{result.stdout}\n{result.stderr}"
