@@ -2,7 +2,7 @@
 PythonREPLTool migrated to use AbstractTool framework.
 """
 
-from typing import Optional, Dict, Any, List, Union
+from typing import TYPE_CHECKING, Optional, Dict, Any, List, Union
 import ast
 import os
 import types
@@ -24,6 +24,9 @@ from navconfig import BASE_DIR, config
 from parrot._imports import lazy_import
 from parrot.security.redaction import redact_text
 from .abstract import AbstractTool
+
+if TYPE_CHECKING:
+    from .repl_worker.protocol import WorkerConfig
 
 
 def brace_escape(text: str) -> str:
@@ -104,6 +107,33 @@ def resolve_execution_mode(explicit: Optional[str] = None) -> str:
             f"invalid PythonREPLTool execution_mode {raw!r}: expected one of {', '.join(_EXECUTION_MODES)}"
         )
     return mode
+
+
+def default_worker_config() -> "WorkerConfig":
+    """Build the ``WorkerConfig`` of a tool that was not given one, from the deployment settings.
+
+    Reads ``PYTHON_REPL_MAX_WORKERS``, ``PYTHON_REPL_PREWARM_WORKERS`` and
+    ``PYTHON_REPL_IDLE_TTL_SECONDS`` (see ``parrot.conf``), so a deployment can
+    size the pools of the tools agents such as ``PandasAgent`` build internally.
+
+    Returns:
+        The worker configuration; every other limit keeps its default.
+
+    Raises:
+        ValueError: A worker count is negative or the idle TTL is not positive.
+    """
+    from parrot import conf  # noqa: PLC0415
+    from parrot.tools.repl_worker.protocol import WorkerConfig  # noqa: PLC0415 - import cycle
+
+    if conf.PYTHON_REPL_MAX_WORKERS < 0 or conf.PYTHON_REPL_PREWARM_WORKERS < 0:
+        raise ValueError("PYTHON_REPL_MAX_WORKERS and PYTHON_REPL_PREWARM_WORKERS must be 0 or greater")
+    if conf.PYTHON_REPL_IDLE_TTL_SECONDS <= 0:
+        raise ValueError("PYTHON_REPL_IDLE_TTL_SECONDS must be positive")
+    return WorkerConfig(
+        max_workers=conf.PYTHON_REPL_MAX_WORKERS,
+        prewarm_pool_size=conf.PYTHON_REPL_PREWARM_WORKERS,
+        idle_ttl_seconds=conf.PYTHON_REPL_IDLE_TTL_SECONDS,
+    )
 
 
 class PythonREPLTool(AbstractTool):
@@ -238,7 +268,7 @@ class PythonREPLTool(AbstractTool):
             executor_max_workers: Size of the dedicated thread pool used to run
                 (``None`` auto-sizes it to the ``WorkerPool`` capacity:
                 ``_effective_ceiling(cfg) + cfg.prewarm_pool_size`` with
-                ``cfg = worker_config or WorkerConfig()``; an explicit int is used as-is)
+                ``cfg = worker_config or default_worker_config()``; an explicit int is used as-is)
                 generated code (FEAT-380 Module 1 / AC1). A runaway loop then
                 only exhausts this REPL-scoped pool instead of the framework's
                 shared default executor. Kept for the palliative that shipped
@@ -248,7 +278,7 @@ class PythonREPLTool(AbstractTool):
             worker_config: ``repl_worker.protocol.WorkerConfig`` — resource
                 limits / lifecycle tuning for this instance's persistent
                 worker process (FEAT-380 Module 5). Defaults to
-                ``WorkerConfig()`` (lazily, on first use).
+                :func:`default_worker_config` (the ``PYTHON_REPL_*`` settings).
             execution_mode: ``"worker"`` (default — persistent sandboxed
                 worker process) or ``"inprocess"`` (escape hatch: generated
                 code runs inside the host process on ``_repl_executor``, the
@@ -286,14 +316,14 @@ class PythonREPLTool(AbstractTool):
         # FEAT-380 Module 1 (AC1): dedicated, bounded executor for generated
         # code — a runaway loop then only hijacks this REPL-scoped pool
         # instead of the framework's shared default ThreadPoolExecutor.
+        if worker_config is None:
+            worker_config = default_worker_config()
         if executor_max_workers is None:
             # Lazy imports: avoid import cycles with the repl_worker package.
             from parrot.tools.repl_worker import WorkerPool
-            from parrot.tools.repl_worker.protocol import WorkerConfig
 
-            _cfg = worker_config or WorkerConfig()
             executor_max_workers = (
-                WorkerPool._effective_ceiling(_cfg) + _cfg.prewarm_pool_size
+                WorkerPool._effective_ceiling(worker_config) + worker_config.prewarm_pool_size
             )
         self._repl_executor = ThreadPoolExecutor(
             max_workers=executor_max_workers,

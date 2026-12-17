@@ -109,6 +109,7 @@ from .source_documents import (
     sources_from_nodes,
     sources_from_read_result,
 )
+from parrot import conf
 from parrot.security.prompt_injection import PromptInjectionDetector, get_injection_scoring_engine
 from .tree_ops import (
     delete_node as _delete_node,
@@ -3317,7 +3318,7 @@ class PageIndexToolkit(AbstractToolkit):
 
     async def _scan(self, segments: list) -> Optional[ScanReport]:
         """Score ``segments`` in place for prompt injection; ``None`` when scanning is disabled."""
-        if not self._scan_injection or not segments:
+        if not self._scan_injection or not conf.PARROT_INJECTION_DETECTION_ENABLED or not segments:
             return None
         try:
             engine = await asyncio.to_thread(get_injection_scoring_engine)

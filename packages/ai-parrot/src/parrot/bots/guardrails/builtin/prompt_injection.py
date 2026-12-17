@@ -41,10 +41,14 @@ import asyncio
 import importlib.util
 import logging
 import os
+import shutil
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any, ClassVar
 
+from parrot import conf
+from parrot.conf import PARROT_INJECTION_ONNX_DIR, PARROT_INJECTION_ONNX_MODEL
 from parrot.security.prompt_injection import (
     InjectionScoringEngine,
     PromptInjectionDetector,
@@ -85,7 +89,7 @@ _KNOWN_ONNX_GRAPH_PATHS: dict[str, str] = {
 
 #: HF repo id of the ONNX classifier. Overridable with
 #: `PARROT_INJECTION_ONNX_MODEL` (read once at import time).
-_ONNX_MODEL_ID = os.environ.get("PARROT_INJECTION_ONNX_MODEL") or _DEFAULT_ONNX_MODEL_ID
+_ONNX_MODEL_ID = PARROT_INJECTION_ONNX_MODEL or _DEFAULT_ONNX_MODEL_ID
 
 #: Path of the published ONNX graph *inside* the HF repo (used only when
 #: probing / downloading an HF snapshot — NOT the flat layout produced by
@@ -102,6 +106,19 @@ _ONNX_GRAPH_REPO_PATH = (
 #: user decision: the model maximum, re-validated by the parity gate at
 #: 512 in `benchmarks/injection_guardrail_latency/results-v2-512/`).
 _ONNX_MAX_LENGTH = 512
+
+#: Local graph directory with external (memory-mapped) weights, filled from the
+#: cached HF snapshot on first use. `None` disables this resolution step.
+_LOCAL_ONNX_DIR: Path | None = PARROT_INJECTION_ONNX_DIR
+
+#: Snapshot files copied next to the exported graph.
+_TOKENIZER_PATTERNS: tuple[str, ...] = (
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "special_tokens_map.json",
+    "*.model",
+)
 
 #: Sentinel distinguishing "never resolved" from "resolved to None (use
 #: regex)" in the engine singleton below — `None` is itself a valid,
@@ -447,11 +464,83 @@ def _try_build_pytector_engine() -> _PytectorInjectionEngine | None:
     )
 
 
+def _export_external_graph(snapshot_dir: Path, target: Path) -> None:
+    """Rewrite the cached graph into ``target`` with its weights in a separate file.
+
+    The published graph embeds ~560 MB of fp32 weights, which ONNX Runtime
+    copies to the heap. External weights are memory-mapped instead: same
+    weights and scores, about half the resident memory. ONNX Runtime does the
+    rewrite itself (no graph optimization), so the ``onnx`` package is not needed.
+
+    The directory is built aside and renamed, so readers and other server
+    workers never see a partial export; the first one to finish wins.
+
+    Args:
+        snapshot_dir: HF snapshot root (tokenizer files plus the graph).
+        target: Directory to create. It may exist only if it is empty or another worker just exported it.
+
+    Raises:
+        Exception: Any ONNX Runtime or filesystem failure, after removing the partial export.
+    """
+    import onnxruntime as ort
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent))
+    try:
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        opts.optimized_model_filepath = str(staging / "model.onnx")
+        opts.add_session_config_entry("session.optimized_model_external_initializers_file_name", "model.onnx.data")
+        opts.add_session_config_entry("session.optimized_model_external_initializers_min_size_in_bytes", "1024")
+        ort.InferenceSession(
+            str(snapshot_dir / _ONNX_GRAPH_REPO_PATH), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+        if not (staging / "model.onnx").exists():
+            raise FileNotFoundError("ONNX Runtime did not write the exported graph")
+        for pattern in _TOKENIZER_PATTERNS:
+            for source in snapshot_dir.glob(pattern):
+                shutil.copyfile(source, staging / source.name)
+        staging.chmod(0o755)  # mkdtemp creates it private to this user
+        try:
+            staging.rename(target)
+        except OSError:
+            if not (target / "model.onnx").exists():
+                raise
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def _try_build_onnx_engine_from_local_dir() -> _OnnxInjectionEngine | None:
+    """Build the ONNX engine from :data:`_LOCAL_ONNX_DIR`, exporting it first if needed.
+
+    Returns:
+        A constructed engine, or ``None`` when the step is disabled, there is
+        no cached snapshot to export, or the export/load fails (WARNING); the
+        caller then loads the cached snapshot as published.
+    """
+    target = _LOCAL_ONNX_DIR
+    if target is None:
+        return None
+    try:
+        if not (target / "model.onnx").exists():
+            snapshot_dir = _probe_cached_onnx_snapshot()
+            if snapshot_dir is None:
+                return None
+            logger.info("Exporting the injection classifier to %s (one time)", target)
+            _export_external_graph(snapshot_dir, target)
+        return _OnnxInjectionEngine(tokenizer_dir=target, graph_path=target / "model.onnx", model_id=_ONNX_MODEL_ID)
+    except Exception as exc:  # noqa: BLE001 - an optimization must never disable the guardrail
+        logger.warning("Local ONNX graph %s is not usable (%s); loading the cached snapshot instead.", target, exc)
+        return None
+
+
 def _do_resolve_injection_engine() -> _InjectionScoringEngine | None:
     """Run the full engine-resolution precedence chain once.
 
-    Precedence: ``PARROT_INJECTION_ONNX_DIR`` -> cached HF snapshot ->
-    pytector (local v2 snapshot, else v1 alias) -> ``None`` (regex floor).
+    Precedence: ``PARROT_INJECTION_ONNX_DIR`` from the environment -> the
+    default local directory (``parrot.conf``, exported on first use) -> cached
+    HF snapshot -> pytector (local v2 snapshot, else v1 alias) -> ``None``
+    (regex floor).
     Every step logs loudly on failure; this function never raises.
 
     Returns:
@@ -467,6 +556,14 @@ def _do_resolve_injection_engine() -> _InjectionScoringEngine | None:
                 "(PARROT_INJECTION_ONNX_DIR)", engine.model_id,
             )
             return engine
+
+    engine = _try_build_onnx_engine_from_local_dir()
+    if engine is not None:
+        logger.info(
+            "PromptInjectionGuardrail: selected engine=onnx model=%s "
+            "(%s, memory-mapped weights)", engine.model_id, _LOCAL_ONNX_DIR,
+        )
+        return engine
 
     engine = _try_build_onnx_engine_from_cache()
     if engine is not None:
@@ -518,9 +615,12 @@ def _resolve_injection_engine(force_reresolve: bool = False) -> _InjectionScorin
 
     Returns:
         The resolved engine, or ``None`` when the guardrail must use the
-        regex engine.
+        regex engine or the detection is turned off
+        (``PARROT_INJECTION_DETECTION_ENABLED=false``).
     """
     global _RESOLVED_INJECTION_ENGINE
+    if not conf.PARROT_INJECTION_DETECTION_ENABLED:
+        return None
     if _RESOLVED_INJECTION_ENGINE is not _UNSET and not force_reresolve:
         return _RESOLVED_INJECTION_ENGINE  # type: ignore[return-value]
     with _RESOLVED_INJECTION_ENGINE_LOCK:
@@ -792,11 +892,7 @@ class PromptInjectionGuardrail(Guardrail):
 #: (fp16/int8) so warm-up never pulls duplicates the ONNX path doesn't use.
 _WARMUP_ALLOW_PATTERNS: list[str] = [
     _ONNX_GRAPH_REPO_PATH,
-    "config.json",
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "special_tokens_map.json",
-    "*.model",
+    *_TOKENIZER_PATTERNS,
 ]
 
 _WARMUP_LOCK = asyncio.Lock()
@@ -826,6 +922,8 @@ def _download_onnx_snapshot(force_download: bool) -> None:
     """
     if _env_dir_is_valid():
         return
+    if not force_download and _LOCAL_ONNX_DIR is not None and (_LOCAL_ONNX_DIR / "model.onnx").exists():
+        return
     from huggingface_hub import snapshot_download
 
     snapshot_download(
@@ -833,6 +931,9 @@ def _download_onnx_snapshot(force_download: bool) -> None:
         allow_patterns=_WARMUP_ALLOW_PATTERNS,
         force_download=force_download,
     )
+    if force_download and _LOCAL_ONNX_DIR is not None and (_LOCAL_ONNX_DIR / "model.onnx").exists():
+        # Derived from the snapshot just replaced: drop it so resolution exports it again.
+        shutil.rmtree(_LOCAL_ONNX_DIR)
 
 
 async def warmup_injection_model(force_download: bool = False) -> str:
@@ -854,9 +955,13 @@ async def warmup_injection_model(force_download: bool = False) -> str:
 
     Returns:
         The name of the engine that ended up selected: ``"onnx"``,
-        ``"pytector"``, or ``"regex"``.
+        ``"pytector"``, or ``"regex"``; ``"disabled"`` (nothing downloaded or
+        loaded) when ``PARROT_INJECTION_DETECTION_ENABLED`` is false.
     """
     global _WARMUP_DONE
+    if not conf.PARROT_INJECTION_DETECTION_ENABLED:
+        logger.info("warmup_injection_model: prompt-injection detection is turned off")
+        return "disabled"
     async with _WARMUP_LOCK:
         if _WARMUP_DONE and not force_download:
             engine = _resolve_injection_engine()

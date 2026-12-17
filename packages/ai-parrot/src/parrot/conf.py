@@ -413,6 +413,31 @@ HUGGINGFACE_EMBEDDING_CACHE_DIR = config.get(
 # run before any HF library is imported. conf.py loads early enough to satisfy
 # that. `setdefault` lets an explicitly-set HF_HOME in the environment win.
 os.environ.setdefault("HF_HOME", str(HUGGINGFACE_EMBEDDING_CACHE_DIR))
+# Kill switch of the prompt-injection detection, for deployments that do not need
+# it. `false` turns it off everywhere and wins over the per-bot settings: the
+# default guardrail, the ones requested by name, preset or instance, and the
+# PageIndex import scan. No classifier is loaded. To turn it off for one bot
+# only, use `injection_detection=False`.
+PARROT_INJECTION_DETECTION_ENABLED = config.getboolean("PARROT_INJECTION_DETECTION_ENABLED", fallback=True)
+# Prompt-injection classifier: flat directory holding `model.onnx`, its external
+# weights (memory-mapped, so they do not inflate the process heap) and the
+# tokenizer. Always set: when it does not exist yet, the guardrail fills it from
+# the cached Hugging Face snapshot. One default directory per model.
+PARROT_INJECTION_ONNX_MODEL = (
+    config.get("PARROT_INJECTION_ONNX_MODEL") or "patronus-studio/wolf-defender-prompt-injection-small"
+)
+PARROT_INJECTION_ONNX_DIR = Path(
+    config.get("PARROT_INJECTION_ONNX_DIR")
+    or BASE_DIR.joinpath("model_cache", "onnx", PARROT_INJECTION_ONNX_MODEL.replace("/", "--"))
+)
+# Encoder of the skill registries (search and per-question skill routing).
+SKILL_EMBEDDING_MODEL = config.get("SKILL_EMBEDDING_MODEL") or "sentence-transformers/all-mpnet-base-v2"
+# Python REPL worker processes. Every chat session owns a pool, so these are
+# PER SESSION: one bound worker plus the prewarmed spares, ~240 MB each.
+# Spares only speed up the restart after a crash or a timeout kill.
+PYTHON_REPL_MAX_WORKERS = config.getint("PYTHON_REPL_MAX_WORKERS", fallback=0)  # 0 = auto
+PYTHON_REPL_PREWARM_WORKERS = config.getint("PYTHON_REPL_PREWARM_WORKERS", fallback=2)
+PYTHON_REPL_IDLE_TTL_SECONDS = config.getint("PYTHON_REPL_IDLE_TTL_SECONDS", fallback=1800)
 HUGGINGFACEHUB_API_TOKEN = config.get("HUGGINGFACEHUB_API_TOKEN")
 MAX_VRAM_AVAILABLE = config.get("MAX_VRAM_AVAILABLE", fallback=20000)
 RAM_AVAILABLE = config.get("RAM_AVAILABLE", fallback=819200)

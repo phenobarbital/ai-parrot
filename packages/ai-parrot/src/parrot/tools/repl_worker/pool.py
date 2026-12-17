@@ -13,7 +13,9 @@ everything about *which* worker serves *which* session, and for how long:
   raises :class:`WorkerPoolExhaustedError` immediately — no queueing.
 - **Idle TTL** (AC12): a session's worker idle longer than
   ``idle_ttl_seconds`` is killed and unmapped; a later ``acquire`` for that
-  session spawns fresh (the namespace is intentionally gone).
+  session spawns fresh (the namespace is intentionally gone). Once the pool
+  holds no session and has been unused for that long, its prewarmed spares
+  are killed too; the next `acquire` tops them up again.
 - **Crash restart**: a session whose worker died gets a fresh one on its
   next ``acquire`` — the *interrupted* call's namespace-loss error was
   already reported by ``WorkerHandle.execute()`` at the time of the crash;
@@ -144,6 +146,9 @@ class WorkerPool:
         self._sessions: dict[str, WorkerHandle] = {}
         self._last_active: dict[str, float] = {}
         self._prewarmed: list[WorkerHandle] = []
+        #: Monotonic time of the last `acquire()`/`release()` on any session;
+        #: tells `_evict_idle()` when the spares serve nobody anymore.
+        self._last_used: float = time.monotonic()
 
         self._lock = asyncio.Lock()
         #: Serializes `_top_up_prewarmed()` so at most one "spawn up to
@@ -357,9 +362,16 @@ class WorkerPool:
             raise
 
     async def _evict_idle(self) -> None:
-        """Kill and unmap any session worker idle longer than `idle_ttl_seconds`."""
+        """Kill and unmap any session worker idle longer than `idle_ttl_seconds`.
+
+        When that leaves the pool without sessions, and nobody used it within
+        the same TTL, the prewarmed spares are killed as well. A pool usually
+        belongs to one chat session, so they would otherwise stay resident
+        until host shutdown.
+        """
         now = time.monotonic()
         to_evict: list[tuple[str, WorkerHandle]] = []
+        spares: list[WorkerHandle] = []
         async with self._lock:
             for session_id, last in list(self._last_active.items()):
                 if now - last > self._config.idle_ttl_seconds:
@@ -371,8 +383,15 @@ class WorkerPool:
                     self._restarts.pop(session_id, None)
                     if handle is not None:
                         to_evict.append((session_id, handle))
+            if not self._sessions and now - self._last_used > self._config.idle_ttl_seconds:
+                spares = list(self._prewarmed)
+                self._prewarmed.clear()
         for session_id, handle in to_evict:
             logger.info("WorkerPool: evicting idle session %r (TTL exceeded)", session_id)
+            await handle.kill()
+        if spares:
+            logger.info("WorkerPool: evicting %d prewarmed spare(s) of an idle pool", len(spares))
+        for handle in spares:
             await handle.kill()
 
     async def _evict_under_pressure(self) -> None:
@@ -523,6 +542,7 @@ class WorkerPool:
         await self._ensure_started()
 
         async with self._lock:
+            self._last_used = time.monotonic()
             existing = self._sessions.get(session_id)
             if existing is not None:
                 if existing.is_alive:
@@ -592,7 +612,7 @@ class WorkerPool:
         """
         async with self._lock:
             if session_id in self._sessions:
-                self._last_active[session_id] = time.monotonic()
+                self._last_active[session_id] = self._last_used = time.monotonic()
 
     async def shutdown(self) -> None:
         """Kill every worker (bound and prewarmed) and stop the maintenance loop.
