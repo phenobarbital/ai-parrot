@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1037 — Agent Turn Performance Metrics
 **Spec**: `sdd/specs/agent-turn-performance-metrics.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6509, TASK-6510
@@ -319,4 +319,15 @@ See `TestTurnScopeDirect` above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6511
+- Feature: agent-turn-performance-metrics
+- Implementation SHA: acc1d6f1419c8f6f95d1fa6be5020cf965716dc4
+- Closed at (UTC): 2026-12-17T00:12:59+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 297s · Tokens: 2572173/15206 (salvaged) |
