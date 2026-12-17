@@ -7,6 +7,8 @@ from typing import Any, ClassVar, Dict, List, Sequence, Tuple, Type, Union, Opti
 from collections.abc import Callable
 from abc import ABC, abstractmethod
 from dataclasses import replace
+import functools
+import inspect
 import os
 import re
 import uuid
@@ -26,7 +28,7 @@ from navconfig.logging import logging
 from navigator_auth.conf import AUTH_SESSION_OBJECT
 from parrot.interfaces.database import DBInterface
 from ..exceptions import ConfigError, find_public_error
-from ..core.exceptions import BudgetError, BudgetExhausted
+from ..core.exceptions import BudgetError, BudgetExhausted, HumanInteractionInterrupt
 from ..conf import EMBEDDING_DEFAULT_MODEL, KB_DEFAULT_MODEL, PROMPT_CACHING_ENABLED, REDIS_HISTORY_EXPLICIT
 from ..embeddings import get_model_recommendations
 from .prompts import (
@@ -167,6 +169,103 @@ from parrot.core.events.lifecycle.events import (
     Stage2CompactionNeededEvent,
 )
 from parrot.core.events.lifecycle.legacy_bridge import _LegacyEventBridge
+from parrot.observability.turn import (
+    TurnPerformanceMetrics,
+    TurnPerformanceRecorder,
+    capture_turn_performance,
+    current_turn_recorder,
+    _current_recorder as _current_recorder_var,
+)
+
+
+def measured_turn(*, streaming: bool):
+    """Bind one per-turn recorder around a bot entry point when ``collect_turn_performance`` is on (FEAT-1037).
+
+    Disabled bots and nested calls (an active recorder already bound) pass straight through with no
+    recorder, so exactly one summary is emitted per logical turn (AC1). The async-generator form
+    creates the recorder lazily at the first ``__anext__`` and binds/resets the ContextVar around
+    EACH step — never across a ``yield`` — so a stream closed from another task never leaks context.
+    Only the OWNER of the recorder emits; a nested ``ask`` borrows and emits nothing.
+    """
+
+    def decorator(func):
+        if inspect.isasyncgenfunction(func):
+
+            @functools.wraps(func)
+            async def stream_wrapper(self, *args, **kwargs):
+                if not getattr(self, "collect_turn_performance", False) or current_turn_recorder() is not None:
+                    async for item in func(self, *args, **kwargs):
+                        yield item
+                    return
+                recorder = TurnPerformanceRecorder(boundary="direct", streaming=True)
+                stream = func(self, *args, **kwargs)
+                started_ns = time.perf_counter_ns()
+                first_chunk_seen = False
+                status: Optional[str] = None
+                try:
+                    while True:
+                        token = _current_recorder_var.set(recorder)
+                        try:
+                            item = await stream.__anext__()
+                        except StopAsyncIteration:
+                            status = "success"
+                            break
+                        except asyncio.CancelledError:
+                            status = "cancelled"
+                            raise
+                        except GeneratorExit:
+                            status = "closed"
+                            raise
+                        except HumanInteractionInterrupt:
+                            status = "paused"
+                            raise
+                        except BaseException:
+                            status = "failed"
+                            raise
+                        finally:
+                            _current_recorder_var.reset(token)
+                        if not first_chunk_seen and isinstance(item, str) and item:
+                            recorder.add("first_chunk_ms", (time.perf_counter_ns() - started_ns) / 1_000_000)
+                            first_chunk_seen = True
+                        yield item
+                finally:
+                    if status is None:
+                        # The generator was closed without a step observing GeneratorExit
+                        # (e.g. ``aclose()`` delivered between steps).
+                        status = "closed"
+                    summary = recorder.finish(status)
+                    try:
+                        await self._emit_turn_performance(summary)
+                    finally:
+                        token = _current_recorder_var.set(recorder)
+                        try:
+                            await stream.aclose()
+                        finally:
+                            _current_recorder_var.reset(token)
+
+            return stream_wrapper
+
+        @functools.wraps(func)
+        async def wrapper(self, *args, **kwargs):
+            if not getattr(self, "collect_turn_performance", False) or current_turn_recorder() is not None:
+                return await func(self, *args, **kwargs)  # disabled or nested: no new recorder (AC1)
+            recorder = None
+            try:
+                with capture_turn_performance(boundary="direct", streaming=False) as recorder:
+                    try:
+                        return await func(self, *args, **kwargs)
+                    except HumanInteractionInterrupt:
+                        # A paused (HITL) turn finishes with status="paused"; a resumed request
+                        # starts a new measurement (spec §2).
+                        recorder.finish("paused")
+                        raise
+            finally:
+                if recorder is not None and recorder.summary is not None:
+                    await self._emit_turn_performance(recorder.summary)
+
+        return wrapper
+
+    return decorator
 
 # PBAC (Policy-Based Access Control) — optional dependency, fail-open if absent
 try:
@@ -388,6 +487,8 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
     """True puts the host-authenticated caller (id, login, tenant, roles) in ``<user_session>`` on every turn."""
     finish_turn_on_disconnect: bool = False
     """True keeps reading the agent's stream after the AgentTalk client disconnects, writing nothing more (FEAT-973)."""
+    collect_turn_performance: bool = False
+    """True emits one sanitized performance summary per turn: log, ``on_turn_performance`` and TurnPerformanceEvent (FEAT-1037)."""
     # Define system prompt template
     system_prompt_template = BASIC_SYSTEM_PROMPT
     # PBAC policy rules — class-level declaration (optional).
@@ -2008,6 +2109,36 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 error_type=type(error).__name__,
                 served_by=self._response_info(response),
             )
+
+    def on_turn_performance(self, performance: TurnPerformanceMetrics) -> None:
+        """Receive one sanitized terminal value. Log locally by default. Contain callback failures without replay."""
+        self.logger.info(
+            "turn performance", extra={"performance": performance.model_dump(exclude_none=True)}
+        )
+
+    async def _emit_turn_performance(self, performance: TurnPerformanceMetrics) -> None:
+        """Emit the terminal summary once: hook, then TurnPerformanceEvent. Never raises except cancellation."""
+        from parrot.core.events.lifecycle import TraceContext
+        from parrot.core.events.lifecycle.events import TurnPerformanceEvent
+        from .base import _emit_terminal  # lazy: base imports abstract
+
+        try:
+            self.on_turn_performance(performance)
+        except Exception as exc:  # noqa: BLE001 — a sink failure must not change the response
+            self.logger.warning("on_turn_performance failed: %s", type(exc).__name__)
+        try:
+            event = TurnPerformanceEvent(
+                trace_context=TraceContext.new_root(),
+                agent_name=self.name,
+                source_type="agent",
+                source_name=self.name,
+                performance=performance.model_dump(),
+            )
+            await _emit_terminal(self.events, event)
+        except asyncio.CancelledError:
+            raise  # never hide the caller's own cancellation
+        except Exception as exc:  # noqa: BLE001 — a sink failure is logged and contained, never replayed
+            self.logger.warning("TurnPerformanceEvent emission failed: %s", type(exc).__name__)
 
     async def _execute_llm_call_once(
         self,
