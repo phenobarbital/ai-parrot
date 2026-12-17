@@ -204,26 +204,7 @@ write_hook_context() {
   FEAT_ID="$FEAT_ID" BRANCH="$BRANCH" BASE_BRANCH="$BASE_BRANCH" WORKTREE_PATH="$WORKTREE_PATH" \
   SPEC_PATH="${SPEC_PATH:-sdd/specs/<feature-slug>.spec.md}" TEST_REPORT_MD="${TEST_REPORT_MD:-}" \
   GATE_JSON="${GATE_JSON:-}" PR_URL="${PR_URL:-}" MERGE_SHA="${MERGE_SHA:-}" \
-  HOOK_ABORT_REASON="$1" DRY_RUN="${DRY_RUN:-}" python3 - "$HOOKS_DIR/context.json" <<'PY'
-import json, os, pathlib, sys
-env = os.environ
-def _text(path):
-    p = pathlib.Path(path) if path else None
-    return p.read_text(encoding="utf-8") if p and p.is_file() else None
-def _gate(raw):
-    try:
-        return json.loads(raw) if raw else None
-    except ValueError:
-        return None
-ctx = {
-    "feat_id": env["FEAT_ID"], "spec_path": env["SPEC_PATH"], "branch": env["BRANCH"],
-    "base_branch": env["BASE_BRANCH"], "worktree": env["WORKTREE_PATH"],
-    "pr_url": env["PR_URL"] or None, "merge_sha": env["MERGE_SHA"] or None,
-    "test_report_md": _text(env["TEST_REPORT_MD"]), "e2e_gate": _gate(env["GATE_JSON"]),
-    "abort_reason": env["HOOK_ABORT_REASON"] or None, "dry_run": env["DRY_RUN"] == "1",
-}
-pathlib.Path(sys.argv[1]).write_text(json.dumps(ctx), encoding="utf-8")
-PY
+  HOOK_ABORT_REASON="$1" DRY_RUN="${DRY_RUN:-}" parrot sdd closeout context "$HOOKS_DIR/context.json"
 }
 ```
 

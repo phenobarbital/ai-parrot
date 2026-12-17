@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
 **Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -23,9 +23,9 @@ The audit kind `nonexistent-cli` already catches it (3 findings today) but is no
 
 **Ladder**: R6 · reuses the `/sdd-fromjira` fetch (`.claude/commands/sdd-fromjira.md:38-60`), audit kind `nonexistent-cli` (audit.py:34, :148), CI step `ci.yml:179` · est. 6 LOC
 
-- Replace the `jiratoolkit` mention in the three `/sdd-brief` sources with the spec §3 M5 text.
-  The claude and agent copies are table cells; the codex skill is a prose line.
-- Run `scripts/sdd/check_asset_sync.py --write`.
+- **Already applied from the host** (commit `402068e4e7`): the three `/sdd-brief` sources and
+  their `_assets/` mirrors. A worker sandbox cannot write `.claude/commands/`
+  (`protected_paths.py`), so this task no longer touches them.
 - Add `nonexistent-cli` to `--fail-on` at `.github/workflows/ci.yml:179`.
 
 **NOT in scope**: the `parrot jiratoolkit …` mentions in `sdd-autopilot` (valid; the audit does
@@ -37,12 +37,6 @@ not flag them); other Jira defaults (`issue:760be221467e`, another group).
 
 | File | Action | Description |
 |---|---|---|
-| `.claude/commands/sdd-brief.md` | MODIFY | Table cell at :44 |
-| `.agent/workflows/sdd-brief.md` | MODIFY | Table cell at :48 |
-| `.agents/skills/sdd-brief/SKILL.md` | MODIFY | Prose at :33 |
-| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-brief.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-brief.md` | MODIFY | Regenerated |
-| `packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-brief/SKILL.md` | MODIFY | Regenerated |
 | `.github/workflows/ci.yml` | MODIFY | `--fail-on` gains `nonexistent-cli` |
 
 ---
@@ -75,12 +69,6 @@ not flag them); other Jira defaults (`issue:760be221467e`, another group).
 {
   "schema_version": 1,
   "targets": [
-    {"path": ".claude/commands/sdd-brief.md", "action": "MODIFY"},
-    {"path": ".agent/workflows/sdd-brief.md", "action": "MODIFY"},
-    {"path": ".agents/skills/sdd-brief/SKILL.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-brief.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-brief.md", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-brief/SKILL.md", "action": "MODIFY"},
     {"path": ".github/workflows/ci.yml", "action": "MODIFY"}
   ],
   "contract_symbols": []
@@ -92,17 +80,14 @@ not flag them); other Jira defaults (`issue:760be221467e`, another group).
 ## Implementation Blueprint
 
 ### Steps (in order)
-1. Rewrite the three mentions (occurrences 1 each). *Why*: AC8.
-2. `python scripts/sdd/check_asset_sync.py --write`, then `--check`.
+1. (Done on the host, `402068e4e7`.) The three mentions are rewritten and `_assets/` is regenerated.
+2. `python scripts/sdd/check_asset_sync.py --check` passes.
 3. Add `nonexistent-cli` to the CI `--fail-on`, and run the audit command locally to prove it
    passes.
 
-### Asset sources (MODIFY)
-```markdown
-<!-- claude :44 / agent :48 — the table cell becomes: -->
-| Jira | Jira key | Fetch with the `jira_get_issue` MCP tool when available, else the Jira REST call of `/sdd-fromjira` (`JIRA_INSTANCE`, `JIRA_USERNAME`, `JIRA_API_TOKEN`) |
-<!-- codex skill :33: FILL IN the same method in that line's prose style — bounded by AC8 -->
-```
+### Asset sources (applied from the host — do not edit)
+The claude/agent table cell and the codex prose line already name the `jira_get_issue` MCP tool and the
+`/sdd-fromjira` REST fallback (commit `402068e4e7`).
 
 ### `.github/workflows/ci.yml` (MODIFY)
 ```yaml
@@ -111,7 +96,7 @@ not flag them); other Jira defaults (`issue:760be221467e`, another group).
 ```
 
 ### FILL IN checklist
-- [ ] codex skill wording; bounded by AC8
+- [ ] none — the CI line is fully specified above
 
 ---
 
@@ -137,17 +122,23 @@ Run the audit command from the Acceptance Criteria; it reports `nonexistent-cli 
 ## Agent Instructions
 
 1. Work in the feature worktree; this task shares no file with the others.
-2. Re-run each `grep -c`; implement; regenerate `_assets/`; run the Validation Commands and the audit.
+2. Re-run the `grep -c`; change the CI line; run the Validation Commands and the audit. Do not touch `_assets/` or the `/sdd-brief` sources.
 3. Commit only this task's files; close with `parrot sdd task close TASK-6566 sdd-installer-fixes verified`.
 
 ---
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6566
+- Feature: sdd-installer-fixes
+- Implementation SHA: ce0a516a1599485ae45b393bbbfaf0da468eb120
+- Closed at (UTC): 2026-12-17T16:28:56+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | One-line ci.yml --fail-on edit (nonexistent-cli). Merge-tier validation exit 0, only the 3 known baseline reds. The /sdd-brief source edits were applied by the host (402068e4e7). |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |

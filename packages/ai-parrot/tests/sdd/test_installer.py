@@ -648,7 +648,7 @@ def test_guard_hook_quoting_space_and_quote(
     fake.write_text('#!/bin/sh\necho "ran:$*"\n')
     fake.chmod(0o755)
     monkeypatch.setattr(sys, "prefix", str(venv))
-    install_sdd_integration(empty_repo)
+    install_sdd_integration(empty_repo, portable=False)
     command = _hook_of(empty_repo)
     out = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
     assert out.returncode == 0 and out.stdout.strip() == "ran:sdd worktree guard --hook"
@@ -805,6 +805,24 @@ def test_gitignore_block_ignores_runtime_and_credential_files(empty_repo: Path, 
     """navconfig writes credentials to env/[<ENV>/].env and logs to logs/; parrot writes OUTPUT_DIR; parrot claude
     install writes personal permissions to .claude/settings.local.json — none of them may reach a commit."""
     install_sdd_integration(empty_repo)
+    assert _ignored(empty_repo, rel)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "sdd/state/.brief/x.md",
+        "sdd/state/.intake/x.json",
+        "sdd/state/.design_research/x.md",
+        "sdd/state/.contributions/x.json",
+    ],
+)
+def test_gitignore_block_ignores_sdd_staging(empty_repo: Path, rel: str) -> None:
+    """The managed block ignores every SDD staging dir."""
+    install_sdd_integration(empty_repo, hosts=("codex",))
+    target = empty_repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("staging\n", encoding="utf-8")
     assert _ignored(empty_repo, rel)
 
 

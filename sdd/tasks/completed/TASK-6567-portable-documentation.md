@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
 **Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6562
@@ -122,10 +122,16 @@ Run `parrot sdd techwiki check --spec sdd/specs/sdd-installer-fixes.spec.md --ro
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6567
+- Feature: sdd-installer-fixes
+- Implementation SHA: 4f6e12ab648f8aabcab3e206bd7a088f6e26d0a9
+- Closed at (UTC): 2026-12-17T14:51:20+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Docs-only task. techwiki check: Docs required — ok. Merge-tier validation exit 0 (all targets cached green; no pytest invocations applicable). |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-480b-a35b-instruct · Attempts: 1 · Duration: 58.5s · Tokens: 600929 in / 1791 out |

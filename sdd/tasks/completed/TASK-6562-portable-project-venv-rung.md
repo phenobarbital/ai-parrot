@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
 **Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -52,6 +52,7 @@ and a baked note that points to `--portable`.
 | `packages/ai-parrot/src/parrot/knowledge/wiki/claude_code/installer.py` | MODIFY | `root=root` at :864 and :1411 |
 | `packages/ai-parrot/tests/knowledge/wiki/test_portable_mode_parity.py` | MODIFY | 2 tests: predicate and rung |
 | `packages/ai-parrot/tests/sdd/test_installer_coder_gate.py` | MODIFY | 1 test: guard bare in a project venv |
+| `packages/ai-parrot/tests/sdd/test_installer.py` | MODIFY | `test_guard_hook_quoting_space_and_quote`: call `install_sdd_integration(empty_repo, portable=False)`; the test exercises the baked path with a hostile venv path, and the venv now lies inside `empty_repo` (`tmp_path`) so the project-venv rung would otherwise pick the bare form. `sdd_status(empty_repo)` takes no `portable` argument and classifies the installed form, so it needs no change |
 
 ---
 
@@ -108,7 +109,8 @@ def agy_hook_command(*, portable: bool | None) -> ...:        # :697 → same ca
     {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/google/installer.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/src/parrot/knowledge/wiki/claude_code/installer.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/knowledge/wiki/test_portable_mode_parity.py", "action": "MODIFY"},
-    {"path": "packages/ai-parrot/tests/sdd/test_installer_coder_gate.py", "action": "MODIFY"}
+    {"path": "packages/ai-parrot/tests/sdd/test_installer_coder_gate.py", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/tests/sdd/test_installer.py", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/mcp/portability.py#resolve_portable_mode",
@@ -264,10 +266,16 @@ See spec §4 Unit Tests, M1 rows.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6562
+- Feature: sdd-installer-fixes
+- Implementation SHA: 87a4a02c15d62ea7a55ad458e7c3d877d09cbe61
+- Closed at (UTC): 2026-12-17T14:49:03+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Host-approved scope extension: packages/ai-parrot/tests/sdd/test_installer.py (test_guard_hook_quoting_space_and_quote now uses portable=False). Merge-tier validation: only the 3 baseline reds owned by TASK-6560. AC10 follow-up ledger issue (baked installs should list the tracked files they changed) is filed by the orchestrator. |
+| seat_summary | Seat: opus · Backend: native · Model: opus · Attempts: 2 (attempt 1 rejected by the engine only because ruff was missing; attempt 2 merged) · Duration: n/a · Tokens: n/a |
