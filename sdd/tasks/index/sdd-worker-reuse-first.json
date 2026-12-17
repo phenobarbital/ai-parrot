@@ -97,7 +97,7 @@
       "feature_id": "FEAT-1038",
       "feature": "sdd-worker-reuse-first",
       "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,8 +108,9 @@
       "parallelism_notes": "Needs TASK-6527 for .claude/agents/sdd-worker.md and its worker variants (overlapping edits). Needs TASK-6528 for .claude/agents/sdd-coder.md delivery summary. Review only after both evidence channels exist.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:25:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6529-reuse-review.md"
+      "completed_at": "2026-12-17T00:32:44+00:00",
+      "file": "sdd/tasks/completed/TASK-6529-reuse-review.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6530",
