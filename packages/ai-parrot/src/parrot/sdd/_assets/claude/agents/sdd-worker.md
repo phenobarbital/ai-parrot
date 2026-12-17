@@ -33,7 +33,7 @@ hooks:
           command: 'parrot sdd worktree guard --hook || exit 2'
           timeout: 10
         - type: command
-          command: 'parrot sdd hooks coder-gate --hook || true'
+          command: 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
           timeout: 10
   PostToolUse:
     - matcher: "mcp__parrot-sdd-coder__coder_begin_execution|mcp__parrot-sdd-coder__coder_plan"
