@@ -13,6 +13,7 @@ from __future__ import annotations
 import contextlib
 import io
 import re
+import time
 import weakref
 import warnings
 from collections import OrderedDict
@@ -3073,6 +3074,17 @@ class DatasetManager(AbstractToolkit):
             self._snapshot_seeds.pop(name, None)
         return tuple(sorted(released))
 
+    def _record_catalog_adoption(self, *, hits: int, misses: int, wait_ms: float) -> None:
+        """Count eligible entries only. Never record names, filters or policy outcomes."""
+        from parrot.observability.turn import current_turn_recorder
+
+        recorder = current_turn_recorder()
+        if recorder is None:
+            return
+        recorder.add("dataset_cache_hits", hits)
+        recorder.add("dataset_cache_misses", misses)
+        recorder.add("snapshot_wait_ms", wait_ms)
+
     async def seed_public_snapshot(self, cache: CatalogSnapshotCache) -> Tuple[str, ...]:
         """Adopt only exact authorized bindings, drop obsolete seeds and preserve local replacements. Fail closed.
 
@@ -3096,8 +3108,12 @@ class DatasetManager(AbstractToolkit):
             return ()
         if not isinstance(cache, CatalogSnapshotCache):
             return ()
+        wait_started = time.perf_counter()
         stored_rows = await self._load_stored_catalog_rows()
+        wait_ms = (time.perf_counter() - wait_started) * 1000
         adopted: list[str] = []
+        hits = 0
+        misses = 0
         for name, entry in list(self._datasets.items()):
             fingerprint = self._snapshot_binding_fingerprint(name, entry, cache, stored_rows)
             if fingerprint is None:
@@ -3109,20 +3125,23 @@ class DatasetManager(AbstractToolkit):
                     entry.evict()
                     self._snapshot_seeds.pop(name, None)
                 continue
+            seeded_unchanged = self._seeded_entry_unchanged(name, entry, fingerprint)
+            if entry._df is not None and not seeded_unchanged:
+                self._snapshot_seeds.pop(name, None)
+                continue  # preserve a replacement owned by the session; it bypasses adoption accounting
             version = cache.snapshot(fingerprint)
             if version is None:
+                misses += 1
                 # Withdrawn or expired: evict an unchanged obsolete seed, keep a session replacement.
                 if self._seeded_entry_unchanged(name, entry, fingerprint):
                     entry.evict()
                 self._snapshot_seeds.pop(name, None)
                 continue
-            if self._seeded_entry_unchanged(name, entry, fingerprint):
+            if seeded_unchanged:
                 if version.frame is entry._df:
                     adopted.append(name)  # already pinned to the current version
+                    hits += 1
                 continue  # an unchanged seed of a superseded version waits for its next turn
-            if entry._df is not None:
-                self._snapshot_seeds.pop(name, None)
-                continue  # preserve a replacement owned by the session
             frame = self._snapshot_frame_for_adoption(version.frame, policy)
             if frame is None:
                 continue  # unsafe or uncopyable cells stay lazy
@@ -3131,6 +3150,9 @@ class DatasetManager(AbstractToolkit):
             entry.metadata["columns"] = {col: dict(info) for col, info in version.column_metadata.items()}
             self._snapshot_seeds[name] = (fingerprint, weakref.ref(entry), weakref.ref(frame))
             adopted.append(name)
+            hits += 1
+        if hits or misses:
+            self._record_catalog_adoption(hits=hits, misses=misses, wait_ms=wait_ms)
         return tuple(sorted(adopted))
 
     async def load_catalog(self, caller: CallerScope | None = None) -> list[str]:
@@ -3248,6 +3270,7 @@ class DatasetManager(AbstractToolkit):
         registered: list[str] = []
         for index, raw in enumerate(datasources):
             failure_identifier = f"datasources.{index}"
+            fetch_started: Optional[float] = None
             try:
                 ds = raw if isinstance(raw, BaseModel) else adapter.validate_python(raw)
                 failure_identifier = ds.name.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
@@ -3260,6 +3283,7 @@ class DatasetManager(AbstractToolkit):
                 ):
                     self._register_lazy_catalog_slug(ds)
                 elif ds.kind == "query_slug":
+                    fetch_started = time.perf_counter()
                     await self.add_dataset(
                         ds.name,
                         query_slug=ds.slug,
@@ -3273,6 +3297,7 @@ class DatasetManager(AbstractToolkit):
                     # add_dataset()'s "exactly one of query_slug/query/table/dataframe" selector
                     # is `query=`, not `sql=` (`sql=` is only a `table`-mode refinement there) —
                     # confirmed by code review.
+                    fetch_started = time.perf_counter()
                     await self.add_dataset(
                         ds.name,
                         query=ds.sql,
@@ -3299,6 +3324,7 @@ class DatasetManager(AbstractToolkit):
                     if ds.name in self._datasets:
                         self._datasets[ds.name].is_active = ds.is_active
                 elif isinstance(ds, FileDatasource) and ds.is_parquet:
+                    fetch_started = time.perf_counter()
                     await self.create_deltatable_from_parquet(
                         ds.name,
                         ds.path,
@@ -3307,6 +3333,7 @@ class DatasetManager(AbstractToolkit):
                         description=ds.description,
                     )
                 elif ds.kind == "file":
+                    fetch_started = time.perf_counter()
                     await self.load_file(ds.name, ds.path, metadata=ds.metadata)
                 elif ds.kind == "airtable":
                     await self.add_airtable_source(
@@ -3355,6 +3382,13 @@ class DatasetManager(AbstractToolkit):
                 registered.append(ds.name)
             except Exception as exc:  # noqa: BLE001 — one bad descriptor must not abort the rest
                 self.logger.warning("replay_datasources: skipped %r (%s)", failure_identifier, type(exc).__name__)
+            finally:
+                if fetch_started is not None:
+                    from parrot.observability.turn import current_turn_recorder
+
+                    recorder = current_turn_recorder()
+                    if recorder is not None:
+                        recorder.add("dataset_fetch_ms", (time.perf_counter() - fetch_started) * 1000)
         if registered:
             self._notify_change()
         return registered

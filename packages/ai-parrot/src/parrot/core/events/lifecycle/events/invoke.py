@@ -98,3 +98,18 @@ class InvokeFailedEvent(LifecycleEvent):
 INVOKE_CONTENT_FIELDS: frozenset[str] = frozenset({"question", "response"})
 #: FEAT-971 — the events whose INVOKE_CONTENT_FIELDS exporters drop (BeforeInvokeEvent is NOT one).
 INVOKE_CONTENT_EVENTS: tuple[type, ...] = (AfterInvokeEvent, InvokeFailedEvent)
+
+
+@dataclass(frozen=True)
+class TurnPerformanceEvent(LifecycleEvent):
+    """Emitted once per completed turn when ``collect_turn_performance`` is enabled (FEAT-1037).
+
+    Carries no user, session, tenant or content fields.
+
+    Attributes:
+        agent_name: Name of the agent that owned the turn.
+        performance: ``TurnPerformanceMetrics.model_dump()`` — the frozen per-turn summary.
+    """
+
+    agent_name: str = ""
+    performance: Optional[dict] = None

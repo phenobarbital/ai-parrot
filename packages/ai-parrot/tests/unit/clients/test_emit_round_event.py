@@ -171,3 +171,62 @@ class TestEmitRoundEvent:
 
         assert len(captured) == 1
         assert captured[0].agent_name == "bot-a"
+
+
+from parrot.observability.turn import capture_turn_performance  # noqa: E402
+
+
+class TestProviderRoles:
+    """FEAT-1037 test_provider_roles — base hook semantics."""
+
+    def test_disabled_is_noop(self) -> None:
+        client = _make_stub_client()
+        client._record_provider_attempt(role="primary", elapsed_ms=5.0, retry=True)
+
+    def test_primary_retry_auxiliary_repair_are_distinct(self) -> None:
+        client = _make_stub_client()
+        with capture_turn_performance() as rec:
+            client._record_provider_attempt(role="primary", elapsed_ms=10.0, retry=False)
+            client._record_provider_attempt(role="primary", elapsed_ms=10.0, retry=True)
+            client._record_provider_attempt(role="auxiliary", elapsed_ms=5.0, retry=False)
+            client._record_provider_attempt(role="repair", elapsed_ms=5.0, retry=False)
+        s = rec.summary
+        assert s.provider_attempts == 2
+        assert s.retries == 1
+        assert s.auxiliary_calls == 1
+        assert s.repair_calls == 1
+        assert s.llm_duration_ms == 30.0
+        assert s.llm_rounds is None and s.tool_rounds is None
+        assert s.coverage == "complete"
+
+    def test_unknown_role_marks_partial(self) -> None:
+        client = _make_stub_client()
+        with capture_turn_performance() as rec:
+            client._record_provider_attempt(role="bogus", elapsed_ms=5.0, retry=True)
+        s = rec.summary
+        assert s.coverage == "partial"
+        assert s.provider_attempts is None and s.llm_duration_ms is None
+
+    @pytest.mark.asyncio
+    async def test_round_event_and_tokens_unchanged_with_recorder(self) -> None:
+        client = _make_stub_client()
+        captured, cb = _capture()
+        client.events.subscribe(ClientRoundEvent, cb)
+        tc = TraceContext.new_root()
+        with capture_turn_performance():
+            client._record_provider_attempt(role="primary", elapsed_ms=3.0, retry=False)
+            client._emit_round_event(
+                tc,
+                client_name="stub",
+                model="stub-model",
+                round_number=2,
+                usage=CompletionUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+                raw_usage={"prompt_tokens": 10},
+                tool_calls=["a"],
+                duration_ms=42.0,
+            )
+            await asyncio.sleep(0)
+        assert len(captured) == 1
+        ev = captured[0]
+        assert (ev.input_tokens, ev.output_tokens, ev.total_tokens) == (10, 5, 15)
+        assert ev.round_number == 2 and ev.duration_ms == 42.0

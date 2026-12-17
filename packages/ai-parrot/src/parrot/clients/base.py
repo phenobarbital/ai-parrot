@@ -779,6 +779,37 @@ $backstory
         self.events.forward_to_global(event)
         return tc
 
+    _PROVIDER_ATTEMPT_ROLES = frozenset({"primary", "auxiliary", "repair"})
+
+    def _record_provider_attempt(self, *, role: str, elapsed_ms: float, retry: bool) -> None:
+        """Record one provider attempt on the active turn recorder, if any.
+
+        Never changes ``llm_rounds``/``tool_rounds`` (counted at round boundaries).
+
+        Args:
+            role: One of ``primary``, ``auxiliary`` or ``repair``; anything else
+                marks the measurement partial and counts nothing.
+            elapsed_ms: Wall time of the attempt in milliseconds.
+            retry: True when a ``primary`` attempt is a retry of the same logical generation.
+        """
+        from parrot.observability.turn import current_turn_recorder  # pylint: disable=import-outside-toplevel
+
+        recorder = current_turn_recorder()
+        if recorder is None:
+            return
+        if role not in self._PROVIDER_ATTEMPT_ROLES:
+            recorder.mark_partial()
+            return
+        recorder.add("llm_duration_ms", elapsed_ms)
+        if role == "primary":
+            recorder.add("provider_attempts", 1)
+            if retry:
+                recorder.add("retries", 1)
+        elif role == "auxiliary":
+            recorder.add("auxiliary_calls", 1)
+        else:
+            recorder.add("repair_calls", 1)
+
     def _emit_round_event(
         self,
         tc: "TraceContext",

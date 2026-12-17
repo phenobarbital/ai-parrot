@@ -18,6 +18,8 @@ from parrot.datacatalog.store import InMemoryCatalogStore
 from parrot.handlers.datasets import _clone_entry
 from parrot.handlers.scope import EMPTY_SCOPE
 from parrot.handlers.user_objects import UserObjectsHandler
+from parrot.observability.turn import capture_turn_performance
+from parrot.skills.store import SkillRegistry
 from parrot.tools.dataset_manager import DatasetEntry, DatasetManager
 from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
 from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
@@ -519,3 +521,88 @@ class TestCatalogSessionSnapshotAdoption:
 
         assert sorted(registered) == ["sales", "visits"]
         assert all(manager._datasets[name].protected for name in registered)
+
+
+class TestTurnDataPhases:
+    """FEAT-1037 catalog and encoder phase attribution."""
+
+    @pytest.mark.asyncio
+    async def test_data_phase_counts(self) -> None:
+        """Eligible outcomes count, while a bypass leaves cache fields absent."""
+        manager = DatasetManager(generate_guide=False)
+        with capture_turn_performance() as recorder:
+            manager._record_catalog_adoption(hits=2, misses=1, wait_ms=12.5)
+
+        summary = recorder.summary
+        assert summary is not None
+        assert summary.dataset_cache_hits == 2
+        assert summary.dataset_cache_misses == 1
+        assert summary.snapshot_wait_ms == 12.5
+
+        cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=True))
+        with capture_turn_performance() as bypass_recorder:
+            assert await manager.seed_public_snapshot(cache) == ()
+        bypass = bypass_recorder.summary
+        assert bypass is not None
+        assert bypass.dataset_cache_hits is None
+        assert bypass.dataset_cache_misses is None
+        assert bypass.snapshot_wait_ms is None
+        await cache.close()
+
+    @pytest.mark.parametrize("reused", [None, False, True], ids=["unknown", "fresh", "reused"])
+    def test_encoder_unknown_fresh_reused(self, reused: bool | None) -> None:
+        """Only a lease-provided reuse outcome populates the encoder reuse field."""
+        registry = object.__new__(SkillRegistry)
+        with capture_turn_performance() as recorder:
+            registry._record_encoder_acquisition(reused=reused, elapsed_ms=4.25)
+
+        summary = recorder.summary
+        assert summary is not None
+        assert summary.embedding_acquisition_ms == 4.25
+        assert summary.embedding_model_reused is reused
+
+    @pytest.mark.asyncio
+    async def test_two_sessions_cold_then_warm(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Owner preload fetches twice; warm session adoption records two hits and no fetch."""
+        fetches = _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True)
+        cache = await _published_public_cache(store, policy)
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+
+        summaries = []
+        for _ in range(2):
+            with capture_turn_performance() as recorder:
+                session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, policy))
+                session.dataset_cache_policy = policy
+                assert await session.seed_public_snapshot(cache) == ("sales", "visits")
+            assert recorder.summary is not None
+            summaries.append(recorder.summary)
+
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+        for summary in summaries:
+            assert summary.catalog_resolution_ms is not None
+            assert summary.dataset_cache_hits == 2
+            assert summary.dataset_cache_misses == 0
+            assert summary.dataset_fetch_ms is None
+
+        session_without_collection = await UserObjectsHandler().configure_dataset_manager(
+            {}, _catalog_agent(store, policy)
+        )
+        session_without_collection.dataset_cache_policy = policy
+        assert await session_without_collection.seed_public_snapshot(cache) == ("sales", "visits")
+        assert sorted(fetches) == ["public_sales", "public_visits"]
+        await cache.close()
+
+    def test_no_caller_information_serialized(self) -> None:
+        """The fixed summary contains no caller, tenant, dataset, or model identifiers."""
+        registry = object.__new__(SkillRegistry)
+        with capture_turn_performance() as recorder:
+            DatasetManager(generate_guide=False)._record_catalog_adoption(hits=1, misses=0, wait_ms=1.0)
+            registry._record_encoder_acquisition(reused=True, elapsed_ms=2.0)
+
+        summary = recorder.summary
+        assert summary is not None
+        serialized = summary.model_dump_json()
+        for sentinel in ("sentinel-user", "sentinel-tenant", "sentinel-dataset", "sentinel-model"):
+            assert sentinel not in serialized

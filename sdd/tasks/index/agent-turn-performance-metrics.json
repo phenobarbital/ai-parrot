@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-16T02:07:21+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-17T00:21:53+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -40,16 +40,17 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "root task; creates parrot/observability/turn.py used by every other task",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6509-turn-performance-recorder.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-16T23:50:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6509-turn-performance-recorder.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6510",
@@ -58,7 +59,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -67,9 +68,10 @@
       "parallel": true,
       "parallelism_notes": "needs TurnPerformanceMetrics from TASK-6509 (observability/turn.py) in tests; both modify tests/unit/observability/test_metrics_subscriber.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6510-turn-performance-event-metrics.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:01:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6510-turn-performance-event-metrics.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6511",
@@ -78,7 +80,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -88,9 +90,10 @@
       "parallel": true,
       "parallelism_notes": "imports capture_turn_performance/current_turn_recorder from TASK-6509 (observability/turn.py) and TurnPerformanceEvent from TASK-6510 (events/invoke.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6511-bot-turn-lifecycle.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:12:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6511-bot-turn-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6512",
@@ -99,7 +102,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,9 +111,10 @@
       "parallel": true,
       "parallelism_notes": "calls AbstractBot._emit_turn_performance/collect_turn_performance from TASK-6511 (bots/abstract.py); both modify tests/manager/test_scoped_bot_lifecycle.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6512-agenttalk-turn-boundary.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:18:24+00:00",
+      "file": "sdd/tasks/completed/TASK-6512-agenttalk-turn-boundary.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6513",
@@ -119,7 +123,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -128,9 +132,10 @@
       "parallel": true,
       "parallelism_notes": "reads current_turn_recorder from TASK-6509 (observability/turn.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6513-client-attempt-tool-body-recording.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:01:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6513-client-attempt-tool-body-recording.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6514",
@@ -139,7 +144,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -148,9 +153,10 @@
       "parallel": true,
       "parallelism_notes": "calls AbstractClient._record_provider_attempt from TASK-6513 (clients/base.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6514-google-provider-attempts.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:13:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6514-google-provider-attempts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6515",
@@ -159,7 +165,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -168,9 +174,10 @@
       "parallel": true,
       "parallelism_notes": "reads current_turn_recorder from TASK-6509 (observability/turn.py); EXTERNAL gate: FEAT-1034 and FEAT-1035 must be merged into dev (Step 0 in task file)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6515-catalog-encoder-attribution.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:01:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6515-catalog-encoder-attribution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6516",
@@ -179,7 +186,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -191,9 +198,10 @@
       "parallel": true,
       "parallelism_notes": "documents TurnPerformanceEvent metrics (TASK-6510), Server-Timing (TASK-6512), Google accounting (TASK-6514) and data phases (TASK-6515)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6516-turn-performance-documentation.md"
+      "started_at": "2026-12-16T23:45:41+00:00",
+      "completed_at": "2026-12-17T00:21:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6516-turn-performance-documentation.md",
+      "verification": "verified"
     }
   ]
 }
