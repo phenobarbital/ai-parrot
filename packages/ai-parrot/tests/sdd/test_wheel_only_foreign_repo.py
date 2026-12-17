@@ -506,6 +506,11 @@ SCENARIOS: dict[str, Scenario] = {
             "<one line>": "demo summary",
         },
     ),
+    "hook_context": Scenario(
+        prepare=_seed_hook_context,
+        placeholders={"$HOOKS_DIR": "<repo>/hooks"},
+    ),
+    "task_started": Scenario(prepare=_seed_feature, expect_exit=(0,)),
     "sdd_meta": Scenario(
         prepare=_seed_proposal,
         placeholders={

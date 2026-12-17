@@ -326,6 +326,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
     },
     "task": {
         "close": ("close_task", (), "Close a task: move it to completed/ and stamp the per-spec index."),
+        "started": ("task_started", (), "Record a best-effort task.started ledger event."),
         "finalize": ("finalize_task", (), "Finalize a task from its evidence file."),
         "heal": ("heal_orphans", (), "Re-attach orphaned task files to their per-spec index."),
         "graph": ("check_task_graph", (), "Validate a per-spec index task graph."),
@@ -381,6 +382,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
     },
     "closeout": {
         "run": ("run_closeout_hooks", (), "Dispatch /sdd-done closeout hooks."),
+        "context": ("hook_context", (), "Write the /sdd-done closeout hook context JSON."),
         "resolve-issues": ("close_resolved_issues", (), "Close the ledger issues a finished feature fixed."),
     },
     "techwiki": {
