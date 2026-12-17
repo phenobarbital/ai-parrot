@@ -647,7 +647,7 @@ def test_guard_hook_quoting_space_and_quote(
     fake.write_text('#!/bin/sh\necho "ran:$*"\n')
     fake.chmod(0o755)
     monkeypatch.setattr(sys, "prefix", str(venv))
-    install_sdd_integration(empty_repo)
+    install_sdd_integration(empty_repo, portable=False)
     command = _hook_of(empty_repo)
     out = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
     assert out.returncode == 0 and out.stdout.strip() == "ran:sdd worktree guard --hook"
