@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-17T04:47:18+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-17T14:48:01+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -78,10 +78,10 @@
       "feature_id": "FEAT-1042",
       "feature": "flows-conventions-fixes",
       "spec": "sdd/specs/flows-conventions-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:36+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T14:48:01+00:00",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -90,7 +90,8 @@
       ],
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6559 (documents the _NEUTRAL_RULE block in conventions.py) and TASK-6560 (documents project_conventions_gaps / the `sdd: project conventions` doctor check); edits only the orchestrator wiki page.",
-      "file": "sdd/tasks/active/TASK-6561-conventions-documentation.md"
+      "file": "sdd/tasks/completed/TASK-6561-conventions-documentation.md",
+      "verification": "verified"
     }
   ]
 }
