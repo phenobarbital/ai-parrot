@@ -3534,7 +3534,8 @@ class SddCoderEngine:
             for _path, branch in manager._created.values()
         }
         mine = sorted(
-            uid for uid, rec in held.items()
+            uid
+            for uid, rec in held.items()
             if self._recovery.owned_by(rec, execution_id)
             and (rec.get("snapshot_digest") or rec.get("branch") not in active)
         )
@@ -4129,7 +4130,9 @@ class SddCoderEngine:
             )
             if replay is not None:
                 return replay
-            _ctx, classify, _context = await self._recovery_target(ctx.feature, ctx.worktree, task_id, execution_id, attempt_uid)
+            _ctx, classify, _context = await self._recovery_target(
+                ctx.feature, ctx.worktree, task_id, execution_id, attempt_uid
+            )
             receipt, is_new = await self._recovery.resolve(attempt_uid, execution_id, resolution, classify=classify)
         except RecoveryReviewError as exc:
             raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
@@ -4162,7 +4165,11 @@ class SddCoderEngine:
         return seed
 
     async def _reviewed_seat(
-        self, ctx: _FeatureCtx, task: PlannedTask, seat: RosterSeat, pool: Optional[ExecutionPool],
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        pool: Optional[ExecutionPool],
         execution_id: Optional[str],
     ) -> RosterSeat:
         """Route repair to the original seat and redispatch to a distinct eligible seat."""
@@ -4173,9 +4180,9 @@ class SddCoderEngine:
             raise CoderFailure("recovery_scope_mismatch", "cannot establish original seat")
         allowed = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
         labels = {
-            s.label for s in pool.seats
-            if (s.label == seed["seat"]) == (seed["decision"] == "repair")
-            and (allowed is None or s.label in allowed)
+            s.label
+            for s in pool.seats
+            if (s.label == seed["seat"]) == (seed["decision"] == "repair") and (allowed is None or s.label in allowed)
         }
         chosen = await pool.select_free_seat(
             kind="native" if seat.backend is None else "mcp", tried_seats=set(), eligible_labels=labels
@@ -4674,7 +4681,13 @@ class SddCoderEngine:
         try:
             # FEAT-1039: ownership hold first, so an interrupted run stays identifiable.
             await self._hold_attempt(
-                ctx, task, attempt_uid=attempt_uid, branch=branch, path=path, execution_id=execution_id, seat_label=seat.label
+                ctx,
+                task,
+                attempt_uid=attempt_uid,
+                branch=branch,
+                path=path,
+                execution_id=execution_id,
+                seat_label=seat.label,
             )
             # Admission (spec: "check the constructed dispatch profile's model
             # before dispatcher.dispatch: a missing or changed effective model

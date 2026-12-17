@@ -856,7 +856,9 @@ class RecoveryStore:
         if receipt.decision != "discard":
             transfer = self._read_json(directory / "transfer.json") or {}
             if (transfer.get("state"), transfer.get("snapshot_digest"), transfer.get("request_id")) != (
-                "verified", receipt.snapshot_digest, receipt.request_id
+                "verified",
+                receipt.snapshot_digest,
+                receipt.request_id,
             ):
                 raise RecoveryReviewError("recovery_stale", "the verified transfer receipt is unavailable")
             result["transfer"] = transfer

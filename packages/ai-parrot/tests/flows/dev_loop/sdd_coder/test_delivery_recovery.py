@@ -988,9 +988,7 @@ async def test_resolution_replay_and_dispatch(git_sandbox_feature, noop_probe, d
         with pytest.raises(CoderFailure) as partial:
             await engine.resolve_recovery(*args, request.model_copy(update={"decision": "adopt"}))
         assert partial.value.code == "recovery_review_required"
-    replies = await asyncio.gather(
-        engine.resolve_recovery(*args, request), engine.resolve_recovery(*args, request)
-    )
+    replies = await asyncio.gather(engine.resolve_recovery(*args, request), engine.resolve_recovery(*args, request))
     result, duplicate = sorted(replies, key=lambda reply: reply["replayed"])
     assert not result["replayed"]
     assert duplicate == dict(result, replayed=True)
