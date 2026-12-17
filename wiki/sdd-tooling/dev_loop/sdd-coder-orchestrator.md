@@ -250,9 +250,177 @@ The [SDD execution optimization](sdd-execution-optimization.md) guide records th
 | `failed` + `diagnostics` starting `empty_delivery:` | The seat produced **no file change** (no commit, nothing in the tree, no declared file under an ignored path). On the MCP path the engine already ran the retry ladder (an empty attempt is a failed attempt, retried on another seat); from `coder_merge` (native path) the branch was not merged | Treat as `failed`: attempt 3 is `sdd-worker`'s, or re-dispatch once via `coder_run_chunk` when the classification is `standard` |
 | `not_dispatched` | The task lost its seat (suspended/exhausted) before admission | Task stays pending — no synthetic attempt is recorded; replan or fall back |
 | `plan_stale` | The cached plan's pool generation moved on since it was computed | Replan; the rejection does not consume an attempt |
+| `invalid_task_contract` | The task's declared file list is invalid (prose-only, protected paths, absolute paths, globs, traversal, or missing backticked targets) | Reject before any seat allocation; no attempt is charged; replan with corrected contract |
+| `recovery_review_required` | A rejected attempt has recoverable work (uncommitted changes, untracked files, or valid diff) that requires operator review before disposal or replacement | Capture the attempt, surface to `coder_recovery_report`, block merge, wait for `coder_resolve_recovery` with a disposition |
 
 Every task gets at most two coder attempts before `sdd-worker` takes over —
 a task is never permanently orphaned.
+
+## Recovery and review (FEAT-1039)
+
+When a coder attempt is rejected (fidelity_violation, failed, or empty_delivery), the engine captures a durable recovery snapshot before cleanup. The worker must review the snapshot and record a disposition before any replacement or disposal.
+
+### Recovery snapshot capture
+
+The engine captures the following layers for each rejected attempt:
+
+- **Fork → HEAD**: The commit at the time of rejection
+- **HEAD → index**: Staged changes
+- **Index → working-tree**: Unstaged changes
+- **Untracked**: Files not in Git (declared or ignored)
+- **Declared ignored deliverables**: Files explicitly listed in the task's file list but ignored by Git
+
+The snapshot is stored in the durable evidence store under `SDD_CODER_TELEMETRY_DIR/recovery/<feature-id>/<task-id>/<attempt_uid>.json` and includes:
+
+- Git SHAs (fork, HEAD, index, working-tree)
+- File manifest with paths, modes, and digests
+- Scope classification (CREATE, MODIFY, or both)
+- Original diagnostic and outcome
+- Validation references (if any)
+- Timestamp and revision
+
+Capture failures (disk errors, interrupted execution, or storage unavailable) retain the original work and return `recovery_capture_failed`. Missing state is never permission to delete.
+
+### Review tools
+
+Two new MCP tools are registered alongside `coder_delivery_report`:
+
+#### `coder_recovery_report`
+
+Inspect one authorized recovery snapshot without executing content.
+
+**Parameters:**
+- `feature`: Feature identifier
+- `worktree`: Worktree path
+- `task_id`: Task identifier
+- `execution_id`: Execution pool UUID
+- `attempt_uid`: Attempt identifier
+- `cursor`: Optional pagination cursor (returns next page of paths)
+
+**Returns:**
+- `CoderResult` with:
+  - `report_ref`: Unique receipt identifier
+  - `snapshot_digest`: SHA-256 of the captured snapshot
+  - `revision`: Monotonic revision number
+  - `paths`: List of paths with layer, scope, and status
+  - `diagnostic`: Original failure diagnostic
+  - `validation_refs`: Any validation references
+  - `cursor`: For pagination
+  - `unavailable_reason`: If preview is not possible
+
+**Error codes:**
+- `recovery_scope_mismatch`: Worktree or feature does not match the snapshot
+- `recovery_stale`: Snapshot is older than the current execution
+- `recovery_conflict`: Another review is in progress
+- `recovery_unavailable`: Snapshot cannot be read
+
+#### `coder_resolve_recovery`
+
+Validate complete review evidence and atomically record a disposition.
+
+**Parameters:**
+- `feature`: Feature identifier
+- `worktree`: Worktree path
+- `task_id`: Task identifier
+- `execution_id`: Execution pool UUID
+- `attempt_uid`: Attempt identifier
+- `resolution`: `RecoveryResolution` object
+
+**RecoveryResolution fields:**
+- `report_ref`: Receipt from `coder_recovery_report`
+- `snapshot_digest`: Must match the snapshot
+- `revision`: Must match the snapshot revision
+- `request_id`: Unique request identifier
+- `decision`: One of `adopt`, `salvage`, `repair`, `redispatch`, or `discard`
+- `reason`: Human-readable rationale
+- `review_evidence`: Evidence of review (e.g., commit SHAs, timestamps)
+- `per_path_records`: For each path, specify `layer`, `reuse`/`exclude`, and `reason`
+
+**Returns:**
+- `CoderResult` with:
+  - `receipt`: Unique receipt identifier
+  - `decision`: The recorded decision
+  - `paths`: List of paths with disposition
+  - `status`: `success`, `recovery_conflict`, `recovery_stale`, `recovery_scope_mismatch`, or `recovery_review_required`
+
+**Error codes:**
+- `recovery_conflict`: Another resolution was recorded for the same attempt
+- `recovery_stale`: Snapshot or report is outdated
+- `recovery_scope_mismatch`: Worktree or feature does not match
+- `recovery_review_required`: Review evidence is incomplete or invalid
+
+### Disposition decisions
+
+The worker evaluates the following options in order:
+
+| Decision | Required behavior |
+|---|---|
+| `adopt` | Revalidate all changes against the corrected authoritative contract in a clean candidate. No direct merge. |
+| `salvage` | Transfer selected safe file versions only. Document each omission and remaining work. |
+| `repair` | Seed a fresh attempt for the same eligible seat with selected work, diagnostics, and required corrections. |
+| `redispatch` | Seed another eligible seat with the reviewed subset and evidence. Record why repair was unsuitable. |
+| `discard` | Require no reusable work, path-specific reasons, and evidence. Only then allow a clean restart under existing routing rules. |
+
+**Adopt** requires a clean candidate worktree and passes all validation gates (fidelity, import, lint, test, review, merge). The worker must not execute captured hooks or restore private Git state.
+
+**Salvage** transfers only paths where the layer is safe (e.g., untracked tests, documentation) and the scope matches the task's contract. The worker must document each omission and remaining work.
+
+**Repair** seeds a new attempt with the selected work, diagnostics, and required corrections. The worker must record why repair was unsuitable before falling back to `redispatch`.
+
+**Redispatch** seeds another eligible seat with the reviewed subset and evidence. The worker must record why repair was unsuitable.
+
+**Discard** requires no reusable work, path-specific reasons, and evidence. Only then allow a clean restart under existing routing rules.
+
+### Transfer verification
+
+Before releasing the source for cleanup, the worker must verify:
+
+- Current base, scope, safe paths, and protected configuration
+- No collisions, path aliases, symlink escapes, changed base, or missing content
+- For selected paths with multiple versions, an explicit layer is required
+- Candidate bytes and durable ownership are verified
+- Failed candidates cannot erase the last copy
+- No auto-approval of widened contracts
+
+### Cleanup and retention
+
+The engine enforces a retention guard before any removal:
+
+- Preflight all owned managers (active-work, validation, conflict checks)
+- Serialize cleanup with capture and resolution
+- A decision pending transfer cannot release the source
+- Prevent `end_execution` from abandoning a hold
+- Resume under the same authenticated ownership after restart, restoring reservations from durable evidence only after verifying inactivity
+- Unknown ownership or missing records require explicit operator reconciliation
+- Legacy clean accepted attempts remain compatible
+- Never silently delete orphaned dirty work
+
+After eligible cleanup, remove private payloads and keep a minimal audit receipt. Derive counts per model, outcome, decision, and cause from unique receipts, including selected versus excluded paths and failed transfers. Report pending and unknown separately. Distinguish invalid contract, infrastructure, and verified implementation defects. Do not issue model feedback or suspension for a contract error alone.
+
+### Zero-commit fixture
+
+A zero-commit fixture simulates a rejected attempt with no commits, useful untracked tests, and a forbidden edit:
+
+1. Create a task with a prose-only hotfix (no backticked targets)
+2. Attempt to dispatch it — should return `invalid_task_contract` before any seat allocation
+3. Create a task with valid targets but a forbidden edit (e.g., editing a protected file)
+4. Attempt to dispatch it — should return `fidelity_violation` and capture a recovery snapshot
+5. Inspect the snapshot with `coder_recovery_report`
+6. Resolve with `discard` (no reusable work) or `salvage` (only untracked tests)
+7. Verify no forbidden bytes enter the candidate
+8. Verify no premature deletion occurs
+9. Verify only the authorized original becomes removable
+
+### Distinguishing contract defects from model faults
+
+Contract defects (invalid_task_contract, fidelity_violation due to scope) are infrastructure issues, not model faults. The worker must:
+
+- Not issue model feedback or suspension for contract errors alone
+- Not count contract errors in model performance metrics
+- Require operator reconciliation for unknown ownership or missing records
+- Surface affected IDs and recovery instructions for disk exhaustion, stale locks, or unrecognized previous attempts
+
+Model faults are confirmed by code-review defects (e.g., logic errors, test failures) and are tracked separately in the `coder_feedback` category.
 
 ## Branches & worktrees
 
