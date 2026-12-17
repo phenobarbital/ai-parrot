@@ -96,8 +96,8 @@
       "id": "TASK-6550",
       "title": "Add the `parrot sdd task complexity` planning report",
       "slug": "task-complexity-report",
-      "file": "sdd/tasks/active/TASK-6550-task-complexity-report.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6550-task-complexity-report.md",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,7 +108,8 @@
       "parallelism_notes": "Reads referenced/undeclared detail keys created by TASK-6548 (complexity_collectors.py) and reports the v2 default policy from TASK-6549 (complexity_models.py).",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:33:12+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",
@@ -117,8 +118,8 @@
       "id": "TASK-6551",
       "title": "Add the complexity policy replay script",
       "slug": "policy-replay",
-      "file": "sdd/tasks/active/TASK-6551-policy-replay.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6551-policy-replay.md",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -129,7 +130,8 @@
       "parallelism_notes": "Imports _partition_contract_symbols from TASK-6548 (complexity_collectors.py) and compares against the v2 policy from TASK-6549 (complexity_models.py).",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:33:13+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",
@@ -178,8 +180,8 @@
       "id": "TASK-6554",
       "title": "Show escalations in the sdd-worker prompts",
       "slug": "worker-escalation-warning",
-      "file": "sdd/tasks/active/TASK-6554-worker-escalation-warning.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6554-worker-escalation-warning.md",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -190,7 +192,8 @@
       "parallelism_notes": "Documents AttemptRecord.escalated_from from TASK-6552 (models.py) and the ladder behaviour implemented by TASK-6553 (engine.py).",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:33:15+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",

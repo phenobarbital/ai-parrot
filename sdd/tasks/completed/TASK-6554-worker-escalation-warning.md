@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1040 — Complexity routing measures what a task edits
 **Spec**: `sdd/specs/sdd-complexity-blast-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6552, TASK-6553
@@ -154,10 +154,15 @@ No new test: the listed modules already protect both prompts and the packaged co
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6554
+- Feature: sdd-complexity-blast-scope
+- Implementation SHA: c2342a509bb6a3caa1a2206fdff1813693d2bbc7
+- Closed at (UTC): 2026-12-17T00:33:15+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 151.4s · Tokens: 1043768/4092 |

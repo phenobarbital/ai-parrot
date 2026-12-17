@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1040 — Complexity routing measures what a task edits
 **Spec**: `sdd/specs/sdd-complexity-blast-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6548, TASK-6549
@@ -253,10 +253,15 @@ Patch `collect_complexity` at `parrot.flows.dev_loop.sdd_coder.complexity_collec
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6550
+- Feature: sdd-complexity-blast-scope
+- Implementation SHA: c2342a509bb6a3caa1a2206fdff1813693d2bbc7
+- Closed at (UTC): 2026-12-17T00:33:11+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 259.8s · Tokens: 3255389/11605 |
