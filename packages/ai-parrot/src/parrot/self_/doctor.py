@@ -482,12 +482,14 @@ def _check_project_conventions(root: Path) -> DoctorCheck:
     try:
         from parrot.sdd.installer import project_conventions_gaps  # FEAT-1042 — lazy, like _check_worktree_tests
     except ImportError:
-        return DoctorCheck(name=name, ok=True, informational=True,
-                           detail="parrot.sdd.installer unavailable in this build")
+        return DoctorCheck(
+            name=name, ok=True, informational=True, detail="parrot.sdd.installer unavailable in this build"
+        )
     problem = project_conventions_gaps(root)
     if problem is None:
-        return DoctorCheck(name=name, ok=True, informational=True,
-                           detail="repository rules and sdd/CONVENTIONS.md are in place")
+        return DoctorCheck(
+            name=name, ok=True, informational=True, detail="repository rules and sdd/CONVENTIONS.md are in place"
+        )
     cause, _, fix = problem.partition("; ")
     return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
 

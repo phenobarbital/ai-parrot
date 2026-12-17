@@ -1734,8 +1734,10 @@ def project_conventions_gaps(root: Path) -> str | None:
     try:
         causes: list[str] = []
         if not (root / ".agent" / "rules" / "codebase-conventions.md").is_file():
-            causes.append(".agent/rules/codebase-conventions.md is missing, so coding agents get a neutral block "
-                          "instead of this repository's rules")
+            causes.append(
+                ".agent/rules/codebase-conventions.md is missing, so coding agents get a neutral block "
+                "instead of this repository's rules"
+            )
         conventions = root / "sdd" / "CONVENTIONS.md"
         if not conventions.is_file():
             causes.append("sdd/CONVENTIONS.md is missing")
