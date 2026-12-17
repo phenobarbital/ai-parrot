@@ -2319,9 +2319,11 @@ class SddCoderEngine:
         `None` means "standard task and `complexity.strong_models` is empty" and
         must be passed straight through to `ChunkAssigner.retry_seat`'s
         `eligible_labels` (which applies no filter for `None`) -- an empty `set()`
-        would instead mean "no seat is eligible." Every other case returns the
-        labels of `eligible_seats()`: plain seats for a standard task, strong
-        seats for a complex/unknown one (FEAT-987).
+        would instead mean "no seat is eligible." Otherwise, with
+        `strong_models` set, the retry labels are the strong seats for EVERY
+        classification (FEAT-1040: one plain failure escalates a standard task to a
+        strong seat, never to a second plain one); with it empty, the labels of
+        `eligible_seats()` (FEAT-987).
 
         `execution_id` (FEAT-559), when given, must match `_cached_plan`'s and
         looks the seats up from that execution's own pool (not the legacy
@@ -2340,7 +2342,21 @@ class SddCoderEngine:
         if assessment.classification not in ("complex", "unknown") and not self.roster.complexity.strong_models:
             return None
         seats = self._executions[execution_id]._seats if execution_id in self._executions else self.seats
+        if self.roster.complexity.strong_models:
+            # FEAT-1040: one plain failure sends a standard task to a strong seat; never to a second plain one.
+            return {s.label for s in seats if is_strong_seat(s, self.roster.complexity)}
         return {s.label for s in eligible_seats(assessment, seats, self.roster.complexity)}
+
+    async def _escalates(
+        self, ctx: _FeatureCtx, task: PlannedTask, seat: RosterSeat, *, execution_id: Optional[str] = None
+    ) -> bool:
+        """Whether a failure of `seat` on `task` escalates: a standard task, on a plain seat, with strong models set."""
+        policy = self.roster.complexity
+        if not policy.strong_models or is_strong_seat(seat, policy):
+            return False
+        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+        assessment = plan.assessments.get(task.task_id)
+        return assessment is not None and assessment.classification == "standard"
 
     @staticmethod
     def _worker_id(task_id: str, attempt: int, execution_id: Optional[str]) -> str:
@@ -3859,8 +3875,13 @@ class SddCoderEngine:
         pool: Optional["ExecutionPool"] = None,
         repair_from: Optional[str] = None,
         verdict: Optional[str] = None,
+        escalated_from: str = "",
     ) -> Tuple[AttemptRecord, Optional[DevelopmentOutput], str, SubWorktreeManager, str, str]:
         """ONE dispatch in ONE fresh sub-worktree. Returns (record, output|None, error, manager, branch, path).
+
+        FEAT-1040: ``escalated_from`` (the failed plain seat's label) marks an escalation of a standard
+        task to a strong seat: it opens admission for that seat, resolves effort as for a complex task
+        and is stamped on the attempt record.
 
         FEAT-709 same-seat repair: ``repair_from`` seeds the sub-worktree from the failed
         attempt branch, and ``verdict`` (already rendered with ``render_for_prompt``) rides
@@ -3904,6 +3925,7 @@ class SddCoderEngine:
                         error="model_identity_required: seat has no configured model",
                         attempt_uid=attempt_uid,
                         job_id=job_id,
+                        escalated_from=escalated_from,
                     ),
                     None,
                     "model_identity_required: seat has no configured model",
@@ -3931,6 +3953,7 @@ class SddCoderEngine:
                         error=error_msg,
                         attempt_uid=attempt_uid,
                         job_id=job_id,
+                        escalated_from=escalated_from,
                         execution_id=execution_id or "",
                     ),
                     None,
@@ -3986,6 +4009,7 @@ class SddCoderEngine:
             if (
                 assessment is not None
                 and assessment.classification == "standard"
+                and not escalated_from
                 and is_strong_seat(seat, self.roster.complexity)
             ):
                 raise CoderFailure(
@@ -4018,7 +4042,7 @@ class SddCoderEngine:
             profile = profile.model_copy(update={"subagent": "sdd-coder"})  # S7 — every profile defaults to sdd-worker
             effort, effort_source = resolve_seat_effort_with_source(
                 seat,
-                assessment.classification if assessment is not None else None,
+                "complex" if escalated_from else (assessment.classification if assessment is not None else None),
                 self.roster.complexity.strong_models,
             )
             profile = apply_effort_to_profile(
@@ -4166,7 +4190,7 @@ class SddCoderEngine:
         # Attach the assessment this attempt was dispatched under (spec: "attempt
         # records refer to the assessment ID").
         assessment_id = assessment.assessment_id if assessment is not None else ""
-        record = record.model_copy(update={"assessment_id": assessment_id})
+        record = record.model_copy(update={"assessment_id": assessment_id, "escalated_from": escalated_from})
 
         self._feedback_sources[attempt_uid] = (
             ctx.worktree,
@@ -4742,6 +4766,11 @@ class SddCoderEngine:
     ) -> TaskResult:
         """Run up to two attempts, retrying DISPATCH failures on another MCP seat.
 
+        FEAT-1040: with ``strong_models`` set, one plain-seat failure of a standard task (dispatch error,
+        timeout, empty delivery, red after the repair, fidelity violation) escalates to a strong MCP seat
+        with one warning; never to a second plain seat. With no strong MCP seat the original failure is
+        returned. A complex task's fidelity violation stays terminal.
+
         A seat that delivers its declared files without committing them is not a
         failure: ``.git`` is read-only to a sandboxed seat by design, and
         ``_consolidate`` extracts and commits the deliverable itself via
@@ -4756,6 +4785,7 @@ class SddCoderEngine:
         tried_seats: set[str] = {seat.label}  # Track seats we've already tried
         validation_red = False  # FEAT-709: the pending `err` is a repaired attempt's red gate
         last_red_validation = None  # verdict of the repaired attempt's red gate, kept for the final outcome
+        fidelity_result: Optional[TaskResult] = None  # FEAT-1040: a plain seat's fidelity violation being escalated
 
         rec, out, err, manager, branch, path = await self._run_attempt(
             ctx, task, seat, attempt=1, job_id=job_id, execution_id=execution_id, pool=pool
@@ -4790,6 +4820,13 @@ class SddCoderEngine:
                 if validation_red:
                     last_red_validation = result.validation
                     result = None
+            if (
+                result is not None
+                and result.outcome == "fidelity_violation"
+                and await self._escalates(ctx, task, seat, execution_id=execution_id)
+            ):
+                fidelity_result, result = result, None
+                err = f"fidelity_violation: {fidelity_result.diagnostics}"
             if result is not None:
                 final_result = result.model_copy(update={"attempts": attempts, "development_output": out})
                 self._latest_attempt[task.task_id] = rec
@@ -4806,7 +4843,7 @@ class SddCoderEngine:
         if err:
             # FEAT-559: Classify failure and suspend model if qualifying. A validation red
             # (FEAT-709) is the code's failure, not the model's: never suspend for it.
-            if pool is not None and execution_id is not None and not validation_red:
+            if pool is not None and execution_id is not None and not validation_red and fidelity_result is None:
                 await self._classify_and_suspend(
                     ctx=ctx,
                     pool=pool,
@@ -4826,6 +4863,17 @@ class SddCoderEngine:
             # FEAT-559: Select retry from healthy not-yet-tried seats,
             # additionally restricted to `eligible_labels` when given.
             retry = await self._select_retry_seat(pool, seat.label, tried_seats, eligible_labels=eligible_labels)
+            if retry is None and fidelity_result is not None:
+                # FEAT-1040: no strong MCP seat left -- the fidelity violation stays the outcome, unchanged.
+                self._latest_attempt[task.task_id] = rec
+                await self._emit_outcome(
+                    ctx,
+                    attempt_rec=rec,
+                    task_id=task.task_id,
+                    outcome="fidelity_violation",
+                    unexpected_file_count=len(fidelity_result.unexpected_files),
+                )
+                return fidelity_result.model_copy(update={"attempts": attempts, "development_output": out})
             if retry is None and eligible_labels is not None:
                 cached_plan = self._plan_cache.get(
                     f"{ctx.feature_id}:{execution_id}" if execution_id else ctx.feature_id
@@ -4902,15 +4950,40 @@ class SddCoderEngine:
                 # per attempt, never to both". (If no retry seat is
                 # available, `rec` — still attempt 1 — falls through to the
                 # single emission below instead, avoiding a double-emit.)
+                escalating = await self._escalates(ctx, task, seat, execution_id=execution_id)
+                if fidelity_result is not None:
+                    rec = rec.model_copy(update={"error": err})
+                    attempts[-1] = rec
                 await self._emit_outcome(
                     ctx,
                     attempt_rec=rec,
                     task_id=task.task_id,
-                    outcome="validation_failed" if validation_red else "failed",
+                    outcome=(
+                        "fidelity_violation"
+                        if fidelity_result is not None
+                        else ("validation_failed" if validation_red else "failed")
+                    ),
+                    unexpected_file_count=len(fidelity_result.unexpected_files) if fidelity_result else 0,
                 )
                 validation_red = False
+                fidelity_result = None
+                if escalating:
+                    self.logger.warning(
+                        "ESCALATED %s: %s failed (%s) -> %s",
+                        task.task_id,
+                        seat.label,
+                        (err.splitlines()[0] if err else "unknown")[:200],
+                        retry.label,
+                    )
                 rec, out, err, manager, branch, path = await self._run_attempt(
-                    ctx, task, retry, attempt=len(attempts) + 1, job_id=job_id, execution_id=execution_id, pool=pool
+                    ctx,
+                    task,
+                    retry,
+                    attempt=len(attempts) + 1,
+                    job_id=job_id,
+                    execution_id=execution_id,
+                    pool=pool,
+                    escalated_from=seat.label if escalating else "",
                 )
                 attempts.append(rec)
                 if not err:
