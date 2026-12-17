@@ -737,6 +737,7 @@ class SddCoderEngine:
         self._recovery = RecoveryStore(durable_root)
         # attempt_uid -> what `capture_attempt` needs to inspect that attempt later.
         self._recovery_meta: Dict[str, Dict[str, str]] = {}
+        self._resolution_locks: Dict[str, asyncio.Lock] = {}
         if durable_root is not None:
             self._evidence_store = ExecutionEvidenceStore(durable_root)
             self._recovery = RecoveryStore(durable_root, self._evidence_store)
@@ -1217,7 +1218,7 @@ class SddCoderEngine:
                     f"execution {execution_id} has {len(running_jobs)} outstanding jobs",
                 )
             # FEAT-1039: unresolved or unknown recovery state must never be abandoned by closing.
-            await self._require_cleanup_clear(execution_id, closing=True)
+            await self._require_cleanup_clear(execution_id)
 
         # Mark as closed and write durable snapshot before releasing ownership
         await pool.close()
@@ -2693,6 +2694,7 @@ class SddCoderEngine:
         assessment_id = assessment.assessment_id
 
         seat = next(seat for seat in self.roster.seats if seat.label == planned.seat_label)
+        seat = await self._reviewed_seat(ctx, planned, seat, pool, execution_id)
         if assessment.classification in ("complex", "unknown"):
             # Spec: "NativePrep returns ... the exact planned effective model,
             # never seat.model-or-haiku for restricted tasks" -- a native seat
@@ -2720,6 +2722,9 @@ class SddCoderEngine:
         # next attempt number, forked from the red branch, verdict carried in NativePrep.
         attempt, repair_from, verdict = 1, None, ""
         red = self._validation_reds.get((execution_id or "", task_id))
+        if await self._reviewed_seed(ctx, planned, execution_id):
+            self._validation_reds.pop((execution_id or "", task_id), None)
+            red = None
         if red is None:
             await self._require_no_pending_recovery(task_id)
         if red is not None and red[1] < 3:
@@ -2765,6 +2770,7 @@ class SddCoderEngine:
         """
         # Fresh contract check (also for retries and calls bypassing plan) before any admission/worktree.
         await self._admit_contract(ctx, [(task.task_id, task.task_file)], execution_id=execution_id)
+        seed = None if repair_from else await self._reviewed_seed(ctx, task, execution_id)
         lock = self._native_prep_locks.setdefault((execution_id or "", task.task_id), asyncio.Lock())
         async with lock:
             reused_reservation = False
@@ -2800,6 +2806,12 @@ class SddCoderEngine:
             else:
                 attempt_uid = uuid.uuid4().hex
 
+            if reused_reservation:
+                attempt = next(
+                    (number for uid, _, _, number in self._branch_attempts.values() if uid == attempt_uid), attempt
+                )
+            elif seed:
+                attempt = await self._free_attempt(ctx, task.task_id, attempt, execution_id)
             worker_id = self._worker_id(task.task_id, attempt, execution_id)
             manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
             path = self._path_for(ctx, task.task_id, attempt, execution_id)
@@ -2830,11 +2842,17 @@ class SddCoderEngine:
                     branch=self._branch_for(ctx, task.task_id, attempt, execution_id),
                     path=path,
                     execution_id=execution_id,
+                    seat_label=seat.label,
                 )
-            except CoderFailure:
+                recovery_brief = ""
+                if not reused_reservation and seed:
+                    recovery_brief = await self._recovery.seed_attempt(seed, path, attempt_uid)
+            except (CoderFailure, RecoveryReviewError) as exc:
                 if pool is not None and not reused_reservation:
                     self._native_reservations.pop(reservation_key, None)
                     await pool.release(attempt_uid)
+                if isinstance(exc, RecoveryReviewError):
+                    raise CoderFailure(exc.code, exc.message) from exc
                 raise
             self._native_inflight.add(worker_id)
             branch = self._branch_for(ctx, task.task_id, attempt, execution_id)
@@ -2881,6 +2899,7 @@ class SddCoderEngine:
                     bg_handle = attempt_uid
 
             return NativePrep(
+                validation_verdict=recovery_brief,
                 task_id=task.task_id,
                 task_file=task.task_file,
                 branch=branch,
@@ -3484,7 +3503,7 @@ class SddCoderEngine:
         return "infrastructure"
 
     async def _require_cleanup_clear(
-        self, execution_id: str, inventory: Optional[Dict[str, Dict[str, Any]]] = None, *, closing: bool = False
+        self, execution_id: str, inventory: Optional[Dict[str, Dict[str, Any]]] = None
     ) -> Set[str]:
         """Check durable holds before any removal; returns the branches that must be kept.
 
@@ -3494,28 +3513,37 @@ class SddCoderEngine:
         Args:
             execution_id: Scope being cleaned or closed.
             inventory: The inventory observed under the retention gate (read fresh when omitted).
-            closing: ``end_execution`` mode -- unresolved work owned by the scope blocks the close itself.
 
         Raises:
-            CoderFailure: ``recovery_review_required`` for unknown state (explicit operator reconciliation) or,
-                when closing, for unresolved work owned by the scope.
+            CoderFailure: ``recovery_pending`` for unknown state (explicit operator reconciliation) or
+                for unresolved work owned by the scope.
         """
         inventory = inventory if inventory is not None else await self._recovery.inventory()
         unknown = sorted(uid for uid, rec in inventory.items() if rec.get("state") == "unknown")
         if unknown:
             raise CoderFailure(
-                "recovery_review_required",
+                "recovery_pending",
                 f"recovery state of {unknown[:3]} cannot be verified; reconcile it explicitly before removal",
             )
         held = {uid: rec for uid, rec in inventory.items() if rec.get("state") == "held"}
-        if closing:
-            mine = sorted(uid for uid, rec in held.items() if self._recovery.owned_by(rec, execution_id))
-            if mine:
-                raise CoderFailure(
-                    "recovery_review_required",
-                    f"execution {execution_id} has unresolved recovery work {mine[:3]}; resolve it before closing",
-                    attempt_uid=mine[0],
-                )
+        # Active native reservations remain in CleanupReport.kept until merge settles them.
+        active = {
+            branch
+            for key, manager in self._managers.items()
+            if key in self._native_inflight and self._manager_execution.get(key, "") == execution_id
+            for _path, branch in manager._created.values()
+        }
+        mine = sorted(
+            uid for uid, rec in held.items()
+            if self._recovery.owned_by(rec, execution_id)
+            and (rec.get("snapshot_digest") or rec.get("branch") not in active)
+        )
+        if mine:
+            raise CoderFailure(
+                "recovery_pending",
+                f"execution {execution_id} has unresolved recovery work {mine[:3]}; resolve it before cleanup or closing",
+                attempt_uid=mine[0],
+            )
         return {str(rec.get("branch", "")) for rec in held.values()} - {""}
 
     async def _hold_attempt(
@@ -3527,6 +3555,7 @@ class SddCoderEngine:
         branch: str,
         path: str,
         execution_id: Optional[str],
+        seat_label: str = "",
     ) -> None:
         """Persist the ownership hold of an attempt BEFORE it does any work.
 
@@ -3551,6 +3580,7 @@ class SddCoderEngine:
                 execution_id=execution_id or "",
                 meta={
                     "task_file": task.task_file,
+                    "seat_label": seat_label,
                     "feature_worktree": ctx.worktree,
                     "feature_branch": ctx.feature_branch,
                 },
@@ -4084,8 +4114,22 @@ class SddCoderEngine:
 
         A ``discard`` releases the hold; every other decision leaves the attempt held, pending transfer.
         """
-        _ctx, classify, _context = await self._recovery_target(feature, worktree, task_id, execution_id, attempt_uid)
+        ctx = await self._resolve_feature(feature, worktree)
+        self._require_execution_owns(ctx, execution_id)
+        async with self._resolution_locks.setdefault(attempt_uid, asyncio.Lock()):
+            return await self._resolve_owned(ctx, task_id, execution_id, attempt_uid, resolution)
+
+    async def _resolve_owned(
+        self, ctx: _FeatureCtx, task_id: str, execution_id: str, attempt_uid: str, resolution: RecoveryResolution
+    ) -> Dict[str, Any]:
+        """Serialize receipt lookup through transfer so simultaneous retries see the same result."""
         try:
+            replay = await asyncio.to_thread(
+                self._recovery.completed_resolution, attempt_uid, execution_id, ctx.worktree, task_id, resolution
+            )
+            if replay is not None:
+                return replay
+            _ctx, classify, _context = await self._recovery_target(ctx.feature, ctx.worktree, task_id, execution_id, attempt_uid)
             receipt, is_new = await self._recovery.resolve(attempt_uid, execution_id, resolution, classify=classify)
         except RecoveryReviewError as exc:
             raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
@@ -4099,6 +4143,46 @@ class SddCoderEngine:
             "replayed": not is_new,
             "transfer": transfer,
         }
+
+    async def _reviewed_seed(
+        self, ctx: _FeatureCtx, task: PlannedTask, execution_id: Optional[str]
+    ) -> Optional[Dict[str, Any]]:
+        """Recheck the task contract before using a recovery candidate in an ordinary attempt."""
+        if not execution_id:
+            return None
+        try:
+            seed = await asyncio.to_thread(self._recovery.pending_seed, execution_id, task.task_id, ctx.worktree)
+        except RecoveryReviewError as exc:
+            raise CoderFailure(exc.code, exc.message) from exc
+        if seed:
+            _, targets = await self._read_contract(ctx, task.task_id, task.task_file)
+            selected = list(seed["transfer"]["files"])
+            if not check_fidelity(list(targets), selected).ok or any(is_protected_sdd_path(p) for p in selected):
+                raise CoderFailure("recovery_scope_mismatch", "candidate no longer matches the task contract")
+        return seed
+
+    async def _reviewed_seat(
+        self, ctx: _FeatureCtx, task: PlannedTask, seat: RosterSeat, pool: Optional[ExecutionPool],
+        execution_id: Optional[str],
+    ) -> RosterSeat:
+        """Route repair to the original seat and redispatch to a distinct eligible seat."""
+        seed = await self._reviewed_seed(ctx, task, execution_id)
+        if not seed or seed["decision"] not in ("repair", "redispatch"):
+            return seat
+        if not pool or not seed["seat"]:
+            raise CoderFailure("recovery_scope_mismatch", "cannot establish original seat")
+        allowed = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
+        labels = {
+            s.label for s in pool.seats
+            if (s.label == seed["seat"]) == (seed["decision"] == "repair")
+            and (allowed is None or s.label in allowed)
+        }
+        chosen = await pool.select_free_seat(
+            kind="native" if seat.backend is None else "mcp", tried_seats=set(), eligible_labels=labels
+        )
+        if chosen is None:
+            raise CoderFailure("seat_busy", "no eligible seat available for this reviewed decision")
+        return chosen
 
     async def _transfer_reviewed(self, attempt_uid: str, resolution: RecoveryResolution) -> Dict[str, Any]:
         """Materialize the authorized versions into an owned fresh candidate and verify hashes before release.
@@ -4125,8 +4209,8 @@ class SddCoderEngine:
         selected = sorted(d.path for d in resolution.paths if d.action == "reuse")
         try:
             task_md = await asyncio.to_thread(Path(meta["feature_worktree"], meta["task_file"]).read_text, "utf-8")
-            declared = sorted(parse_task_files(task_md))
-        except OSError as exc:
+            declared = list(_require_contract(task_md, task_file=meta["task_file"], task_id=meta["task_id"]))
+        except (OSError, CoderFailure) as exc:
             await self._recovery.reject_transfer(attempt_uid, "recovery_stale", f"task contract unreadable: {exc}")
             raise CoderFailure("recovery_stale", f"task contract unreadable: {exc}", attempt_uid=attempt_uid) from exc
         report = check_fidelity(declared, selected)
@@ -4590,7 +4674,7 @@ class SddCoderEngine:
         try:
             # FEAT-1039: ownership hold first, so an interrupted run stays identifiable.
             await self._hold_attempt(
-                ctx, task, attempt_uid=attempt_uid, branch=branch, path=path, execution_id=execution_id
+                ctx, task, attempt_uid=attempt_uid, branch=branch, path=path, execution_id=execution_id, seat_label=seat.label
             )
             # Admission (spec: "check the constructed dispatch profile's model
             # before dispatcher.dispatch: a missing or changed effective model
@@ -4639,6 +4723,10 @@ class SddCoderEngine:
             else:
                 await manager.create(worker_id)
             await self._write_attempt_scope(path, task.task_id, task.task_file, ctx.feature_branch)
+            if not repair_from:
+                seed = await self._reviewed_seed(ctx, task, execution_id)
+                if seed:
+                    verdict = await self._recovery.seed_attempt(seed, path, attempt_uid)
             dispatcher, profile = self._dispatcher_builder(
                 DevAgentSpec(agent=seat.backend, model=seat.model),
                 redis_url=self._redis_url,
@@ -5312,7 +5400,7 @@ class SddCoderEngine:
 
         Returns the attempt tuple plus the consolidation result, or ``None`` when the repair
         attempt itself errored (dispatch/delivery). A second red comes back with ``err`` set
-        so the caller hands it to the retry ladder.
+        so the caller retains the captured work for review.
         """
         red_key = (execution_id or "", task.task_id)
         rendered = self._validation_reds.pop(red_key, (red.branch, attempt - 1, red.diagnostics))[2]
@@ -5408,7 +5496,7 @@ class SddCoderEngine:
             if result.outcome == "validation_failed" and self.roster.runners.same_seat_repair:
                 # FEAT-709 S8: one fresh conversation on the SAME seat, seeded from the red
                 # branch with the verdict in its brief. It counts as an attempt; a second red
-                # joins the ladder below as `err` (never `_classify_and_suspend`).
+                # requires review before another seat can replace it.
                 rec = self._with_validation_status(rec, result)
                 attempts[-1] = rec
                 await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=result.outcome)
@@ -5453,10 +5541,15 @@ class SddCoderEngine:
             recovery_state, snapshot_digest = await self._settle_unaccepted(
                 ctx, task, branch=branch, path=path, attempt_uid=rec.attempt_uid, execution_id=execution_id
             )
-            # Exception: a second red task-tier gate (FEAT-709) is the code's failure, not a rejected delivery;
-            # its work is fully snapshotted (and its attempt stays held against cleanup), so the documented
-            # ladder may still hand the task to a different seat.
-            if recovery_state != "empty" and not (validation_red and recovery_state == "captured"):
+            # A second failed validation cannot authorize a different seat to replace captured work.
+            if recovery_state == "empty" and await self._reviewed_seed(ctx, task, execution_id):
+                return TaskResult(
+                    task_id=task.task_id,
+                    outcome="failed",
+                    attempts=attempts,
+                    diagnostics=f"Reviewed candidate still awaiting dispatch: {err}",
+                )
+            if recovery_state != "empty":
                 outcome_label = "validation_failed" if validation_red else "failed"
                 await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=outcome_label)
                 self._latest_attempt[task.task_id] = rec
@@ -5726,6 +5819,11 @@ class SddCoderEngine:
         else:
             seats = {s.label: s for s in self.seats}
 
+        assigned = {
+            tid: await self._reviewed_seat(ctx, first[tid], seats[first[tid].seat_label], pool, execution_id)
+            for tid in task_ids
+        }
+
         # The job table schedules `runner` as soon as `create()` returns, BEFORE the
         # background handle below is registered. Settlement waits on this event so a
         # fast runner can neither skip settling (handle not yet in `_handle_execution`)
@@ -5738,7 +5836,7 @@ class SddCoderEngine:
                     self._run_task(
                         ctx,
                         first[tid],
-                        seats[first[tid].seat_label],
+                        assigned[tid],
                         job_id=job.job_id,
                         execution_id=execution_id,
                         pool=pool,

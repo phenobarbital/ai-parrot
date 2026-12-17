@@ -114,6 +114,7 @@ ERROR_CODES: frozenset[str] = frozenset(
         "recovery_stale",
         "recovery_scope_mismatch",
         "recovery_review_required",
+        "recovery_pending",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -561,16 +562,19 @@ class RecoveryPathDisposition(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
 
 
+RecoveryDecision = Literal["adopt", "salvage", "repair", "redispatch", "discard", "reuse"]
+
+
 class RecoveryResolution(BaseModel):
     """Complete review evidence for one recovery snapshot (FEAT-1039); bound to the retrieved report."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     report_ref: str = Field(..., min_length=8, max_length=128)
     snapshot_digest: str = Field(..., min_length=8, max_length=128)
     revision: int = Field(..., ge=1)
     request_id: str = Field(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-    decision: Literal["discard", "reuse"]
+    decision: RecoveryDecision
     reason: str = Field(..., min_length=3, max_length=2000)
     review_evidence: str = Field(..., min_length=3, max_length=4000)
     paths: List[RecoveryPathDisposition] = Field(..., min_length=1, max_length=2000)
@@ -583,7 +587,7 @@ class RecoveryReceipt(BaseModel):
 
     attempt_uid: str
     request_id: str
-    decision: Literal["discard", "reuse"]
+    decision: RecoveryDecision
     state: Literal["resolved", "pending_transfer"]
     """``resolved`` only for a discard; every other choice stays held and pending transfer."""
     snapshot_digest: str

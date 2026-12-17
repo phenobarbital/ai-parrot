@@ -179,7 +179,7 @@ async def test_red_gate_repairs_on_same_seat_from_failed_branch(git_sandbox_feat
     assert rc == 0
 
 
-async def test_second_red_joins_retry_ladder_without_suspension(git_sandbox_feature, monkeypatch):
+async def test_second_red_requires_review_before_retry(git_sandbox_feature, monkeypatch):
     worktree, _fb, base_path, _ix = git_sandbox_feature
     builder = fake_builder_factory({})
     engine = _engine(base_path, builder, FakeSupervisor(["failed", "failed", "passed"]))
@@ -198,11 +198,12 @@ async def test_second_red_joins_retry_ladder_without_suspension(git_sandbox_feat
     engine._classify_and_suspend = _suspend  # type: ignore[method-assign]
     task = await _run_one(engine, worktree)
 
-    assert retry_calls, "a second red must consult _select_retry_seat"
+    assert not retry_calls
     assert not suspend_calls
-    assert task.outcome == "merged", task.diagnostics
-    assert [a.attempt for a in task.attempts] == [1, 2, 3]
-    assert task.attempts[0].seat_label == task.attempts[1].seat_label != task.attempts[2].seat_label
+    assert task.outcome == "validation_failed", task.diagnostics
+    assert task.recovery_state == "captured"
+    assert [a.attempt for a in task.attempts] == [1, 2]
+    assert task.attempts[0].seat_label == task.attempts[1].seat_label
     assert "validation_failed" in task.attempts[1].error
 
 

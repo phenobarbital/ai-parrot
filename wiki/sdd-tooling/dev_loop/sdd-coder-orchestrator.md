@@ -274,6 +274,9 @@ Fix the task file, then replan.
 
 ### What is captured
 
+Credential-like paths are excluded from tracked patches as well as untracked files. A detected rename
+involving a credential path excludes both names. An incomplete snapshot keeps the original on hold.
+
 Each layer is stored separately so nothing is lost to a commit-only view:
 
 | Layer | Meaning |
@@ -307,7 +310,7 @@ Both tools take `feature`, `worktree`, `task_id`, `execution_id` and `attempt_ui
   "snapshot_digest": "<same digest>",
   "revision": 1,
   "request_id": "rec-6538-001",
-  "decision": "reuse",
+  "decision": "salvage",
   "reason": "untracked tests are in scope",
   "review_evidence": "read all pages; test_x.py matches the declared target",
   "paths": [
@@ -317,10 +320,19 @@ Both tools take `feature`, `worktree`, `task_id`, `execution_id` and `attempt_ui
 }
 ```
 
-`decision` is `discard` or `reuse`; every captured path must be dispositioned (`reuse` / `exclude`) and a path
-with several versions needs an explicit layer. The result is a `RecoveryReceipt` with `state`:
-`resolved` for a discard (the hold is released) and `pending_transfer` for a reuse until the transfer verifies.
-An exact replay (same `request_id` and payload) returns the stored receipt.
+Choose one decision and record the reason, diagnostics and remaining corrections in `review_evidence`.
+
+- `adopt` requires all changes to pass the current task contract.
+- `salvage` selects individual safe versions. The legacy `reuse` value is also accepted.
+- `repair` sends the reviewed subset to the original eligible seat.
+- `redispatch` requires a different eligible seat. Explain why repair was unsuitable.
+- `discard` requires evidence that nothing can be reused. Exclude every path.
+
+Give each path and layer a `reuse` or `exclude` action and a specific reason. A discard returns a
+`resolved` receipt. For other decisions check the verified transfer alongside the `pending_transfer`
+decision receipt. Retry a lost response with the identical request ID and payload, even after release.
+Resume normal dispatch in the same execution. The engine checks the contract and candidate hashes
+again before seeding the fresh attempt. Review evidence accompanies the attempt in its validation brief.
 
 **Error codes:** `recovery_conflict` (another decision already won), `recovery_stale` (snapshot, revision or
 ownership moved on, or the engine restarted without metadata), `recovery_scope_mismatch` (a selected path is
@@ -329,7 +341,7 @@ outside the task's contract or the report belongs to another feature/execution),
 
 ### Verified transfer
 
-A `reuse` decision builds a **fresh private candidate** under the recovery root
+Any decision except `discard` builds a **fresh private candidate** under the recovery root
 (`candidate-<digest16>`) holding exactly the reused versions, never the source. Before any write the engine
 re-reads the current task contract and refuses unsafe, glob, credential-like or case-aliased paths, several
 versions of one path, symlinks, renames, deletes, mode changes, an incomplete snapshot, and a base that is no
@@ -341,8 +353,7 @@ test, review and merge gates when it is seeded into a new attempt.
 
 ### Cleanup, restart and metrics
 
-- `coder_cleanup` plans every removal first and refuses to remove any held branch; unknown or unreadable hold
-  state blocks it. No timeout is ever consulted. `coder_end_execution` refuses to close while this execution
+- `coder_cleanup` returns `recovery_pending` before any removal for unresolved owned work or unknown state. No timeout is ever consulted. `coder_end_execution` refuses to close while this execution
   still has held work or unknown state.
 - After a restart `coder_begin_execution` re-adopts a hold only if its owner is this exact execution, its task
   is inactive and the recorded worktree matches. Foreign, unknown or still-active holds stay on disk and keep
@@ -358,7 +369,7 @@ test, review and merge gates when it is seeded into a new attempt.
    held (`recovery_state="captured"`); the branch looks empty, but the snapshot has both files.
 2. `coder_plan` surfaces it as pending recovery; replacement is blocked (`recovery_review_required`).
 3. Read every page with `coder_recovery_report` until `report_ref` is set.
-4. Call `coder_resolve_recovery` with `decision: "reuse"`, the test as `reuse` and the forbidden edit as
+4. Call `coder_resolve_recovery` with `decision: "salvage"`, the test as `reuse` and the forbidden edit as
    `exclude`. A first attempt that selects the forbidden file is refused (`recovery_scope_mismatch`), leaves
    the source byte-identical and restarts review.
 5. Check the transfer: `transfer.json` is `verified`, its file set equals the selected paths and no forbidden

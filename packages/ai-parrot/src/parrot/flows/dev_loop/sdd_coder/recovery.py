@@ -307,9 +307,11 @@ class RecoveryStore:
 
     async def _release_locked(self, attempt_uid: str) -> None:
         record = self._held.get(attempt_uid)
-        if record is None and self.root is None:
+        if record is None and self.root is not None:
+            record = await asyncio.to_thread(self._read_json, self._hold_path(attempt_uid))
+        if record is None:
             return
-        released = dict(record or {"attempt_uid": attempt_uid})
+        released = dict(record)
         released["state"] = "released"
         if self.root is not None and (self._attempt_dir(attempt_uid) / "hold.json").exists():
             try:
@@ -426,7 +428,20 @@ class RecoveryStore:
         patch_data: List[Tuple[RecoveryLayer, bytes]] = []
         for layer, args in patches:
             try:
-                data = await _git_bytes(args, path)
+                # Inspect both sides of renames before requesting any patch bytes.
+                names = _split_nul(await _git_bytes([*args, "--name-status", "-z"], path))
+                blocked: Set[str] = set()
+                entries = iter(names)
+                for status in entries:
+                    pair = [next(entries)]
+                    if status.startswith(("R", "C")):
+                        pair.append(next(entries))
+                    if any(_CREDENTIAL_RE.search(name) for name in pair):
+                        blocked.update(pair)
+                for name in sorted(blocked):
+                    excluded.append(RecoveryExcluded(layer=layer, path=name, reason="credential_like"))
+                filters = [f":(top,exclude,literal){name}" for name in sorted(blocked)]
+                data = await _git_bytes([*args, "--", *filters], path)
             except _TooLarge:
                 excluded.append(RecoveryExcluded(layer=layer, path="", reason="too_large"))
                 continue
@@ -811,6 +826,42 @@ class RecoveryStore:
         data.update(context)
         return data
 
+    def completed_resolution(
+        self, attempt_uid: str, execution_id: str, worktree: str, task_id: str, res: RecoveryResolution
+    ) -> Optional[Dict[str, Any]]:
+        """Replay a released decision without needing the purged snapshot or re-running a handoff."""
+        if self.root is None or not _ATTEMPT_UID_RE.fullmatch(attempt_uid):
+            return None
+        directory = self._attempt_dir(attempt_uid)
+        hold = self._read_json(directory / "hold.json")
+        if not hold or hold.get("state") != "released":
+            return None
+        if (
+            not execution_id
+            or not self.owned_by(hold, execution_id)
+            or hold.get("task_id") != task_id
+            or hold.get("meta", {}).get("feature_worktree") != worktree
+        ):
+            raise RecoveryReviewError("recovery_scope_mismatch", "decision outside this execution or task")
+        stored = self._read_json(directory / "decision.json")
+        if not stored:
+            return None
+        receipt = RecoveryReceipt.model_validate(stored)
+        digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        if receipt.reviewer_execution_id != execution_id or receipt.attempt_uid != attempt_uid:
+            raise RecoveryReviewError("recovery_scope_mismatch", "decision owner mismatch")
+        if receipt.payload_digest != digest:
+            raise RecoveryReviewError("recovery_conflict", "a different resolution was already recorded")
+        result = {"receipt": stored, "replayed": True}
+        if receipt.decision != "discard":
+            transfer = self._read_json(directory / "transfer.json") or {}
+            if (transfer.get("state"), transfer.get("snapshot_digest"), transfer.get("request_id")) != (
+                "verified", receipt.snapshot_digest, receipt.request_id
+            ):
+                raise RecoveryReviewError("recovery_stale", "the verified transfer receipt is unavailable")
+            result["transfer"] = transfer
+        return result
+
     async def resolve(
         self,
         attempt_uid: str,
@@ -887,7 +938,9 @@ class RecoveryStore:
         actions = {d.action for d in res.paths}
         if res.decision == "discard" and "reuse" in actions:
             raise RecoveryReviewError("recovery_review_required", "a discard cannot mark a path for reuse")
-        if res.decision == "reuse" and "reuse" not in actions:
+        if res.decision == "adopt" and "exclude" in actions:
+            raise RecoveryReviewError("recovery_review_required", "adoption requires every change")
+        if res.decision != "discard" and "reuse" not in actions:
             raise RecoveryReviewError("recovery_review_required", "a reuse decision needs at least one reused path")
         if res.decision == "discard" and not snapshot.complete:
             raise RecoveryReviewError(
@@ -906,6 +959,8 @@ class RecoveryStore:
             path_count=len(res.paths),
             decided_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
+        # Keep the original reasons and evidence private, keyed by the winning receipt digest.
+        _atomic_write(attempt_dir / f"review-{payload_digest}.json", _canonical(res.model_dump(mode="json")))
         tmp = attempt_dir / f".decision.{uuid.uuid4().hex}.tmp"
         _atomic_write(tmp, _canonical(receipt.model_dump(mode="json")))
         try:
@@ -1004,7 +1059,7 @@ class RecoveryStore:
         payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
         if receipt.payload_digest != payload_digest or receipt.snapshot_digest != snapshot.digest:
             raise RecoveryReviewError("recovery_stale", "the resolution does not match the recorded decision")
-        if receipt.decision != "reuse" or receipt.state != "pending_transfer":
+        if receipt.decision == "discard" or receipt.state != "pending_transfer":
             raise RecoveryReviewError("recovery_review_required", "only a reuse decision pending transfer transfers")
         prior = self._read_json(attempt_dir / "transfer.json")
         if prior and prior.get("state") == "verified" and prior.get("snapshot_digest") == snapshot.digest:
@@ -1070,6 +1125,7 @@ class RecoveryStore:
             "snapshot_digest": snapshot.digest,
             "request_id": res.request_id,
             "candidate_dir": str(final),
+            "base_ref": snapshot.base_ref,
             "files": files,
             "excluded": excluded,
             "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1179,6 +1235,89 @@ class RecoveryStore:
         _atomic_write(attempt_dir / "transfer.json", _canonical(manifest))
 
     # -- durable retention across cleanup and restart (FEAT-1039 M5) -------------------------------------
+
+    def pending_seed(self, execution_id: str, task_id: str, worktree: str) -> Optional[Dict[str, Any]]:
+        """Find the verified handoff for the next authorized attempt, including after restart."""
+        if not execution_id:
+            return None
+        found = None
+        for uid, hold in self._inventory_sync().items():
+            if (
+                hold["state"] != "released"
+                or not self.owned_by(hold, execution_id)
+                or hold.get("task_id") != task_id
+                or hold.get("meta", {}).get("feature_worktree") != worktree
+            ):
+                continue
+            directory = self._attempt_dir(uid)
+            receipt = self._read_json(directory / "decision.json")
+            if not receipt or receipt["decision"] == "discard" or (directory / "seeded.json").exists():
+                continue
+            digest = receipt["payload_digest"]
+            evidence = self._read_json(directory / f"review-{digest}.json")
+            transfer = self._read_json(directory / "transfer.json") or {}
+            if (
+                found is not None
+                or not evidence
+                or hashlib.sha256(_canonical(evidence)).hexdigest() != digest
+                or transfer.get("state") != "verified"
+                or transfer.get("candidate_dir") != str(directory / f"candidate-{digest[:16]}")
+                or transfer.get("snapshot_digest") != hold.get("snapshot_digest")
+                or transfer.get("request_id") != receipt["request_id"]
+                or set(transfer["files"]) != {d["path"] for d in evidence["paths"] if d["action"] == "reuse"}
+            ):
+                raise RecoveryReviewError("recovery_stale", "ambiguous or unverifiable recovery handoff")
+            found = {
+                "uid": uid,
+                "seat": hold["meta"].get("seat_label", ""),
+                "decision": evidence["decision"],
+                "brief": f"Reviewed {evidence['decision']}: {evidence['reason']}\n{evidence['review_evidence']}",
+                "transfer": transfer,
+            }
+        return found
+
+    async def seed_attempt(self, seed: Dict[str, Any], path: str, attempt_uid: str) -> str:
+        """Install reviewed files once into a newly admitted worktree, preserving the private candidate."""
+        uid = seed["uid"]
+        transfer = seed["transfer"]
+        async with self.lock_for(uid):
+            try:
+                drift = await _git_bytes(
+                    ["diff", "--name-only", "-z", transfer["base_ref"], "HEAD", "--", *transfer["files"]], path
+                )
+                if drift:
+                    raise RecoveryReviewError("recovery_stale", "selected base changed before dispatch")
+                await asyncio.to_thread(self._seed_sync, uid, transfer, Path(path), attempt_uid)
+            except (OSError, RecoveryCaptureError, _TooLarge) as exc:
+                raise RecoveryReviewError("recovery_stale", "failed to verify or seed the reviewed candidate") from exc
+        return seed["brief"]
+
+    def _seed_sync(self, uid: str, transfer: Dict[str, Any], root: Path, attempt_uid: str) -> None:
+        """Check all destination paths and bytes before publishing the handoff receipt."""
+        marker = self._attempt_dir(uid) / "seeded.json"
+        if marker.exists():
+            raise RecoveryReviewError("recovery_conflict", "candidate already seeded")
+        candidate = Path(transfer["candidate_dir"])
+        files = transfer["files"]
+        self._verify_candidate_sync(candidate, files)
+        for rel in files:
+            dest = root / rel
+            if self._unsafe_reason(rel) or dest.resolve() != root.resolve() / rel:
+                raise RecoveryReviewError("recovery_scope_mismatch", "unsafe seed destination")
+            if files[rel]["layer"] in ("untracked", "ignored") and dest.exists():
+                raise RecoveryReviewError("recovery_stale", "seed destination already exists")
+        for rel, info in files.items():
+            dest = root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            data = (candidate / rel).read_bytes()
+            if hashlib.sha256(data).hexdigest() != info["sha256"]:
+                raise RecoveryReviewError("recovery_stale", "candidate changed while seeding")
+            mode = (dest if dest.exists() else candidate / rel).stat().st_mode
+            _atomic_write(dest, data)
+            dest.chmod(0o755 if mode & 0o111 else 0o644)
+            if dest.read_bytes() != data:
+                raise RecoveryReviewError("recovery_stale", "seed verification failed")
+        _atomic_write(marker, _canonical({"attempt_uid": attempt_uid, "request_id": transfer["request_id"]}))
 
     def _inventory_sync(self) -> Dict[str, Dict[str, Any]]:
         """Classify every attempt directory: ``held`` / ``released`` / ``unknown`` (never a reason to delete)."""
