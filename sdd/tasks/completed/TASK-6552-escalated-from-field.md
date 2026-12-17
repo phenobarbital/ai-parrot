@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1040 — Complexity routing measures what a task edits
 **Spec**: `sdd/specs/sdd-complexity-blast-scope.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -147,10 +147,15 @@ def _compact_attempt(attempt: Dict[str, Any]) -> Dict[str, Any]  # packages/ai-p
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6552
+- Feature: sdd-complexity-blast-scope
+- Implementation SHA: ae897a1f2e8fe7c585f27ea6a0b26d727b92e762
+- Closed at (UTC): 2026-12-17T00:11:47+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 62.6s · Tokens: 443830/2570 |

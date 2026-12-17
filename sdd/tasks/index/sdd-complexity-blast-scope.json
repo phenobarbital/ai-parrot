@@ -56,8 +56,8 @@
       "id": "TASK-6548",
       "title": "Count only edited symbols in blast_symbols",
       "slug": "edited-only-blast",
-      "file": "sdd/tasks/active/TASK-6548-edited-only-blast.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6548-edited-only-blast.md",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -65,7 +65,8 @@
       "parallelism_notes": "Only task that changes complexity_collectors.py and its test module.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:11:46+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",
@@ -136,8 +137,8 @@
       "id": "TASK-6552",
       "title": "Record escalated_from on attempts",
       "slug": "escalated-from-field",
-      "file": "sdd/tasks/active/TASK-6552-escalated-from-field.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6552-escalated-from-field.md",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -145,7 +146,8 @@
       "parallelism_notes": "Adds one field to models.py and one key to views.py; no other task edits them.",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:11:47+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",
