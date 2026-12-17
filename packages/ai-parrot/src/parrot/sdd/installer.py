@@ -1721,6 +1721,41 @@ def worktree_test_isolation(root: Path, test_command: str | None) -> str | None:
     )
 
 
+def project_conventions_gaps(root: Path) -> str | None:
+    """Why this repository's SDD agents work without repository conventions, else None.
+
+    Causes: ``.agent/rules/codebase-conventions.md`` is missing; ``sdd/CONVENTIONS.md`` is missing or its
+    text equals the seed shipped at ``_assets_root() / "sdd" / "CONVENTIONS.md"`` (line endings normalized
+    to ``\\n``, trailing whitespace stripped). Read-only and never raises: an OSError returns None.
+
+    Returns:
+        ``"<cause>[ and <cause>]; <fix>"`` (split on ``"; "`` like ``worktree_test_isolation``), or None.
+    """
+    try:
+        causes: list[str] = []
+        if not (root / ".agent" / "rules" / "codebase-conventions.md").is_file():
+            causes.append(".agent/rules/codebase-conventions.md is missing, so coding agents get a neutral block "
+                          "instead of this repository's rules")
+        conventions = root / "sdd" / "CONVENTIONS.md"
+        if not conventions.is_file():
+            causes.append("sdd/CONVENTIONS.md is missing")
+        else:
+            seed = (_assets_root() / "sdd" / "CONVENTIONS.md").read_text(encoding="utf-8")
+            current = conventions.read_text(encoding="utf-8")
+            if current.replace("\r\n", "\n").rstrip() == seed.replace("\r\n", "\n").rstrip():
+                causes.append("sdd/CONVENTIONS.md is still the unfilled template")
+    except OSError as exc:
+        logger.debug("project conventions check skipped: %s", exc)
+        return None
+    if not causes:
+        return None
+    return (
+        f"{' and '.join(causes)}; write .agent/rules/codebase-conventions.md (frontmatter `trigger: always_on`) "
+        "with this repository's coding rules and fill sdd/CONVENTIONS.md, then re-run the host installers to "
+        "refresh the conventions block in AGENTS.md/GEMINI.md"
+    )
+
+
 def _seed_id_ledger(root: Path) -> str | None:
     """Create ``sdd/tasks/.id_ledger.json`` iff absent (reserve_ids reads it from git and raises when missing)."""
     from parrot.sdd.scripts.id_ledger import LEDGER_PATH, bootstrap_ledger, save_ledger  # TASK-4085
@@ -1920,6 +1955,8 @@ def install_sdd_integration(
     actions.append(_test_command_warning(config) or "")
     isolation = worktree_test_isolation(root, config.test_command)  # TASK-5118
     actions.append(f"note: worktree tests — {isolation}" if isolation else "")
+    gap = project_conventions_gaps(root)
+    actions.append(f"note: project conventions — {gap}" if gap else "")
     if "claude" in hosts:
         actions.append(HOOK_WIRING_NOTE)
         if form == "baked":

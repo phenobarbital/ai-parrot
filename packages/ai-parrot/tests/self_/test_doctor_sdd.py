@@ -82,6 +82,20 @@ def test_ready_repo_has_no_sdd_failures(ready_repo: Path) -> None:
     assert checks and not doctor.failed(checks), [c.model_dump() for c in doctor.failed(checks)]
 
 
+def test_project_conventions_check_is_informational(tmp_path: Path) -> None:
+    """A gap is ok=False but informational; a filled repository is ok=True."""
+    check = doctor._check_project_conventions(tmp_path)
+    assert not check.ok and check.informational and check.detail and check.fix
+    assert not doctor.failed([check])
+    rule = tmp_path / ".agent" / "rules" / "codebase-conventions.md"
+    rule.parent.mkdir(parents=True)
+    rule.write_text("rules\n", encoding="utf-8")
+    (tmp_path / "sdd").mkdir()
+    (tmp_path / "sdd" / "CONVENTIONS.md").write_text("# Filled in\n", encoding="utf-8")
+    check = doctor._check_project_conventions(tmp_path)
+    assert check.ok and check.informational
+
+
 def test_doctor_cli_pin_provenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only actual argv/env pins allow a linked checkout check to pass."""
     main = tmp_path / "main"
