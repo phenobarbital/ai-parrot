@@ -143,7 +143,7 @@
       "feature_id": "FEAT-1039",
       "feature": "sdd-coder-delivery-recovery",
       "spec": "sdd/specs/sdd-coder-delivery-recovery.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -153,8 +153,9 @@
       "parallelism_notes": "TASK-6537 supplies the recovery_pending cleanup and restart behavior taught to both hosts.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:23:55+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6538-delivery-worker-guidance.md"
+      "completed_at": "2026-12-17T00:53:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6538-delivery-worker-guidance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6539",
