@@ -489,6 +489,8 @@ class AttemptRecord(BaseModel):
     recorded before this feature landed; new attempts always carry one."""
     validation_status: str = ""
     """FEAT-709: task-tier validation verdict status for this attempt; empty when no gate ran."""
+    escalated_from: str = ""
+    """FEAT-1040: label of the plain seat whose failure sent this standard task to a strong seat; empty otherwise."""
 
 
 class TaskResult(BaseModel):
