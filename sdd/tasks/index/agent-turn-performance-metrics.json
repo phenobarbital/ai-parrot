@@ -161,7 +161,7 @@
       "feature_id": "FEAT-1037",
       "feature": "agent-turn-performance-metrics",
       "spec": "sdd/specs/agent-turn-performance-metrics.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -171,8 +171,9 @@
       "parallelism_notes": "reads current_turn_recorder from TASK-6509 (observability/turn.py); EXTERNAL gate: FEAT-1034 and FEAT-1035 must be merged into dev (Step 0 in task file)",
       "assigned_to": null,
       "started_at": "2026-12-16T23:45:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6515-catalog-encoder-attribution.md"
+      "completed_at": "2026-12-17T00:01:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6515-catalog-encoder-attribution.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6516",

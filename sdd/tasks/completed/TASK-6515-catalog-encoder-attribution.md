@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1037 — Agent Turn Performance Metrics
 **Spec**: `sdd/specs/agent-turn-performance-metrics.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6509 — **and, outside this feature, FEAT-1034 and FEAT-1035 merged into `dev` (blocking)**
@@ -248,4 +248,15 @@ See `TestTurnDataPhases` above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6515
+- Feature: agent-turn-performance-metrics
+- Implementation SHA: a17c6bbbf7a47c24db1dbc6fcb4099ba4ca305bc
+- Closed at (UTC): 2026-12-17T00:01:41+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 376s · Tokens: n/a |
