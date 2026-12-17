@@ -55,6 +55,14 @@ in `sdd/templates/task.md`; the `sdd-brief` copies (TASK-6566).
 | `packages/ai-parrot/src/parrot/sdd/cli.py` | MODIFY | Two `VERBS` rows |
 | `packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py` | MODIFY | Two `Scenario` entries |
 | `tests/sdd_scripts/test_python_free_snippets.py` | CREATE | Two tests (the host adds the third) |
+| `.claude/commands/sdd-done.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
+| `.agent/workflows/sdd-done.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
+| `.claude/commands/sdd-start.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
+| `.agent/workflows/sdd-start.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-start.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-start.md` | MODIFY | Applied from the host after the merge (`d7b4c2cdcc`); not a coder target |
 
 ---
 
@@ -99,7 +107,15 @@ from parrot.knowledge.wiki.project import find_shared_root  # verified: packages
     {"path": "packages/ai-parrot/src/parrot/sdd/scripts/task_started.py", "action": "CREATE"},
     {"path": "packages/ai-parrot/src/parrot/sdd/cli.py", "action": "MODIFY"},
     {"path": "packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py", "action": "MODIFY"},
-    {"path": "tests/sdd_scripts/test_python_free_snippets.py", "action": "CREATE"}
+    {"path": "tests/sdd_scripts/test_python_free_snippets.py", "action": "CREATE"},
+    {"path": ".claude/commands/sdd-done.md", "action": "MODIFY"},
+    {"path": ".agent/workflows/sdd-done.md", "action": "MODIFY"},
+    {"path": ".claude/commands/sdd-start.md", "action": "MODIFY"},
+    {"path": ".agent/workflows/sdd-start.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-start.md", "action": "MODIFY"},
+    {"path": "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-start.md", "action": "MODIFY"}
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/knowledge/wiki/ledger/log.py#LedgerLog.append",
