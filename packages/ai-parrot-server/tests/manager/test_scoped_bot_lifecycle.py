@@ -1157,3 +1157,108 @@ class TestTurnScopeDirect:
         assert event.performance["status"] == "success"
         # The summary carries no identity fields (AC2).
         assert not {"user_id", "session_id", "tenant", "question"} & set(event.performance)
+
+
+class _TurnTalkBot(_Bot):
+    """Bot double that opts in to turn performance and records emitted summaries."""
+
+    def __init__(self, enabled: bool = True):
+        super().__init__("agent")
+        self.collect_turn_performance = enabled
+        self.summaries = []
+
+    async def _emit_turn_performance(self, performance) -> None:
+        self.summaries.append(performance)
+
+
+def _talk(manager=None):
+    from parrot.handlers.agent import AgentTalk
+
+    request = MagicMock()
+    request.app = {"bot_manager": manager} if manager is not None else {}
+
+    class _Talk(AgentTalk):
+        request = None
+
+    _Talk.request = property(lambda self: request)
+    talk = _Talk.__new__(_Talk)
+    talk.logger = logging.getLogger("test.talk")
+    return talk
+
+
+class TestAgentTalkTurnSummary:
+    """FEAT-1037 test_turn_scope (HTTP) and test_agenttalk_stream_summary."""
+
+    @pytest.mark.asyncio
+    async def test_non_stream_response_has_server_timing(self):
+        bot = _TurnTalkBot()
+        talk = _talk()
+
+        async def _runner(target):
+            return web.json_response({"ok": True})
+
+        response = await talk._run_agent_request(bot, runner=_runner)
+        header = response.headers["Server-Timing"]
+        assert header.startswith("app;dur=")
+        assert "agent" not in header and "u1" not in header
+        assert len(bot.summaries) == 1
+        assert bot.summaries[0].boundary == "agent_talk" and bot.summaries[0].status == "success"
+        assert bot.summaries[0].scoped_setup_ms is not None
+
+    @pytest.mark.asyncio
+    async def test_disabled_has_no_header_and_no_emission(self):
+        bot = _TurnTalkBot(enabled=False)
+        talk = _talk()
+
+        async def _runner(target):
+            return web.json_response({"ok": True})
+
+        response = await talk._run_agent_request(bot, runner=_runner)
+        assert "Server-Timing" not in response.headers
+        assert bot.summaries == []
+
+    @pytest.mark.asyncio
+    async def test_streamed_response_has_no_header_one_summary(self):
+        bot = _TurnTalkBot()
+        talk = _talk()
+        stream = MagicMock(spec=web.StreamResponse)
+        stream.prepared = True
+        stream.status = 200
+        stream.headers = {}
+
+        async def _runner(target):
+            for _ in range(5):
+                await asyncio.sleep(0)
+            return stream
+
+        response = await talk._run_agent_request(bot, runner=_runner)
+        assert response is stream
+        assert "Server-Timing" not in stream.headers
+        assert len(bot.summaries) == 1
+        assert bot.summaries[0].streaming is True
+
+    @pytest.mark.asyncio
+    async def test_503_before_dispatch_measured_once(self):
+        bot = _TurnTalkBot()
+        manager = MagicMock()
+        manager.lease_scoped_bot = AsyncMock(side_effect=ScopedBotBuildError("boom"))
+        talk = _talk(manager)
+
+        response = await talk._run_agent_request(bot, user_id="u1", user_session="s1")
+        assert response.status == 503
+        assert len(bot.summaries) == 1
+        assert bot.summaries[0].status == "failed"
+        assert bot.summaries[0].scoped_setup_ms is not None
+        assert response.headers["Server-Timing"].startswith("app;dur=")
+
+    @pytest.mark.asyncio
+    async def test_cancellation_emits_once(self):
+        bot = _TurnTalkBot()
+        talk = _talk()
+
+        async def _runner(target):
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await talk._run_agent_request(bot, runner=_runner)
+        assert len(bot.summaries) == 1 and bot.summaries[0].status == "cancelled"

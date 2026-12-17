@@ -2453,6 +2453,39 @@ class AgentTalk(SafeUploadMixin, BaseView):
         runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
         **kwargs: Any,
     ) -> web.Response:
+        """Run one request, measuring the whole turn when the agent opts in (FEAT-1037).
+
+        Disabled agents take the unmeasured path unchanged. Enabled ones own one recorder from just
+        before the lease to the terminal response; non-streaming responses get a Server-Timing header.
+        """
+        if getattr(agent, "collect_turn_performance", False) is not True:
+            return await self._run_agent_request_unmeasured(agent, runner=runner, **kwargs)
+        from parrot.observability.turn import capture_turn_performance, server_timing_header
+
+        response: Optional[web.StreamResponse] = None
+        recorder = None
+        self._turn_emit_target = agent
+        try:
+            with capture_turn_performance(boundary="agent_talk", streaming=False) as recorder:
+                response = await self._run_agent_request_unmeasured(agent, runner=runner, **kwargs)
+                recorder.streaming = bool(getattr(response, "prepared", False))
+                # A paused turn may already be finished by the inner scope; finish() is then a no-op.
+                recorder.finish("failed" if response.status >= 500 or response.status == 429 else "success")
+        finally:
+            summary = recorder.summary if recorder is not None else None
+            if summary is not None:
+                if response is not None and not getattr(response, "prepared", False):
+                    response.headers["Server-Timing"] = server_timing_header(summary)
+                await self._turn_emit_target._emit_turn_performance(summary)
+        return response
+
+    async def _run_agent_request_unmeasured(
+        self,
+        agent: AbstractBot,
+        *,
+        runner: Optional[Callable[[AbstractBot], Awaitable[web.Response]]] = None,
+        **kwargs: Any,
+    ) -> web.Response:
         """Run one request on the caller's scoped instance of ``agent`` (FEAT-969).
 
         ``runner`` replaces the chat body (``_post_with_agent``) with another operation on the leased
@@ -2467,6 +2500,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         from ..manager.manager import ScopedBotBuildError
         from ..manager.scoped import ScopedBotLimitError
 
+        from parrot.observability.turn import current_turn_recorder
+
+        _lease_started = time.perf_counter()
         try:
             entry = await self._lease_scoped_agent(
                 agent,
@@ -2487,7 +2523,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 status=503,
                 headers={"Cache-Control": "no-store"},
             )
+        finally:
+            rec = current_turn_recorder()
+            if rec is not None:
+                rec.add("scoped_setup_ms", (time.perf_counter() - _lease_started) * 1000)
         target = entry.bot if entry is not None else agent
+        if rec is not None:
+            self._turn_emit_target = target
         try:
             return await self._run_locked(target, runner=runner, **kwargs)
         finally:
