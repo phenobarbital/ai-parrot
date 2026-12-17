@@ -1,4 +1,5 @@
 """FEAT-1043 M4: the shipped /sdd-done, /sdd-start and /sdd-fix need no python3."""
+
 from __future__ import annotations
 
 import json
@@ -90,7 +91,9 @@ def test_hook_context_matches_heredoc_keys(tmp_path: Path, monkeypatch: pytest.M
     assert written["feat_id"] == "FEAT-001"
 
 
-def test_task_started_is_best_effort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_task_started_is_best_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     """One task.started event in a tmp shared root; an unwritable root → exit 0 and a ⚠️ line."""
     # Create a fake git repository with .parrot/ledger
     repo = tmp_path / "repo"

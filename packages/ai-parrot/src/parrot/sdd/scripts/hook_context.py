@@ -1,4 +1,5 @@
 """Write the /sdd-done closeout hook context JSON (FEAT-1043; replaces the inline python3 heredoc)."""
+
 from __future__ import annotations
 
 import argparse

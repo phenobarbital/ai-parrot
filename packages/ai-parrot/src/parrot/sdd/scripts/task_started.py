@@ -1,4 +1,5 @@
 """Record a best-effort ``task.started`` event in the shared SDD ledger (FEAT-1043; replaces the /sdd-start heredoc)."""
+
 from __future__ import annotations
 
 import argparse
