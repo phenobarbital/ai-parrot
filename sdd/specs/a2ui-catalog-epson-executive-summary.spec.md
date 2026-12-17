@@ -15,8 +15,8 @@ docs:
 **Date**: 2026-12-17
 **Author**: Emmanuel Arroyo (with Claude)
 **Status**: draft
-**Target version**: `parrot-catalog` **1.9.0**, released together with FEAT-985's three gates if Juan agrees (§8 Q1);
-otherwise the next free minor after 1.9.0.
+**Target version**: `parrot-catalog` **1.9.0**, released by this feature together with FEAT-985's three gates
+(Juan, 2026-12-17: we take FEAT-985 TASK-6201).
 **Source brainstorm**: navigator-svelte `sdd/proposals/epson-executive-summary-a2ui.brainstorm.md`
 (branch `integ/epson-a2ui-svelte`, commit `ff81947c7`), Option A. This spec is the **ai-parrot part** of that
 initiative; navigator-svelte (renderer + look) and navigator-report-builder (port + preset) have their own specs.
@@ -214,7 +214,8 @@ Totals: reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 2
 ### Module 4: Release 1.9.0
 - **Path**: `catalog/parrot/_interactions.py` (`ENABLED_FEATURES`), `catalog/base.py`, `catalog/parrot/spec/`
 - **Responsibility**: when navigator-svelte renders both pieces on its integration branch, add both gates to
-  `ENABLED_FEATURES`; together with FEAT-985 TASK-6201 if Juan agrees (§8 Q1), bump to 1.9.0 and regenerate the artifact.
+  `ENABLED_FEATURES` together with FEAT-985 TASK-6201's three gates (Juan's OK, §8 Q1), bump to 1.9.0 and regenerate
+  the artifact once. Mark FEAT-985 TASK-6201 as done by this feature in its index when closing.
 
 ### Module 5: Docs
 - **Path**: `wiki/outputs/a2ui-system-a-and-interactions.md`
@@ -354,7 +355,8 @@ Base commit `79cf1b3d20`. Paths relative to `packages/ai-parrot/src/parrot/`.
 ### Known Risks / Gotchas
 - **Release coupling**: opening the gates before navigator-svelte renders them would offer props the renderer ignores.
   Open them only when the svelte pieces exist on `integ/epson-a2ui-svelte` (M4).
-- **TASK-6201 ownership**: it belongs to FEAT-985 (Juan). Releasing 1.9.0 here requires his OK (§8 Q1).
+- **TASK-6201 ownership**: FEAT-985's task, taken here with Juan's OK (2026-12-17). Its acceptance criteria (FEAT-985
+  spec) apply to M4 as well; the three FEAT-985 gates open only when navigator-svelte renders them (FEAT-1098/1099).
 - **`origin/dev` moves**: on 2026-12-17 `origin/dev` advanced to `cb081a1721`; merge `dev` into the integration branch
   before M4 so the release includes everything already on `dev`.
 - **Tiles value semantics**: the value is the sum of `y` per `x`; a definition that binds one row per person must bind
@@ -366,8 +368,9 @@ None new.
 ---
 
 ## 8. Open Questions
-- [ ] Q1. Release 1.9.0 here (FEAT-985 TASK-6201 + these two gates, one export) or let Juan release 1.9.0 and ship
-  these gates in the next minor? — *Owner: Juan*
+- [x] Q1. Who releases 1.9.0 — *Owner: Juan (2026-12-17)*: this feature does — FEAT-985 TASK-6201 (open `map-parity`,
+  `report-parity`, `dashboard-parity`) plus `thermometer-targets` and `category-tiles`, in one export, on
+  `integ/epson-a2ui-parrot`.
 - [x] Scope of the first delivery — *Resolved in brainstorm*: the six sections with real data and the Definitiva look,
   plus the key interactions; the rest in a second wave.
 - [x] Cylinders with targets — *Resolved in brainstorm*: extend the existing `thermometer` variant (M1).
