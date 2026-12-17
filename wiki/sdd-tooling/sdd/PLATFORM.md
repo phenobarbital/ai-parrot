@@ -290,9 +290,15 @@ operation deterministic — there is nothing to paraphrase:
   Run unconditionally after every merge in `/sdd-done`.
 - **`scripts/sdd/sdd_meta.py`** — the single source of truth for flow-type
   frontmatter (`parse`/`emit`, `FlowMeta` with the hotfix→main validator).
-- `scripts/sdd/migrate_index.py` — one-time split of the legacy
-  `.index.json` monolith into per-spec files (the monolith is preserved but
-  ignored; unattributable tasks went to `_orphans.json`).
+- `scripts/sdd/migrate_index.py` (`parrot sdd docs migrate-index`) — one-time split of the
+  legacy `.index.json` monolith into per-spec files (the monolith is never modified;
+  unattributable tasks go to `_orphans.json`). Root: `--root`, else discovered from
+  `--source`; outside a repository the defaults. Spec: the declared one, else
+  `<slug>.spec.md`, else the single ticket-prefixed `<KEY>-<slug>.spec.md`; several
+  matches give a WARN and `null`. Base branch: the spec's declared base, else
+  `sdd/config.json` `base_branch`; `_orphans.json` uses the config. `--dry-run` prints
+  one `PLAN` line per file and writes nothing. An invalid `sdd/config.json` aborts
+  before writing (exit 2).
 
 ---
 
