@@ -812,6 +812,22 @@ class SddCoderEngine:
     ) -> "ExecutionPoolView":
         """Begin or resume an execution (see `_begin_execution_core`); surfaces attempts awaiting recovery review."""
         view = await self._begin_execution_core(feature, worktree, execution_id)
+        canonical = self._executions[execution_id].worktree_path if execution_id in self._executions else worktree
+        adopted = await self._recovery.reconstruct(
+            execution_id, active_tasks=self._jobs.running_task_ids(), worktree=canonical
+        )
+        for uid, rec in adopted.items():
+            meta = rec.get("meta") or {}
+            if uid not in self._recovery_meta and meta.get("task_file"):
+                self._recovery_meta[uid] = {
+                    "task_id": str(rec.get("task_id", "")),
+                    "task_file": meta["task_file"],
+                    "branch": str(rec.get("branch", "")),
+                    "path": str(rec.get("path", "")),
+                    "feature_worktree": meta.get("feature_worktree", canonical),
+                    "feature_branch": meta.get("feature_branch", ""),
+                    "execution_id": execution_id,
+                }
         pending = sorted(await self._recovery.pending_attempts())
         return view.model_copy(update={"recovery_pending": pending}) if pending else view
 
@@ -1200,6 +1216,8 @@ class SddCoderEngine:
                     "execution_busy",
                     f"execution {execution_id} has {len(running_jobs)} outstanding jobs",
                 )
+            # FEAT-1039: unresolved or unknown recovery state must never be abandoned by closing.
+            await self._require_cleanup_clear(execution_id, closing=True)
 
         # Mark as closed and write durable snapshot before releasing ownership
         await pool.close()
@@ -3438,14 +3456,67 @@ class SddCoderEngine:
             self._recovery_meta[attempt_uid]["diagnostic"] = result.diagnostics[:1000]
         if result.outcome == "merged":
             await self._recovery.release(attempt_uid)
+            await self._recovery.release_branch(branch)  # the accepted branch can hold no unreviewed work
             self._recovery_meta.pop(attempt_uid, None)
             return result
         state, digest = await self._settle_unaccepted(
             ctx, task, branch=branch, path=path, attempt_uid=attempt_uid, execution_id=execution_id
         )
+        if state != "empty":
+            last = result.attempts[-1] if result.attempts else None
+            await self._recovery.annotate(
+                attempt_uid,
+                cause=self._recovery_cause(result),
+                backend=last.backend if last else "",
+                model=(last.resolved_model or last.model) if last else "",
+            )
         return result.model_copy(
             update={"recovery_state": state, "attempt_uid": attempt_uid, "snapshot_digest": digest}
         )
+
+    @staticmethod
+    def _recovery_cause(result: TaskResult) -> str:
+        """Classify why an attempt was rejected: only a verified implementation defect may drive model feedback."""
+        if result.outcome in ("fidelity_violation", "validation_failed", "merge_conflict"):
+            return "implementation_defect"
+        if "invalid_task_contract" in (result.diagnostics or ""):
+            return "invalid_contract"
+        return "infrastructure"
+
+    async def _require_cleanup_clear(
+        self, execution_id: str, inventory: Optional[Dict[str, Dict[str, Any]]] = None, *, closing: bool = False
+    ) -> Set[str]:
+        """Check durable holds before any removal; returns the branches that must be kept.
+
+        Never consults ``keep_conflicted`` or a timeout: a held attempt stays held until a verified decision
+        releases it.
+
+        Args:
+            execution_id: Scope being cleaned or closed.
+            inventory: The inventory observed under the retention gate (read fresh when omitted).
+            closing: ``end_execution`` mode -- unresolved work owned by the scope blocks the close itself.
+
+        Raises:
+            CoderFailure: ``recovery_review_required`` for unknown state (explicit operator reconciliation) or,
+                when closing, for unresolved work owned by the scope.
+        """
+        inventory = inventory if inventory is not None else await self._recovery.inventory()
+        unknown = sorted(uid for uid, rec in inventory.items() if rec.get("state") == "unknown")
+        if unknown:
+            raise CoderFailure(
+                "recovery_review_required",
+                f"recovery state of {unknown[:3]} cannot be verified; reconcile it explicitly before removal",
+            )
+        held = {uid: rec for uid, rec in inventory.items() if rec.get("state") == "held"}
+        if closing:
+            mine = sorted(uid for uid, rec in held.items() if self._recovery.owned_by(rec, execution_id))
+            if mine:
+                raise CoderFailure(
+                    "recovery_review_required",
+                    f"execution {execution_id} has unresolved recovery work {mine[:3]}; resolve it before closing",
+                    attempt_uid=mine[0],
+                )
+        return {str(rec.get("branch", "")) for rec in held.values()} - {""}
 
     async def _hold_attempt(
         self,
@@ -3473,7 +3544,16 @@ class SddCoderEngine:
         }
         try:
             await self._recovery.hold(
-                attempt_uid, task_id=task.task_id, branch=branch, path=path, execution_id=execution_id or ""
+                attempt_uid,
+                task_id=task.task_id,
+                branch=branch,
+                path=path,
+                execution_id=execution_id or "",
+                meta={
+                    "task_file": task.task_file,
+                    "feature_worktree": ctx.worktree,
+                    "feature_branch": ctx.feature_branch,
+                },
             )
         except RecoveryCaptureError as exc:
             self._recovery_meta.pop(attempt_uid, None)
@@ -4088,26 +4168,39 @@ class SddCoderEngine:
         scope = execution_id or ""
         removed: List[str] = []
         kept: List[str] = []
-        held_branches = await self._recovery.held_branches()
-        for key, manager in list(self._managers.items()):
-            if self._manager_execution.get(key, "") != scope:
-                continue  # a different execution's (or scope's) manager -- never enumerate it
-            held_here = [
-                branch for _path, branch in manager._created.values() if branch in held_branches
-            ]  # noqa: SLF001
-            if held_here:
-                # FEAT-1039: a held (unreleased, possibly unrecovered) attempt is never removed by cleanup.
-                kept.extend(branch for _path, branch in manager._created.values())  # noqa: SLF001
-                continue
-            if key in self._native_inflight:
-                # A native coder may still be running in there — see `_native_inflight`.
-                kept.extend(branch for _path, branch in manager._created.values())  # noqa: SLF001
-                continue
-            before = dict(manager._created)  # noqa: SLF001 — no public API to enumerate created worktrees
-            await manager.cleanup(keep_on_conflict=keep_conflicted)
-            after = manager._created  # noqa: SLF001
-            for worker_id, (_path, branch) in before.items():
-                (kept if worker_id in after else removed).append(branch)
+        try:
+            async with self._recovery.retention_gate(scope) as inventory:
+                held_branches = await self._require_cleanup_clear(scope, inventory)
+                # Preflight EVERY owned manager before the first mutation.
+                plan: List[Tuple[SubWorktreeManager, bool]] = []
+                for key, manager in list(self._managers.items()):
+                    if self._manager_execution.get(key, "") != scope:
+                        continue  # a different execution's (or scope's) manager -- never enumerate it
+                    created = list(manager._created.values())  # noqa: SLF001
+                    # A held attempt is never removed; a native coder may still be running (`_native_inflight`).
+                    keep = any(branch in held_branches for _path, branch in created) or key in self._native_inflight
+                    if keep:
+                        kept.extend(branch for _path, branch in created)
+                    plan.append((manager, not keep))
+                for manager, eligible in plan:
+                    if not eligible:
+                        continue
+                    before = dict(manager._created)  # noqa: SLF001 — no public API to enumerate created worktrees
+                    await manager.cleanup(keep_on_conflict=keep_conflicted)
+                    after = manager._created  # noqa: SLF001
+                    for worker_id, (_path, branch) in before.items():
+                        (kept if worker_id in after else removed).append(branch)
+                # Private bytes go only after the eligible removal has succeeded.
+                gone = set(removed)
+                await self._recovery.purge(
+                    [
+                        uid
+                        for uid, rec in inventory.items()
+                        if rec.get("state") == "released" and str(rec.get("branch", "")) in gone
+                    ]
+                )
+        except RecoveryReviewError as exc:
+            raise CoderFailure(exc.code, exc.message) from exc
         return CleanupReport(removed=removed, kept=kept)
 
     _EXEC_HEX_BRANCH_SUFFIX = re.compile(r"-([0-9a-f]{32})$")

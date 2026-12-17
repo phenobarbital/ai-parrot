@@ -744,3 +744,139 @@ async def test_transfer_refuses_foreign_owner_without_invalidating(tmp_path: Pat
         await store.transfer(UID, FOREIGN, res, base_cwd=str(repo), current_ref="HEAD")
     assert foreign.value.code == "recovery_scope_mismatch"
     assert (store._attempt_dir(UID) / "decision.json").exists() and store.is_held(UID)
+
+
+# --------------------------------------------------------------------------- retention (TASK-6537)
+
+
+async def _fail_engine(git_sandbox_feature, noop_probe):
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    return engine, worktree, base_path, task
+
+
+@pytest.mark.parametrize("keep_conflicted", [True, False])
+async def test_cleanup_hold_survives_both_flags_and_restart(git_sandbox_feature, noop_probe, keep_conflicted) -> None:
+    engine, worktree, base_path, task = await _fail_engine(git_sandbox_feature, noop_probe)
+    report = await engine.cleanup("demo", str(worktree), keep_conflicted=keep_conflicted)
+    assert task.branch in report.kept and task.branch not in report.removed
+    assert (Path(task.worktree_path) / "notes.txt").exists()
+
+    restarted = _engine(base_path, _CountingBuilder(), noop_probe)  # new process: nothing in memory
+    assert task.attempt_uid in await restarted._recovery.pending_attempts()
+    assert task.branch in await restarted._recovery.held_branches()
+    assert (Path(task.worktree_path) / "notes.txt").exists()
+
+
+async def test_end_execution_cannot_abandon_unresolved_work(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    with pytest.raises(CoderFailure) as raised:
+        await engine.end_execution(EXEC_ID)
+    assert raised.value.code == "recovery_review_required"
+    assert (await engine.cleanup("demo", str(worktree), execution_id=EXEC_ID)).removed == []
+    assert Path(task.worktree_path).is_dir()
+
+
+async def test_unknown_state_blocks_cleanup_before_any_mutation(git_sandbox_feature, noop_probe) -> None:
+    engine, worktree, _bp, task = await _fail_engine(git_sandbox_feature, noop_probe)
+    broken = engine._recovery.root / ("u" * 32)
+    broken.mkdir(parents=True)
+    (broken / "hold.json").write_text("{not json")
+    with pytest.raises(CoderFailure) as raised:
+        await engine.cleanup("demo", str(worktree))
+    assert raised.value.code == "recovery_review_required"
+    assert Path(task.worktree_path).is_dir() and (Path(task.worktree_path) / "notes.txt").exists()
+
+
+async def test_reconstruct_adopts_only_owned_inactive_holds(tmp_path: Path) -> None:
+    store = RecoveryStore(tmp_path / "durable")
+    meta = {"task_file": "t.md", "feature_worktree": "/wt", "feature_branch": "feat"}
+    await store.hold("a" * 32, task_id="TASK-1", branch="b1", path="/p1", execution_id=OWNER, meta=meta)
+    await store.hold("b" * 32, task_id="TASK-2", branch="b2", path="/p2", execution_id=FOREIGN, meta=meta)
+    await store.hold("c" * 32, task_id="TASK-3", branch="b3", path="/p3", execution_id=OWNER, meta=meta)
+    fresh = RecoveryStore(tmp_path / "durable")
+    adopted = await fresh.reconstruct(OWNER, active_tasks={"TASK-3"}, worktree="/wt")
+    assert set(adopted) == {"a" * 32}
+    assert fresh.is_held("a" * 32) and not fresh.is_held("b" * 32) and not fresh.is_held("c" * 32)
+    # Foreign and active holds still block removal through the durable record.
+    assert await fresh.held_branches() == {"b1", "b2", "b3"}
+    assert await fresh.reconstruct(OWNER, active_tasks=set(), worktree="/elsewhere") == {}
+
+
+async def test_cleanup_gate_serializes_with_resolution_and_purges_after_removal(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    resolution = _resolution(items, last, decision="discard", paths=excluded)
+    order: List[str] = []
+
+    async def _resolve() -> None:
+        await store.resolve(UID, OWNER, resolution, classify=_classify)
+        order.append("resolved")
+
+    async with store.retention_gate(OWNER) as inventory:
+        assert inventory[UID]["state"] == "held"
+        task = asyncio.create_task(_resolve())
+        await asyncio.sleep(0.05)
+        assert order == [], "resolution waits for the gate holder"
+        order.append("gate-done")
+    await task
+    assert order == ["gate-done", "resolved"]
+
+    snapshots = store._attempt_dir(UID) / "snapshots"
+    assert snapshots.is_dir()
+    assert await store.purge([UID]) == 1
+    assert not snapshots.exists() and (store._attempt_dir(UID) / "audit.json").exists()
+    assert await store.purge(["z" * 32]) == 0  # nothing to purge never errors
+
+
+async def test_purge_refuses_a_hold_that_is_not_released(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    assert await store.purge([UID]) == 0
+    assert store.snapshot_dir(UID, (await store.inventory())[UID]["snapshot_digest"]).is_dir()
+
+
+async def test_metrics_count_each_unique_receipt_once(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    await store.annotate(UID, cause="implementation_defect", backend="mcp", model="nova")
+    pending = await store.metrics()
+    assert pending["pending"] == 1 and pending["by"] == [] and pending["unknown"] == 0
+    items, last = await _read_all(store)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    resolution = _resolution(items, last, decision="discard", paths=excluded)
+    await store.resolve(UID, OWNER, resolution, classify=_classify)
+    (store.root / ("u" * 32)).mkdir()
+    data = await store.metrics()
+    assert data["by"] == [
+        {"cause": "implementation_defect", "decision": "discard", "backend": "mcp", "model": "nova", "count": 1}
+    ]
+    assert data["pending"] == 0 and data["unknown"] == 1 and data["feedback_eligible"] == 1
+    await store.purge([UID])
+    assert (await store.metrics())["by"] == data["by"], "counts are stable across the private-byte purge"
+
+
+async def test_metrics_report_selected_excluded_and_failed_transfers(tmp_path: Path) -> None:
+    repo, store = await _patch_attempt(tmp_path)
+    await store.annotate(UID, cause="invalid_contract", backend="native", model="haiku")
+    res = await _decide(store, {("a.txt", "staged")})
+    for _ in range(2):  # a repeated identical resolution is a replay, never a second count
+        replay, is_new = await store.resolve(UID, OWNER, res, classify=_classify)
+        assert not is_new
+    await store.transfer(UID, OWNER, res, base_cwd=str(repo), current_ref="HEAD")
+    data = await store.metrics()
+    assert data["by"][0]["count"] == 1
+    assert data["selected"] == 1 and data["excluded"] >= 1 and data["failed_transfers"] == 0
+    assert data["feedback_eligible"] == 0, "an invalid contract alone never justifies model feedback"
+    assert data["by"][0]["cause"] == "invalid_contract" and data["by"][0]["decision"] == "reuse"
