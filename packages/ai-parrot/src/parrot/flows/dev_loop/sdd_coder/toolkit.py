@@ -347,7 +347,12 @@ class SddCoderToolkit(AbstractToolkit):
         )
 
     async def coder_merge(self, feature: str, worktree: str, task_id: str, execution_id: str) -> CoderResult:
-        """Clean-status check, fidelity check and merge of the task's latest attempt branch."""
+        """Commit, fidelity-check and merge the task's latest attempt branch.
+
+        An uncommitted sub-worktree is a valid delivery: the engine commits the task's
+        declared files itself before merging. Call this even when the branch has no
+        commits; only undeclared leftovers are refused, as `fidelity_violation`.
+        """
         return await self._run(
             "coder_merge", self._engine.merge(feature, worktree, task_id, execution_id=execution_id), exclusive=True
         )
