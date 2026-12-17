@@ -2126,6 +2126,18 @@ class BotManager:
         self._cleaned_up.add(name)
         return True
 
+    async def _close_catalog_stores(self, app: web.Application) -> None:
+        """aiohttp on_cleanup callback: close the shared catalog stores' pools.
+
+        A failure is logged, never raised, so the remaining cleanup hooks run.
+        """
+        from parrot.datacatalog.pg import close_shared_catalog_stores
+
+        try:
+            await close_shared_catalog_stores()
+        except Exception as exc:  # noqa: BLE001 - cleanup must not fail the app shutdown
+            self.logger.warning("BotManager: shared catalog store cleanup failed: %s", type(exc).__name__)
+
     async def _cleanup_shared_redis(self, app: web.Application) -> None:
         """aiohttp cleanup hook: close the shared Redis when we own it."""
         if not self._redis_owned:
@@ -2715,6 +2727,8 @@ class BotManager:
         # Register per-bot cleanup BEFORE shared-Redis cleanup so bots can
         # still use app['redis'] inside their own cleanup() coroutines.
         self.app.on_cleanup.append(self._cleanup_all_bots)
+        # Close shared catalog-store pools AFTER the bots' own cleanup.
+        self.app.on_cleanup.append(self._close_catalog_stores)
         # Studio runtime (FEAT-621): hooks added once per app; a no-op at startup unless the backend is ``database``.
         from .studio_runtime import add_studio_runtime_hooks
 
