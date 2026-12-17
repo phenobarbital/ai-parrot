@@ -880,3 +880,32 @@ async def test_metrics_report_selected_excluded_and_failed_transfers(tmp_path: P
     assert data["selected"] == 1 and data["excluded"] >= 1 and data["failed_transfers"] == 0
     assert data["feedback_eligible"] == 0, "an invalid contract alone never justifies model feedback"
     assert data["by"][0]["cause"] == "invalid_contract" and data["by"][0]["decision"] == "reuse"
+
+
+def _repo_root() -> Path:
+    return next(p for p in Path(__file__).resolve().parents if (p / "sdd").is_dir() and (p / "packages").is_dir())
+
+
+_WORKER_PAIRS = (
+    (".claude/agents/sdd-worker.md", "packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md"),
+    (".codex/agents/sdd-worker.toml", "packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml"),
+)
+
+
+@pytest.mark.parametrize("host_path,packaged_path", _WORKER_PAIRS)
+def test_worker_recovery_guidance_parity(host_path: str, packaged_path: str) -> None:
+    """Host and packaged worker prompts carry identical, recovery-first rejection guidance."""
+    root = _repo_root()
+    host = (root / host_path).read_text(encoding="utf-8")
+    packaged = (root / packaged_path).read_text(encoding="utf-8")
+    assert host == packaged
+    assert "coder_recovery_report" in host
+    assert "coder_resolve_recovery" in host
+
+
+def test_claude_worker_allows_both_recovery_tools() -> None:
+    """The Claude worker frontmatter permits both recovery MCP tools."""
+    text = (_repo_root() / ".claude/agents/sdd-worker.md").read_text(encoding="utf-8")
+    frontmatter = text.split("---", 2)[1]
+    assert "mcp__parrot-sdd-coder__coder_recovery_report" in frontmatter
+    assert "mcp__parrot-sdd-coder__coder_resolve_recovery" in frontmatter
