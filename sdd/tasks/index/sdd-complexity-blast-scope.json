@@ -1,0 +1,234 @@
+{
+  "feature": "sdd-complexity-blast-scope",
+  "feature_id": "FEAT-1040",
+  "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-17T00:00:46+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_collectors.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_compact_views.py",
+          "packages/ai-parrot/tests/sdd/test_task_complexity.py",
+          "tests/sdd_scripts/test_replay_complexity_policy.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_execution_pool_integration.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_worker_prompt_orchestrator.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_cli.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_cli_import_light.py",
+          "packages/ai-parrot/tests/sdd/test_agy_permissions.py",
+          "packages/ai-parrot/tests/sdd/test_agy_worker_prompt.py",
+          "packages/ai-parrot/tests/sdd/test_techwiki_check.py",
+          "tests/sdd_scripts/test_check_asset_sync.py",
+          "tests/sdd_scripts/test_command_twin_parity.py",
+          "tests/sdd_scripts/test_necessity_ladder_contract.py",
+          "tests/sdd/test_codex_sdd_sync.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:fbfe116024f5e2a667d1392eb92031db6866028a4cac922f1cf8648c43f97095"
+  },
+  "tasks": [
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6548",
+      "title": "Count only edited symbols in blast_symbols",
+      "slug": "edited-only-blast",
+      "file": "sdd/tasks/active/TASK-6548-edited-only-blast.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Only task that changes complexity_collectors.py and its test module.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6549",
+      "title": "Take downstream_tasks out of the classification",
+      "slug": "downstream-evidence-only",
+      "file": "sdd/tasks/active/TASK-6549-downstream-evidence-only.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6548"
+      ],
+      "parallel": true,
+      "parallelism_notes": "test_doc_task_routes_to_plain_seat exercises the edited-only blast of _collect_wiki_blast from TASK-6548 (complexity_collectors.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6550",
+      "title": "Add the `parrot sdd task complexity` planning report",
+      "slug": "task-complexity-report",
+      "file": "sdd/tasks/active/TASK-6550-task-complexity-report.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6548",
+        "TASK-6549"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Reads referenced/undeclared detail keys created by TASK-6548 (complexity_collectors.py) and reports the v2 default policy from TASK-6549 (complexity_models.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6551",
+      "title": "Add the complexity policy replay script",
+      "slug": "policy-replay",
+      "file": "sdd/tasks/active/TASK-6551-policy-replay.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6548",
+        "TASK-6549"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Imports _partition_contract_symbols from TASK-6548 (complexity_collectors.py) and compares against the v2 policy from TASK-6549 (complexity_models.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6552",
+      "title": "Record escalated_from on attempts",
+      "slug": "escalated-from-field",
+      "file": "sdd/tasks/active/TASK-6552-escalated-from-field.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Adds one field to models.py and one key to views.py; no other task edits them.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6553",
+      "title": "Escalate a standard task to a strong seat after one plain failure",
+      "slug": "one-failure-escalation",
+      "file": "sdd/tasks/active/TASK-6553-one-failure-escalation.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6552"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Sets AttemptRecord.escalated_from, created by TASK-6552 (models.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6554",
+      "title": "Show escalations in the sdd-worker prompts",
+      "slug": "worker-escalation-warning",
+      "file": "sdd/tasks/active/TASK-6554-worker-escalation-warning.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6552",
+        "TASK-6553"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents AttemptRecord.escalated_from from TASK-6552 (models.py) and the ladder behaviour implemented by TASK-6553 (engine.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6555",
+      "title": "Teach /sdd-task to segment by high-impact symbol",
+      "slug": "segmentation-rules",
+      "file": "sdd/tasks/active/TASK-6555-segmentation-rules.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6550"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the `parrot sdd task complexity` verb created by TASK-6550 (task_complexity.py); the foreign-repo test needs its SCENARIOS entry.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    },
+    {
+      "feature": "sdd-complexity-blast-scope",
+      "feature_id": "FEAT-1040",
+      "spec": "sdd/specs/sdd-complexity-blast-scope.spec.md",
+      "id": "TASK-6556",
+      "title": "Documentation — sdd-coder-orchestrator wiki page",
+      "slug": "orchestrator-docs",
+      "file": "sdd/tasks/active/TASK-6556-orchestrator-docs.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6549",
+        "TASK-6550",
+        "TASK-6553"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the v2 policy from TASK-6549 (complexity_models.py), the report from TASK-6550 (task_complexity.py) and the escalation rule from TASK-6553 (engine.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null
+    }
+  ]
+}

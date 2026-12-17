@@ -67,7 +67,7 @@ not the cause: since FEAT-987 no recorded standard attempt ran on a configured s
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:2600b4a2cdb35b1768e39275734aeeb6d65e5358d09c299f1aa3115cbcb3d438 evaluation_digest=sha256:d87b9495aedc7bcaea8f20f9f3d36ff87f9dde8762f612065ff1ff1aeaa22a3d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0f88d9006a455ab16c2740a2726d0a894487301087d751b62f92d1ac9803cc45 evaluation_digest=sha256:da5983df4b534753388c8f6e10d695cfaedd8498f03da769c181c5f8fed67ed3 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -340,6 +340,19 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_compact_views.py
 - packages/ai-parrot/tests/sdd/test_task_complexity.py
 - tests/sdd_scripts/test_replay_complexity_policy.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_execution_pool_integration.py
+- packages/ai-parrot/tests/flows/dev_loop/test_worker_prompt_orchestrator.py
+- packages/ai-parrot/tests/sdd/test_sdd_cli.py
+- packages/ai-parrot/tests/sdd/test_sdd_cli_import_light.py
+- packages/ai-parrot/tests/sdd/test_agy_permissions.py
+- packages/ai-parrot/tests/sdd/test_agy_worker_prompt.py
+- packages/ai-parrot/tests/sdd/test_techwiki_check.py
+- tests/sdd_scripts/test_check_asset_sync.py
+- tests/sdd_scripts/test_command_twin_parity.py
+- tests/sdd_scripts/test_necessity_ladder_contract.py
+- tests/sdd/test_codex_sdd_sync.py
 markers: none
 
 ### Test Data / Fixtures
@@ -461,6 +474,7 @@ Verified against: `149aa76700`
 | `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity.py` | MODIFY | `    def test_evaluate_complex_task_hard_limit_downstream(` | `test_complexity.py:437` | 1 |
 | `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_collectors.py` | MODIFY | `async def test_wiki_blast_reads_nested_symbol_id():` | `test_complexity_collectors.py:586` | 1 |
 | `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py` | MODIFY | `async def test_hard_limit_triggers_complex_classification(` | `test_complexity_routing.py:402` | 1 |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py` | MODIFY | `        assert policy.bands["downstream_tasks"] == (0, 1)` | `test_models.py:164` | 1 |
 | `packages/ai-parrot/tests/sdd/test_task_complexity.py` | CREATE | — | — | — |
 | `tests/sdd_scripts/test_replay_complexity_policy.py` | CREATE | — | — | — |
 
@@ -494,7 +508,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:2600b4a2cdb35b1768e39275734aeeb6d65e5358d09c299f1aa3115cbcb3d438 evaluation_digest=sha256:d87b9495aedc7bcaea8f20f9f3d36ff87f9dde8762f612065ff1ff1aeaa22a3d rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0f88d9006a455ab16c2740a2726d0a894487301087d751b62f92d1ac9803cc45 evaluation_digest=sha256:da5983df4b534753388c8f6e10d695cfaedd8498f03da769c181c5f8fed67ed3 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -549,10 +563,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-complexity-blast-scope.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:d87b9495aedc7bcaea8f20f9f3d36ff87f9dde8762f612065ff1ff1aeaa22a3d",
+  "evaluation_digest": "sha256:da5983df4b534753388c8f6e10d695cfaedd8498f03da769c181c5f8fed67ed3",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:2600b4a2cdb35b1768e39275734aeeb6d65e5358d09c299f1aa3115cbcb3d438",
+  "input_digest": "sha256:0f88d9006a455ab16c2740a2726d0a894487301087d751b62f92d1ac9803cc45",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -620,3 +634,4 @@ Status: skipped (no accepted exploration document)
 |---|---|---|---|
 | 0.1 | 2026-12-17 | Jesus Lara | Initial draft |
 | 0.2 | 2026-12-17 | Jesus Lara | Escalate a standard task to a strong seat after one plain failure (M6); 40% warning confirmed |
+| 0.3 | 2026-12-17 | Jesus Lara | Decomposition: Validation Contract lists every task test except the wheel build; `test_models.py` added to Edit Sites |
