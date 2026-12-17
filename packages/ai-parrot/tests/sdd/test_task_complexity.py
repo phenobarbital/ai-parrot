@@ -138,9 +138,7 @@ def test_report_rejects_path_outside_root(tmp_path: Path, monkeypatch: pytest.Mo
     async def _unreachable(*args: Any) -> ComplexityEvidence:  # pragma: no cover - must never run
         raise AssertionError("collect_complexity must not run for an outside path")
 
-    monkeypatch.setattr(
-        "parrot.flows.dev_loop.sdd_coder.complexity_collectors.collect_complexity", _unreachable
-    )
+    monkeypatch.setattr("parrot.flows.dev_loop.sdd_coder.complexity_collectors.collect_complexity", _unreachable)
     # the index itself is outside root
     assert main([str(index), "--root", str(root)]) == 2
 
