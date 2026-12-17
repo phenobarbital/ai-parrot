@@ -35,7 +35,7 @@ async def assess_index(root: Path, index_path: Path) -> Dict[str, Any]:
     from parrot.flows.dev_loop.sdd_coder.complexity_collectors import collect_complexity
     from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy
 
-    root = root.resolve()
+    root = await asyncio.to_thread(root.resolve)
     index_rel = _inside(root, index_path)
     policy = ComplexityPolicy()
 
