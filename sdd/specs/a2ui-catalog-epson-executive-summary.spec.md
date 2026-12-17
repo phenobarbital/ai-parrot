@@ -244,16 +244,17 @@ Totals: reuse 0 · stdlib/platform 0 · dependency 0 · single change 3 · new 2
 | `tests/outputs/a2ui/catalog/test_spec_vendored.py` (existing) | artifact and lock in sync |
 
 ### Validation Contract
-```yaml
 tests:
-  - packages/ai-parrot/tests/outputs/a2ui/catalog/test_thermometer_targets.py
-  - packages/ai-parrot/tests/outputs/a2ui/catalog/test_category_tiles.py
-  - packages/ai-parrot/tests/outputs/a2ui/catalog/test_micro_charts.py
-  - packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_gate.py
-  - packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py
-  - packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py
-markers: []
-```
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_thermometer_targets.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_category_tiles.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_micro_charts.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_gate.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py
+- packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_chart_guide_segments.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py
+- packages/ai-parrot/tests/outputs/a2ui/catalog/test_coverage_parity_gate.py
+markers: none
 
 ### Test Data / Fixtures
 Synthetic chart nodes only (no prod rows): four product lines with actual/target ratios; seven roles with counts.
