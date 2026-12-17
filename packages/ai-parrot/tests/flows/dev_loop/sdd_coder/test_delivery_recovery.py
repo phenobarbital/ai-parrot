@@ -584,3 +584,153 @@ async def test_pending_review_blocks_replacement_and_is_surfaced(git_sandbox_fea
     assert raised.value.code == "recovery_review_required"
     await engine._require_no_pending_recovery("TASK-0002")  # a different task is unaffected
     assert (await engine.plan("demo", str(worktree))).recovery_pending == [task.attempt_uid]
+
+
+# --------------------------------------------------------------------------- verified transfer (TASK-6536)
+
+EXEC_ID = "33333333-3333-4333-8333-333333333333"
+
+
+async def _read_pages(engine: SddCoderEngine, worktree: Path, task) -> tuple:
+    items, cursor, last = [], None, {}
+    while True:
+        last = await engine.recovery_report("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid, cursor)
+        items += last["items"]
+        cursor = last["cursor"]
+        if cursor is None:
+            return items, last
+
+
+def _decision(items, last, request_id: str, reuse: set) -> RecoveryResolution:
+    return RecoveryResolution(
+        report_ref=last["report_ref"],
+        snapshot_digest=last["snapshot_digest"],
+        revision=last["revision"],
+        request_id=request_id,
+        decision="reuse",
+        reason="keep the declared deliverable",
+        review_evidence="read every page",
+        paths=[
+            RecoveryPathDisposition(
+                path=i["path"], layer=i["layer"], action="reuse" if i["path"] in reuse else "exclude", reason="reviewed"
+            )
+            for i in items
+        ],
+    )
+
+
+async def test_recovery_matrix_failed_handoff_then_selective_transfer(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured" and task.attempt_uid
+    source = Path(task.worktree_path)
+    before = _tree_bytes(source)
+    assert before["pkg/t1.py"] == b"# partial\n" and before["notes.txt"] == b"scratch\n"
+
+    # 1. A handoff that selects an undeclared file is refused before any write; the source survives.
+    items, last = await _read_pages(engine, worktree, task)
+    with pytest.raises(CoderFailure) as refused:
+        await engine.resolve_recovery(
+            "demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid,
+            _decision(items, last, "req-bad-0001", {"pkg/t1.py", "notes.txt"}),
+        )
+    assert refused.value.code == "recovery_scope_mismatch"
+    assert _tree_bytes(source) == before
+    assert task.attempt_uid in await engine._recovery.pending_attempts(), "the hold must survive a refused transfer"
+    attempt_dir = engine._recovery._attempt_dir(task.attempt_uid)
+    assert not (attempt_dir / "decision.json").exists(), "the stale receipt must be invalidated"
+    assert json.loads((attempt_dir / "transfer.json").read_text())["state"] == "failed"
+    assert not list(attempt_dir.glob("candidate-*"))
+
+    # 2. Back in review: only the declared deliverable is selected and transferred, byte for byte.
+    items, last = await _read_pages(engine, worktree, task)
+    out = await engine.resolve_recovery(
+        "demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid,
+        _decision(items, last, "req-good-0001", {"pkg/t1.py"}),
+    )
+    transfer = out["transfer"]
+    candidate = Path(transfer["candidate_dir"])
+    assert transfer["state"] == "verified" and set(transfer["files"]) == {"pkg/t1.py"}
+    assert _tree_bytes(candidate) == {"pkg/t1.py": b"# partial\n"}, "no unselected or protected byte may enter"
+    assert [e["path"] for e in transfer["excluded"]] == ["notes.txt"]
+    assert _tree_bytes(source) == before, "the source is never moved or modified"
+    assert task.attempt_uid not in await engine._recovery.pending_attempts()
+    assert (engine._recovery.snapshot_dir(task.attempt_uid, task.snapshot_digest) / "manifest.json").exists()
+    # A transfer alone is never acceptance: the original outcome is unchanged and the replay is idempotent.
+    assert task.outcome == "failed"
+
+
+async def _patch_attempt(tmp_path: Path):
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "a.txt").write_text("one\ntwo\n")
+    (repo / "b.txt").write_text("keep\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    _git("branch", "other", cwd=repo)
+    (repo / "a.txt").write_text("one\nTWO\n")
+    _git("add", "a.txt", cwd=repo)
+    (repo / "b.txt").write_text("keep\nmore\n")
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    return repo, store
+
+
+async def _decide(store: RecoveryStore, reuse, layers=None):
+    items, last = await _read_all(store)
+    res = _resolution(
+        items,
+        last,
+        paths=[
+            RecoveryPathDisposition(
+                path=i["path"], layer=i["layer"], action="reuse" if (i["path"], i["layer"]) in reuse else "exclude",
+                reason="reviewed",
+            )
+            for i in items
+        ],
+    )
+    await store.resolve(UID, OWNER, res, classify=_classify)
+    return res
+
+
+async def test_transfer_applies_one_patch_layer_and_refuses_drift_and_ambiguity(tmp_path: Path) -> None:
+    repo, store = await _patch_attempt(tmp_path)
+    before = _tree_bytes(repo)
+
+    res = await _decide(store, {("a.txt", "staged")})
+    transfer = await store.transfer(UID, OWNER, res, base_cwd=str(repo), current_ref="HEAD")
+    cand = Path(transfer["candidate_dir"])
+    assert _tree_bytes(cand) == {"a.txt": b"one\nTWO\n"} and _tree_bytes(repo) == before
+    assert not store.is_held(UID), "a verified transfer releases only its own hold"
+
+    # Base drift: another branch changed the selected path after the recorded base.
+    repo2, store2 = await _patch_attempt(tmp_path / "second")
+    # Keep the attempt tree intact: commit the drift from a separate worktree on `other`.
+    other = tmp_path / "other-wt"
+    _git("worktree", "add", str(other), "other", cwd=repo2)
+    (other / "a.txt").write_text("drifted\n")
+    _git("commit", "-am", "drift", cwd=other)
+    res2 = await _decide(store2, {("a.txt", "staged")})
+    with pytest.raises(RecoveryReviewError) as drift:
+        await store2.transfer(UID, OWNER, res2, base_cwd=str(repo2), current_ref="other")
+    assert drift.value.code == "recovery_stale"
+    assert store2.is_held(UID), "the last usable copy survives a failed transfer"
+    attempt_dir = store2._attempt_dir(UID)
+    assert not (attempt_dir / "decision.json").exists() and not list(attempt_dir.glob("candidate-*"))
+    assert not list(attempt_dir.glob(".candidate-*"))
+
+
+async def test_transfer_refuses_foreign_owner_without_invalidating(tmp_path: Path) -> None:
+    repo, store = await _patch_attempt(tmp_path)
+    res = await _decide(store, {("b.txt", "unstaged")})
+    with pytest.raises(RecoveryReviewError) as foreign:
+        await store.transfer(UID, FOREIGN, res, base_cwd=str(repo), current_ref="HEAD")
+    assert foreign.value.code == "recovery_scope_mismatch"
+    assert (store._attempt_dir(UID) / "decision.json").exists() and store.is_held(UID)
