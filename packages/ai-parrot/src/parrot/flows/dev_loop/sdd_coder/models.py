@@ -105,6 +105,16 @@ ERROR_CODES: frozenset[str] = frozenset(
         "background_status_unavailable",
         "validation_request_conflict",
         "validation_scope_invalid",
+        # FEAT-1039: an invalid task contract is refused before any seat is reserved; a rejected attempt
+        # whose private snapshot could not be stored keeps its original work (never deleted).
+        "invalid_task_contract",
+        "recovery_capture_failed",
+        # FEAT-1039: private recovery review (`coder_recovery_report` / `coder_resolve_recovery`).
+        "recovery_conflict",
+        "recovery_stale",
+        "recovery_scope_mismatch",
+        "recovery_review_required",
+        "recovery_pending",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -431,6 +441,8 @@ class CoderPlan(BaseModel):
     pool_generation: int = Field(default=0, ge=0)
     """Execution pool generation this plan was computed against; `run_chunk`
     rejects a stale plan (`plan_stale`) once the generation has moved on."""
+    recovery_pending: List[str] = Field(default_factory=list)
+    """FEAT-1039: attempt uids holding a captured snapshot that still awaits a recorded review decision."""
     suspension_summary: str = ""
     """FEAT-599 (FEAT-559 AC-12): same text as `ExecutionPoolView.suspension_summary` for this plan's
     execution pool; empty on the legacy (no execution) path."""
@@ -493,6 +505,102 @@ class AttemptRecord(BaseModel):
     """FEAT-1040: label of the plain seat whose failure sent this standard task to a strong seat; empty otherwise."""
 
 
+RecoveryState = Literal["empty", "captured", "capture_failed"]
+"""FEAT-1039: ``empty`` = verified nothing to lose (hold released); ``captured`` = a complete private snapshot
+exists and the attempt stays held for review; ``capture_failed`` = the snapshot is partial or unavailable and
+the original work is retained untouched."""
+
+RecoveryLayer = Literal["committed", "staged", "unstaged", "untracked", "ignored"]
+
+
+class RecoveryBlob(BaseModel):
+    """One privately stored piece of an attempt's delivery (metadata only; the bytes live outside Git)."""
+
+    layer: RecoveryLayer
+    kind: Literal["patch", "file", "symlink"]
+    path: str = ""
+    """Repo-relative path for a file/symlink blob; empty for a whole-layer patch."""
+    blob: str = ""
+    """Relative name of the stored blob inside the snapshot directory; empty for a symlink."""
+    sha256: str = ""
+    size: int = 0
+    mode: int = 0
+    link_target: str = ""
+
+
+class RecoveryExcluded(BaseModel):
+    """An item the capture deliberately did not store; it keeps the original attempt held."""
+
+    layer: RecoveryLayer
+    path: str
+    reason: str
+
+
+class RecoverySnapshot(BaseModel):
+    """Immutable, content-addressed record of what a rejected attempt left behind (FEAT-1039)."""
+
+    schema_version: int = 1
+    attempt_uid: str
+    task_id: str = ""
+    branch: str = ""
+    base_ref: str = ""
+    head: str = ""
+    complete: bool = True
+    empty: bool = False
+    blobs: List[RecoveryBlob] = Field(default_factory=list)
+    excluded: List[RecoveryExcluded] = Field(default_factory=list)
+    digest: str = ""
+    """sha256 over the canonical blobs/excluded/head/base_ref, set by the capture."""
+
+
+class RecoveryPathDisposition(BaseModel):
+    """One reviewer decision for one captured (or excluded) path of a recovery snapshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(..., min_length=1, max_length=1024)
+    layer: RecoveryLayer
+    action: Literal["reuse", "exclude"]
+    reason: str = Field(..., min_length=3, max_length=2000)
+
+
+RecoveryDecision = Literal["adopt", "salvage", "repair", "redispatch", "discard", "reuse"]
+
+
+class RecoveryResolution(BaseModel):
+    """Complete review evidence for one recovery snapshot (FEAT-1039); bound to the retrieved report."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    report_ref: str = Field(..., min_length=8, max_length=128)
+    snapshot_digest: str = Field(..., min_length=8, max_length=128)
+    revision: int = Field(..., ge=1)
+    request_id: str = Field(..., min_length=8, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    decision: RecoveryDecision
+    reason: str = Field(..., min_length=3, max_length=2000)
+    review_evidence: str = Field(..., min_length=3, max_length=4000)
+    paths: List[RecoveryPathDisposition] = Field(..., min_length=1, max_length=2000)
+
+
+class RecoveryReceipt(BaseModel):
+    """Durable proof that a complete report was retrieved and a decision recorded (not proof of attention)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attempt_uid: str
+    request_id: str
+    decision: RecoveryDecision
+    state: Literal["resolved", "pending_transfer"]
+    """``resolved`` only for a discard; every other choice stays held and pending transfer."""
+    snapshot_digest: str
+    revision: int
+    report_ref: str
+    reviewer_execution_id: str
+    payload_digest: str
+    path_count: int
+    decided_at: str
+
+
 class TaskResult(BaseModel):
     """Outcome of consolidating one task's latest attempt."""
 
@@ -510,6 +618,12 @@ class TaskResult(BaseModel):
     """FEAT-588: native attempt-2 reservation for `retry_native` outcomes only."""
     validation: Optional[ValidationVerdictModel] = None
     """FEAT-709: engine task-tier validation verdict, when the gate ran."""
+    recovery_state: Optional[RecoveryState] = None
+    """FEAT-1039: set when an unaccepted attempt was inspected for recovery; the original outcome is unchanged."""
+    attempt_uid: str = ""
+    """FEAT-1039: the attempt whose delivery the recovery fields describe."""
+    snapshot_digest: str = ""
+    """FEAT-1039: digest of the private ``RecoverySnapshot`` (never its bytes)."""
 
 
 class NativePrep(BaseModel):
@@ -631,6 +745,8 @@ class ExecutionPoolView(BaseModel):
     persistence_degraded: bool = False
     roster_warnings: List[str] = Field(default_factory=list)
     """FEAT-588 advisory notes about unavailable complex-task retry capacity."""
+    recovery_pending: List[str] = Field(default_factory=list)
+    """FEAT-1039: attempt uids holding a captured snapshot that still awaits a recorded review decision."""
     suspension_summary: str = ""
     """FEAT-599 (FEAT-559 AC-12): bounded `render_suspension_history()` text over every suspension this
     pool knows about (inherited from durable history + its own). Display only -- the pool's exclusion
@@ -794,6 +910,20 @@ class CoderTaskContextArgs(CoderPrepareNativeArgs):
 
 class CoderDeliveryReportArgs(CoderPrepareNativeArgs):
     """Same shape as prepare_native (FEAT-584 M1b/R1b) -- read-only, never merges/validates/approves."""
+
+
+class CoderRecoveryReportArgs(CoderPrepareNativeArgs):
+    """`coder_recovery_report`: one page of the authorized snapshot of ``attempt_uid`` (read-only)."""
+
+    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    cursor: Optional[str] = Field(default=None, max_length=256)
+
+
+class CoderResolveRecoveryArgs(CoderPrepareNativeArgs):
+    """`coder_resolve_recovery`: record a reviewed decision for ``attempt_uid``."""
+
+    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    resolution: RecoveryResolution
 
 
 class CoderRecordFeedbackArgs(CoderPlanArgs):

@@ -37,6 +37,9 @@ EXPECTED_TOOLS = {
     # FEAT-584 M1b/R1b: purposeful, side-effect-free reads.
     "coder_task_context",
     "coder_delivery_report",
+    # FEAT-1039: recovery review.
+    "coder_recovery_report",
+    "coder_resolve_recovery",
     # FEAT-584 M3/R2: recover a durable/paginated artifact a `compact`
     # response_mode referenced.
     "coder_read_artifact",
@@ -201,6 +204,8 @@ def test_registered_schemas_require_execution_identity(three_seat_roster):
         "coder_record_native_observation",
         "coder_task_context",
         "coder_delivery_report",
+        "coder_recovery_report",
+        "coder_resolve_recovery",
         "coder_read_artifact",
         "coder_bg_status",
         "coder_bg_wait",

@@ -245,14 +245,142 @@ The [SDD execution optimization](sdd-execution-optimization.md) guide records th
 | `merge_conflict` | Content conflict against the feature branch | Resolve manually in this worktree, commit, call `coder_merge` again |
 | `engine_busy` (error) | Another state-changing `coder_*` call held the toolkit's exclusive slot for more than 300 s (read-only calls never take it) | Retry the call once the other one returns |
 | `merge_busy` (error) | Another consolidation held the feature-worktree merge lock for more than `MERGE_LOCK_TIMEOUT_S` (120 s) | Let the running job settle (`coder_wait`), then call `coder_merge` again |
-| `fidelity_violation` | The coder touched orchestrator-owned SDD state (`sdd/tasks/`, `sdd/ledger/` — even if the task declares it) or a file not on its task's list, **or** its diff adds a banned import (`diagnostics` starts with `BannedImport:`) | Treated as `failed` — never merged by hand |
-| `failed` | Both attempts (assigned seat, then a different seat) errored | Attempt 3 is `sdd-worker`'s own: implement the task itself (Fallback loop steps c–f), then (g) |
+| `fidelity_violation` | The coder touched orchestrator-owned SDD state (`sdd/tasks/`, `sdd/ledger/` — even if the task declares it) or a file not on its task's list, **or** its diff adds a banned import (`diagnostics` starts with `BannedImport:`) | The delivery is captured and held (see Recovery and review); review it with `coder_recovery_report` / `coder_resolve_recovery` — never merged by hand |
+| `failed` | Both attempts (assigned seat, then a different seat) errored | Inspect any held delivery first (`coder_recovery_report`); attempt 3 is `sdd-worker`'s only after the recovery decision is recorded |
 | `failed` + `diagnostics` starting `empty_delivery:` | The seat produced **no file change** (no commit, nothing in the tree, no declared file under an ignored path). On the MCP path the engine already ran the retry ladder (an empty attempt is a failed attempt, retried on another seat); from `coder_merge` (native path) the branch was not merged | Treat as `failed`: attempt 3 is `sdd-worker`'s, or re-dispatch once via `coder_run_chunk` when the classification is `standard` |
 | `not_dispatched` | The task lost its seat (suspended/exhausted) before admission | Task stays pending — no synthetic attempt is recorded; replan or fall back |
 | `plan_stale` | The cached plan's pool generation moved on since it was computed | Replan; the rejection does not consume an attempt |
+| `invalid_task_contract` | The task's declared file list is invalid (prose-only, protected paths, absolute paths, globs, traversal, or missing backticked targets) | Rejected before any seat allocation; no attempt is charged; fix the task file and replan |
+| `recovery_review_required` (error) | A held delivery has no recorded decision, or the report was not read to the last page | Read every page of `coder_recovery_report`, then `coder_resolve_recovery` |
 
 Every task gets at most two coder attempts before `sdd-worker` takes over —
 a task is never permanently orphaned.
+
+## Recovery and review (FEAT-1039)
+
+A rejected delivery is never discarded silently. When an attempt is rejected (`fidelity_violation`, a failed
+task-tier validation, or an unaccepted failure) the engine first **captures a private, durable snapshot** of
+everything the seat left behind and **holds** the attempt. A held attempt keeps its branch and sub-worktree
+through `coder_cleanup` (whatever `keep_conflicted` says) and blocks `coder_end_execution` until an operator
+reviews it. Only a *verified-empty* failure (nothing in any layer) is released and retried as before.
+
+### Valid task declarations (contract admission)
+
+Before any seat is allocated, `coder_plan`, `coder_run_chunk`, `coder_prepare_native`, the MCP retry path and
+`coder_merge` read the task's `Files to Create / Modify` table. A declaration is rejected with
+`invalid_task_contract` (no attempt is charged) when it is prose-only or lists no backticked targets, names an
+absolute path, a glob, a traversal (`..`), a `.git` path or another protected path (`sdd/tasks/`, `sdd/ledger/`).
+Fix the task file, then replan.
+
+### What is captured
+
+Credential-like paths are excluded from tracked patches as well as untracked files. A detected rename
+involving a credential path excludes both names. An incomplete snapshot keeps the original on hold.
+
+Each layer is stored separately so nothing is lost to a commit-only view:
+
+| Layer | Meaning |
+|---|---|
+| `committed` | Commits made after the fork point |
+| `staged` | Index versus HEAD |
+| `unstaged` | Working tree versus index |
+| `untracked` | Files unknown to Git |
+| `ignored` | Declared deliverables that Git ignores |
+
+Blobs are content-addressed under `<durable store>/recovery/<attempt_uid>/` (the evidence root, not the
+sub-worktree). Unsafe items (symlinks, credential-like names, `.git`, special files) are listed as *excluded*
+rather than copied, and a partial capture keeps the hold with `recovery_state="capture_failed"` and the original
+work untouched; the call returns `recovery_capture_failed`. A `TaskResult` carries `recovery_state`
+(`empty` | `captured` | `capture_failed`), `attempt_uid` and `snapshot_digest`.
+
+### Review tools
+
+Both tools take `feature`, `worktree`, `task_id`, `execution_id` and `attempt_uid`.
+
+**`coder_recovery_report`** (read-only) returns one bounded, redacted page of the snapshot:
+`attempt_uid`, `snapshot_digest`, `revision`, `complete_snapshot`, `total_items`, `page_start`, `items`,
+`cursor`, `report_ref` and the stored `decision`. Pass the returned `cursor` back until it is `null`. The
+`report_ref` is empty until **every page has been read** — page coverage is the proof of review.
+
+**`coder_resolve_recovery`** (exclusive) records one decision. `resolution` fields:
+
+```json
+{
+  "report_ref": "<from the last report page>",
+  "snapshot_digest": "<same digest>",
+  "revision": 1,
+  "request_id": "rec-6538-001",
+  "decision": "salvage",
+  "reason": "untracked tests are in scope",
+  "review_evidence": "read all pages; test_x.py matches the declared target",
+  "paths": [
+    {"path": "tests/test_x.py", "layer": "untracked", "action": "reuse", "reason": "declared test"},
+    {"path": "src/other.py", "layer": "unstaged", "action": "exclude", "reason": "not in the task table"}
+  ]
+}
+```
+
+Choose one decision and record the reason, diagnostics and remaining corrections in `review_evidence`.
+
+- `adopt` requires all changes to pass the current task contract.
+- `salvage` selects individual safe versions. The legacy `reuse` value is also accepted.
+- `repair` sends the reviewed subset to the original eligible seat.
+- `redispatch` requires a different eligible seat. Explain why repair was unsuitable.
+- `discard` requires evidence that nothing can be reused. Exclude every path.
+
+Give each path and layer a `reuse` or `exclude` action and a specific reason. A discard returns a
+`resolved` receipt. For other decisions check the verified transfer alongside the `pending_transfer`
+decision receipt. Retry a lost response with the identical request ID and payload, even after release.
+Resume normal dispatch in the same execution. The engine checks the contract and candidate hashes
+again before seeding the fresh attempt. Review evidence accompanies the attempt in its validation brief.
+
+**Error codes:** `recovery_conflict` (another decision already won), `recovery_stale` (snapshot, revision or
+ownership moved on, or the engine restarted without metadata), `recovery_scope_mismatch` (a selected path is
+outside the task's contract or the report belongs to another feature/execution), `recovery_review_required`
+(the report was not fully read, or a decision is still pending). Nothing is merged, released or erased on error.
+
+### Verified transfer
+
+Any decision except `discard` builds a **fresh private candidate** under the recovery root
+(`candidate-<digest16>`) holding exactly the reused versions, never the source. Before any write the engine
+re-reads the current task contract and refuses unsafe, glob, credential-like or case-aliased paths, several
+versions of one path, symlinks, renames, deletes, mode changes, an incomplete snapshot, and a base that is no
+longer an ancestor of the feature tip or whose selected paths changed since. It then re-reads the candidate,
+checks file set and hashes, writes `transfer.json` and only then releases the hold. On failure the hold stays,
+the cause is recorded, temporary candidates are removed and `decision.json`/`review.json` are deleted so review
+restarts. The transfer is not acceptance: the candidate still goes through the ordinary fidelity, import, lint,
+test, review and merge gates when it is seeded into a new attempt.
+
+### Cleanup, restart and metrics
+
+- `coder_cleanup` returns `recovery_pending` before any removal for unresolved owned work or unknown state. No timeout is ever consulted. `coder_end_execution` refuses to close while this execution
+  still has held work or unknown state.
+- After a restart `coder_begin_execution` re-adopts a hold only if its owner is this exact execution, its task
+  is inactive and the recorded worktree matches. Foreign, unknown or still-active holds stay on disk and keep
+  blocking removal; reconcile them by hand.
+- After an eligible removal the private source snapshot bytes of released holds are purged and a minimal
+  `audit.json` remains. Verified `candidate-*` directories are kept.
+- Metrics are derived from unique decision receipts, grouped by cause, decision, backend and model, with
+  selected, excluded and failed-transfer path counts; `pending` and `unknown` holds are reported separately.
+
+### Zero-commit walk-through
+
+1. A seat leaves an untracked, in-scope test and a forbidden edit; no commit exists. The attempt is rejected and
+   held (`recovery_state="captured"`); the branch looks empty, but the snapshot has both files.
+2. `coder_plan` surfaces it as pending recovery; replacement is blocked (`recovery_review_required`).
+3. Read every page with `coder_recovery_report` until `report_ref` is set.
+4. Call `coder_resolve_recovery` with `decision: "salvage"`, the test as `reuse` and the forbidden edit as
+   `exclude`. A first attempt that selects the forbidden file is refused (`recovery_scope_mismatch`), leaves
+   the source byte-identical and restarts review.
+5. Check the transfer: `transfer.json` is `verified`, its file set equals the selected paths and no forbidden
+   bytes are present. Only then may `coder_cleanup` remove the original branch.
+
+### Contract defects versus model faults
+
+An `invalid_task_contract` or an infrastructure failure is not a model fault: do not call
+`coder_record_feedback` or `coder_suspend_model` for it. Only a verified implementation defect (confirmed by
+review or a failing check against the delivered code) counts toward model feedback — the metrics expose this as
+`feedback_eligible`, which counts only `implementation_defect` causes.
 
 ## Branches & worktrees
 
@@ -261,8 +389,10 @@ Each attempt gets its own branch and sub-worktree:
 `<WORKTREE_BASE_PATH>/<feature_branch>--pool/<TASK-NNN>-a<attempt>/`.
 Orphan branches (left by an earlier crash, or a `fidelity_violation` that
 was never adopted) are **listed** by every `coder_plan` call and **never
-auto-merged** — `sdd-worker` decides per orphan whether to `coder_merge` it
-or drop it with `coder_cleanup`.
+auto-merged**. A branch with a held recovery snapshot is never removable by
+`coder_cleanup`; review it with `coder_recovery_report` and decide with
+`coder_resolve_recovery`. Only a branch with no hold may be adopted with
+`coder_merge` or dropped with `coder_cleanup`.
 
 ## Complexity Routing (FEAT-561)
 

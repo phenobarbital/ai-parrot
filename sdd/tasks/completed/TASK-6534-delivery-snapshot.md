@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1039 - SDD Coder delivery recovery
 **Spec**: `sdd/specs/sdd-coder-delivery-recovery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6533
@@ -172,3 +172,17 @@ Round-trip a binary rename, deletion, two versions of one file, ignored declared
 Use the feature checkout and follow the approved spec. Verify dependencies in sdd/tasks/index/sdd-coder-delivery-recovery.json. Confirm anchors before editing. Run the listed checks, commit only declared changes and use parrot sdd task finalize with actual HEAD and evidence.
 
 ## Completion Note
+
+
+- Task: TASK-6534
+- Feature: sdd-coder-delivery-recovery
+- Implementation SHA: 4e8f8a9be915d5b8b26d25b8bdde943caa8d2d72
+- Closed at (UTC): 2026-12-16T17:58:03+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviation | test_engine_dispatch.py (outside file table) updated by orchestrator: banned-import test no longer expects retry. Second red task-tier validation may switch seat when snapshot captured (existing test). Brief dispatch admission not covered by a separate test. Residual ASYNC240 lint in recovery.py (2). |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 1005s · Tokens: n/a |

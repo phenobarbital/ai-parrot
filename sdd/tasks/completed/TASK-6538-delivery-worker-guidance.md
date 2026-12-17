@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1039 - SDD Coder delivery recovery
 **Spec**: `sdd/specs/sdd-coder-delivery-recovery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-6537
@@ -145,3 +145,17 @@ Compare source and packaged instructions on both hosts. Verify orphan handling, 
 Host operator only. Keep protected files out of seat dispatch. Verify dependencies in sdd/tasks/index/sdd-coder-delivery-recovery.json. Confirm anchors before editing. Run the listed checks, commit only declared changes and use parrot sdd task finalize with actual HEAD and evidence.
 
 ## Completion Note
+
+
+- Task: TASK-6538
+- Feature: sdd-coder-delivery-recovery
+- Implementation SHA: ef07ed3a9f4bdec940c88fbdc935999595c25ca7
+- Closed at (UTC): 2026-12-17T00:53:58+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviation | Host-only task. Prompt edits by the host operator (e20fdfb859); parity test by orchestrator (ef07ed3a95). No coder delivery to review. |
+| seat_summary | Seat: none (host operator) · Backend: n/a · Model: n/a · Attempts: 2 failed coder attempts (ergo, glm: no delivery) · Duration: n/a · Tokens: n/a |

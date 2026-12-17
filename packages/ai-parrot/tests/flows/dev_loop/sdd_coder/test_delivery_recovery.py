@@ -1,0 +1,1048 @@
+"""Admission and lossless recovery regressions for FEAT-1039."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Dict, List
+
+import pytest
+
+from parrot.flows.dev_loop.models import DevelopmentOutput, LLMCodeDispatchProfile
+from parrot.flows.dev_loop.sdd_coder import recovery as recovery_mod
+from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
+from parrot.flows.dev_loop.sdd_coder.models import (
+    ERROR_CODES,
+    PlannedTask,
+    RecoveryPathDisposition,
+    RecoveryResolution,
+    RecoverySnapshot,
+    RosterConfig,
+    RosterSeat,
+    TaskResult,
+)
+from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryReviewError, RecoveryStore
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _git(*args: str, cwd: Path, check: bool = True) -> str:
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False)
+    if check:
+        assert proc.returncode == 0, proc.stderr.decode()
+    return proc.stdout.decode()
+
+
+def _init_repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    _git("init", "-b", "dev", cwd=path)
+    _git("config", "user.email", "t@example.com", cwd=path)
+    _git("config", "user.name", "T", cwd=path)
+    return path
+
+
+def _tree_bytes(root: Path) -> Dict[str, bytes]:
+    out: Dict[str, bytes] = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for name in filenames:
+            full = Path(dirpath, name)
+            out[str(full.relative_to(root))] = full.read_bytes()
+    return out
+
+
+class _CountingBuilder:
+    """dispatcher_builder that counts every seat it is asked to build and runs a scripted behaviour."""
+
+    def __init__(self, behaviour: Dict[str, str] | None = None) -> None:
+        self.behaviour = behaviour or {}
+        self.built: List[str] = []
+
+    def __call__(self, spec, *, redis_url, max_concurrent, stream_ttl_seconds):
+        self.built.append(spec.agent)
+        return _ScriptedDispatcher(self.behaviour.get(spec.agent, "ok")), LLMCodeDispatchProfile()
+
+
+class _ScriptedDispatcher:
+    def __init__(self, behaviour: str) -> None:
+        self.behaviour = behaviour
+
+    async def dispatch(self, *, brief, profile, output_model, run_id, node_id, cwd, session_host=None, labels=None):
+        n = int(brief.task_id.rsplit("-", 1)[-1])
+        if self.behaviour == "verify_seed":
+            assert (Path(cwd) / f"pkg/t{n}.py").read_text() == "# partial\n"
+            assert not (Path(cwd) / "notes.txt").exists()
+            assert "read every page" in brief.validation_verdict
+        if self.behaviour in ("leave_then_fail", "declared_only"):
+            # Uncommitted deliverable plus an undeclared leftover, then the seat dies.
+            (Path(cwd) / "pkg").mkdir(parents=True, exist_ok=True)
+            (Path(cwd) / f"pkg/t{n}.py").write_text("# partial\n")
+            if self.behaviour == "leave_then_fail":
+                (Path(cwd) / "notes.txt").write_text("scratch\n")
+            raise RuntimeError("seat crashed")
+        if self.behaviour == "fail":
+            raise RuntimeError("boom")
+        (Path(cwd) / "pkg").mkdir(parents=True, exist_ok=True)
+        (Path(cwd) / f"pkg/t{n}.py").write_text(f"# {brief.task_id}\n")
+        return DevelopmentOutput(files_changed=[f"pkg/t{n}.py"], commit_shas=[], summary=brief.task_id)
+
+
+def _roster() -> RosterConfig:
+    return RosterConfig(
+        seats=[
+            RosterSeat(label="a", backend="nova", model="model-a"),
+            RosterSeat(label="b", backend="codex", model="model-b"),
+        ]
+    )
+
+
+def _engine(base_path: Path, builder: _CountingBuilder, noop_probe) -> SddCoderEngine:
+    return SddCoderEngine(
+        roster=_roster(), probe=noop_probe, worktree_base_path=str(base_path), dispatcher_builder=builder
+    )
+
+
+# --------------------------------------------------------------------------- M1 admission
+
+
+def test_invalid_task_contract_is_a_known_error_code() -> None:
+    assert "invalid_task_contract" in ERROR_CODES
+    assert "recovery_capture_failed" in ERROR_CODES
+    CoderFailure("invalid_task_contract", "x")  # must not be rejected by CoderError's closed set
+
+
+async def test_contract_admission(git_sandbox_feature, noop_probe) -> None:
+    """Reject prose targets before native or MCP reservation, on first call and on retry."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    task_file = worktree / "sdd/tasks/active/TASK-0001-demo.md"
+    builder = _CountingBuilder()
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.plan("demo", str(worktree))  # a valid plan binds the contract digest first
+    task_file.write_text(
+        "# TASK-0001\n\n## Files to Create / Modify\n\nImplement the thing somewhere sensible.\n\n## Acceptance Criteria\n"
+    )
+    _git("add", "-A", cwd=worktree)
+    _git("commit", "-m", "prose task", cwd=worktree)
+
+    async def _fresh(*_a, **_kw):  # isolate the contract admission from the assessment staleness check
+        return None
+
+    engine._assessment_for = _fresh  # type: ignore[method-assign]
+    for _attempt in range(2):  # the second call is the retry: still refused, still no seat
+        with pytest.raises(CoderFailure) as raised:
+            await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        assert raised.value.code == "invalid_task_contract"
+        assert raised.value.details["task_ids"] == ["TASK-0001"]
+    assert builder.built == [], "an invalid contract must never reach a seat"
+
+    # Native reservation path: refused before any worktree or pool reservation exists.
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    planned = PlannedTask(
+        task_id="TASK-0001", task_file="sdd/tasks/active/TASK-0001-demo.md", title="t", seat_label="a", native=True
+    )
+    with pytest.raises(CoderFailure) as raised:
+        await engine._reserve_native_attempt(
+            ctx, planned, _roster().seats[0], model="m", assessment_id="x", execution_id=None, pool=None, attempt=1
+        )
+    assert raised.value.code == "invalid_task_contract"
+    assert not os.path.isdir(engine._path_for(ctx, "TASK-0001", 1, None))
+    assert engine._recovery_meta == {}
+
+
+# --------------------------------------------------------------------------- snapshot content
+
+
+async def test_snapshot_roundtrip(tmp_path: Path) -> None:
+    """Recover staged and unstaged bytes separately after rejection."""
+    repo = _init_repo(tmp_path / "attempt")
+    binary = bytes(range(256)) * 8
+    (repo / ".gitignore").write_text("out/\n")
+    (repo / "to_delete.txt").write_text("gone\n")
+    (repo / "to_rename.bin").write_bytes(binary)
+    (repo / "two.txt").write_text("v0\n")
+    (repo / "keep.bin").write_bytes(b"\x00\x01\x02")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+
+    # committed layer
+    (repo / "committed.txt").write_text("committed\n")
+    _git("add", "committed.txt", cwd=repo)
+    _git("commit", "-m", "work", cwd=repo)
+    # staged layer: binary rename (with a space), deletion, first version of two.txt
+    _git("mv", "to_rename.bin", "renamed file.bin", cwd=repo)
+    _git("rm", "-q", "to_delete.txt", cwd=repo)
+    (repo / "two.txt").write_text("v1 staged\n")
+    _git("add", "two.txt", cwd=repo)
+    # unstaged layer: second version of the same file and a binary edit
+    (repo / "two.txt").write_text("v2 unstaged\n")
+    (repo / "keep.bin").write_bytes(b"\x00\xff\xfe\x00")
+    # untracked test and ignored-but-declared output
+    (repo / "tests").mkdir()
+    (repo / "tests/test_new.py").write_text("def test_x():\n    assert True\n")
+    (repo / "out").mkdir()
+    (repo / "out/gen.txt").write_bytes(b"generated\r\n\xff")
+    (repo / "out/other.txt").write_text("ignored and NOT declared\n")
+    original_tree = _tree_bytes(repo)
+    original_index = _git("ls-files", "-s", cwd=repo)
+
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold("a" * 32, task_id="TASK-1", branch="b", path=str(repo))
+    snap = await store.capture(
+        attempt_uid="a" * 32,
+        task_id="TASK-1",
+        branch="b",
+        path=str(repo),
+        base_ref=base,
+        declared=["out/gen.txt", "committed.txt"],
+    )
+    assert snap.complete and not snap.empty
+    assert {b.layer for b in snap.blobs} == {"committed", "staged", "unstaged", "untracked", "ignored"}
+    assert [b.path for b in snap.blobs if b.layer == "ignored"] == ["out/gen.txt"]
+    assert "out/other.txt" not in [b.path for b in snap.blobs]
+    # Capture never modified the original attempt.
+    assert _tree_bytes(repo) == original_tree
+    assert _git("ls-files", "-s", cwd=repo) == original_index
+
+    # Rebuild from nothing but the base commit and the private snapshot.
+    sdir = store.snapshot_dir("a" * 32, snap.digest)
+    assert (sdir.stat().st_mode & 0o077) == 0, "snapshot directory must be owner-only"
+    clone = tmp_path / "rebuilt"
+    _git("clone", "-q", str(repo), str(clone), cwd=tmp_path)
+    _git("config", "user.email", "t@example.com", cwd=clone)
+    _git("config", "user.name", "T", cwd=clone)
+    _git("checkout", "-q", "--detach", base, cwd=clone)
+    patches = {b.layer: sdir / b.blob for b in snap.blobs if b.kind == "patch"}
+    _git("apply", "--index", str(patches["committed"]), cwd=clone)
+    _git("commit", "-q", "-m", "work", cwd=clone)
+    _git("apply", "--index", str(patches["staged"]), cwd=clone)
+    _git("apply", str(patches["unstaged"]), cwd=clone)
+    for blob in snap.blobs:
+        if blob.kind == "file":
+            target = clone / blob.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((sdir / blob.blob).read_bytes())
+    (clone / ".gitignore").write_text("out/\n")
+    rebuilt = _tree_bytes(clone)
+    rebuilt.pop("out/other.txt", None)
+    expected = dict(original_tree)
+    expected.pop("out/other.txt")
+    assert rebuilt == expected
+    assert _git("ls-files", "-s", cwd=clone) == original_index
+    # Two versions of one file stay distinct.
+    assert _git("show", ":two.txt", cwd=clone) == "v1 staged\n"
+    assert (clone / "two.txt").read_text() == "v2 unstaged\n"
+    assert (clone / "renamed file.bin").read_bytes() == binary
+    assert not (clone / "to_delete.txt").exists()
+
+
+async def test_empty_attempt_is_verified_empty(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "a.txt").write_text("a\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    store = RecoveryStore(tmp_path / "durable")
+    snap = await store.capture(
+        attempt_uid="b" * 32, task_id="T", branch="b", path=str(repo), base_ref=base, declared=["a.txt"]
+    )
+    assert snap.empty and snap.complete
+    assert not (tmp_path / "durable").exists() or not any((tmp_path / "durable").rglob("manifest.json"))
+
+
+async def test_unsafe_items_are_excluded_and_keep_the_hold(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "a.txt").write_text("a\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / ".env").write_text("SECRET=1\n")
+    secret_outside = tmp_path / "outside.txt"
+    secret_outside.write_text("TOPSECRETDATA\n")
+    os.symlink(secret_outside, repo / "link")
+    store = RecoveryStore(tmp_path / "durable")
+    snap = await store.capture(
+        attempt_uid="c" * 32, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[]
+    )
+    assert not snap.complete
+    assert [(e.path, e.reason) for e in snap.excluded] == [(".env", "credential_like")]
+    link = [b for b in snap.blobs if b.path == "link"][0]
+    assert link.kind == "symlink" and link.link_target == str(secret_outside) and link.blob == ""
+    stored = b"".join(p.read_bytes() for p in (tmp_path / "durable").rglob("*") if p.is_file())
+    assert b"SECRET=1" not in stored and b"TOPSECRETDATA" not in stored
+
+
+# --------------------------------------------------------------------------- failure injection
+
+
+async def test_storage_failure_retains_original(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "a.txt").write_text("a\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "wip.py").write_text("print(1)\n")
+    before = _tree_bytes(repo)
+
+    def _boom(self, attempt_uid, snapshot, pending):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(RecoveryStore, "_publish_sync", _boom)
+    store = RecoveryStore(tmp_path / "durable")
+    with pytest.raises(RecoveryCaptureError):
+        await store.capture(attempt_uid="d" * 32, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[])
+    assert _tree_bytes(repo) == before
+    assert not list((tmp_path / "durable").rglob("manifest.json"))
+
+
+async def test_mutation_between_inventory_reads_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "a.txt").write_text("a\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "wip.py").write_text("print(1)\n")
+
+    real = recovery_mod._inventory
+    calls = {"n": 0}
+
+    async def _mutating(path, declared):
+        value = await real(path, declared)
+        calls["n"] += 1
+        if calls["n"] == 1:
+            (Path(path) / "wip.py").write_text("print(2)  # changed mid-capture\n")
+        return value
+
+    monkeypatch.setattr(recovery_mod, "_inventory", _mutating)
+    store = RecoveryStore(tmp_path / "durable")
+    with pytest.raises(RecoveryCaptureError, match="inventory changed"):
+        await store.capture(attempt_uid="e" * 32, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[])
+    assert (repo / "wip.py").read_text() == "print(2)  # changed mid-capture\n"
+    assert not list((tmp_path / "durable").rglob("manifest.json"))
+
+
+async def test_concurrent_captures_serialize_and_agree(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "a.txt").write_text("a\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "wip.py").write_text("print(1)\n")
+    store = RecoveryStore(tmp_path / "durable")
+
+    async def one() -> RecoverySnapshot:
+        return await store.capture(
+            attempt_uid="f" * 32, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[]
+        )
+
+    first, second = await asyncio.gather(one(), one())
+    assert first.digest == second.digest
+    assert len(list((tmp_path / "durable").rglob("manifest.json"))) == 1
+
+
+async def test_hold_is_durable_and_release_is_explicit(tmp_path: Path) -> None:
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold("1" * 32, task_id="T", branch="feat--T-a1", path="/x")
+    assert await RecoveryStore(tmp_path / "durable").held_branches() == {"feat--T-a1"}
+    await store.release("1" * 32)
+    assert await RecoveryStore(tmp_path / "durable").held_branches() == set()
+    with pytest.raises(RecoveryCaptureError):
+        await store.hold("../escape", task_id="T", branch="b", path="/x")
+
+
+# --------------------------------------------------------------------------- engine lifecycle
+
+
+async def test_rejected_dirty_attempt_is_held_not_retried_and_survives_cleanup(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    result = await engine.wait(job.job_id, 10)
+    task: TaskResult = result.tasks[0]
+
+    assert task.outcome == "failed"
+    assert task.recovery_state == "captured" and task.snapshot_digest and task.attempt_uid
+    assert len(task.attempts) == 1 and builder.built == ["nova"], "a held attempt must not be retried on another seat"
+    assert "recovery_held" in task.diagnostics
+    # Original leftovers are still where the seat left them, and cleanup refuses to remove the held branch.
+    leftover = Path(task.worktree_path) / "notes.txt"
+    assert leftover.read_text() == "scratch\n"
+    with pytest.raises(CoderFailure) as blocked:
+        await engine.cleanup("demo", str(worktree))
+    assert blocked.value.code == "recovery_pending"
+    assert Path(task.worktree_path).is_dir()
+
+    snapshot_dir = engine._recovery.snapshot_dir(task.attempt_uid, task.snapshot_digest)
+    manifest = RecoverySnapshot.model_validate(json.loads((snapshot_dir / "manifest.json").read_text()))
+    assert {b.path for b in manifest.blobs if b.kind == "file"} == {"pkg/t1.py", "notes.txt"}
+
+
+async def test_verified_empty_failure_still_retries(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert builder.built == ["nova", "codex"], "a verified-empty failure keeps the normal retry ladder"
+    assert task.outcome == "merged"
+    assert task.recovery_state is None
+    assert await engine._recovery.held_branches() == set()
+
+
+async def test_capture_failure_never_retries_or_deletes(git_sandbox_feature, noop_probe, monkeypatch) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+
+    def _boom(self, attempt_uid, snapshot, pending):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(RecoveryStore, "_publish_sync", _boom)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "capture_failed" and not task.snapshot_digest
+    assert builder.built == ["nova"]
+    assert (Path(task.worktree_path) / "notes.txt").exists()
+    with pytest.raises(CoderFailure) as blocked:
+        await engine.cleanup("demo", str(worktree))
+    assert blocked.value.code == "recovery_pending"
+    with pytest.raises(CoderFailure) as raised:
+        await engine.capture_attempt("0" * 32)
+    assert raised.value.code == "recovery_capture_failed"
+
+
+# --------------------------------------------------------------------------- review binding (TASK-6535)
+
+OWNER = "11111111-1111-4111-8111-111111111111"
+FOREIGN = "22222222-2222-4222-8222-222222222222"
+UID = "r" * 32
+
+
+def _classify(path: str) -> str:
+    return "declared"
+
+
+async def _captured(tmp_path: Path, *, count: int = 11, secret: bool = True) -> RecoveryStore:
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "seed.txt").write_text("seed\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    for i in range(count):
+        (repo / f"f{i:02d}.txt").write_text(f"print({i})\n")
+    if secret:
+        (repo / "conf.txt").write_text("api_key = hunter2hunter2\n")
+    (repo / "blob.bin").write_bytes(b"\x00\x01binary")
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    return store
+
+
+async def _read_all(store: RecoveryStore, owner: str = OWNER):
+    items, cursor, last = [], None, {}
+    while True:
+        last = await store.report(UID, owner, cursor, classify=_classify)
+        items += last["items"]
+        cursor = last["cursor"]
+        if cursor is None:
+            return items, last
+
+
+def _resolution(items, last, **over) -> RecoveryResolution:
+    base = dict(
+        report_ref=last["report_ref"],
+        snapshot_digest=last["snapshot_digest"],
+        revision=last["revision"],
+        request_id="req-00000001",
+        decision="reuse",
+        reason="the work is sound",
+        review_evidence="read every page",
+        paths=[
+            RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="reuse", reason="keep it") for i in items
+        ],
+    )
+    base.update(over)
+    return RecoveryResolution(**base)
+
+
+async def test_review_pages_are_bounded_redacted_and_explain_unavailable(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    first = await store.report(UID, OWNER, None, classify=_classify)
+    assert len(first["items"]) == 8 and first["cursor"] and first["report_ref"] == ""
+    items, last = await _read_all(store)
+    assert len(items) == 13 and last["report_ref"]
+    by_path = {i["path"]: i for i in items}
+    assert "hunter2" not in by_path["conf.txt"]["excerpt"] and "[REDACTED]" in by_path["conf.txt"]["excerpt"]
+    assert by_path["blob.bin"]["unavailable_reason"] == "binary" and not by_path["blob.bin"]["previewable"]
+
+
+async def test_review_binding_rejects_foreign_stale_skipped_and_partial(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    first = await store.report(UID, OWNER, None, classify=_classify)
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.report(UID, FOREIGN, None, classify=_classify)
+    assert raised.value.code == "recovery_scope_mismatch"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.report(UID, OWNER, first["cursor"].rsplit(".", 1)[0] + ".000000000000", classify=_classify)
+    assert raised.value.code == "recovery_scope_mismatch"
+    digest, rev, _idx, tag = first["cursor"].split(".")
+    with pytest.raises(RecoveryReviewError) as raised:  # skipping ahead of the pages actually retrieved
+        await store.report(UID, OWNER, f"{digest}.{rev}.12.{tag}", classify=_classify)
+    assert raised.value.code == "recovery_stale"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.report(UID, OWNER, f"{'0' * 16}.{rev}.8.{tag}", classify=_classify)
+    assert raised.value.code == "recovery_stale"
+
+    # Only the first page was read: there is no report_ref, so nothing can be resolved.
+    items, last = await _read_all(store)
+    partial = _resolution(items, last, report_ref="0" * 64)
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, partial, classify=_classify)
+    assert raised.value.code == "recovery_review_required"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, FOREIGN, _resolution(items, last), classify=_classify)
+    assert raised.value.code == "recovery_scope_mismatch"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, _resolution(items, last, revision=last["revision"] + 1), classify=_classify)
+    assert raised.value.code == "recovery_stale"
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, _resolution(items[:-1], last), classify=_classify)
+    assert raised.value.code == "recovery_review_required"
+    ghost = RecoveryPathDisposition(path="ghost.py", layer="untracked", action="exclude", reason="not there")
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(
+            UID, OWNER, _resolution(items, last, paths=_resolution(items, last).paths + [ghost]), classify=_classify
+        )
+    assert raised.value.code == "recovery_scope_mismatch"
+    assert UID in await store.pending_attempts() and store.is_held(UID)
+
+
+async def test_review_resolution_replay_conflict_and_concurrency(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    reuse = _resolution(items, last)
+    other = _resolution(items, last, request_id="req-00000002", reason="a different story")
+
+    results = await asyncio.gather(
+        store.resolve(UID, OWNER, reuse, classify=_classify),
+        store.resolve(UID, OWNER, other, classify=_classify),
+        store.resolve(UID, OWNER, reuse, classify=_classify),
+        return_exceptions=True,
+    )
+    receipts = [r for r in results if not isinstance(r, BaseException)]
+    errors = [r for r in results if isinstance(r, RecoveryReviewError)]
+    assert len(receipts) + len(errors) == 3 and len(errors) <= 1
+    winner = receipts[0][0]
+    assert all(r[0].payload_digest == winner.payload_digest for r in receipts), "exactly one decision is recorded"
+    assert sum(1 for _r, new in receipts if new) == 1
+    assert all(e.code == "recovery_conflict" for e in errors)
+    # Non-discard choices stay held and pending transfer.
+    assert winner.state == "pending_transfer" and store.is_held(UID) and UID in await store.pending_attempts()
+    again, is_new = await store.resolve(
+        UID, OWNER, reuse if winner.request_id == reuse.request_id else other, classify=_classify
+    )
+    assert again == winner and not is_new
+    conflicting = other if winner.request_id == reuse.request_id else reuse
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, conflicting, classify=_classify)
+    assert raised.value.code == "recovery_conflict"
+    # Same request id with a different payload is a conflict too.
+    with pytest.raises(RecoveryReviewError):
+        await store.resolve(
+            UID, OWNER, _resolution(items, last, request_id=winner.request_id, reason="changed"), classify=_classify
+        )
+
+
+async def test_discard_needs_consistent_complete_dispositions_and_releases(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    with pytest.raises(RecoveryReviewError) as raised:  # discard cannot carry reuse paths
+        await store.resolve(UID, OWNER, _resolution(items, last, decision="discard"), classify=_classify)
+    assert raised.value.code == "recovery_review_required"
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    receipt, is_new = await store.resolve(
+        UID, OWNER, _resolution(items, last, decision="discard", paths=excluded), classify=_classify
+    )
+    assert is_new and receipt.state == "resolved"
+    assert not store.is_held(UID) and UID not in await store.pending_attempts()
+    assert await RecoveryStore(tmp_path / "durable").held_branches() == set()
+
+
+async def test_pending_review_blocks_replacement_and_is_surfaced(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    assert task.attempt_uid in await engine._recovery.pending_attempts()
+
+    with pytest.raises(CoderFailure) as raised:
+        await engine._require_no_pending_recovery(task.task_id)
+    assert raised.value.code == "recovery_review_required"
+    await engine._require_no_pending_recovery("TASK-0002")  # a different task is unaffected
+    assert (await engine.plan("demo", str(worktree))).recovery_pending == [task.attempt_uid]
+
+
+# --------------------------------------------------------------------------- verified transfer (TASK-6536)
+
+EXEC_ID = "33333333-3333-4333-8333-333333333333"
+
+
+async def _read_pages(engine: SddCoderEngine, worktree: Path, task) -> tuple:
+    items, cursor, last = [], None, {}
+    while True:
+        last = await engine.recovery_report("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid, cursor)
+        items += last["items"]
+        cursor = last["cursor"]
+        if cursor is None:
+            return items, last
+
+
+def _decision(items, last, request_id: str, reuse: set) -> RecoveryResolution:
+    return RecoveryResolution(
+        report_ref=last["report_ref"],
+        snapshot_digest=last["snapshot_digest"],
+        revision=last["revision"],
+        request_id=request_id,
+        decision="reuse",
+        reason="keep the declared deliverable",
+        review_evidence="read every page",
+        paths=[
+            RecoveryPathDisposition(
+                path=i["path"], layer=i["layer"], action="reuse" if i["path"] in reuse else "exclude", reason="reviewed"
+            )
+            for i in items
+        ],
+    )
+
+
+async def test_recovery_matrix_failed_handoff_then_selective_transfer(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured" and task.attempt_uid
+    source = Path(task.worktree_path)
+    before = _tree_bytes(source)
+    assert before["pkg/t1.py"] == b"# partial\n" and before["notes.txt"] == b"scratch\n"
+
+    # 1. A handoff that selects an undeclared file is refused before any write; the source survives.
+    items, last = await _read_pages(engine, worktree, task)
+    with pytest.raises(CoderFailure) as refused:
+        await engine.resolve_recovery(
+            "demo",
+            str(worktree),
+            task.task_id,
+            EXEC_ID,
+            task.attempt_uid,
+            _decision(items, last, "req-bad-0001", {"pkg/t1.py", "notes.txt"}),
+        )
+    assert refused.value.code == "recovery_scope_mismatch"
+    assert _tree_bytes(source) == before
+    assert task.attempt_uid in await engine._recovery.pending_attempts(), "the hold must survive a refused transfer"
+    attempt_dir = engine._recovery._attempt_dir(task.attempt_uid)
+    assert not (attempt_dir / "decision.json").exists(), "the stale receipt must be invalidated"
+    assert json.loads((attempt_dir / "transfer.json").read_text())["state"] == "failed"
+    assert not list(attempt_dir.glob("candidate-*"))
+
+    # 2. Back in review: only the declared deliverable is selected and transferred, byte for byte.
+    items, last = await _read_pages(engine, worktree, task)
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _decision(items, last, "req-good-0001", {"pkg/t1.py"}),
+    )
+    transfer = out["transfer"]
+    candidate = Path(transfer["candidate_dir"])
+    assert transfer["state"] == "verified" and set(transfer["files"]) == {"pkg/t1.py"}
+    assert _tree_bytes(candidate) == {"pkg/t1.py": b"# partial\n"}, "no unselected or protected byte may enter"
+    assert [e["path"] for e in transfer["excluded"]] == ["notes.txt"]
+    assert _tree_bytes(source) == before, "the source is never moved or modified"
+    assert task.attempt_uid not in await engine._recovery.pending_attempts()
+    assert (engine._recovery.snapshot_dir(task.attempt_uid, task.snapshot_digest) / "manifest.json").exists()
+    # A transfer alone is never acceptance: the original outcome is unchanged and the replay is idempotent.
+    assert task.outcome == "failed"
+
+
+async def _patch_attempt(tmp_path: Path):
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "a.txt").write_text("one\ntwo\n")
+    (repo / "b.txt").write_text("keep\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    _git("branch", "other", cwd=repo)
+    (repo / "a.txt").write_text("one\nTWO\n")
+    _git("add", "a.txt", cwd=repo)
+    (repo / "b.txt").write_text("keep\nmore\n")
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    return repo, store
+
+
+async def _decide(store: RecoveryStore, reuse, layers=None):
+    items, last = await _read_all(store)
+    res = _resolution(
+        items,
+        last,
+        paths=[
+            RecoveryPathDisposition(
+                path=i["path"],
+                layer=i["layer"],
+                action="reuse" if (i["path"], i["layer"]) in reuse else "exclude",
+                reason="reviewed",
+            )
+            for i in items
+        ],
+    )
+    await store.resolve(UID, OWNER, res, classify=_classify)
+    return res
+
+
+async def test_transfer_applies_one_patch_layer_and_refuses_drift_and_ambiguity(tmp_path: Path) -> None:
+    repo, store = await _patch_attempt(tmp_path)
+    before = _tree_bytes(repo)
+
+    res = await _decide(store, {("a.txt", "staged")})
+    transfer = await store.transfer(UID, OWNER, res, base_cwd=str(repo), current_ref="HEAD")
+    cand = Path(transfer["candidate_dir"])
+    assert _tree_bytes(cand) == {"a.txt": b"one\nTWO\n"} and _tree_bytes(repo) == before
+    assert not store.is_held(UID), "a verified transfer releases only its own hold"
+
+    # Base drift: another branch changed the selected path after the recorded base.
+    repo2, store2 = await _patch_attempt(tmp_path / "second")
+    # Keep the attempt tree intact: commit the drift from a separate worktree on `other`.
+    other = tmp_path / "other-wt"
+    _git("worktree", "add", str(other), "other", cwd=repo2)
+    (other / "a.txt").write_text("drifted\n")
+    _git("commit", "-am", "drift", cwd=other)
+    res2 = await _decide(store2, {("a.txt", "staged")})
+    with pytest.raises(RecoveryReviewError) as drift:
+        await store2.transfer(UID, OWNER, res2, base_cwd=str(repo2), current_ref="other")
+    assert drift.value.code == "recovery_stale"
+    assert store2.is_held(UID), "the last usable copy survives a failed transfer"
+    attempt_dir = store2._attempt_dir(UID)
+    assert not (attempt_dir / "decision.json").exists() and not list(attempt_dir.glob("candidate-*"))
+    assert not list(attempt_dir.glob(".candidate-*"))
+
+
+async def test_transfer_refuses_patch_layer_when_an_earlier_layer_changed_the_same_path(tmp_path: Path) -> None:
+    """A staged patch replayed on the base would drop the committed change and invent a version never held."""
+    repo = _init_repo(tmp_path / "attempt")
+    lines = [f"line{i}" for i in range(1, 21)]
+    (repo / "a.txt").write_text("\n".join(lines) + "\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "a.txt").write_text("\n".join(["COMMITTED"] + lines[1:]) + "\n")
+    _git("commit", "-am", "attempt commit", cwd=repo)
+    (repo / "a.txt").write_text("\n".join(["COMMITTED"] + lines[1:19] + ["STAGED"]) + "\n")
+    _git("add", "a.txt", cwd=repo)
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    res = await _decide(store, {("a.txt", "staged")})
+    with pytest.raises(RecoveryReviewError) as refused:
+        await store.transfer(UID, OWNER, res, base_cwd=str(repo), current_ref=base)
+    assert refused.value.code == "recovery_scope_mismatch"
+    assert store.is_held(UID), "the last usable copy survives a refused transfer"
+    assert not list(store._attempt_dir(UID).glob("candidate-*"))
+
+
+async def test_transfer_refuses_foreign_owner_without_invalidating(tmp_path: Path) -> None:
+    repo, store = await _patch_attempt(tmp_path)
+    res = await _decide(store, {("b.txt", "unstaged")})
+    with pytest.raises(RecoveryReviewError) as foreign:
+        await store.transfer(UID, FOREIGN, res, base_cwd=str(repo), current_ref="HEAD")
+    assert foreign.value.code == "recovery_scope_mismatch"
+    assert (store._attempt_dir(UID) / "decision.json").exists() and store.is_held(UID)
+
+
+# --------------------------------------------------------------------------- retention (TASK-6537)
+
+
+async def _fail_engine(git_sandbox_feature, noop_probe):
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    return engine, worktree, base_path, task
+
+
+@pytest.mark.parametrize("keep_conflicted", [True, False])
+async def test_cleanup_hold_survives_both_flags_and_restart(git_sandbox_feature, noop_probe, keep_conflicted) -> None:
+    engine, worktree, base_path, task = await _fail_engine(git_sandbox_feature, noop_probe)
+    with pytest.raises(CoderFailure) as blocked:
+        await engine.cleanup("demo", str(worktree), keep_conflicted=keep_conflicted)
+    assert blocked.value.code == "recovery_pending"
+    assert (Path(task.worktree_path) / "notes.txt").exists()
+
+    restarted = _engine(base_path, _CountingBuilder(), noop_probe)  # new process: nothing in memory
+    assert task.attempt_uid in await restarted._recovery.pending_attempts()
+    assert task.branch in await restarted._recovery.held_branches()
+    assert (Path(task.worktree_path) / "notes.txt").exists()
+
+
+async def test_end_execution_cannot_abandon_unresolved_work(git_sandbox_feature, noop_probe) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    with pytest.raises(CoderFailure) as raised:
+        await engine.end_execution(EXEC_ID)
+    assert raised.value.code == "recovery_pending"
+    with pytest.raises(CoderFailure) as blocked:
+        await engine.cleanup("demo", str(worktree), execution_id=EXEC_ID)
+    assert blocked.value.code == "recovery_pending"
+    assert Path(task.worktree_path).is_dir()
+
+
+async def test_unknown_state_blocks_cleanup_before_any_mutation(git_sandbox_feature, noop_probe) -> None:
+    engine, worktree, _bp, task = await _fail_engine(git_sandbox_feature, noop_probe)
+    broken = engine._recovery.root / ("u" * 32)
+    broken.mkdir(parents=True)
+    (broken / "hold.json").write_text("{not json")
+    with pytest.raises(CoderFailure) as raised:
+        await engine.cleanup("demo", str(worktree))
+    assert raised.value.code == "recovery_pending"
+    assert Path(task.worktree_path).is_dir() and (Path(task.worktree_path) / "notes.txt").exists()
+
+
+async def test_reconstruct_adopts_only_owned_inactive_holds(tmp_path: Path) -> None:
+    store = RecoveryStore(tmp_path / "durable")
+    meta = {"task_file": "t.md", "feature_worktree": "/wt", "feature_branch": "feat"}
+    await store.hold("a" * 32, task_id="TASK-1", branch="b1", path="/p1", execution_id=OWNER, meta=meta)
+    await store.hold("b" * 32, task_id="TASK-2", branch="b2", path="/p2", execution_id=FOREIGN, meta=meta)
+    await store.hold("c" * 32, task_id="TASK-3", branch="b3", path="/p3", execution_id=OWNER, meta=meta)
+    fresh = RecoveryStore(tmp_path / "durable")
+    adopted = await fresh.reconstruct(OWNER, active_tasks={"TASK-3"}, worktree="/wt")
+    assert set(adopted) == {"a" * 32}
+    assert fresh.is_held("a" * 32) and not fresh.is_held("b" * 32) and not fresh.is_held("c" * 32)
+    # Foreign and active holds still block removal through the durable record.
+    assert await fresh.held_branches() == {"b1", "b2", "b3"}
+    assert await fresh.reconstruct(OWNER, active_tasks=set(), worktree="/elsewhere") == {}
+
+
+async def test_cleanup_gate_serializes_with_resolution_and_purges_after_removal(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    resolution = _resolution(items, last, decision="discard", paths=excluded)
+    order: List[str] = []
+
+    async def _resolve() -> None:
+        await store.resolve(UID, OWNER, resolution, classify=_classify)
+        order.append("resolved")
+
+    async with store.retention_gate(OWNER) as inventory:
+        assert inventory[UID]["state"] == "held"
+        task = asyncio.create_task(_resolve())
+        await asyncio.sleep(0.05)
+        assert order == [], "resolution waits for the gate holder"
+        order.append("gate-done")
+    await task
+    assert order == ["gate-done", "resolved"]
+
+    snapshots = store._attempt_dir(UID) / "snapshots"
+    assert snapshots.is_dir()
+    assert await store.purge([UID]) == 1
+    assert not snapshots.exists() and (store._attempt_dir(UID) / "audit.json").exists()
+    assert await store.purge(["z" * 32]) == 0  # nothing to purge never errors
+
+
+async def test_purge_refuses_a_hold_that_is_not_released(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    assert await store.purge([UID]) == 0
+    assert store.snapshot_dir(UID, (await store.inventory())[UID]["snapshot_digest"]).is_dir()
+
+
+async def test_metrics_count_each_unique_receipt_once(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    await store.annotate(UID, cause="implementation_defect", backend="mcp", model="nova")
+    pending = await store.metrics()
+    assert pending["pending"] == 1 and pending["by"] == [] and pending["unknown"] == 0
+    items, last = await _read_all(store)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    resolution = _resolution(items, last, decision="discard", paths=excluded)
+    await store.resolve(UID, OWNER, resolution, classify=_classify)
+    (store.root / ("u" * 32)).mkdir()
+    data = await store.metrics()
+    assert data["by"] == [
+        {"cause": "implementation_defect", "decision": "discard", "backend": "mcp", "model": "nova", "count": 1}
+    ]
+    assert data["pending"] == 0 and data["unknown"] == 1 and data["feedback_eligible"] == 1
+    await store.purge([UID])
+    assert (await store.metrics())["by"] == data["by"], "counts are stable across the private-byte purge"
+
+
+async def test_metrics_report_selected_excluded_and_failed_transfers(tmp_path: Path) -> None:
+    repo, store = await _patch_attempt(tmp_path)
+    await store.annotate(UID, cause="invalid_contract", backend="native", model="haiku")
+    res = await _decide(store, {("a.txt", "staged")})
+    for _ in range(2):  # a repeated identical resolution is a replay, never a second count
+        replay, is_new = await store.resolve(UID, OWNER, res, classify=_classify)
+        assert not is_new
+    await store.transfer(UID, OWNER, res, base_cwd=str(repo), current_ref="HEAD")
+    data = await store.metrics()
+    assert data["by"][0]["count"] == 1
+    assert data["selected"] == 1 and data["excluded"] >= 1 and data["failed_transfers"] == 0
+    assert data["feedback_eligible"] == 0, "an invalid contract alone never justifies model feedback"
+    assert data["by"][0]["cause"] == "invalid_contract" and data["by"][0]["decision"] == "reuse"
+
+
+def _repo_root() -> Path:
+    return next(p for p in Path(__file__).resolve().parents if (p / "sdd").is_dir() and (p / "packages").is_dir())
+
+
+_WORKER_PAIRS = (
+    (".claude/agents/sdd-worker.md", "packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md"),
+    (".codex/agents/sdd-worker.toml", "packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml"),
+)
+
+
+@pytest.mark.parametrize("host_path,packaged_path", _WORKER_PAIRS)
+def test_worker_recovery_guidance_parity(host_path: str, packaged_path: str) -> None:
+    """Host and packaged worker prompts carry identical, recovery-first rejection guidance."""
+    root = _repo_root()
+    host = (root / host_path).read_text(encoding="utf-8")
+    packaged = (root / packaged_path).read_text(encoding="utf-8")
+    assert host == packaged
+    assert "coder_recovery_report" in host
+    assert "coder_resolve_recovery" in host
+
+
+def test_claude_worker_allows_both_recovery_tools() -> None:
+    """The Claude worker frontmatter permits both recovery MCP tools."""
+    text = (_repo_root() / ".claude/agents/sdd-worker.md").read_text(encoding="utf-8")
+    frontmatter = text.split("---", 2)[1]
+    assert "mcp__parrot-sdd-coder__coder_recovery_report" in frontmatter
+    assert "mcp__parrot-sdd-coder__coder_resolve_recovery" in frontmatter
+
+
+async def test_tracked_credentials_never_enter_patches(tmp_path: Path) -> None:
+    """Filter every tracked layer and both sides of a credential rename."""
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / ".env").write_text("private-base")
+    (repo / "credentials.json").write_text("private-rename")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    _git("mv", "credentials.json", "ordinary.txt", cwd=repo)
+    (repo / ".env").write_text("private-commit")
+    (repo / "ok.txt").write_text("authorized")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "update", cwd=repo)
+    _git("mv", "ordinary.txt", "renamed.txt", cwd=repo)
+    (repo / "renamed.txt").write_text("edited after rename")
+    (repo / ".env").write_text("private-index")
+    _git("add", ".env", cwd=repo)
+    (repo / ".env").write_text("private-worktree")
+    store = RecoveryStore(tmp_path / "durable")
+    snap = await store.capture(attempt_uid=UID, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[])
+    assert not snap.complete
+    assert {e.layer for e in snap.excluded if e.path == ".env"} == {"committed", "staged", "unstaged"}
+    assert {"ordinary.txt", "credentials.json", "renamed.txt"} <= {e.path for e in snap.excluded}
+    stored = b"".join(_tree_bytes(store.snapshot_dir(UID, snap.digest)).values())
+    assert b"private-" not in stored and b"authorized" in stored
+
+
+@pytest.mark.parametrize("decision", ["repair", "redispatch", "salvage", "discard", "adopt"])
+async def test_resolution_replay_and_dispatch(git_sandbox_feature, noop_probe, decision: str) -> None:
+    """A lost response must not trigger a second transfer or route to an unauthorized seat."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "declared_only" if decision == "adopt" else "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    items, last = await _read_pages(engine, worktree, task)
+    args = ("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid)
+    selected = set() if decision == "discard" else {"pkg/t1.py"}
+    request = _decision(items, last, "request-123", selected).model_copy(update={"decision": decision})
+    if decision != "adopt":
+        with pytest.raises(CoderFailure) as partial:
+            await engine.resolve_recovery(*args, request.model_copy(update={"decision": "adopt"}))
+        assert partial.value.code == "recovery_review_required"
+    replies = await asyncio.gather(engine.resolve_recovery(*args, request), engine.resolve_recovery(*args, request))
+    result, duplicate = sorted(replies, key=lambda reply: reply["replayed"])
+    assert not result["replayed"]
+    assert duplicate == dict(result, replayed=True)
+    with pytest.raises(CoderFailure) as foreign:
+        await engine.resolve_recovery("demo", str(worktree), "TASK-0002", EXEC_ID, task.attempt_uid, request)
+    assert foreign.value.code == "recovery_scope_mismatch"
+    assert result["receipt"]["decision"] == decision
+    await engine._recovery.purge([task.attempt_uid])
+    assert await engine.resolve_recovery(*args, request) == dict(result, replayed=True)
+    with pytest.raises(CoderFailure) as conflict:
+        await engine.resolve_recovery(*args, request.model_copy(update={"reason": "changed reason"}))
+    assert conflict.value.code == "recovery_conflict"
+    if decision != "discard":
+        builder.behaviour = {"nova": "verify_seed", "codex": "verify_seed"}
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+        retry = (await engine.wait(job.job_id, 10)).tasks[0]
+        assert retry.outcome == "merged", retry.diagnostics
+        assert builder.built == ["nova", "codex" if decision == "redispatch" else "nova"]
+        assert engine._recovery.pending_seed(EXEC_ID, task.task_id, str(worktree)) is None
+
+
+@pytest.mark.parametrize("decision", ["repair", "discard"])
+async def test_native_repair_seeds_fresh_worktree(git_sandbox_feature, noop_probe, decision: str) -> None:
+    """A native repair receives only the reviewed subset, in a different worktree."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="native", kind="native", model="haiku")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    args = ("demo", str(worktree), "TASK-0001", EXEC_ID)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    prep = await engine.prepare_native(*args)
+    source = Path(prep.worktree_path)
+    (source / "pkg/t1.py").write_text("# keep\n")
+    (source / "notes.txt").write_text("omit")
+    _git("add", "pkg/t1.py", "notes.txt", cwd=source)
+    _git("commit", "-m", "out of scope", cwd=source)
+    task = await engine.merge(*args)
+    assert task.recovery_state == "captured"
+    items, last = await _read_pages(engine, worktree, task)
+    selected = {"pkg/t1.py"} if decision == "repair" else set()
+    request = _decision(items, last, "native-repair", selected).model_copy(update={"decision": decision})
+    engine._validation_reds[(EXEC_ID, task.task_id)] = (prep.branch, 1, "failed gate")
+    await engine.resolve_recovery(*args, task.attempt_uid, request)
+    repair = await engine.prepare_native(*args)
+    target = Path(repair.worktree_path)
+    assert target != source and repair.seat_label == prep.seat_label
+    if decision == "discard":
+        assert not (target / "pkg/t1.py").exists() and not (target / "notes.txt").exists()
+        assert not repair.validation_verdict
+        return
+    assert (target / "pkg/t1.py").read_text() == "# keep\n"
+    assert not (target / "notes.txt").exists()
+    assert "read every page" in repair.validation_verdict

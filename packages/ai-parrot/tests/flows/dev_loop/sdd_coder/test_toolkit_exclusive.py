@@ -98,6 +98,7 @@ def test_every_state_changing_tool_is_exclusive() -> None:
         "coder_read_artifact",
         "coder_task_context",
         "coder_delivery_report",
+        "coder_recovery_report",
         "coder_feedback_report",
         "coder_bg_status",
         # Blocks on a handle's settlement; it changes nothing and must never

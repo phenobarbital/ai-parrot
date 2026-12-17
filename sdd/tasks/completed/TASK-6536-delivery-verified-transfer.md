@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1039 - SDD Coder delivery recovery
 **Spec**: `sdd/specs/sdd-coder-delivery-recovery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6535
@@ -141,3 +141,17 @@ Simulate a failed handoff then a successful selective transfer from a zero-commi
 Use the feature checkout and follow the approved spec. Verify dependencies in sdd/tasks/index/sdd-coder-delivery-recovery.json. Confirm anchors before editing. Run the listed checks, commit only declared changes and use parrot sdd task finalize with actual HEAD and evidence.
 
 ## Completion Note
+
+
+- Task: TASK-6536
+- Feature: sdd-coder-delivery-recovery
+- Implementation SHA: 78c876853d5f0ef2e1b061ffdaa072b617caaa22
+- Closed at (UTC): 2026-12-17T00:12:47+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviation | Transfer implemented for reuse/discard only (RecoveryResolution lives in models.py, outside file table); no seat-eligibility or attempt-budget check; candidate is a private directory, not a sub-worktree. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 311s · Tokens: n/a |

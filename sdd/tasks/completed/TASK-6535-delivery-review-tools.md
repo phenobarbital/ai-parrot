@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1039 - SDD Coder delivery recovery
 **Spec**: `sdd/specs/sdd-coder-delivery-recovery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6534
@@ -163,3 +163,17 @@ Persist decisions and block replacement until review. Leave non-discard choices 
 Use the feature checkout and follow the approved spec. Verify dependencies in sdd/tasks/index/sdd-coder-delivery-recovery.json. Confirm anchors before editing. Run the listed checks, commit only declared changes and use parrot sdd task finalize with actual HEAD and evidence.
 
 ## Completion Note
+
+
+- Task: TASK-6535
+- Feature: sdd-coder-delivery-recovery
+- Implementation SHA: 57a8779bfd42b46657fcb5623f77ce5c1fb872af
+- Closed at (UTC): 2026-12-17T00:01:33+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviation | Orchestrator integrated by hand: test_toolkit.py, test_toolkit_exclusive.py, test_mcp_local.py (tool-set expectations) and sdd-worker.md prompt twins (host-applied) are outside the file table. coder_merge cannot settle: it validates the pool sub-worktree, which lacks these edits (2 red). Known gap: a hold from an in-progress run cannot be reviewed until its capture publishes a digest. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 775s · Tokens: n/a |

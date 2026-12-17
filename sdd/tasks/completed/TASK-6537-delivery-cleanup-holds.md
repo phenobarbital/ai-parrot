@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1039 - SDD Coder delivery recovery
 **Spec**: `sdd/specs/sdd-coder-delivery-recovery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6536
@@ -134,3 +134,17 @@ Aggregate unique receipt counts by cause, decision, backend and model. Exercise 
 Use the feature checkout and follow the approved spec. Verify dependencies in sdd/tasks/index/sdd-coder-delivery-recovery.json. Confirm anchors before editing. Run the listed checks, commit only declared changes and use parrot sdd task finalize with actual HEAD and evidence.
 
 ## Completion Note
+
+
+- Task: TASK-6537
+- Feature: sdd-coder-delivery-recovery
+- Implementation SHA: 8fc3530657383c6eba8cb59c3eb5aff3cdc5c639
+- Closed at (UTC): 2026-12-17T00:30:23+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviation | recovery_review_required reused in place of recovery_pending (models.py outside file table); no separate orphan adoption; no single end-to-end scenario test. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 746s · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1039 - SDD Coder delivery recovery
 **Spec**: `sdd/specs/sdd-coder-delivery-recovery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -111,3 +111,17 @@ Check a prose-only brief, valid bullets/table and mixed direct chunk with a coun
 Use the feature checkout and follow the approved spec. Verify dependencies in sdd/tasks/index/sdd-coder-delivery-recovery.json. Confirm anchors before editing. Run the listed checks, commit only declared changes and use parrot sdd task finalize with actual HEAD and evidence.
 
 ## Completion Note
+
+
+- Task: TASK-6533
+- Feature: sdd-coder-delivery-recovery
+- Implementation SHA: d8aefa793dfd371602f7f7bedbea4a3d6747fc9d
+- Closed at (UTC): 2026-12-16T17:34:02+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| known_gap | invalid_task_contract is not in models.ERROR_CODES; plan-time blocks use complexity_contract_invalid with details.contract_code. TASK-6534 (owns models.py) must add it. Counting-dispatcher regression tests belong to TASK-6534. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 302s · Tokens: n/a |
