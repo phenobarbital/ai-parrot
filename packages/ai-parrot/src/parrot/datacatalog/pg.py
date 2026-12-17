@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import threading
 from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
@@ -184,6 +185,18 @@ def _guards_other_entries(row: Any) -> bool:
         return True
 
 
+#: Process-wide shared stores, keyed by ``(class, resolved DSN)`` so each class and DSN
+#: gets exactly one instance. Guarded by a lock because ``from_config`` runs in sync code.
+_SHARED_STORES: dict[tuple[type, str], "PgCatalogStore"] = {}
+_SHARED_STORES_LOCK = threading.Lock()
+
+
+def reset_shared_catalog_stores() -> None:
+    """Empty the shared-store registry. For tests only; does no I/O."""
+    with _SHARED_STORES_LOCK:
+        _SHARED_STORES.clear()
+
+
 class PgCatalogStore:
     """Postgres ``CatalogStore`` over ``navigator.data_catalog``.
 
@@ -201,6 +214,27 @@ class PgCatalogStore:
         self.dsn = dsn or default_dsn
         self.logger = logging.getLogger(__name__)
         self._schema_ensured = False
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        """Value identity for compatibility checks: the driver tag and the resolved DSN.
+
+        Compared, never logged, and kept out of ``repr``/``str`` because the DSN may
+        carry credentials.
+        """
+        return ("pg", self.dsn)
+
+    @classmethod
+    def shared(cls, dsn: str | None = None) -> "PgCatalogStore":
+        """Return the one process-wide store for ``(cls, resolved DSN)``, creating it on first use."""
+        resolved = dsn or default_dsn
+        key = (cls, resolved)
+        with _SHARED_STORES_LOCK:
+            store = _SHARED_STORES.get(key)
+            if store is None:
+                store = cls(resolved)
+                _SHARED_STORES[key] = store
+        return store
 
     def _get_db(self) -> AsyncDB:
         """Construct a fresh ``AsyncDB("pg", dsn=self.dsn)`` for one operation."""

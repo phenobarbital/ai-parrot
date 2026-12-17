@@ -76,6 +76,23 @@ def _grant_key(grant: CatalogGrant | None) -> tuple[object, ...]:
 _SHARED_CACHE_MAX_KEYS = 128
 
 
+def _same_store(a: object, b: object) -> bool:
+    """Return True when two stores are the same object, or the same type with equal value identity.
+
+    Stores without an ``identity`` property (``InMemoryCatalogStore``, custom stores) keep
+    object identity. The type check is exact so a subclass that filters or rewrites rows
+    never borrows a plain store's snapshots.
+    """
+    if a is b:
+        return True
+    if type(a) is not type(b):
+        return False
+    identity = getattr(a, "identity", None)
+    if identity is None:
+        return False
+    return identity == getattr(b, "identity", None)
+
+
 class _NeutralCaches:
     """Caller-neutral row and slug-key caches shared between compatible catalogs.
 
@@ -292,15 +309,17 @@ class DataCatalog:
         self.logger = logging.getLogger(__name__)
 
     def is_compatible_with(self, owner: DataCatalog) -> bool:
-        """Return True when ``owner`` has the same store identity, TTL and exact grant.
+        """Return True when ``owner`` has the same store, TTL and exact grant.
 
-        This is the single compatibility gate for both neutral-metadata sharing and public
-        snapshot handoff. The comparison is exact: a strict subset grant, a broader grant, a
-        disjoint grant or a changed tenant pin is incompatible.
+        The same store means the same object, or the same type and value identity (for
+        ``PgCatalogStore``, the same DSN). This is the single compatibility gate for both
+        neutral-metadata sharing and public snapshot handoff. The comparison is exact: a
+        strict subset grant, a broader grant, a disjoint grant or a changed tenant pin is
+        incompatible.
         """
         return (
             isinstance(owner, DataCatalog)
-            and owner.store is self.store
+            and _same_store(owner.store, self.store)
             and _grant_key(owner.grant) == _grant_key(self.grant)
             and owner.ttl == self.ttl
         )
@@ -331,7 +350,7 @@ class DataCatalog:
         if value is None or isinstance(value, cls):
             return value
         grant = value.model_copy(deep=True) if isinstance(value, CatalogGrant) else CatalogGrant.model_validate(value)
-        return cls(PgCatalogStore(), grant=grant)
+        return cls(PgCatalogStore.shared(), grant=grant)
 
     async def _load_slug_keys(
         self,

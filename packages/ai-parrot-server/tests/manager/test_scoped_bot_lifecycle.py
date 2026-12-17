@@ -294,6 +294,19 @@ async def test_owner_lifecycle(rows: _Rows) -> None:
 
 
 @pytest.mark.asyncio
+async def test_from_config_catalogs_borrow(rows: _Rows) -> None:
+    """AC-7: from_config catalogs over the same grant share one store, so a scoped borrower borrows."""
+    policy = DatasetCachePolicy(enabled=True, scope="application", preload=False)
+    owner = _snapshot_agent("owner", InMemoryCatalogStore(), policy)
+    borrower = _snapshot_agent("borrower", InMemoryCatalogStore(), policy)
+    owner._dataset_manager.data_catalog = DataCatalog.from_config({"products": ["verizon"]})
+    borrower._dataset_manager.data_catalog = DataCatalog.from_config({"products": ["verizon"]})
+    await owner._start_catalog_snapshots()  # preload=False: no fetch, no database
+    assert borrower.borrow_catalog_snapshots(owner)
+    assert borrower.__dict__["_catalog_snapshot_cache"] is owner.__dict__["_catalog_snapshot_cache"]
+
+
+@pytest.mark.asyncio
 async def test_snapshot_grant_mismatch(rows: _Rows) -> None:
     """Exact grant matching: narrower, broader, disjoint and tenant-pinned grants never borrow."""
     store = await _public_store()
