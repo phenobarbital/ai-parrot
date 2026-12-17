@@ -136,3 +136,19 @@ def test_task_started_is_best_effort(
 
 # test_shipped_snippets_need_no_python3 (AC7) is appended by the host together with the sdd-done /
 # sdd-start text, after this task's merge — do not add it here.
+
+
+_ASSETS = Path(__file__).resolve().parents[2] / "packages/ai-parrot/src/parrot/sdd/_assets"
+_SNIPPET_COMMANDS = ("sdd-done", "sdd-start", "sdd-fix")
+
+
+def test_shipped_snippets_need_no_python3() -> None:
+    """No python3 in any packaged host twin of sdd-done, sdd-start or sdd-fix (AC7)."""
+    twins = [
+        p
+        for p in _ASSETS.rglob("*.md")
+        if p.stem in _SNIPPET_COMMANDS or (p.name == "SKILL.md" and p.parent.name in _SNIPPET_COMMANDS)
+    ]
+    assert len(twins) >= 9, sorted(str(p.relative_to(_ASSETS)) for p in twins)
+    offenders = sorted(str(p.relative_to(_ASSETS)) for p in twins if "python3" in p.read_text(encoding="utf-8"))
+    assert not offenders, offenders
