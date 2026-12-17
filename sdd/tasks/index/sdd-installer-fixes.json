@@ -80,10 +80,10 @@
       "feature_id": "FEAT-1043",
       "feature": "sdd-installer-fixes",
       "spec": "sdd/specs/sdd-installer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:39+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T16:36:52+00:00",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -91,7 +91,8 @@
       ],
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6563: both modify packages/ai-parrot/src/parrot/sdd/installer.py (GITIGNORE_BLOCK vs CODER_GATE_HOOK_LINE).",
-      "file": "sdd/tasks/active/TASK-6564-gitignore-sdd-staging.md"
+      "file": "sdd/tasks/completed/TASK-6564-gitignore-sdd-staging.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6565",

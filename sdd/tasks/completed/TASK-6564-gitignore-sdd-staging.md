@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
 **Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6563
@@ -143,10 +143,16 @@ See spec §4 Unit Tests, M3 row.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6564
+- Feature: sdd-installer-fixes
+- Implementation SHA: d20153706dd77c84ba4e7f9489c393e54731f2d0
+- Closed at (UTC): 2026-12-17T16:36:52+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Four sdd/state staging dirs added to the managed .gitignore block. Merge-tier validation exit 0, only 3 baseline reds. Existing installs pick it up on re-running parrot sdd install. |
+| seat_summary | Seat: opus · Backend: native · Model: opus · Attempts: 1 · Duration: n/a · Tokens: n/a |
