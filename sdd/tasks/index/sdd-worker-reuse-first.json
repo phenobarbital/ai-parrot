@@ -55,7 +55,7 @@
       "feature_id": "FEAT-1038",
       "feature": "sdd-worker-reuse-first",
       "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -65,8 +65,9 @@
       "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md. Only worker and direct start prompts.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:25:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6527-reuse-worker-start.md"
+      "completed_at": "2026-12-17T00:02:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6527-reuse-worker-start.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6528",
@@ -75,7 +76,7 @@
       "feature_id": "FEAT-1038",
       "feature": "sdd-worker-reuse-first",
       "spec": "sdd/specs/sdd-worker-reuse-first.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -85,8 +86,9 @@
       "parallelism_notes": "Needs TASK-6526 for .claude/commands/sdd-reuse-first.md. Only the two coder definitions and their packaged copies.",
       "assigned_to": null,
       "started_at": "2026-12-16T17:25:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6528-reuse-coder.md"
+      "completed_at": "2026-12-17T00:02:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6528-reuse-coder.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6529",
