@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
 **Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -129,10 +129,16 @@ Run the audit command from the Acceptance Criteria; it reports `nonexistent-cli 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6566
+- Feature: sdd-installer-fixes
+- Implementation SHA: ce0a516a1599485ae45b393bbbfaf0da468eb120
+- Closed at (UTC): 2026-12-17T16:28:56+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | One-line ci.yml --fail-on edit (nonexistent-cli). Merge-tier validation exit 0, only the 3 known baseline reds. The /sdd-brief source edits were applied by the host (402068e4e7). |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |

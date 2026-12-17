@@ -117,16 +117,17 @@
       "feature_id": "FEAT-1043",
       "feature": "sdd-installer-fixes",
       "spec": "sdd/specs/sdd-installer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:39+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T16:28:56+00:00",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: owns the three sdd-brief sources, their _assets copies and .github/workflows/ci.yml.",
-      "file": "sdd/tasks/active/TASK-6566-sdd-brief-jira-fetch.md"
+      "file": "sdd/tasks/completed/TASK-6566-sdd-brief-jira-fetch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6567",
