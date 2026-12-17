@@ -2967,10 +2967,19 @@ class DatasetManager(AbstractToolkit):
                 candidate[0]
                 for entry in list(self._datasets.values())
                 if (candidate := self._snapshot_binding_candidate(entry)) is not None
+                and isinstance(candidate[0], str)
+                and candidate[0]
             }
         )
         if not entry_ids:
             return {}
+        get_many = getattr(store, "get_many", None)
+        if callable(get_many):
+            try:
+                return dict(await get_many(entry_ids))
+            except Exception as exc:  # noqa: BLE001 - adoption fails closed
+                self.logger.warning("Catalog snapshot binding could not be verified: %s", type(exc).__name__)
+                return {}
         results = await asyncio.gather(*(store.get(entry_id) for entry_id in entry_ids), return_exceptions=True)
         rows: Dict[str, Any] = {}
         for entry_id, result in zip(entry_ids, results, strict=True):

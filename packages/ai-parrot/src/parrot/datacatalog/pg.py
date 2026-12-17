@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import copy
 import json
 import logging
 import threading
+import time
 from collections.abc import Iterable
 from typing import Any
 from uuid import UUID
 
-from asyncdb import AsyncDB
+from asyncdb import AsyncDB, AsyncPool
+from navconfig import config
 from parrot.conf import default_dsn
 
 from .models import CatalogEntry, CatalogGrant
@@ -197,6 +201,21 @@ def reset_shared_catalog_stores() -> None:
         _SHARED_STORES.clear()
 
 
+async def close_shared_catalog_stores() -> None:
+    """Close the pool of every registered shared store, keeping the registry entries.
+
+    A later call on a store reopens its pool lazily. Never raises: one failing
+    store is logged and does not stop the others.
+    """
+    with _SHARED_STORES_LOCK:
+        stores = list(_SHARED_STORES.values())
+    for store in stores:
+        try:
+            await store.aclose()
+        except Exception as exc:  # noqa: BLE001 - shutdown must not fail on one store
+            store.logger.warning("Shared catalog store close failed: %s", type(exc).__name__)
+
+
 class PgCatalogStore:
     """Postgres ``CatalogStore`` over ``navigator.data_catalog``.
 
@@ -205,15 +224,26 @@ class PgCatalogStore:
     Python mappings for JSONB columns.
     """
 
-    def __init__(self, dsn: str | None = None) -> None:
+    def __init__(self, dsn: str | None = None, *, pool_size: int = 0, pool_idle_seconds: float = 300.0) -> None:
         """Create the store.
 
         Args:
             dsn: Postgres DSN; defaults to ``parrot.conf.default_dsn``.
+            pool_size: Maximum pooled connections; ``0`` (default) keeps one
+                connection per call.
+            pool_idle_seconds: Idle lifetime passed to the pool as
+                ``max_inactive_timeout``.
         """
         self.dsn = dsn or default_dsn
         self.logger = logging.getLogger(__name__)
         self._schema_ensured = False
+        self.pool_size = max(0, int(pool_size))
+        self.pool_idle_seconds = float(pool_idle_seconds)
+        self._pool: Any = None
+        self._pool_loop: asyncio.AbstractEventLoop | None = None
+        self._pool_lock: asyncio.Lock | None = None
+        self._pool_lock_loop: asyncio.AbstractEventLoop | None = None
+        self._pool_retry_at: float = 0.0
 
     @property
     def identity(self) -> tuple[str, str]:
@@ -226,19 +256,101 @@ class PgCatalogStore:
 
     @classmethod
     def shared(cls, dsn: str | None = None) -> "PgCatalogStore":
-        """Return the one process-wide store for ``(cls, resolved DSN)``, creating it on first use."""
+        """Return the one process-wide store for ``(cls, resolved DSN)``, creating it on first use.
+
+        Shared stores read their pool settings from ``DATA_CATALOG_POOL_SIZE``
+        (unset or empty gives 4; ``0`` disables the pool) and
+        ``DATA_CATALOG_POOL_IDLE_SECONDS`` (unset or empty gives 300).
+        """
         resolved = dsn or default_dsn
         key = (cls, resolved)
         with _SHARED_STORES_LOCK:
             store = _SHARED_STORES.get(key)
             if store is None:
-                store = cls(resolved)
+                raw_size = config.get("DATA_CATALOG_POOL_SIZE")
+                pool_size = int(raw_size) if raw_size not in (None, "") else 4
+                raw_idle = config.get("DATA_CATALOG_POOL_IDLE_SECONDS")
+                pool_idle_seconds = float(raw_idle) if raw_idle not in (None, "") else 300.0
+                store = cls(resolved, pool_size=pool_size, pool_idle_seconds=pool_idle_seconds)
                 _SHARED_STORES[key] = store
         return store
 
     def _get_db(self) -> AsyncDB:
         """Construct a fresh ``AsyncDB("pg", dsn=self.dsn)`` for one operation."""
         return AsyncDB("pg", dsn=self.dsn)
+
+    async def _pool_for_running_loop(self) -> Any:
+        """Return this loop's pool, creating it once, or ``None`` to use a connection per call.
+
+        Returns ``None`` when pooling is disabled, when a previous creation failed
+        less than 60 s ago, or when the pool belongs to another event loop. A
+        creation failure logs one warning (exception type only, never the DSN) and
+        backs off for 60 s.
+        """
+        if self.pool_size == 0:
+            return None
+        loop = asyncio.get_running_loop()
+        pool = self._pool
+        if pool is not None:
+            return pool if self._pool_loop is loop else None
+        if time.monotonic() < self._pool_retry_at:
+            return None
+        lock = self._pool_lock
+        if lock is None or self._pool_lock_loop is not loop:
+            lock = asyncio.Lock()
+            self._pool_lock = lock
+            self._pool_lock_loop = loop
+        async with lock:
+            if self._pool is not None:
+                return self._pool if self._pool_loop is loop else None
+            try:
+                pool = AsyncPool(
+                    "pg",
+                    dsn=self.dsn,
+                    min_size=1,
+                    max_clients=self.pool_size,
+                    max_inactive_timeout=self.pool_idle_seconds,
+                )
+                await pool.connect()
+            except Exception as exc:  # noqa: BLE001 - a pool must never be a new way to fail
+                self.logger.warning("Catalog connection pool unavailable: %s", type(exc).__name__)
+                self._pool_retry_at = time.monotonic() + 60
+                return None
+            self._pool = pool
+            self._pool_loop = loop
+            return pool
+
+    @contextlib.asynccontextmanager
+    async def _connection(self):
+        """Yield a pooled connection when a pool is available, else a fresh one per call."""
+        pool = await self._pool_for_running_loop()
+        if pool is not None:
+            async with pool.acquire() as conn:
+                yield conn
+            return
+        db = self._get_db()
+        async with await db.connection() as conn:
+            yield conn
+
+    async def aclose(self) -> None:
+        """Close the pool when it belongs to the running loop; always drop the reference.
+
+        Idempotent: a second call is a no-op, and the next operation recreates the
+        pool lazily.
+        """
+        pool = self._pool
+        pool_loop = self._pool_loop
+        self._pool = None
+        self._pool_loop = None
+        if pool is None:
+            return
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        if pool_loop is not running_loop:
+            return
+        await pool.wait_close(gracefully=True, timeout=5)
 
     async def _ensure_ready(self) -> None:
         """Run ``ensure_schema`` once per store instance."""
@@ -261,8 +373,7 @@ class PgCatalogStore:
         Tolerates ``already exists`` DDL races across concurrent workers while preserving
         all other database errors and marking the store ready only after success.
         """
-        db = self._get_db()
-        async with await db.connection() as conn:
+        async with self._connection() as conn:
             for stmt in _DDL_STATEMENTS:
                 try:
                     await _exec(conn, stmt)
@@ -279,10 +390,35 @@ class PgCatalogStore:
         entry_uuid = _as_uuid(entry_id)
         if entry_uuid is None:
             return None
-        db = self._get_db()
-        async with await db.connection() as conn:
+        async with self._connection() as conn:
             row = await conn.fetch_one(_GET_SQL, entry_uuid)
         return _row_to_entry(row) if row else None
+
+    async def get_many(self, entry_ids: Iterable[str]) -> dict[str, CatalogEntry]:
+        """Fetch many rows in one query, keyed by the caller's id strings.
+
+        Ids that do not coerce to ``UUID`` are skipped; an empty input, or one
+        with no valid id, returns ``{}`` without a query. Missing ids are absent
+        from the result.
+        """
+        await self._ensure_readable()
+        uuid_by_id: dict[str, UUID] = {}
+        for entry_id in entry_ids:
+            entry_uuid = _as_uuid(entry_id)
+            if entry_uuid is not None:
+                uuid_by_id[entry_id] = entry_uuid
+        if not uuid_by_id:
+            return {}
+        sql = f"SELECT {_COLUMNS} FROM navigator.data_catalog WHERE entry_id = ANY($1::uuid[])"
+        async with self._connection() as conn:
+            rows = await _fetch_rows(conn, sql, list(uuid_by_id.values()))
+        id_by_uuid = {entry_uuid: entry_id for entry_id, entry_uuid in uuid_by_id.items()}
+        result: dict[str, CatalogEntry] = {}
+        for row in rows:
+            caller_id = id_by_uuid.get(row["entry_id"])
+            if caller_id is not None:
+                result[caller_id] = _row_to_entry(row)
+        return result
 
     async def list(
         self,
@@ -325,8 +461,7 @@ class PgCatalogStore:
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT {_COLUMNS} FROM navigator.data_catalog{where_sql} ORDER BY name, tenant NULLS FIRST, entry_id"
 
-        db = self._get_db()
-        async with await db.connection() as conn:
+        async with self._connection() as conn:
             rows = await _fetch_rows(conn, sql, *params)
         entries: list[CatalogEntry] = []
         for row in rows:
@@ -359,8 +494,7 @@ class PgCatalogStore:
             if expected_version is not None:
                 raise ValueError("expected_version cannot be used when inserting a new catalog entry")
             sql = _INSERT_GLOBAL_SQL if entry.tenant is None else _INSERT_TENANT_SQL
-            db = self._get_db()
-            async with await db.connection() as conn:
+            async with self._connection() as conn:
                 try:
                     row = await conn.fetch_one(
                         sql,
@@ -399,8 +533,7 @@ class PgCatalogStore:
         sql = _UPDATE_VERSIONED_SQL if expected_version is not None else _UPDATE_SQL
         extra_args: tuple[Any, ...] = (expected_version,) if expected_version is not None else ()
 
-        db = self._get_db()
-        async with await db.connection() as conn:
+        async with self._connection() as conn:
             try:
                 row = await conn.fetch_one(
                     sql,
@@ -448,7 +581,6 @@ class PgCatalogStore:
         entry_uuid = _as_uuid(entry_id)
         if entry_uuid is None:
             return False
-        db = self._get_db()
-        async with await db.connection() as conn:
+        async with self._connection() as conn:
             deleted = await conn.fetchval(_DELETE_SQL, entry_uuid)
         return deleted is not None
