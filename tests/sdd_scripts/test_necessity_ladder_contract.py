@@ -321,23 +321,15 @@ class TestNecessityLadderContract:
                 entry in conventions_reuse
             ), f".claude/rules/codebase-conventions.md: missing {entry} in reuse section"
 
-        # Verify packaged copies exist and match
-        # Check that the procedure is also available in packaged form
-        packaged_procedure = "packages/ai-parrot/src/parrot/flows/_rules_data/sdd-reuse-first.md"
-        if Path(REPO_ROOT / packaged_procedure).exists():
-            packaged_text = _read(packaged_procedure)
-            # Verify key sections are present in packaged version
-            _assert_contains(
-                packaged_text,
-                (
-                    "Reuse Assessment | behavior | base | affected sites and risks",
-                    "R1",
-                    "R2",
-                    "R3",
-                    "R4",
-                    "R5",
-                    "R6",
-                    "R7",
-                ),
-                packaged_procedure,
-            )
+        # Packaged mirrors must stay byte-identical to their tracked Claude sources.
+        mirror_root = "packages/ai-parrot/src/parrot/sdd/_assets/claude/"
+        for source in (
+            ".claude/commands/sdd-reuse-first.md",
+            ".claude/agents/sdd-coder.md",
+            ".claude/agents/sdd-worker.md",
+            ".claude/agents/code-reviewer.md",
+            ".claude/commands/sdd-start.md",
+            ".claude/commands/sdd-codereview.md",
+        ):
+            mirror = mirror_root + source.removeprefix(".claude/")
+            assert _read(mirror) == _read(source), f"{mirror}: diverges from {source}"
