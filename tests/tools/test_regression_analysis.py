@@ -116,4 +116,6 @@ class TestRegressionAnalysis:
         )
         assert result.success
         assert "Predictor" in str(result.result)
-        assert "Significant" in str(result.result)
+        # 1f628441e8 replaced the t-stat/"Significant" columns with p-values and a 95% coefficient CI.
+        assert "p-value" in str(result.result)
+        assert "95% coefficient CI" in str(result.result)
