@@ -177,3 +177,104 @@ class TestGeminiMultiroundUsage:
         assert round_events[0].output_tokens is None
         assert msg.usage.prompt_tokens == 50
         assert msg.usage.completion_tokens == 15
+
+
+from parrot.observability.turn import capture_turn_performance  # noqa: E402
+
+
+class TestGeminiTurnPerformance:
+    """FEAT-1037 test_provider_roles (Google) and test_verizon_replay."""
+
+    @pytest.mark.asyncio
+    async def test_no_tool_chat_is_one_generation(self) -> None:
+        client = await _make_client([_mock_response(text="hi", usage=(10, 5, 15))])
+        with capture_turn_performance() as recorder:
+            await client.ask("Hi")
+        perf = recorder.finish("completed")
+        assert perf.llm_rounds == 1
+        assert perf.provider_attempts == 1
+        assert not perf.tool_rounds
+
+    @pytest.mark.asyncio
+    async def test_three_call_fixture(self) -> None:
+        responses = [
+            _mock_response(function_call_name="get_weather", usage=(100, 10, 110)),
+            _mock_response(function_call_name="search", usage=(150, 20, 170)),
+            _mock_response(text="Final answer", usage=(200, 30, 230)),
+        ]
+        client = await _make_client(responses)
+        round_events = _capture(client, ClientRoundEvent)
+        with capture_turn_performance() as recorder:
+            msg = await client.ask("What's the weather and latest news?")
+        await asyncio.sleep(0)
+        perf = recorder.finish("completed")
+        assert perf.llm_rounds == 3
+        assert perf.tool_rounds == 2
+        assert perf.provider_attempts == 3
+        assert msg.usage.prompt_tokens == 450
+        assert msg.usage.completion_tokens == 60
+        assert len(round_events) == 2
+
+    @pytest.mark.asyncio
+    async def test_verizon_replay(self) -> None:
+        """calculation + formatting + final text -> 3 generations, 2 tool rounds; no formatting -> 2."""
+
+        async def run(responses):
+            client = await _make_client(responses)
+            with capture_turn_performance() as recorder:
+                await client.ask("Verizon summary")
+            return recorder.finish("completed")
+
+        full = await run(
+            [
+                _mock_response(function_call_name="calculate", usage=(10, 1, 11)),
+                _mock_response(function_call_name="format_table", usage=(10, 1, 11)),
+                _mock_response(text="Final", usage=(10, 1, 11)),
+            ]
+        )
+        assert (full.llm_rounds, full.tool_rounds, full.provider_attempts) == (3, 2, 3)
+        reduced = await run(
+            [
+                _mock_response(function_call_name="calculate", usage=(10, 1, 11)),
+                _mock_response(text="Final", usage=(10, 1, 11)),
+            ]
+        )
+        assert (reduced.llm_rounds, reduced.tool_rounds) == (2, 1)
+
+    @pytest.mark.asyncio
+    async def test_stream_counts_once_per_attempt(self) -> None:
+        client = await _make_client([])
+        chunks = [_mock_response(text="x", usage=None) for _ in range(300)]
+
+        async def _stream():
+            for c in chunks:
+                yield c
+
+        async def _send_stream(_msg):
+            return _stream()
+
+        chat = client.get_client.return_value.aio.chats.create.return_value
+        chat.send_message_stream = _send_stream
+        chat._config = MagicMock()
+        with capture_turn_performance(streaming=True) as recorder:
+            async for _ in client.ask_stream("Hi"):
+                pass
+        perf = recorder.finish("completed")
+        assert perf.provider_attempts == 1
+        assert perf.llm_rounds == 1
+
+    @pytest.mark.asyncio
+    async def test_retry_same_generation(self, monkeypatch) -> None:
+        client = await _make_client([RuntimeError("transient"), _mock_response(text="ok", usage=(1, 1, 2))])
+        real_sleep = asyncio.sleep
+
+        async def _fast_sleep(_delay, *a, **k):
+            await real_sleep(0)
+
+        monkeypatch.setattr(asyncio, "sleep", _fast_sleep)
+        with capture_turn_performance() as recorder:
+            await client.ask("Hi")
+        perf = recorder.finish("completed")
+        assert perf.provider_attempts == 2
+        assert perf.retries == 1
+        assert perf.llm_rounds == 1

@@ -65,6 +65,7 @@ from ...memory.render import HistoryMessage
 # FEAT-524: ids are no longer ask() parameters; response metadata reads them
 # from the per-call ContextVars BaseBot binds (FEAT-228).
 from parrot.observability.context import current_session_id, current_user_id
+from parrot.observability.turn import current_turn_recorder
 from ...models import (
     AIMessage,
     AIMessageFactory,
@@ -2576,6 +2577,20 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
 
         return await super()._execute_tool(tool_name, parameters, tool_context)
 
+    def _record_generation_round(self, response: Any) -> None:
+        """Count one logical primary generation, and a tool round when it requests tools (FEAT-1037)."""
+
+        recorder = current_turn_recorder()
+        if recorder is None:
+            return
+        recorder.add("llm_rounds", 1)
+        try:
+            requests_tools = bool(self._get_function_calls_from_response(response))
+        except Exception:  # noqa: BLE001 — telemetry must never break a call
+            requests_tools = False
+        if requests_tools:
+            recorder.add("tool_rounds", 1)
+
     async def _handle_multiturn_function_calls(
         self,
         chat,
@@ -2975,7 +2990,15 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                                 contents=next_prompt_parts,
                                 config=current_config,
                             )
-                        current_response = await chat.send_message(next_prompt_parts, config=current_config)
+                        _attempt_started = time.perf_counter()
+                        try:
+                            current_response = await chat.send_message(next_prompt_parts, config=current_config)
+                        finally:
+                            self._record_provider_attempt(
+                                role="primary",
+                                elapsed_ms=(time.perf_counter() - _attempt_started) * 1000,
+                                retry=retry_count > 0,
+                            )
                         finish_reason = getattr(current_response.candidates[0], "finish_reason", None)
                         if finish_reason:
                             _cur_cap = getattr(current_config, "max_output_tokens", None)
@@ -3056,6 +3079,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             raise e
                         await asyncio.sleep(delay)
 
+                self._record_generation_round(current_response)
                 # FEAT-397: extract & accumulate this NEW round's usage (the
                 # response just received above becomes round `iteration + 1`
                 # when the loop's next pass checks it for function calls).
@@ -3146,7 +3170,16 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         contents=synthesis_prompt,
                         config=current_config,
                     )
-                current_response = await chat.send_message(synthesis_prompt, config=current_config)
+                _attempt_started = time.perf_counter()
+                try:
+                    current_response = await chat.send_message(synthesis_prompt, config=current_config)
+                finally:
+                    self._record_provider_attempt(
+                        role="primary",
+                        elapsed_ms=(time.perf_counter() - _attempt_started) * 1000,
+                        retry=False,
+                    )
+                self._record_generation_round(current_response)
             except GenerationBudgetExceeded:
                 raise
             except Exception as e:
@@ -4323,7 +4356,15 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                         contents=prompt,
                         config=final_config,
                     )
-                response = await chat.send_message(message=prompt, config=final_config)
+                _attempt_started = time.perf_counter()
+                try:
+                    response = await chat.send_message(message=prompt, config=final_config)
+                finally:
+                    self._record_provider_attempt(
+                        role="primary",
+                        elapsed_ms=(time.perf_counter() - _attempt_started) * 1000,
+                        retry=retry_count > 0,
+                    )
                 finish_reason = getattr(response.candidates[0], "finish_reason", None)
                 if finish_reason:
                     _cur_cap = generation_config.get("max_output_tokens")
@@ -4413,6 +4454,7 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     raise
                 await asyncio.sleep(delay)
 
+        self._record_generation_round(response)
         has_function_calls = False
         if response and getattr(response, "candidates", None):
             candidate = response.candidates[0] if response.candidates else None
@@ -4586,11 +4628,18 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                             config=repair_config,
                         )
                     _reformat_start = time.perf_counter()
-                    structured_response = await self.client.aio.models.generate_content(
-                        model=reformat_model,
-                        contents=[{"role": "user", "parts": [{"text": format_prompt}]}],
-                        config=repair_config,
-                    )
+                    try:
+                        structured_response = await self.client.aio.models.generate_content(
+                            model=reformat_model,
+                            contents=[{"role": "user", "parts": [{"text": format_prompt}]}],
+                            config=repair_config,
+                        )
+                    finally:
+                        self._record_provider_attempt(
+                            role="repair",
+                            elapsed_ms=(time.perf_counter() - _reformat_start) * 1000,
+                            retry=False,
+                        )
                     _reformat_elapsed = time.perf_counter() - _reformat_start
                     self.logger.info(
                         "Structured output reformatting complete in %.2fs",
@@ -5223,72 +5272,87 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                     prefix_resolved = not guard_prefix
                     hallucinated_tool_activity = False
 
-                    async for chunk in await chat.send_message_stream(current_message_content):
-                        _chunk_um = getattr(chunk, "usage_metadata", None)
-                        if _chunk_um is not None:
-                            round_usage_metadata = _chunk_um
-                        if hasattr(chunk, "candidates") and chunk.candidates:
-                            candidate = chunk.candidates[0]
-                            if (
-                                hasattr(candidate, "finish_reason")
-                                and str(candidate.finish_reason) == "FinishReason.MAX_TOKENS"
-                            ):
-                                max_tokens_reached = True
-                                if on_max_tokens == "notify":
-                                    _cap_label = (
-                                        f"{current_max_tokens} tokens"
-                                        if current_max_tokens is not None
-                                        else "the model's default output limit"
-                                    )
-                                    yield f"\n\n⚠️ **Response truncated due to token limit ({_cap_label}).**\n"
-                                elif on_max_tokens == "retry" and retry_config.auto_retry_on_max_tokens:
-                                    break
+                    _attempt_started = time.perf_counter()
+                    try:
+                        async for chunk in await chat.send_message_stream(current_message_content):
+                            _chunk_um = getattr(chunk, "usage_metadata", None)
+                            if _chunk_um is not None:
+                                round_usage_metadata = _chunk_um
+                            if hasattr(chunk, "candidates") and chunk.candidates:
+                                candidate = chunk.candidates[0]
+                                if (
+                                    hasattr(candidate, "finish_reason")
+                                    and str(candidate.finish_reason) == "FinishReason.MAX_TOKENS"
+                                ):
+                                    max_tokens_reached = True
+                                    if on_max_tokens == "notify":
+                                        _cap_label = (
+                                            f"{current_max_tokens} tokens"
+                                            if current_max_tokens is not None
+                                            else "the model's default output limit"
+                                        )
+                                        yield f"\n\n⚠️ **Response truncated due to token limit ({_cap_label}).**\n"
+                                    elif on_max_tokens == "retry" and retry_config.auto_retry_on_max_tokens:
+                                        break
 
-                        if hasattr(chunk, "candidates") and chunk.candidates:
-                            for candidate in chunk.candidates:
-                                if hasattr(candidate, "content") and candidate.content and candidate.content.parts:
-                                    for part in candidate.content.parts:
-                                        if hasattr(part, "function_call") and part.function_call:
-                                            collected_function_calls.append(part.function_call)
+                            if hasattr(chunk, "candidates") and chunk.candidates:
+                                for candidate in chunk.candidates:
+                                    if hasattr(candidate, "content") and candidate.content and candidate.content.parts:
+                                        for part in candidate.content.parts:
+                                            if hasattr(part, "function_call") and part.function_call:
+                                                collected_function_calls.append(part.function_call)
 
-                        chunk_text = self._safe_extract_text(chunk, is_stream_chunk=True)
-                        if chunk_text:
-                            if hallucinated_tool_activity:
-                                continue
-                            emit_text = chunk_text
-                            if not prefix_resolved:
-                                prefix_buf += chunk_text
-                                stripped = prefix_buf.lstrip()
-                                if not stripped:
+                            chunk_text = self._safe_extract_text(chunk, is_stream_chunk=True)
+                            if chunk_text:
+                                if hallucinated_tool_activity:
                                     continue
-                                if stripped.startswith("<tool-activity") or _TOOL_ACTIVITY_MARKER in stripped:
-                                    hallucinated_tool_activity = True
+                                emit_text = chunk_text
+                                if not prefix_resolved:
+                                    prefix_buf += chunk_text
+                                    stripped = prefix_buf.lstrip()
+                                    if not stripped:
+                                        continue
+                                    if stripped.startswith("<tool-activity") or _TOOL_ACTIVITY_MARKER in stripped:
+                                        hallucinated_tool_activity = True
+                                        prefix_resolved = True
+                                        prefix_buf = ""
+                                        continue
+                                    if _TOOL_ACTIVITY_MARKER.startswith(stripped):
+                                        continue
                                     prefix_resolved = True
+                                    emit_text = prefix_buf
                                     prefix_buf = ""
-                                    continue
-                                if _TOOL_ACTIVITY_MARKER.startswith(stripped):
-                                    continue
-                                prefix_resolved = True
-                                emit_text = prefix_buf
-                                prefix_buf = ""
 
-                            assistant_content_chunk += emit_text
-                            all_assistant_text.append(emit_text)
-                            # FEAT-176: per-chunk event
-                            if _lc_has_chunk_subs_google:
-                                await self.events.emit(
-                                    _GoogleStreamChunkEvent(
-                                        trace_context=_lc_tc_googles,
-                                        client_name="google",
-                                        model=str(model) if model else "",
-                                        chunk_index=_lc_chunk_idx_google,
-                                        chunk_size_bytes=len(emit_text.encode("utf-8")),
-                                        source_type="client",
-                                        source_name="google",
+                                assistant_content_chunk += emit_text
+                                all_assistant_text.append(emit_text)
+                                # FEAT-176: per-chunk event
+                                if _lc_has_chunk_subs_google:
+                                    await self.events.emit(
+                                        _GoogleStreamChunkEvent(
+                                            trace_context=_lc_tc_googles,
+                                            client_name="google",
+                                            model=str(model) if model else "",
+                                            chunk_index=_lc_chunk_idx_google,
+                                            chunk_size_bytes=len(emit_text.encode("utf-8")),
+                                            source_type="client",
+                                            source_name="google",
+                                        )
                                     )
-                                )
-                                _lc_chunk_idx_google += 1
-                            yield emit_text
+                                    _lc_chunk_idx_google += 1
+                                yield emit_text
+
+                    finally:
+                        self._record_provider_attempt(
+                            role="primary",
+                            elapsed_ms=(time.perf_counter() - _attempt_started) * 1000,
+                            retry=retry_count > 0,
+                        )
+                    if not (max_tokens_reached and on_max_tokens == "retry" and retry_config.auto_retry_on_max_tokens):
+                        _stream_recorder = current_turn_recorder()
+                        if _stream_recorder is not None:
+                            _stream_recorder.add("llm_rounds", 1)
+                            if collected_function_calls:
+                                _stream_recorder.add("tool_rounds", 1)
 
                     if round_usage_metadata is not None:
                         _round_usage = CompletionUsage.from_gemini(
@@ -5500,14 +5564,25 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                 )
                 try:
                     synthesis_usage_metadata = None
-                    async for chunk in await chat.send_message_stream(synthesis_message):
-                        chunk_usage_metadata = getattr(chunk, "usage_metadata", None)
-                        if chunk_usage_metadata is not None:
-                            synthesis_usage_metadata = chunk_usage_metadata
-                        text = self._safe_extract_text(chunk, is_stream_chunk=True)
-                        if text:
-                            all_assistant_text.append(text)
-                            yield text
+                    _attempt_started = time.perf_counter()
+                    try:
+                        async for chunk in await chat.send_message_stream(synthesis_message):
+                            chunk_usage_metadata = getattr(chunk, "usage_metadata", None)
+                            if chunk_usage_metadata is not None:
+                                synthesis_usage_metadata = chunk_usage_metadata
+                            text = self._safe_extract_text(chunk, is_stream_chunk=True)
+                            if text:
+                                all_assistant_text.append(text)
+                                yield text
+                    finally:
+                        self._record_provider_attempt(
+                            role="primary",
+                            elapsed_ms=(time.perf_counter() - _attempt_started) * 1000,
+                            retry=False,
+                        )
+                    _synth_recorder = current_turn_recorder()
+                    if _synth_recorder is not None:
+                        _synth_recorder.add("llm_rounds", 1)
                     if synthesis_usage_metadata is not None:
                         synthesis_usage = CompletionUsage.from_gemini(
                             {
@@ -5617,11 +5692,19 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
                                 "over `data`.\n\n"
                                 f"Return only the JSON object:\n\n{final_text}"
                             )
-                            structured_response = await self.client.aio.models.generate_content(
-                                model=reformat_model,
-                                contents=[{"role": "user", "parts": [{"text": format_prompt}]}],
-                                config=GenerateContentConfig(**struct_cfg),
-                            )
+                            _attempt_started = time.perf_counter()
+                            try:
+                                structured_response = await self.client.aio.models.generate_content(
+                                    model=reformat_model,
+                                    contents=[{"role": "user", "parts": [{"text": format_prompt}]}],
+                                    config=GenerateContentConfig(**struct_cfg),
+                                )
+                            finally:
+                                self._record_provider_attempt(
+                                    role="repair",
+                                    elapsed_ms=(time.perf_counter() - _attempt_started) * 1000,
+                                    retry=False,
+                                )
                             if structured_text := self._safe_extract_text(structured_response):
                                 if isinstance(structured_output, StructuredOutputConfig):
                                     final_output = await self._parse_structured_output(
