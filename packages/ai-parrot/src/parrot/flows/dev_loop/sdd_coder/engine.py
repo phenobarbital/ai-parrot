@@ -2725,9 +2725,9 @@ class SddCoderEngine:
         if await self._reviewed_seed(ctx, planned, execution_id):
             self._validation_reds.pop((execution_id or "", task_id), None)
             red = None
-        if red is None:
+        if red is None or red[1] >= 2:
             await self._require_no_pending_recovery(task_id)
-        if red is not None and red[1] < 3:
+        elif red[1] == 1:
             repair_from, attempt, verdict = red[0], red[1] + 1, red[2]
         prep = await self._reserve_native_attempt(
             ctx,
@@ -2773,6 +2773,14 @@ class SddCoderEngine:
         seed = None if repair_from else await self._reviewed_seed(ctx, task, execution_id)
         lock = self._native_prep_locks.setdefault((execution_id or "", task.task_id), asyncio.Lock())
         async with lock:
+            if seed or (not repair_from and any(
+                rec.get("state") == "released" and rec.get("snapshot_digest")
+                and rec.get("task_id") == task.task_id
+                and self._recovery.owned_by(rec, execution_id or "")
+                and rec.get("meta", {}).get("feature_worktree") == ctx.worktree
+                for rec in (await self._recovery.inventory()).values()
+            )):
+                attempt = await self._free_attempt(ctx, task.task_id, attempt, execution_id)
             reused_reservation = False
             if pool is not None:
                 assert execution_id is not None
@@ -2810,8 +2818,6 @@ class SddCoderEngine:
                 attempt = next(
                     (number for uid, _, _, number in self._branch_attempts.values() if uid == attempt_uid), attempt
                 )
-            elif seed:
-                attempt = await self._free_attempt(ctx, task.task_id, attempt, execution_id)
             worker_id = self._worker_id(task.task_id, attempt, execution_id)
             manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
             path = self._path_for(ctx, task.task_id, attempt, execution_id)
@@ -4136,16 +4142,15 @@ class SddCoderEngine:
             receipt, is_new = await self._recovery.resolve(attempt_uid, execution_id, resolution, classify=classify)
         except RecoveryReviewError as exc:
             raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
-        if receipt.decision == "discard":
-            self._recovery_meta.pop(attempt_uid, None)
-            return {"receipt": receipt.model_dump(mode="json"), "replayed": not is_new}
-        transfer = await self._transfer_reviewed(attempt_uid, resolution)
-        self._recovery_meta.pop(attempt_uid, None)  # the verified transfer released the hold
-        return {
-            "receipt": receipt.model_dump(mode="json"),
-            "replayed": not is_new,
-            "transfer": transfer,
-        }
+        result = {"receipt": receipt.model_dump(mode="json"), "replayed": not is_new}
+        if receipt.decision != "discard":
+            result["transfer"] = await self._transfer_reviewed(attempt_uid, resolution)
+        meta = self._recovery_meta.pop(attempt_uid, {})
+        key = (execution_id, task_id)
+        red = self._validation_reds.get(key)
+        if red and red[0] == meta.get("branch"):
+            self._validation_reds.pop(key, None)
+        return result
 
     async def _reviewed_seed(
         self, ctx: _FeatureCtx, task: PlannedTask, execution_id: Optional[str]

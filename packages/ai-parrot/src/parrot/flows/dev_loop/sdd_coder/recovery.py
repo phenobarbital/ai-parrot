@@ -425,22 +425,34 @@ class RecoveryStore:
             ("staged", ["diff", "--cached", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv"]),
             ("unstaged", ["diff", "--binary", "--full-index", "-M", "--no-ext-diff", "--no-textconv"]),
         ]
-        patch_data: List[Tuple[RecoveryLayer, bytes]] = []
+        # Follow rename chains across all layers before collecting bytes. A later patch
+        # can expose a secret in its deleted lines even when the new name looks safe.
+        aliases: Dict[str, Set[str]] = {}
+        changed: Dict[str, Set[str]] = {}
         for layer, args in patches:
+            entries = iter(_split_nul(await _git_bytes([*args, "--name-status", "-z"], path)))
+            changed[layer] = set()
+            for status in entries:
+                name = next(entries)
+                changed[layer].add(name)
+                if status.startswith(("R", "C")):
+                    other = next(entries)
+                    changed[layer].add(other)
+                    aliases.setdefault(name, set()).add(other)
+                    aliases.setdefault(other, set()).add(name)
+        blocked = {name for names in changed.values() for name in names if _CREDENTIAL_RE.search(name)}
+        queue = list(blocked)
+        while queue:
+            for other in aliases.get(queue.pop(), set()) - blocked:
+                blocked.add(other)
+                queue.append(other)
+
+        patch_data: List[Tuple[RecoveryLayer, bytes]] = []
+        filters = [f":(top,exclude,literal){name}" for name in sorted(blocked)]
+        for layer, args in patches:
+            for name in sorted(changed[layer] & blocked):
+                excluded.append(RecoveryExcluded(layer=layer, path=name, reason="credential_like"))
             try:
-                # Inspect both sides of renames before requesting any patch bytes.
-                names = _split_nul(await _git_bytes([*args, "--name-status", "-z"], path))
-                blocked: Set[str] = set()
-                entries = iter(names)
-                for status in entries:
-                    pair = [next(entries)]
-                    if status.startswith(("R", "C")):
-                        pair.append(next(entries))
-                    if any(_CREDENTIAL_RE.search(name) for name in pair):
-                        blocked.update(pair)
-                for name in sorted(blocked):
-                    excluded.append(RecoveryExcluded(layer=layer, path=name, reason="credential_like"))
-                filters = [f":(top,exclude,literal){name}" for name in sorted(blocked)]
                 data = await _git_bytes([*args, "--", *filters], path)
             except _TooLarge:
                 excluded.append(RecoveryExcluded(layer=layer, path="", reason="too_large"))
@@ -466,7 +478,7 @@ class RecoveryStore:
             if not _safe_relpath(rel):
                 excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="unsafe_path"))
                 continue
-            if _CREDENTIAL_RE.search(rel):
+            if rel in blocked or _CREDENTIAL_RE.search(rel):
                 excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="credential_like"))
                 continue
             full = os.path.join(path, rel)

@@ -275,7 +275,7 @@ async def test_prepare_native_carries_previous_red_verdict(git_sandbox_feature):
             RosterSeat(label="b", backend="codex", model="model-b"),
         ]
     )
-    engine = _engine(base_path, fake_builder_factory({}), FakeSupervisor(["failed"]), roster=roster)
+    engine = _engine(base_path, fake_builder_factory({}), FakeSupervisor(["failed", "failed"]), roster=roster)
     plan = await engine.plan("demo", str(worktree))
     native_id = next(t.task_id for t in plan.chunks[0].tasks if t.native)
     prep = await engine.prepare_native("demo", str(worktree), native_id)
@@ -292,6 +292,12 @@ async def test_prepare_native_carries_previous_red_verdict(git_sandbox_feature):
     assert "test_y" in repair.validation_verdict
     assert repair.branch.endswith("-a2")
     assert (Path(repair.worktree_path) / "pkg" / f"t{n}.py").exists()
+    (Path(repair.worktree_path) / "pkg" / f"t{n}.py").write_text("# second failure\n")
+    second = await engine.merge("demo", str(worktree), native_id)
+    assert second.outcome == "validation_failed" and second.recovery_state == "captured"
+    with pytest.raises(engine_mod.CoderFailure) as blocked:
+        await engine.prepare_native("demo", str(worktree), native_id)
+    assert blocked.value.code == "recovery_review_required"
 
 
 @pytest.mark.parametrize("tier", ["task"])

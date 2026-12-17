@@ -959,6 +959,8 @@ async def test_tracked_credentials_never_enter_patches(tmp_path: Path) -> None:
     (repo / "ok.txt").write_text("authorized")
     _git("add", "-A", cwd=repo)
     _git("commit", "-m", "update", cwd=repo)
+    _git("mv", "ordinary.txt", "renamed.txt", cwd=repo)
+    (repo / "renamed.txt").write_text("edited after rename")
     (repo / ".env").write_text("private-index")
     _git("add", ".env", cwd=repo)
     (repo / ".env").write_text("private-worktree")
@@ -966,7 +968,7 @@ async def test_tracked_credentials_never_enter_patches(tmp_path: Path) -> None:
     snap = await store.capture(attempt_uid=UID, task_id="T", branch="b", path=str(repo), base_ref=base, declared=[])
     assert not snap.complete
     assert {e.layer for e in snap.excluded if e.path == ".env"} == {"committed", "staged", "unstaged"}
-    assert {"ordinary.txt", "credentials.json"} <= {e.path for e in snap.excluded}
+    assert {"ordinary.txt", "credentials.json", "renamed.txt"} <= {e.path for e in snap.excluded}
     stored = b"".join(_tree_bytes(store.snapshot_dir(UID, snap.digest)).values())
     assert b"private-" not in stored and b"authorized" in stored
 
@@ -1010,7 +1012,8 @@ async def test_resolution_replay_and_dispatch(git_sandbox_feature, noop_probe, d
         assert engine._recovery.pending_seed(EXEC_ID, task.task_id, str(worktree)) is None
 
 
-async def test_native_repair_seeds_fresh_worktree(git_sandbox_feature, noop_probe) -> None:
+@pytest.mark.parametrize("decision", ["repair", "discard"])
+async def test_native_repair_seeds_fresh_worktree(git_sandbox_feature, noop_probe, decision: str) -> None:
     """A native repair receives only the reviewed subset, in a different worktree."""
     worktree, _fb, base_path, _ix = git_sandbox_feature
     engine = SddCoderEngine(
@@ -1029,11 +1032,17 @@ async def test_native_repair_seeds_fresh_worktree(git_sandbox_feature, noop_prob
     task = await engine.merge(*args)
     assert task.recovery_state == "captured"
     items, last = await _read_pages(engine, worktree, task)
-    request = _decision(items, last, "native-repair", {"pkg/t1.py"}).model_copy(update={"decision": "repair"})
+    selected = {"pkg/t1.py"} if decision == "repair" else set()
+    request = _decision(items, last, "native-repair", selected).model_copy(update={"decision": decision})
+    engine._validation_reds[(EXEC_ID, task.task_id)] = (prep.branch, 1, "failed gate")
     await engine.resolve_recovery(*args, task.attempt_uid, request)
     repair = await engine.prepare_native(*args)
     target = Path(repair.worktree_path)
     assert target != source and repair.seat_label == prep.seat_label
+    if decision == "discard":
+        assert not (target / "pkg/t1.py").exists() and not (target / "notes.txt").exists()
+        assert not repair.validation_verdict
+        return
     assert (target / "pkg/t1.py").read_text() == "# keep\n"
     assert not (target / "notes.txt").exists()
     assert "read every page" in repair.validation_verdict
