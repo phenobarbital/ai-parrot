@@ -104,18 +104,21 @@ class ComplexityPolicy(BaseModel):
     """Versioned policy governing complexity classification and routing.
 
     Attributes:
-        version: Policy version string (e.g., 'v1').
+        version: Policy version string (default 'v2').
         strong_models: Tuple of allowed model identities for complex/unknown tasks.
         bands: Mapping from metric name to (min_points, max_points) tuples for scoring.
-            Each band contributes at most 2 points.
+            Each band contributes at most 2 points. `bands` is the single list of
+            scored metrics: a collected metric without a band (e.g. downstream_tasks
+            under the default policy) is evidence only -- it never adds points,
+            triggers a hard limit, or yields `unknown`.
         hard_limits: Mapping from metric name to threshold that triggers complex
-            classification directly, regardless of total_points (spec §2's three named
-            hard triggers only: cyclomatic_max, blast_symbols, downstream_tasks).
-        two_point_thresholds: Mapping from EVERY metric name to the value at/above which
-            it scores 2 points (spec's "inclusive bands" second boundary, all six
-            metrics: 11/21, 10/30, 4/8, 2/3, 5/8, 2/5). Distinct from hard_limits: scoring
+            classification directly, regardless of total_points (spec §2's named
+            hard triggers: cyclomatic_max, blast_symbols).
+        two_point_thresholds: Mapping from EVERY scored metric name to the value
+            at/above which it scores 2 points (spec's "inclusive bands" second
+            boundary: 11/21, 10/30, 4/8, 2/3, 5/8). Distinct from hard_limits: scoring
             2 points on weighted_files/modules/acceptance_criteria contributes to
-            total_points but never auto-triggers complex by itself, unlike the three
+            total_points but never auto-triggers complex by itself, unlike the
             hard_limits metrics.
         score_threshold: Total points at or above which a task is classified complex.
         timeout_seconds: Maximum seconds to wait for any measurement tool.
@@ -125,7 +128,7 @@ class ComplexityPolicy(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    version: str = "v1"
+    version: str = "v2"
     strong_models: Tuple[StrongModelIdentity, ...] = ()
     bands: Dict[str, Tuple[int, int]] = Field(
         default_factory=lambda: {
@@ -134,14 +137,12 @@ class ComplexityPolicy(BaseModel):
             "weighted_files": (0, 3),
             "modules": (0, 1),
             "acceptance_criteria": (0, 4),
-            "downstream_tasks": (0, 1),
         }
     )
     hard_limits: Dict[str, int] = Field(
         default_factory=lambda: {
             "cyclomatic_max": 21,
             "blast_symbols": 30,
-            "downstream_tasks": 5,
         }
     )
     two_point_thresholds: Dict[str, int] = Field(
@@ -151,7 +152,6 @@ class ComplexityPolicy(BaseModel):
             "weighted_files": 8,
             "modules": 3,
             "acceptance_criteria": 8,
-            "downstream_tasks": 5,
         }
     )
     score_threshold: int = 5

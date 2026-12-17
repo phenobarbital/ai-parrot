@@ -390,9 +390,9 @@ class TestComplexityEvaluation:
             "acceptance_criteria": MetricEvidence(
                 state="ok", value=7, reason="Many criteria", source="task_parser"
             ),  # 2 points (above band 5-8)
-            "downstream_tasks": MetricEvidence(
-                state="ok", value=3, reason="Several dependencies", source="task_parser"
-            ),  # 2 points (above band 2-5)
+            # downstream_tasks is evidence-only under the default v2 policy
+            # (FEAT-1040 G2): collected but never scored, so it contributes
+            # nothing to this sum.
         }
 
         evidence = base_evidence.model_copy(update={"metrics": metrics})
@@ -434,10 +434,35 @@ class TestComplexityEvaluation:
         assert assessment.classification == "complex"
         assert "hard_limit_blast_symbols" in assessment.reason_codes
 
-    def test_evaluate_complex_task_hard_limit_downstream(
+    def test_custom_policy_can_still_score_downstream(
         self, base_evidence: ComplexityEvidence, sample_policy: ComplexityPolicy
     ):
-        """Test evaluating a complex task based on downstream tasks hard limit."""
+        """A custom policy that still declares the downstream band, hard limit
+        and two-point threshold keeps the old behaviour (FEAT-1040 G2: leaving
+        the key out of `bands` is the opt-out mechanism, not a policy flag)."""
+        custom_policy = ComplexityPolicy(
+            bands={
+                "cyclomatic_max": (0, 10),
+                "blast_symbols": (0, 9),
+                "weighted_files": (0, 3),
+                "modules": (0, 1),
+                "acceptance_criteria": (0, 4),
+                "downstream_tasks": (0, 1),
+            },
+            hard_limits={
+                "cyclomatic_max": 21,
+                "blast_symbols": 30,
+                "downstream_tasks": 5,
+            },
+            two_point_thresholds={
+                "cyclomatic_max": 21,
+                "blast_symbols": 30,
+                "weighted_files": 8,
+                "modules": 3,
+                "acceptance_criteria": 8,
+                "downstream_tasks": 5,
+            },
+        )
         metrics: Dict[str, MetricEvidence] = {
             "downstream_tasks": MetricEvidence(
                 state="ok", value=7, reason="Many dependencies", source="task_parser"
@@ -445,10 +470,44 @@ class TestComplexityEvaluation:
         }
 
         evidence = base_evidence.model_copy(update={"metrics": metrics})
-        assessment = evaluate_complexity(evidence, sample_policy)
+        assessment = evaluate_complexity(evidence, custom_policy)
 
         assert assessment.classification == "complex"
         assert "hard_limit_downstream_tasks" in assessment.reason_codes
+
+    @pytest.mark.parametrize("state", ["ok", "unknown", "missing"])
+    def test_downstream_never_changes_classification(
+        self, base_evidence: ComplexityEvidence, sample_policy: ComplexityPolicy, state: str
+    ):
+        """AC5: under the default (v2) policy no `downstream_tasks` value or
+        state changes the classification -- a high value, an `unknown` state
+        and a missing key each leave a low-score task `standard`, because the
+        metric is evidence-only (not in `policy.bands`)."""
+        metrics: Dict[str, MetricEvidence] = {
+            "cyclomatic_max": MetricEvidence(state="ok", value=5, reason="Low complexity", source="ruff"),
+            "blast_symbols": MetricEvidence(state="ok", value=10, reason="Moderate symbols", source="wikitoolkit"),
+            "weighted_files": MetricEvidence(state="ok", value=2, reason="Few files", source="task_parser"),
+            "modules": MetricEvidence(state="ok", value=1, reason="Single module", source="task_parser"),
+            "acceptance_criteria": MetricEvidence(state="ok", value=3, reason="Few criteria", source="task_parser"),
+        }
+        if state == "ok":
+            metrics["downstream_tasks"] = MetricEvidence(
+                state="ok", value=22, reason="Many dependencies", source="dependency_collector"
+            )
+        elif state == "unknown":
+            metrics["downstream_tasks"] = MetricEvidence(
+                state="unknown", value=None, reason="Dependency graph invalid", source="dependency_collector"
+            )
+        # state == "missing": no downstream_tasks key at all.
+
+        evidence = base_evidence.model_copy(update={"metrics": metrics})
+        assessment = evaluate_complexity(evidence, sample_policy)
+
+        assert assessment.classification == "standard"
+        assert "downstream_tasks" not in assessment.component_points
+        # AC6: the evidence still records the collected value.
+        if state != "missing":
+            assert "downstream_tasks" in assessment.evidence.metrics
 
     def test_evaluate_unknown_task(self, base_evidence: ComplexityEvidence, sample_policy: ComplexityPolicy):
         """Test evaluating a task with unknown metrics."""
@@ -501,8 +560,8 @@ class TestComplexityEvaluation:
         a missing key exactly as much as an explicit unknown state."""
         metrics: Dict[str, MetricEvidence] = {
             "cyclomatic_max": MetricEvidence(state="ok", value=5, reason="measured", source="ruff"),
-            # blast_symbols, weighted_files, modules, acceptance_criteria,
-            # downstream_tasks are all absent from this dict entirely.
+            # blast_symbols, weighted_files, modules and acceptance_criteria
+            # are all absent from this dict entirely.
         }
 
         evidence = base_evidence.model_copy(update={"metrics": metrics})
@@ -559,9 +618,9 @@ class TestComplexityEvaluation:
         two_value: int,
     ):
         """weighted_files/modules/acceptance_criteria have no policy.hard_limits
-        entry (only cyclomatic_max/blast_symbols/downstream_tasks force an
-        auto-complex hard trigger), but the spec's own table still requires
-        ALL SIX metrics to reach 2 points at their own boundary
+        entry (only cyclomatic_max/blast_symbols force an auto-complex hard
+        trigger under the default v2 policy), but the spec's own table still
+        requires every scored metric to reach 2 points at its own boundary
         (policy.two_point_thresholds) -- a value at the two-point threshold
         must score 2, not get silently capped at 1 forever."""
         for value, expected_points in ((zero_value, 0), (one_value, 1), (two_value, 2)):

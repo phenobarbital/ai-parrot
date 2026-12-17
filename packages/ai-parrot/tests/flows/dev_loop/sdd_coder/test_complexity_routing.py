@@ -435,6 +435,97 @@ async def test_hard_limit_triggers_complex_classification(
     assert assigned_task.seat_label in ["s1", "s2"]
 
 
+async def test_doc_task_routes_to_plain_seat(
+    git_sandbox_feature, mixed_roster, noop_probe, strong_policy, monkeypatch
+):
+    """A docs task that references a high-impact symbol gets a plain seat.
+
+    FEAT-1040 G1+G2 integration: TASK-0001 is rewritten so it modifies
+    `README.md` (documentation -> cyclomatic not_applicable) and declares
+    `sym:pkg/hub.py#Hub`, a symbol in a file the task does NOT modify, so the
+    blast collector never queries it (edited-only rule) and reports
+    `not_applicable` -- no wiki plane exists in this sandbox, which also
+    proves none is needed for a referenced-only symbol. With downstream_tasks
+    evidence-only under the default v2 policy, nothing routes this task to a
+    strong seat: the real `plan()` classifies it `standard` and assigns the
+    plain seat `w1`.
+    """
+    worktree, feature_branch, base_path, index_path = git_sandbox_feature
+
+    doc_task_body = """# TASK-0001: Demo task 1
+
+**Feature**: FEAT-549 — demo
+**Status**: pending
+**Depends-on**: none
+
+## Files to Create / Modify
+
+| File | Action | Description |
+|---|---|---|
+| `README.md` | MODIFY | document the Hub symbol |
+
+## Complexity Contract
+
+```json
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "path": "README.md",
+      "action": "MODIFY"
+    }
+  ],
+  "contract_symbols": [
+    "sym:pkg/hub.py#Hub"
+  ]
+}
+```
+
+## Acceptance Criteria
+
+- [ ] README documents Hub
+"""
+    task_path = worktree / "sdd" / "tasks" / "active" / "TASK-0001-demo.md"
+    task_path.write_text(doc_task_body)
+    for args in (
+        ("add", "sdd/tasks/active/TASK-0001-demo.md"),
+        ("commit", "-m", "rewrite TASK-0001 as a docs task referencing Hub"),
+    ):
+        proc = await asyncio.create_subprocess_exec(
+            "git", *args, cwd=worktree, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        out, err = await proc.communicate()
+        assert proc.returncode == 0, f"git {' '.join(args)} failed: {err.decode()}\n{out.decode()}"
+
+    # No monkeypatch of _compute_assessment: the REAL collector and evaluator
+    # run against the sandbox. The roster keeps the default v2 policy (no
+    # downstream band) plus the strong-model allowlist.
+    engine = SddCoderEngine(
+        roster=mixed_roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_complexity_builder_factory({}),
+    )
+
+    plan = await engine.plan("demo", str(worktree))
+
+    assessment = plan.assessments["TASK-0001"]
+    assert assessment.classification == "standard"
+    # mixed_roster's strong_policy fixture pins version="v1" explicitly; the
+    # v2 default is covered by the model/evaluator tests. What matters here is
+    # that the roster's policy has no downstream band, so it cannot score.
+    assert "downstream_tasks" not in mixed_roster.complexity.bands
+    # Evidence still records downstream_tasks (AC6) even though it is unscored.
+    assert "downstream_tasks" in assessment.evidence.metrics
+    assert "downstream_tasks" not in assessment.component_points
+
+    assert [block for block in plan.routing_blocks if block.task_id == "TASK-0001"] == []
+
+    task_chunks = [task for chunk in plan.chunks for task in chunk.tasks if task.task_id == "TASK-0001"]
+    assert len(task_chunks) == 1
+    assert task_chunks[0].seat_label == "w1"  # the plain seat, never s1/s2
+
+
 async def test_native_preparation_respects_complexity(
     git_sandbox_feature, weak_roster, noop_probe, strong_policy, monkeypatch
 ):
