@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1039 - SDD Coder delivery recovery
 **Spec**: `sdd/specs/sdd-coder-delivery-recovery.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1-2h)
 **Depends-on**: TASK-6533, TASK-6534, TASK-6535, TASK-6536, TASK-6537, TASK-6538
@@ -103,3 +103,17 @@ Walk through the zero-commit fixture with a reusable test and forbidden edit. De
 Use the feature checkout and follow the approved spec. Verify dependencies in sdd/tasks/index/sdd-coder-delivery-recovery.json. Confirm anchors before editing. Run the listed checks, commit only declared changes and use parrot sdd task finalize with actual HEAD and evidence.
 
 ## Completion Note
+
+
+- Task: TASK-6539
+- Feature: sdd-coder-delivery-recovery
+- Implementation SHA: 692181ae7cc791f93fff90bfa9236736c09cd072
+- Closed at (UTC): 2026-12-17T00:56:57+00:00
+- Fix commits: 692181ae7cc791f93fff90bfa9236736c09cd072
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| deviation | Coder doc invented unimplemented API (5 decisions, per_path_records, recovery_unavailable); orchestrator rewrote the section against the code (692181ae7c). feedback coder-feedback:f769c3226ef32f79c90cb118. |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 63s · Tokens: 789k/4k |
