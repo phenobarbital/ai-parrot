@@ -199,4 +199,7 @@ async def test_from_config_catalogs_borrow(rows: _Rows) -> None:  # AC-7
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 212s
+
+Implemented `PgCatalogStore.shared()` (per class+DSN registry, locked), `identity` property, `reset_shared_catalog_stores()`, `_same_store()` value-identity gate in `DataCatalog.is_compatible_with`, and `from_config` now uses `shared()`. Review: zero corrections. Validation: datacatalog tests (51) and test_scoped_bot_lifecycle (44) pass, ruff clean. The broad merge-tier sweep timed out at 900 s on unrelated PandasAgent tests; it is re-run once for both tasks at the end.
+

@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-datacatalog-shared-store",
       "feature": "datacatalog-shared-store",
       "spec": "sdd/briefs/datacatalog-shared-store.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -27,7 +27,7 @@
       "parallelism_notes": "task 2 edits pg.py too and builds on shared()",
       "assigned_to": null,
       "started_at": "2026-12-17T13:29:12+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T13:47:50+00:00",
       "file": "sdd/briefs/datacatalog-shared-store/tasks/HOTFIX-datacatalog-shared-store-1-shared-store-identity.md"
     },
     {
