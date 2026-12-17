@@ -75,8 +75,8 @@
       "id": "TASK-6549",
       "title": "Take downstream_tasks out of the classification",
       "slug": "downstream-evidence-only",
-      "file": "sdd/tasks/active/TASK-6549-downstream-evidence-only.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6549-downstream-evidence-only.md",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -86,7 +86,8 @@
       "parallelism_notes": "test_doc_task_routes_to_plain_seat exercises the edited-only blast of _collect_wiki_blast from TASK-6548 (complexity_collectors.py).",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:24:28+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",
@@ -156,8 +157,8 @@
       "id": "TASK-6553",
       "title": "Escalate a standard task to a strong seat after one plain failure",
       "slug": "one-failure-escalation",
-      "file": "sdd/tasks/active/TASK-6553-one-failure-escalation.md",
-      "status": "in-progress",
+      "file": "sdd/tasks/completed/TASK-6553-one-failure-escalation.md",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -167,7 +168,8 @@
       "parallelism_notes": "Sets AttemptRecord.escalated_from, created by TASK-6552 (models.py).",
       "assigned_to": null,
       "started_at": "2026-12-17T00:03:59+00:00",
-      "completed_at": null
+      "completed_at": "2026-12-17T00:24:30+00:00",
+      "verification": "verified"
     },
     {
       "feature": "sdd-complexity-blast-scope",
