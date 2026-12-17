@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1037 — Agent Turn Performance Metrics
 **Spec**: `sdd/specs/agent-turn-performance-metrics.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6509
@@ -240,4 +240,15 @@ See `TestProviderRoles` above.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6513
+- Feature: agent-turn-performance-metrics
+- Implementation SHA: a17c6bbbf7a47c24db1dbc6fcb4099ba4ca305bc
+- Closed at (UTC): 2026-12-17T00:01:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
