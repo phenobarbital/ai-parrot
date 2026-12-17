@@ -292,7 +292,14 @@ class PgCatalogStore:
         loop = asyncio.get_running_loop()
         pool = self._pool
         if pool is not None:
-            return pool if self._pool_loop is loop else None
+            if self._pool_loop is loop:
+                return pool
+            owner = self._pool_loop
+            if owner is None or not owner.is_closed():
+                return None
+            # The owning loop is gone: its pool can never be used or closed again.
+            self._pool = None
+            self._pool_loop = None
         if time.monotonic() < self._pool_retry_at:
             return None
         lock = self._pool_lock
@@ -333,24 +340,31 @@ class PgCatalogStore:
             yield conn
 
     async def aclose(self) -> None:
-        """Close the pool when it belongs to the running loop; always drop the reference.
+        """Close the pool owned by the running loop; idempotent.
 
-        Idempotent: a second call is a no-op, and the next operation recreates the
-        pool lazily.
+        Serialised with pool creation through the per-loop lock. A pool owned by
+        another live loop is left untouched (only its owner can close it); one whose
+        loop is already closed is dropped. The next operation recreates the pool.
         """
-        pool = self._pool
-        pool_loop = self._pool_loop
-        self._pool = None
-        self._pool_loop = None
-        if pool is None:
-            return
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        if pool_loop is not running_loop:
-            return
-        await pool.wait_close(gracefully=True, timeout=5)
+        running_loop = asyncio.get_running_loop()
+        lock = self._pool_lock
+        if lock is None or self._pool_lock_loop is not running_loop:
+            lock = asyncio.Lock()
+            self._pool_lock = lock
+            self._pool_lock_loop = running_loop
+        async with lock:
+            pool = self._pool
+            pool_loop = self._pool_loop
+            if pool is None:
+                return
+            if pool_loop is not running_loop:
+                if pool_loop is None or pool_loop.is_closed():
+                    self._pool = None
+                    self._pool_loop = None
+                return
+            self._pool = None
+            self._pool_loop = None
+            await pool.wait_close(gracefully=True, timeout=5)
 
     async def _ensure_ready(self) -> None:
         """Run ``ensure_schema`` once per store instance."""

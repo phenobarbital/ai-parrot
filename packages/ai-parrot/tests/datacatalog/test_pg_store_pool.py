@@ -330,3 +330,33 @@ async def test_load_stored_catalog_rows_prefers_get_many(monkeypatch: pytest.Mon
     rows = await manager._load_stored_catalog_rows()
     assert per_id.get_calls == entry_ids  # per-id gather for stores without get_many
     assert rows == {eid: f"row:{eid}" for eid in entry_ids}
+
+
+async def test_pool_of_a_closed_loop_is_replaced() -> None:
+    """A pool owned by a loop that has since closed is dropped and rebuilt on the running loop."""
+    store = PgCatalogStore(dsn="postgres://fake", pool_size=2)
+    _attach_fresh_conn(store, _RecordingConn())
+
+    def _build_on_short_lived_loop() -> None:
+        asyncio.run(store.get(str(uuid4())))
+
+    await asyncio.to_thread(_build_on_short_lived_loop)
+    assert len(_FakePool.instances) == 1
+    assert store._pool_loop is not None and store._pool_loop.is_closed()
+    await store.get(str(uuid4()))
+    assert len(_FakePool.instances) == 2
+    assert store._pool is _FakePool.instances[1]
+
+
+async def test_aclose_from_another_loop_keeps_a_live_pool() -> None:
+    """aclose from a foreign loop must not orphan a pool whose own loop is still running."""
+    store = PgCatalogStore(dsn="postgres://fake", pool_size=2)
+    _attach_fresh_conn(store, _RecordingConn())
+    await store.get(str(uuid4()))
+    pool = _FakePool.instances[0]
+
+    await asyncio.to_thread(lambda: asyncio.run(store.aclose()))
+    assert store._pool is pool
+    assert pool.wait_close_calls == []
+    await store.aclose()
+    assert pool.wait_close_calls == [{"gracefully": True, "timeout": 5}]
