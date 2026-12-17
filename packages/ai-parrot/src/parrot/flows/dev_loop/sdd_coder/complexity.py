@@ -304,8 +304,12 @@ def _canonical_hash(obj: object) -> str:
 def evaluate_complexity(evidence: ComplexityEvidence, policy: ComplexityPolicy) -> ComplexityAssessment:
     """Evaluate task complexity based on collected evidence and policy.
 
-    Uses only the six metric keys fixed by TASK-3286. Inclusive bands are 11/21, 10/30, 4/8, 2/3, 5/8, 2/5;
-    hard triggers 21 cyclomatic, 30 blast, 5 descendants. Sum ≥5 is complex.
+    Scores the metrics named in `policy.bands` -- the policy is the single list
+    of scored metrics. A collected metric without a band (e.g. downstream_tasks
+    under the default v2 policy) is evidence only: it never adds points, never
+    triggers a hard limit, and never yields `unknown`. Inclusive bands are
+    11/21, 10/30, 4/8, 2/3, 5/8; hard triggers 21 cyclomatic, 30 blast.
+    Sum ≥5 is complex.
 
     Args:
         evidence: Collected evidence for the task.
@@ -318,15 +322,8 @@ def evaluate_complexity(evidence: ComplexityEvidence, policy: ComplexityPolicy) 
     reason_codes: List[str] = []
     total_points = 0
 
-    # Known metrics that contribute to complexity
-    metric_names = [
-        "cyclomatic_max",
-        "blast_symbols",
-        "weighted_files",
-        "modules",
-        "acceptance_criteria",
-        "downstream_tasks",
-    ]
+    # The policy names the scored metrics; a collected metric without a band is evidence only.
+    metric_names = list(policy.bands)
 
     # Calculate points for each metric. A metric ABSENT from evidence.metrics
     # (a defensive case -- a correctly-run collector always populates all six
