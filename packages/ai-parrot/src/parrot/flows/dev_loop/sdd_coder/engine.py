@@ -4011,7 +4011,61 @@ class SddCoderEngine:
             raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
         if receipt.decision == "discard":
             self._recovery_meta.pop(attempt_uid, None)
-        return {"receipt": receipt.model_dump(mode="json"), "replayed": not is_new}
+            return {"receipt": receipt.model_dump(mode="json"), "replayed": not is_new}
+        transfer = await self._transfer_reviewed(attempt_uid, resolution)
+        self._recovery_meta.pop(attempt_uid, None)  # the verified transfer released the hold
+        return {
+            "receipt": receipt.model_dump(mode="json"),
+            "replayed": not is_new,
+            "transfer": transfer,
+        }
+
+    async def _transfer_reviewed(self, attempt_uid: str, resolution: RecoveryResolution) -> Dict[str, Any]:
+        """Materialize the authorized versions into an owned fresh candidate and verify hashes before release.
+
+        The source attempt and its snapshot are never touched. Newly unauthorized scope, protected paths, unsafe
+        or ambiguous paths and base drift are refused before any write; on any failure the source stays held
+        and the stale receipts are invalidated so the attempt returns to review with the recorded cause. The
+        candidate still has to pass the ordinary seat, budget, fidelity, import, lint, test, review and merge
+        gates when it is dispatched; a successful transfer never means the task passed.
+
+        Returns:
+            The verified transfer record (``candidate_dir``, per-file hashes, documented exclusions).
+
+        Raises:
+            CoderFailure: ``recovery_scope_mismatch`` / ``recovery_stale``; nothing is erased.
+        """
+        meta = self._recovery_meta.get(attempt_uid)
+        if meta is None:
+            raise CoderFailure(
+                "recovery_stale",
+                f"attempt {attempt_uid} is not tracked by this engine after a restart; the source is retained",
+                attempt_uid=attempt_uid,
+            )
+        selected = sorted(d.path for d in resolution.paths if d.action == "reuse")
+        try:
+            task_md = await asyncio.to_thread(Path(meta["feature_worktree"], meta["task_file"]).read_text, "utf-8")
+            declared = sorted(parse_task_files(task_md))
+        except OSError as exc:
+            await self._recovery.reject_transfer(attempt_uid, "recovery_stale", f"task contract unreadable: {exc}")
+            raise CoderFailure("recovery_stale", f"task contract unreadable: {exc}", attempt_uid=attempt_uid) from exc
+        report = check_fidelity(declared, selected)
+        protected = [p for p in selected if is_protected_sdd_path(p)]
+        if not report.ok or protected:
+            bad = sorted(set(report.unexpected) | set(report.sdd_touched) | set(report.host_protected) | set(protected))
+            message = f"selected path(s) outside the authoritative contract or protected: {bad[:5]}"
+            await self._recovery.reject_transfer(attempt_uid, "recovery_scope_mismatch", message)
+            raise CoderFailure("recovery_scope_mismatch", message, attempt_uid=attempt_uid)
+        try:
+            return await self._recovery.transfer(
+                attempt_uid,
+                meta["execution_id"],
+                resolution,
+                base_cwd=meta["feature_worktree"],
+                current_ref=meta["feature_branch"],
+            )
+        except RecoveryReviewError as exc:
+            raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
 
     async def cleanup(
         self, feature: str, worktree: str, keep_conflicted: bool = True, execution_id: Optional[str] = None

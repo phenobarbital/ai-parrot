@@ -114,13 +114,15 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
-async def _git_bytes(args: Sequence[str], cwd: str, *, cap: int = MAX_BLOB_BYTES) -> bytes:
+async def _git_bytes(
+    args: Sequence[str], cwd: str, *, cap: int = MAX_BLOB_BYTES, env_extra: Optional[Dict[str, str]] = None
+) -> bytes:
     """Run git and return stdout bytes, bounded in time and size."""
     proc = await asyncio.create_subprocess_exec(
         "git",
         *args,
         cwd=cwd,
-        env=git_env(),
+        env={**git_env(), **(env_extra or {})},
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -903,3 +905,251 @@ class RecoveryStore:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
         return receipt, True
+
+    # -- verified selective transfer (FEAT-1039 M4) ----------------------------------------------------------
+
+    async def transfer(
+        self,
+        attempt_uid: str,
+        execution_id: str,
+        resolution: RecoveryResolution,
+        *,
+        base_cwd: str,
+        current_ref: str,
+    ) -> Dict[str, Any]:
+        """Materialize exactly the reused versions into a fresh private candidate and verify every byte.
+
+        The source attempt and the private snapshot are never modified. The hold is released only after the
+        candidate bytes and its durable manifest are verified. Any failure keeps the hold, records the cause,
+        invalidates the stale decision/report receipts (so review restarts) and raises.
+
+        Args:
+            attempt_uid: Attempt whose ``pending_transfer`` decision is being applied.
+            execution_id: Owning execution (must match the hold).
+            resolution: The recorded decision; its digest must equal the stored receipt's.
+            current_ref: The current integration tip; the recorded base must be its ancestor and no selected
+                path may have changed between them (base drift is refused before any write).
+            base_cwd: A checkout sharing the object database of the snapshot's ``base_ref`` (base content for
+                patch layers is read with ``git show``; nothing is ever checked out or applied there).
+
+        Returns:
+            The transfer record (``state == "verified"``, ``candidate_dir``, ``files``, ``excluded``).
+
+        Raises:
+            RecoveryReviewError: ``recovery_scope_mismatch`` / ``recovery_review_required`` /
+                ``recovery_stale``. Nothing is erased on error.
+        """
+        async with self.lock_for(attempt_uid):
+            # Ownership/decision checks run BEFORE the failure path so a foreign caller can never invalidate receipts.
+            snapshot, directory, prior = await asyncio.to_thread(
+                self._transfer_precheck_sync, attempt_uid, execution_id, resolution
+            )
+            if prior is not None:
+                return prior  # replay of a completed transfer
+            try:
+                record = await self._transfer_locked(
+                    attempt_uid, resolution, base_cwd, current_ref, snapshot, directory
+                )
+            except RecoveryReviewError as exc:
+                await asyncio.to_thread(self._fail_transfer_sync, attempt_uid, exc.code, exc.message)
+                raise
+            except (RecoveryCaptureError, OSError, _TooLarge, asyncio.TimeoutError, ValueError) as exc:
+                cause = f"{type(exc).__name__}: {exc}"
+                await asyncio.to_thread(self._fail_transfer_sync, attempt_uid, "recovery_stale", cause)
+                raise RecoveryReviewError("recovery_stale", f"transfer failed, source retained: {cause}") from exc
+            await self._release_locked(attempt_uid)
+            return record
+
+    async def reject_transfer(self, attempt_uid: str, code: str, cause: str) -> None:
+        """Return an attempt to review after a refused transfer: keep the hold, invalidate stale receipts."""
+        async with self.lock_for(attempt_uid):
+            await asyncio.to_thread(self._fail_transfer_sync, attempt_uid, code, cause)
+
+    def _fail_transfer_sync(self, attempt_uid: str, code: str, cause: str) -> None:
+        """Record why the transfer failed and invalidate the receipts so the attempt returns to review."""
+        attempt_dir = self._attempt_dir(attempt_uid)
+        with contextlib.suppress(OSError):
+            for tmp in attempt_dir.glob(".candidate-*"):
+                shutil.rmtree(tmp, ignore_errors=True)
+        failed = {"state": "failed", "code": code, "cause": cause[:1000]}
+        with contextlib.suppress(OSError):
+            _atomic_write(attempt_dir / "transfer.json", _canonical(failed))
+        for stale in ("decision.json", "review.json"):
+            with contextlib.suppress(OSError):
+                os.unlink(attempt_dir / stale)
+
+    def _transfer_precheck_sync(
+        self, attempt_uid: str, execution_id: str, res: RecoveryResolution
+    ) -> Tuple[RecoverySnapshot, Path, Optional[Dict[str, Any]]]:
+        _record, snapshot, directory = self._load_review_target(attempt_uid, execution_id)
+        attempt_dir = self._attempt_dir(attempt_uid)
+        stored = self._read_json(attempt_dir / "decision.json")
+        if not stored:
+            raise RecoveryReviewError("recovery_review_required", "no recorded decision to transfer")
+        receipt = RecoveryReceipt.model_validate(stored)
+        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        if receipt.payload_digest != payload_digest or receipt.snapshot_digest != snapshot.digest:
+            raise RecoveryReviewError("recovery_stale", "the resolution does not match the recorded decision")
+        if receipt.decision != "reuse" or receipt.state != "pending_transfer":
+            raise RecoveryReviewError("recovery_review_required", "only a reuse decision pending transfer transfers")
+        prior = self._read_json(attempt_dir / "transfer.json")
+        if prior and prior.get("state") == "verified" and prior.get("snapshot_digest") == snapshot.digest:
+            return snapshot, directory, prior
+        return snapshot, directory, None
+
+    async def _transfer_locked(
+        self,
+        attempt_uid: str,
+        res: RecoveryResolution,
+        base_cwd: str,
+        current_ref: str,
+        snapshot: RecoverySnapshot,
+        directory: Path,
+    ) -> Dict[str, Any]:
+        attempt_dir = self._attempt_dir(attempt_uid)
+        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        if not snapshot.complete:
+            raise RecoveryReviewError(
+                "recovery_review_required", "the snapshot is incomplete; no partial transfer is allowed"
+            )
+
+        selected = [(d.layer, d.path) for d in res.paths if d.action == "reuse"]
+        by_path: Dict[str, List[str]] = {}
+        folded: Dict[str, str] = {}
+        for layer, rel in selected:
+            reason = self._unsafe_reason(rel)
+            if reason:
+                raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: {reason}")
+            other = folded.setdefault(rel.casefold(), rel)
+            if other != rel:
+                raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: aliases {other}")
+            by_path.setdefault(rel, []).append(layer)
+        for rel, layers in by_path.items():
+            if len(layers) > 1:
+                raise RecoveryReviewError(
+                    "recovery_scope_mismatch", f"{rel}: several versions ({sorted(layers)}) selected; pick one layer"
+                )
+
+        try:
+            await _git_bytes(["merge-base", "--is-ancestor", snapshot.base_ref, current_ref], base_cwd)
+            drift = _split_nul(
+                await _git_bytes(
+                    ["diff", "--name-only", "-z", snapshot.base_ref, current_ref, "--", *by_path], base_cwd
+                )
+            )
+        except RecoveryCaptureError as exc:
+            raise RecoveryReviewError("recovery_stale", f"the base changed or cannot be verified: {exc}") from exc
+        if drift:
+            raise RecoveryReviewError("recovery_stale", f"base drift on selected path(s): {sorted(drift)[:5]}")
+
+        tmp = attempt_dir / f".candidate-{uuid.uuid4().hex}"
+        files: Dict[str, Dict[str, Any]] = {}
+        _private_dir(tmp)
+        for layer, rel in selected:
+            files[rel] = await self._materialize(snapshot, directory, tmp, layer, rel, base_cwd)
+        await asyncio.to_thread(self._verify_candidate_sync, tmp, files)
+        final = attempt_dir / f"candidate-{payload_digest[:16]}"
+        excluded = [{"layer": d.layer, "path": d.path, "reason": d.reason} for d in res.paths if d.action == "exclude"]
+        manifest = {
+            "state": "verified",
+            "attempt_uid": attempt_uid,
+            "snapshot_digest": snapshot.digest,
+            "request_id": res.request_id,
+            "candidate_dir": str(final),
+            "files": files,
+            "excluded": excluded,
+            "verified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        await asyncio.to_thread(self._publish_candidate_sync, tmp, final, manifest, attempt_dir)
+        return manifest
+
+    @staticmethod
+    def _unsafe_reason(rel: str) -> str:
+        if not _safe_relpath(rel):
+            return "unsafe path"
+        if _CREDENTIAL_RE.search(rel):
+            return "credential-like path"
+        if any(ch in rel for ch in "*?[]\\") or rel.startswith(".git/") or "/.git/" in rel or rel == ".git":
+            return "reserved or pattern path"
+        return ""
+
+    async def _materialize(
+        self, snapshot: RecoverySnapshot, directory: Path, cand: Path, layer: str, rel: str, base_cwd: str
+    ) -> Dict[str, Any]:
+        dest = cand / rel
+        _private_dir(dest.parent)
+        if dest.exists() or dest.is_symlink():
+            raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: collision in the candidate")
+        file_blob = next((b for b in snapshot.blobs if b.layer == layer and b.kind == "file" and b.path == rel), None)
+        if file_blob is not None:
+            data = await asyncio.to_thread((directory / file_blob.blob).read_bytes)
+            if hashlib.sha256(data).hexdigest() != file_blob.sha256:
+                raise RecoveryCaptureError(f"{rel}: stored bytes failed verification")
+            await asyncio.to_thread(_atomic_write, dest, data)
+            os.chmod(dest, 0o755 if file_blob.mode & 0o111 else 0o644)
+            return {"layer": layer, "sha256": file_blob.sha256, "size": len(data)}
+        if any(b.layer == layer and b.kind == "symlink" and b.path == rel for b in snapshot.blobs):
+            raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: symlinks are never transferred")
+        patch_blob = next((b for b in snapshot.blobs if b.layer == layer and b.kind == "patch"), None)
+        if patch_blob is None:
+            raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: no {layer} version in the snapshot")
+        section = self._patch_section((directory / patch_blob.blob).read_bytes(), rel)
+        try:
+            base = await _git_bytes(["show", f"{snapshot.base_ref}:{rel}"], base_cwd)
+        except RecoveryCaptureError:
+            base = b""  # a file the attempt created
+        if base:
+            await asyncio.to_thread(_atomic_write, dest, base)
+        patch_file = cand / f".{uuid.uuid4().hex}.patch"
+        await asyncio.to_thread(_atomic_write, patch_file, section)
+        try:
+            await _git_bytes(
+                ["apply", str(patch_file)], str(cand), env_extra={"GIT_CEILING_DIRECTORIES": str(cand.parent)}
+            )
+        except RecoveryCaptureError as exc:
+            raise RecoveryReviewError(
+                "recovery_stale", f"{rel}: the {layer} version does not apply to the recorded base: {exc}"
+            ) from exc
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(patch_file)
+        data = await asyncio.to_thread(dest.read_bytes)
+        os.chmod(dest, 0o644)
+        return {"layer": layer, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+    @staticmethod
+    def _patch_section(data: bytes, rel: str) -> bytes:
+        """The single ``diff --git`` section of *rel*; renames, deletions and mode-only changes are refused."""
+        wanted = f"diff --git a/{rel} b/{rel}".encode("utf-8", "surrogateescape")
+        for chunk in re.split(rb"(?m)^(?=diff --git )", data):
+            if chunk.split(b"\n", 1)[0] != wanted:
+                continue
+            if re.search(rb"(?m)^(rename (from|to) |deleted file mode |old mode |new mode |copy (from|to) )", chunk):
+                raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: rename, delete or mode change")
+            return chunk
+        raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: not found as a plain patch section")
+
+    @staticmethod
+    def _verify_candidate_sync(cand: Path, files: Dict[str, Dict[str, Any]]) -> None:
+        """Re-read the candidate: exactly the selected files, regular, with the recorded hashes."""
+        found: Set[str] = set()
+        for dirpath, _dirs, names in os.walk(cand):
+            for name in names:
+                full = Path(dirpath, name)
+                if full.is_symlink() or not full.is_file():
+                    raise RecoveryCaptureError(f"unexpected non-regular candidate entry {full.name}")
+                found.add(str(full.relative_to(cand)))
+        if found != set(files):
+            raise RecoveryCaptureError(
+                f"candidate content differs from the selection: {sorted(found ^ set(files))[:5]}"
+            )
+        for rel, meta in files.items():
+            if hashlib.sha256((cand / rel).read_bytes()).hexdigest() != meta["sha256"]:
+                raise RecoveryCaptureError(f"{rel}: candidate bytes failed verification")
+
+    @staticmethod
+    def _publish_candidate_sync(tmp: Path, final: Path, manifest: Dict[str, Any], attempt_dir: Path) -> None:
+        if final.exists():
+            shutil.rmtree(final)  # a previous failed run of the same decision; never the source or the snapshot
+        os.replace(tmp, final)
+        _atomic_write(attempt_dir / "transfer.json", _canonical(manifest))
