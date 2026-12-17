@@ -97,7 +97,7 @@ Five independent defects make the SDD install fragile outside the ai-parrot mono
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:e338e520ef391fdf49b78f65decd4f68b202269e27ee5d65f38b1956f941e2d8 evaluation_digest=sha256:e4689599c7f4380f83cb97a10696cceae1154ed3d0794249afd77b66b61d69c5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:023c493b3eb49dd91ba282d8ff9b4cb2d9bdb2f694e907daf32a1a740cfb8eac evaluation_digest=sha256:cb34cfd35b4b65c9cb3c0fd85744f3b5e1cb62058f9690f2f0b69c8bb97e91f3 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, sdd-tooling, skills, tools
 
@@ -339,6 +339,10 @@ Totals: 6 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `packages/ai-parrot/tests/knowledge/wiki/test_portable_mode_parity.py` | The existing truth table and launcher tests still pass (the new rung comes after the launcher). |
 | `tests/sdd_scripts/test_check_asset_sync.py` | Asset sources and `_assets/` stay byte-identical after the edits. |
 
+Baseline red on `dev` at `3da6f24f3a`, before this feature; do not fix it here:
+- `test_installer.py::test_rewrite_preserves_asset_names`;
+- `test_installer.py::test_shared_skill_headers_name_both_host_contracts[codex|google]`.
+
 ### Validation Contract
 
 tests:
@@ -349,9 +353,6 @@ tests:
 - tests/sdd_scripts/test_python_free_snippets.py
 markers: none
 
-Baseline red on `dev` at `3da6f24f3a`, before this feature; do not fix it here:
-- `test_installer.py::test_rewrite_preserves_asset_names`;
-- `test_installer.py::test_shared_skill_headers_name_both_host_contracts[codex|google]`.
 
 ### Test Data / Fixtures
 ```python
@@ -524,7 +525,7 @@ The `_assets/` copies of every edited asset source are regenerated with
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:e338e520ef391fdf49b78f65decd4f68b202269e27ee5d65f38b1956f941e2d8 evaluation_digest=sha256:e4689599c7f4380f83cb97a10696cceae1154ed3d0794249afd77b66b61d69c5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:023c493b3eb49dd91ba282d8ff9b4cb2d9bdb2f694e907daf32a1a740cfb8eac evaluation_digest=sha256:cb34cfd35b4b65c9cb3c0fd85744f3b5e1cb62058f9690f2f0b69c8bb97e91f3 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -581,10 +582,10 @@ Coverage:
       "path": "/home/thephoenixbird/TROC/projects/ai-parrot/sdd/specs/sdd-installer-fixes.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:e4689599c7f4380f83cb97a10696cceae1154ed3d0794249afd77b66b61d69c5",
+  "evaluation_digest": "sha256:cb34cfd35b4b65c9cb3c0fd85744f3b5e1cb62058f9690f2f0b69c8bb97e91f3",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:e338e520ef391fdf49b78f65decd4f68b202269e27ee5d65f38b1956f941e2d8",
+  "input_digest": "sha256:023c493b3eb49dd91ba282d8ff9b4cb2d9bdb2f694e907daf32a1a740cfb8eac",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
