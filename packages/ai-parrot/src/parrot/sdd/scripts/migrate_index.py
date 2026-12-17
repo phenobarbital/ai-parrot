@@ -34,7 +34,6 @@ from parrot.sdd.config import (
     load_sdd_config,
 )
 
-
 def _completed_at_of_group(tasks: list[dict[str, Any]]) -> str | None:
     """Return the maximum ``completed_at`` across a group, or ``None``.
 
