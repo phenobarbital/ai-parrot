@@ -1,0 +1,144 @@
+{
+  "feature": "a2ui-catalog-epson-executive-summary",
+  "feature_id": "FEAT-1044",
+  "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
+  "type": "feature",
+  "base_branch": "integ/epson-a2ui-parrot",
+  "created_at": "2026-12-17T22:09:24+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_thermometer_targets.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_category_tiles.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_micro_charts.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_dashboard_parity_gate.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_spec_vendored.py",
+          "packages/ai-parrot/tests/outputs/a2ui/test_catalog_parity.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_chart_guide_segments.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_guide.py",
+          "packages/ai-parrot/tests/outputs/a2ui/catalog/test_coverage_parity_gate.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:21e39944cb0afd2e47fd0293937cfa9292240485c9e49439e246308efb0012b6"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6568",
+      "slug": "thermometer-targets-gate",
+      "title": "Gate thermometer-targets: targetField, categoryHeader, targetStrip",
+      "feature_id": "FEAT-1044",
+      "feature": "a2ui-catalog-epson-executive-summary",
+      "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6568-thermometer-targets-gate.md",
+      "parallelism_notes": "independent first task (models/outputs.py, _interactions.py, _conformance.py)"
+    },
+    {
+      "id": "TASK-6569",
+      "slug": "category-tiles-gate",
+      "title": "Gate category-tiles: Chart variant 'tiles', iconMap, defaultIcon, totalTile",
+      "feature_id": "FEAT-1044",
+      "feature": "a2ui-catalog-epson-executive-summary",
+      "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6568"
+      ],
+      "parallel": true,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6569-category-tiles-gate.md",
+      "parallelism_notes": "TASK-6568 and TASK-6569 both modify models/outputs.py, _interactions.py and _conformance.py (serialize)"
+    },
+    {
+      "id": "TASK-6570",
+      "slug": "chart-guide-prose",
+      "title": "Guide prose for thermometer-targets and category-tiles",
+      "feature_id": "FEAT-1044",
+      "feature": "a2ui-catalog-epson-executive-summary",
+      "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6568",
+        "TASK-6569"
+      ],
+      "parallel": true,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6570-chart-guide-prose.md",
+      "parallelism_notes": "documents targetField/categoryHeader/targetStrip from TASK-6568 and iconMap/totalTile from TASK-6569"
+    },
+    {
+      "id": "TASK-6571",
+      "slug": "release-catalog-1-9-0",
+      "title": "Release catalog 1.9.0: open five gates (FEAT-985 TASK-6201 + FEAT-1044) in one export",
+      "feature_id": "FEAT-1044",
+      "feature": "a2ui-catalog-epson-executive-summary",
+      "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6568",
+        "TASK-6569",
+        "TASK-6570"
+      ],
+      "parallel": false,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6571-release-catalog-1-9-0.md",
+      "parallelism_notes": "exclusive: regenerates the shared catalog artifact; opens the gates TASK-6568/6569 define and the prose TASK-6570 adds"
+    },
+    {
+      "id": "TASK-6572",
+      "slug": "docs-catalog-gates",
+      "title": "Documentation — thermometer-targets and category-tiles in the A2UI wiki",
+      "feature_id": "FEAT-1044",
+      "feature": "a2ui-catalog-epson-executive-summary",
+      "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6568",
+        "TASK-6569",
+        "TASK-6570"
+      ],
+      "parallel": true,
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6572-docs-catalog-gates.md",
+      "parallelism_notes": "documents the gates of TASK-6568/6569 and the prose of TASK-6570"
+    }
+  ]
+}
