@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1043 — SDD installs that work in repositories other than ai-parrot
 **Spec**: `sdd/specs/sdd-installer-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6562
@@ -171,10 +171,16 @@ See spec §4 Unit Tests, M2 row.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6563
+- Feature: sdd-installer-fixes
+- Implementation SHA: 7b529c5cc94575b10fa66e5d878eff52d8e60d0d
+- Closed at (UTC): 2026-12-17T16:32:19+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Gate line fails closed when PARROT_SDD_CODER_PREFLIGHT=reachable. Merge-tier validation exit 0, only 3 baseline reds. AC10 follow-ups filed: issue:467ec4a3c053 (broad except in launcher preflight), issue:4cdde1872816 (empty/unsafe session_id denies all). |
+| seat_summary | Seat: minimax · Backend: nova · Model: minimax.minimax-m2.5 · Attempts: 1 · Duration: 93.6s · Tokens: 427938 in / 4914 out |

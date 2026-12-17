@@ -59,10 +59,10 @@
       "feature_id": "FEAT-1043",
       "feature": "sdd-installer-fixes",
       "spec": "sdd/specs/sdd-installer-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "assigned_to": null,
       "started_at": "2026-12-17T14:20:39+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-17T16:32:19+00:00",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -70,7 +70,8 @@
       ],
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6562: both modify packages/ai-parrot/src/parrot/sdd/installer.py and packages/ai-parrot/tests/sdd/test_installer_coder_gate.py.",
-      "file": "sdd/tasks/active/TASK-6563-coder-gate-fail-closed.md"
+      "file": "sdd/tasks/completed/TASK-6563-coder-gate-fail-closed.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6564",
