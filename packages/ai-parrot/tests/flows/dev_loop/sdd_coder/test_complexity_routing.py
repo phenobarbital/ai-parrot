@@ -435,9 +435,7 @@ async def test_hard_limit_triggers_complex_classification(
     assert assigned_task.seat_label in ["s1", "s2"]
 
 
-async def test_doc_task_routes_to_plain_seat(
-    git_sandbox_feature, mixed_roster, noop_probe, strong_policy, monkeypatch
-):
+async def test_doc_task_routes_to_plain_seat(git_sandbox_feature, mixed_roster, noop_probe, strong_policy, monkeypatch):
     """A docs task that references a high-impact symbol gets a plain seat.
 
     FEAT-1040 G1+G2 integration: TASK-0001 is rewritten so it modifies
