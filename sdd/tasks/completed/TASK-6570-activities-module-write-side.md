@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1044 — Field-service activities in OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fso-activities.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6569
@@ -237,4 +237,4 @@ async def test_never_cancels() -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified. Deviation recorded in the task (user_message callable). 13 tests in test_fieldservice_activities.py pass; ruff and black clean. Sequential fallback. Close: no omissions.

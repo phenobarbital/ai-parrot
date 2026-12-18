@@ -104,7 +104,7 @@ BATCH1 = {
     "odoo_get_return_summary",
     "odoo_complete_fso",
 }
-BATCH2 = {"odoo_get_fso_detail", "odoo_create_return_draft"}
+BATCH2 = {"odoo_get_fso_detail", "odoo_create_return_draft", "odoo_complete_fso_activities"}
 DEFERRED = {"odoo_validate_loading_pick", "odoo_validate_returns"}
 _STAGES = {1: ("New", False), 2: ("Completed", True), 3: ("Cancelled", True)}
 # what fsm.stage.name reads as for a Spanish-speaking integration user unless the call pins lang=en_US
@@ -193,6 +193,7 @@ def test_inherited_confirmation_metadata() -> None:
 def test_write_tool_carries_permission_metadata() -> None:
     tools = {t.name: t for t in _make_fieldservice_toolkit().get_tools()}
     assert tools["odoo_complete_fso"]._required_permissions == frozenset({"odoo.write"})
+    assert tools["odoo_complete_fso_activities"]._required_permissions == frozenset({"odoo.write"})
     for read_tool in ("odoo_get_today_fsos", "odoo_get_kiosk", "odoo_get_loading_summary", "odoo_get_return_summary"):
         assert not getattr(tools[read_tool], "_required_permissions", None)
 
@@ -1158,7 +1159,7 @@ async def test_fso_detail_unreadable_kiosk_degrades_and_pending_comes_from_picki
     routes[("fsm.location", "read")] = kiosk_down
     transport = _fake_transport(routes)
     detail = await _make_fieldservice_toolkit(transport=transport, company_id=9).get_fso_detail(1)
-    assert detail.location is None and detail.warnings == ["kiosk_unreadable"]
+    assert detail.location is None and detail.warnings == ["kiosk_unreadable", "activities_unsupported"]
     assert detail.returns and detail.returns_pending is True
     domains = [c[2][0] for c in _calls(transport, "search_read", "stock.picking")]
     assert len(domains) == 1  # one picking query: returns_pending is derived from it

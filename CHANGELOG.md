@@ -8,6 +8,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Added
+- `OdooFieldServiceToolkit`: field-service activities (OCA `fieldservice_activity`). `get_fso_detail` returns the
+  order's activities and pending required ones; `complete_fso` refuses before approval while a required activity
+  would stay open and accepts `activity_ids` to complete them under the same approval; new
+  `complete_fso_activities` tool. Activity writes are read back and attributed to the representative's Odoo user.
 - `DatabaseQueryToolkit` and `QuerySourceToolkit` log a startup warning when no `data_catalog` is
   configured (every call is denied since 3.0.0).
 
