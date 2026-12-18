@@ -8,6 +8,14 @@ from pydantic import ValidationError
 
 from parrot_tools.odoo import fieldservice_activities as activities
 from parrot_tools.odoo.fieldservice import _server_answered, _user_error_message
+from .test_fieldservice_toolkit import (
+    _approval,
+    _calls,
+    _complete_routes,
+    _detail_routes,
+    _fake_transport,
+    _make_fieldservice_toolkit,
+)
 from parrot_tools.odoo.models import (
     CompleteFsoActivitiesInput,
     CompleteFsoInput,
@@ -316,3 +324,272 @@ async def test_never_cancels() -> None:
     await _apply(ex, [_act(1), _act(2)], [1, 2], author=42)
     assert all(c[1] != "action_cancel" for c in ex.calls)
     assert all("state" not in (c[2][1] if c[1] == "write" else {}) for c in ex.calls)
+
+
+# ---------------------------------------------------------------------------------------------- toolkit wiring
+
+
+def _row(id_: int, name: str, *, required: bool = False, state: str = "todo") -> dict:
+    return {
+        "id": id_, "name": name, "required": required, "state": state, "sequence": id_,
+        "completed_by": False, "completed_on": False, "fsm_order_id": [1, "FSO/00001"],
+    }  # fmt: skip
+
+
+def _activity_routes(base: dict, acts: list[dict], *, relation: list[int] | None = None, on_done=None) -> dict:
+    """Add fsm.activity / fsm.order relation / fsm.person / res.users routes (stateful) to *base*."""
+    state = {a["id"]: dict(a) for a in acts}
+    order_read = base.get(("fsm.order", "read"), lambda a, k: [])
+
+    def read_order(args, kwargs):
+        if (kwargs or {}).get("fields") == ["order_activity_ids"]:
+            return [{"id": 1, "order_activity_ids": list(state) if relation is None else relation}]
+        return order_read(args, kwargs)
+
+    def read_activity(args, kwargs):
+        row = state.get(args[0][0])
+        return [dict(row)] if row else []
+
+    def action_done(args, kwargs):
+        if on_done:
+            on_done(args[0][0], state)
+        else:
+            state[args[0][0]]["state"] = "done"
+        return None
+
+    def write(args, kwargs):
+        state[args[0][0]].update(kwargs_vals := args[1])
+        if "completed_by" in kwargs_vals:
+            state[args[0][0]]["completed_by"] = [kwargs_vals["completed_by"], "U"]
+        return True
+
+    routes = dict(base)
+    routes.update(
+        {
+            ("fsm.order", "read"): read_order,
+            ("fsm.order", "fields_get"): lambda a, k: {"order_activity_ids": {}},
+            ("fsm.activity", "fields_get"): lambda a, k: {f: {} for f in activities.ACTIVITY_FIELDS},
+            ("fsm.activity", "search_read"): lambda a, k: [dict(r) for r in state.values()],
+            ("fsm.activity", "read"): read_activity,
+            ("fsm.activity", "action_done"): action_done,
+            ("fsm.activity", "write"): write,
+            ("fsm.person", "read"): lambda a, k: [{"id": 7, "partner_id": [70, "Rep P"]}],
+            ("res.users", "search_read"): lambda a, k: [{"id": 42, "name": "Rep One"}],
+        }
+    )
+    routes["state"] = state  # type: ignore[assignment]  # exposed for assertions; stripped by _tk
+    return routes
+
+
+def _tk(routes: dict, *, approve: bool = True, **kwargs):
+    state = routes.pop("state", None)
+    transport = _fake_transport(routes)
+    manager = _approval(value=approve)
+    toolkit = _make_fieldservice_toolkit(
+        transport=transport, human_manager=manager, approval_targets={7: ["m"]}, **kwargs
+    )
+    return toolkit, transport, manager, state
+
+
+def _writes(transport) -> list:
+    return _calls(transport, "action_done") + _calls(transport, "write", "fsm.activity")
+
+
+async def test_detail_lists_activities_and_pending() -> None:
+    acts = [_row(1, "Photo", required=True), _row(2, "Sign", required=True), _row(3, "Done one", state="done")]
+    acts[2]["completed_by"] = [5, "U"]
+    toolkit, _t, _m, _s = _tk(_activity_routes(_detail_routes(), acts))
+    detail = await toolkit.get_fso_detail(1)
+    assert [a.id for a in detail.activities] == [1, 2, 3]
+    assert detail.activities_pending == ["Photo", "Sign"]
+    assert detail.activities[0].completed_by is None and "fsm_order_id" not in detail.activities[0].model_dump()
+    assert "activities_unsupported" not in detail.warnings
+
+
+async def test_detail_zero_activities_supported() -> None:
+    toolkit, _t, _m, _s = _tk(_activity_routes(_complete_routes([1, 1, 2]), []))
+    result = await toolkit.complete_fso(1)
+    assert result.status == "completed" and result.warnings == []
+    detail = await _tk(_activity_routes(_detail_routes(), []))[0].get_fso_detail(1)
+    assert detail.activities == [] and "activities_unsupported" not in detail.warnings
+
+
+async def test_detail_activities_unsupported_is_cached_and_unreadable_is_not() -> None:
+    toolkit, transport, _m, _s = _tk(_detail_routes())
+    detail = await toolkit.get_fso_detail(1)
+    assert detail.activities == [] and "activities_unsupported" in detail.warnings
+    await toolkit.get_fso_detail(1)
+    assert len(_calls(transport, "fields_get", "fsm.activity")) == 1  # successful (definitive) probe cached
+
+    calls = {"n": 0}
+
+    def flaky(args, kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OdooRPCError("access denied", error_data={"faultCode": 1})
+        return {f: {} for f in activities.ACTIVITY_FIELDS}
+
+    routes = _activity_routes(_detail_routes(), [_row(1, "A")])
+    routes[("fsm.activity", "fields_get")] = flaky
+    toolkit, _t, _m, _s = _tk(routes)
+    first = await toolkit.get_fso_detail(1)
+    assert first.activities == [] and "activities_unreadable" in first.warnings
+    second = await toolkit.get_fso_detail(1)
+    assert [a.id for a in second.activities] == [1] and calls["n"] == 2
+
+
+async def test_snapshot_incomplete_is_unreadable() -> None:
+    routes = _activity_routes(_detail_routes(), [_row(1, "A")], relation=[1, 2])
+    toolkit, transport, manager, _s = _tk(routes)
+    detail = await toolkit.get_fso_detail(1)
+    assert detail.activities == [] and "activities_unreadable" in detail.warnings
+    routes = _activity_routes(_complete_routes([1]), [_row(1, "A")], relation=[1, 2])
+    toolkit, transport, manager, _s = _tk(routes)
+    result = await toolkit.complete_fso(1, [1])
+    assert (result.status, result.warnings) == ("error", ["activities_unreadable"])
+    manager.request_human_input.assert_not_awaited()
+    assert _writes(transport) == []
+
+
+async def test_no_addon_keeps_existing_reads_and_complete_unchanged() -> None:
+    toolkit, transport, _m, _s = _tk(_complete_routes([1, 1, 2]))
+    result = await toolkit.complete_fso(1)
+    assert result.status == "completed" and result.warnings == [] and result.activities == []
+    assert result.activities_applied is False
+    assert all("order_activity_ids" not in str(c) for c in _calls(transport, "read", "fsm.order"))
+
+
+async def test_complete_refused_before_approval_when_required_pending() -> None:
+    acts = [_row(1, "Photo", required=True), _row(2, "Sign", required=True)]
+    toolkit, transport, manager, _s = _tk(_activity_routes(_complete_routes([1]), acts))
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.warnings) == ("blocked", ["activities_pending"])
+    assert result.detail == "Pending required activities: Photo, Sign"
+    manager.request_human_input.assert_not_awaited()
+    assert _writes(transport) == [] and _calls(transport, "action_complete") == []
+
+
+async def test_optional_pending_does_not_block() -> None:
+    toolkit, transport, _m, _s = _tk(_activity_routes(_complete_routes([1, 1, 2]), [_row(1, "Opt")]))
+    result = await toolkit.complete_fso(1)
+    assert result.status == "completed" and len(_calls(transport, "action_complete")) == 1
+
+
+async def test_input_validation_direct_call() -> None:
+    toolkit, transport, _m, _s = _tk(_activity_routes(_complete_routes([1]), [_row(1, "A")]))
+    for bad in ([1, 1], [0], list(range(1, 22))):
+        with pytest.raises(ValidationError):
+            await toolkit.complete_fso(1, bad)
+    assert transport.execute_kw.await_count == 0
+
+
+async def test_order_refusal_table_for_complete_fso() -> None:
+    acts = [_row(1, "A")]
+    cases = [
+        (_complete_routes([2]), [1], {}, ("conflict", ["order_closed"])),
+        (_complete_routes([2]), None, {}, ("already_complete", [])),
+        (_complete_routes([3]), [1], {}, ("conflict", ["order_closed_not_completed"])),
+        (_complete_routes([1], person=None), [1], {}, ("denied", ["no_representative"])),
+        (_complete_routes([1], company=(6, "X")), [1], {"company_id": 5}, ("error", ["out_of_company"])),
+        (_complete_routes([1], pending=True), [1], {}, ("blocked", ["returns_pending"])),
+    ]
+    for base, ids, kw, expected in cases:
+        toolkit, transport, manager, _s = _tk(_activity_routes(base, acts), **kw)
+        result = await toolkit.complete_fso(1, ids)
+        assert (result.status, result.warnings) == expected
+        manager.request_human_input.assert_not_awaited()
+        assert _writes(transport) == []
+
+
+async def test_single_approval_names_everything() -> None:
+    acts = [_row(1, "Photo\nshot", required=True), _row(2, "Photo\nshot")]
+    toolkit, _t, manager, _s = _tk(_activity_routes(_complete_routes([1, 1, 2]), acts))
+    await toolkit.complete_fso(1, [1, 2])
+    assert manager.request_human_input.await_count == 1
+    question = manager.request_human_input.await_args.args[0].question
+    assert "\n" not in question
+    assert "FSO/00001" in question and "Photo shot (#1)" in question and "(#2)" in question
+    assert "completed by Rep One" in question
+    toolkit, _t, manager, _s = _tk(_activity_routes(_complete_routes([1, 1, 2]), acts))
+    await toolkit.complete_fso(1)  # required activity pending → refused, never asked
+    assert manager.request_human_input.await_count == 0
+
+
+async def test_activity_changed_after_approval_is_conflict() -> None:
+    acts = [_row(1, "Photo", required=True)]
+    routes = _activity_routes(_complete_routes([1, 1, 2]), acts)
+    toolkit, transport, manager, state = _tk(routes)
+
+    async def change(*a, **k):
+        state[1]["name"] = "Renamed"  # renamed while the approval is pending
+        return manager.request_human_input.return_value
+
+    manager.request_human_input.side_effect = change
+    result = await toolkit.complete_fso(1, [1])
+    assert (result.status, result.warnings) == ("conflict", ["activities_changed_after_approval"])
+    assert _writes(transport) == [] and _calls(transport, "action_complete") == []
+
+
+async def test_new_required_activity_after_approval_is_conflict_for_complete_fso() -> None:
+    routes = _activity_routes(_complete_routes([1, 1, 2]), [_row(1, "A"), _row(2, "Req", required=True, state="done")])
+    toolkit, transport, manager, state = _tk(routes)
+
+    async def change(*a, **k):
+        state[2]["state"] = "todo"
+        return manager.request_human_input.return_value
+
+    manager.request_human_input.side_effect = change
+    result = await toolkit.complete_fso(1, [1])
+    assert result.warnings == ["activities_changed_after_approval"] and _writes(transport) == []
+
+
+async def test_complete_with_activities_then_order() -> None:
+    acts = [_row(1, "Photo", required=True), _row(2, "Sign", required=True)]
+    toolkit, transport, manager, state = _tk(_activity_routes(_complete_routes([1, 1, 2]), acts))
+    result = await toolkit.complete_fso(1, [2, 1])
+    assert result.status == "completed" and result.applied is True and result.activities_applied is True
+    assert [(o.activity_id, o.outcome) for o in result.activities] == [(1, "done"), (2, "done")]
+    assert state[1]["completed_by"] == [42, "U"]
+    assert manager.request_human_input.await_count == 1
+    assert len(_calls(transport, "action_complete")) == 1 and len(_calls(transport, "action_done")) == 2
+
+
+async def test_activities_kept_when_order_step_fails() -> None:
+    routes = _activity_routes(_complete_routes([1, 1, 1]), [_row(1, "A", required=True)])
+    routes[("fsm.order", "action_complete")] = lambda a, k: (_ for _ in ()).throw(
+        OdooRPCError("no", error_data={"faultCode": 2, "faultString": "You must complete activity"})
+    )
+    toolkit, transport, _m, _s = _tk(routes)
+    result = await toolkit.complete_fso(1, [1])
+    assert result.status == "error" and result.applied is False and result.activities_applied is True
+    assert [o.outcome for o in result.activities] == ["done"]
+    assert len(_calls(transport, "action_complete")) == 1
+
+
+async def test_activities_kept_when_order_commit_then_raise() -> None:
+    routes = _activity_routes(_complete_routes([1, 1, 2]), [_row(1, "A", required=True)])
+    routes[("fsm.order", "action_complete")] = lambda a, k: (_ for _ in ()).throw(TimeoutError("late"))
+    toolkit, _t, _m, _s = _tk(routes)
+    result = await toolkit.complete_fso(1, [1])
+    assert result.status == "completed" and result.applied is True and "action_complete_unconfirmed" in result.warnings
+    assert result.activities_applied is True and [o.outcome for o in result.activities] == ["done"]
+
+
+async def test_partial_never_completes_order() -> None:
+    def on_done(aid, state):
+        if aid == 2:
+            raise TimeoutError("t")  # unanswered, stays todo
+        state[aid]["state"] = "done"
+
+    routes = _activity_routes(_complete_routes([1, 1, 2]), [_row(1, "A"), _row(2, "B")], on_done=on_done)
+    toolkit, transport, _m, _s = _tk(routes)
+    result = await toolkit.complete_fso(1, [1, 2])
+    assert result.status == "partial" and result.applied is False and result.activities_applied is True
+    assert [o.outcome for o in result.activities] == ["done", "unknown"]
+    assert _calls(transport, "action_complete") == []
+    first_unknown = _activity_routes(
+        _complete_routes([1, 1, 2]), [_row(1, "A")], on_done=lambda i, s: (_ for _ in ()).throw(TimeoutError())
+    )
+    toolkit, _t, _m, _s = _tk(first_unknown)
+    result = await toolkit.complete_fso(1, [1])
+    assert result.status == "partial" and result.activities_applied is None

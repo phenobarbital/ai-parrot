@@ -1158,7 +1158,7 @@ async def test_fso_detail_unreadable_kiosk_degrades_and_pending_comes_from_picki
     routes[("fsm.location", "read")] = kiosk_down
     transport = _fake_transport(routes)
     detail = await _make_fieldservice_toolkit(transport=transport, company_id=9).get_fso_detail(1)
-    assert detail.location is None and detail.warnings == ["kiosk_unreadable"]
+    assert detail.location is None and detail.warnings == ["kiosk_unreadable", "activities_unsupported"]
     assert detail.returns and detail.returns_pending is True
     domains = [c[2][0] for c in _calls(transport, "search_read", "stock.picking")]
     assert len(domains) == 1  # one picking query: returns_pending is derived from it
