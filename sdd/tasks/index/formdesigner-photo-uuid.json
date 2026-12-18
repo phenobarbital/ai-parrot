@@ -81,7 +81,7 @@
       "feature_id": "FEAT-1045",
       "feature": "formdesigner-photo-uuid",
       "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -91,8 +91,9 @@
       "parallelism_notes": "asserts the photo_uuid key in the /file-upload response, which exists only once TASK-6574 adds FileEnvelope.photo_uuid (core/file_envelope.py)",
       "assigned_to": null,
       "started_at": "2026-12-18T20:19:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6576-photo-uuid-integration-tests.md"
+      "completed_at": "2026-12-18T20:23:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6576-photo-uuid-integration-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6577",
