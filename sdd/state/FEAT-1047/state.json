@@ -1,0 +1,87 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1047",
+  "feature_slug": "semantic-data-access-integration",
+  "started_at": "2026-12-18T23:27:48Z",
+  "updated_at": "2026-12-18T23:48:45Z",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "raw_path": "sdd/state/FEAT-1047/source.md",
+    "fetched_at": "2026-12-18T23:28:53Z",
+    "summary_oneline": "Unified semantic data access for agent definitions, DataCatalog and DatasetManager"
+  },
+  "mode": "enrichment",
+  "phase": "proposal_drafted",
+  "phases": {
+    "source": {
+      "status": "completed"
+    },
+    "plan": {
+      "status": "completed",
+      "wiki_available": true,
+      "queries_total": 35,
+      "approved_by_user": true,
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-1047/research_plan.json"
+    },
+    "research": {
+      "status": "completed",
+      "started_at": "2026-12-18T23:29:58Z",
+      "queries_executed": 35,
+      "queries_skipped": 0,
+      "depth_reached": 2,
+      "files_read": 20,
+      "grep_calls": 9,
+      "git_calls": 2,
+      "wall_seconds": 78,
+      "truncated": false,
+      "completed_at": "2026-12-18T23:31:15Z",
+      "duration_seconds": 78
+    },
+    "synthesis": {
+      "status": "completed",
+      "synthesis_path": "sdd/state/FEAT-1047/synthesis.json",
+      "overall_confidence": "medium",
+      "claims_total": 6,
+      "claims_high_conf": 4,
+      "claims_medium_conf": 2,
+      "claims_low_conf": 0,
+      "unknowns_count": 3,
+      "lint_passed": true,
+      "lint_iterations": 1,
+      "approved_by_user": true
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 3,
+      "questions_answered": 3
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/semantic-data-access-integration.proposal.md",
+      "commit_sha": null,
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "The reviewed hybrid design and answers U1–U3 settle the architectural choices. Specify the authorization and revocation tests before implementation."
+    }
+  },
+  "budget": {
+    "profile": "loose",
+    "max_files_read": 100,
+    "max_grep_calls": 60,
+    "max_git_calls": 20,
+    "max_depth": 3,
+    "max_wall_seconds": 900
+  },
+  "consumed": {
+    "files_read": 20,
+    "grep_calls": 9,
+    "git_calls": 2,
+    "wall_seconds": 78
+  },
+  "resume_hint": {
+    "next_phase": "committed",
+    "next_action": "Verify proposal and commit scoped artifacts"
+  },
+  "detected_mode": "enrichment"
+}
