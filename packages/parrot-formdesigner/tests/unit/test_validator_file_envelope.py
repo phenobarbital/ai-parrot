@@ -166,3 +166,69 @@ def _one_field_form(field_type: FieldType):
         title={"en": "T"},
         sections=[FormSection(section_id="s", fields=[_field(field_type)])],
     )
+
+
+VALID_UUID = "9ced0b6f-9ff1-4ac8-849f-f392597dc84e"
+_ENV = {"filename": "a.jpg", "content_type": "image/jpeg", "size": 1, "blob_ref": "s3://b/k"}
+
+
+class TestPhotoUuid:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pu", [VALID_UUID, VALID_UUID.upper(), None])
+    async def test_photo_uuid_round_trip_all_upload_types(self, validator: FormValidator, pu):
+        env = {**_ENV, "photo_uuid": pu}
+        cases = [
+            (FieldType.FILE, env),
+            (FieldType.IMAGE, env),
+            (FieldType.IMAGE_DROPZONE, env),
+            (FieldType.IMAGE_DROPZONE, [env]),
+            (FieldType.MULTI_UPLOAD, [env]),
+        ]
+        for ft, value in cases:
+            result = await validator.validate(_one_field_form(ft), {"upload": value})
+            assert result.is_valid, (ft, result.errors)
+            assert result.sanitized_data["upload"] == value
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bad", ["not-a-uuid", 123, {}, "{" + VALID_UUID + "}"])
+    async def test_photo_uuid_malformed_rejected_submit(self, validator: FormValidator, bad):
+        env = {**_ENV, "photo_uuid": bad}
+        for ft in (FieldType.FILE, FieldType.IMAGE, FieldType.IMAGE_DROPZONE):
+            result = await validator.validate(_one_field_form(ft), {"upload": env})
+            assert not result.is_valid
+            assert any("photo_uuid must be a UUID" in e for e in result.errors["upload"])
+        for ft in (FieldType.IMAGE_DROPZONE, FieldType.MULTI_UPLOAD):
+            result = await validator.validate(_one_field_form(ft), {"upload": [_ENV, env]})
+            assert not result.is_valid
+            assert any("item 1 photo_uuid must be a UUID" in e for e in result.errors["upload"])
+
+    @pytest.mark.asyncio
+    async def test_photo_uuid_absent_unchanged(self, validator: FormValidator):
+        result = await validator.validate(_one_field_form(FieldType.FILE), {"upload": dict(_ENV)})
+        assert result.is_valid
+        assert "photo_uuid" not in result.sanitized_data["upload"]
+
+    def test_legacy_mappers_carry_photo_uuid(self):
+        from parrot_formdesigner.services.validators import (
+            _map_legacy_dropzone,
+            _map_legacy_multi_upload_item,
+        )
+
+        drop = {"name": "a.png", "type": "image/png", "size": 1, "dataUrl": "data:x"}
+        multi = {"answer": "data:y", "blob_ref": "s3://b/k", "display": "a"}
+        assert _map_legacy_dropzone({**drop, "photo_uuid": VALID_UUID})["photo_uuid"] == VALID_UUID
+        assert _map_legacy_multi_upload_item({**multi, "photo_uuid": VALID_UUID})["photo_uuid"] == VALID_UUID
+        assert "photo_uuid" not in _map_legacy_dropzone(drop)
+        assert "photo_uuid" not in _map_legacy_multi_upload_item(multi)
+
+    @pytest.mark.asyncio
+    async def test_legacy_shape_malformed_photo_uuid_rejected(self, validator: FormValidator):
+        drop = {"name": "a.png", "type": "image/png", "size": 1, "dataUrl": "data:x", "photo_uuid": "not-a-uuid"}
+        result = await validator.validate(_one_field_form(FieldType.IMAGE_DROPZONE), {"upload": drop})
+        assert not result.is_valid
+        assert any("photo_uuid must be a UUID" in e for e in result.errors["upload"])
+
+        multi = [{"answer": "data:y", "blob_ref": "s3://b/k", "display": "a", "photo_uuid": "not-a-uuid"}]
+        result = await validator.validate(_one_field_form(FieldType.MULTI_UPLOAD), {"upload": multi})
+        assert not result.is_valid
+        assert any("item 0 photo_uuid must be a UUID" in e for e in result.errors["upload"])

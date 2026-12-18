@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from ..core.mime_match import file_type_allowed
+from ..core.file_envelope import PHOTO_UUID_PATTERN, UPLOAD_FIELD_TYPES
 from ..core._location_data import is_valid_iso_country_code
 from ..core.audit_trail import CheckId, CheckOutcome, SkipReason, ValidationTrace
 from ..core.constraints import ConditionOperator, DependencyOperation
@@ -70,6 +71,44 @@ _MULTI_UPLOAD_KEYS = ("answer", "blob_ref")
 # FEAT-460 — raw upload field types dual-read coercer.
 _FILE_ENVELOPE_REQUIRED_KEYS = ("filename", "content_type", "size")
 
+# FEAT-1045 — same canonical pattern as FileEnvelope.photo_uuid.
+_PHOTO_UUID_RE = re.compile(PHOTO_UUID_PATTERN)
+
+
+def _photo_uuid_errors(value: Any, label: str) -> list[str]:
+    """Return one error per malformed ``photo_uuid`` in an upload value.
+
+    Trust boundary: this runs on client-submitted data. ``value`` is the
+    coerced upload value: a dict (FILE, IMAGE, single IMAGE_DROPZONE), a list
+    of dicts (IMAGE_DROPZONE, MULTI_UPLOAD) or a legacy string. Strings,
+    non-dict list items and dicts without the key yield no error (other
+    checks own those shapes). A present key whose value is ``None`` is valid.
+    Any other value that is not a string matching ``_PHOTO_UUID_RE`` is an
+    error. The value itself is never modified.
+
+    Args:
+        value: The coerced upload value.
+        label: Resolved field label for error messages.
+
+    Returns:
+        Error messages; empty when every ``photo_uuid`` is absent, ``None`` or valid.
+    """
+
+    def _bad(candidate: Any) -> bool:
+        return candidate is not None and not (isinstance(candidate, str) and _PHOTO_UUID_RE.match(candidate))
+
+    if isinstance(value, dict):
+        if "photo_uuid" in value and _bad(value["photo_uuid"]):
+            return [f"{label} photo_uuid must be a UUID"]
+        return []
+    if isinstance(value, list):
+        return [
+            f"{label} item {i} photo_uuid must be a UUID"
+            for i, item in enumerate(value)
+            if isinstance(item, dict) and "photo_uuid" in item and _bad(item["photo_uuid"])
+        ]
+    return []
+
 
 def _is_file_envelope_shaped(value: Any) -> bool:
     """Return whether a dict already looks like a FileEnvelope.
@@ -97,9 +136,11 @@ def _map_legacy_dropzone(value: dict) -> dict:
 
     Returns:
         A FileEnvelope-shaped dict. ``blob_ref`` is None — legacy dropzone
-        values were never server-persisted.
+        values were never server-persisted. A ``photo_uuid`` key present on
+        the source is copied unchanged; when absent, the result has no
+        ``photo_uuid`` key (FEAT-1045).
     """
-    return {
+    result = {
         "filename": value.get("name"),
         "content_type": value.get("type"),
         "size": value.get("size"),
@@ -108,6 +149,9 @@ def _map_legacy_dropzone(value: dict) -> dict:
         "thumbnail_url": None,
         "checksum": None,
     }
+    if "photo_uuid" in value:
+        result["photo_uuid"] = value["photo_uuid"]
+    return result
 
 
 def _map_legacy_multi_upload_item(item: dict) -> dict:
@@ -120,11 +164,12 @@ def _map_legacy_multi_upload_item(item: dict) -> dict:
     Returns:
         A FileEnvelope-shaped dict. ``size`` and ``content_type`` are lossy
         fallbacks (0 / "application/octet-stream") — the legacy shape
-        carries neither.
+        carries neither. A ``photo_uuid`` key present on the source is copied
+        unchanged; when absent, the result has no ``photo_uuid`` key (FEAT-1045).
     """
     answer = item.get("answer")
     data_url = answer if isinstance(answer, str) and answer.startswith("data:") else None
-    return {
+    result = {
         "filename": item.get("display") or "unknown",
         "content_type": "application/octet-stream",
         "size": 0,
@@ -133,6 +178,9 @@ def _map_legacy_multi_upload_item(item: dict) -> dict:
         "thumbnail_url": None,
         "checksum": None,
     }
+    if "photo_uuid" in item:
+        result["photo_uuid"] = item["photo_uuid"]
+    return result
 
 
 def _resolve_localized(value: LocalizedString | None, locale: str = "en") -> str | None:
@@ -1408,6 +1456,10 @@ class FormValidator:
                     missing = [k for k in required_keys if k not in item]
                     if missing:
                         errors.append(f"{label} item {i} is missing keys: {', '.join(missing)}")
+
+        # FEAT-1045 — photo_uuid format, any upload shape.
+        if ft in UPLOAD_FIELD_TYPES:
+            errors.extend(_photo_uuid_errors(value, label))
 
         return errors
 
