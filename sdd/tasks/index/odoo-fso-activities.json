@@ -38,7 +38,7 @@
       "feature_id": "FEAT-1044",
       "feature": "odoo-fso-activities",
       "spec": "sdd/specs/odoo-fso-activities.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -46,8 +46,9 @@
       "parallelism_notes": "no dependency: creates the models, exports, tests/odoo/__init__.py and test_fieldservice_activities.py",
       "assigned_to": null,
       "started_at": "2026-12-18T05:26:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6568-activity-models-and-exports.md"
+      "completed_at": "2026-12-18T05:36:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6568-activity-models-and-exports.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6569",
