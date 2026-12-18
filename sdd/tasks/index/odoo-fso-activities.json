@@ -99,7 +99,7 @@
       "feature_id": "FEAT-1044",
       "feature": "odoo-fso-activities",
       "spec": "sdd/specs/odoo-fso-activities.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -109,8 +109,9 @@
       "parallelism_notes": "calls activities.apply_activities/representative_user from TASK-6570 (fieldservice_activities.py); shares test_fieldservice_activities.py",
       "assigned_to": null,
       "started_at": "2026-12-18T05:26:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6571-toolkit-detail-and-complete-with-activities.md"
+      "completed_at": "2026-12-18T05:40:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6571-toolkit-detail-and-complete-with-activities.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6572",

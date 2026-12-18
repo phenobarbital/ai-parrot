@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1044 — Field-service activities in OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fso-activities.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6570
@@ -265,4 +265,4 @@ def _activity_routes(base: dict, acts: list[dict], *, relation: list[int] | None
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per spec; helpers _activities_gate, _activities_applied, _completion_summary, _run_action_complete added to keep complete_fso at 57 lines. Followed the task's AC2 clarification (no extra warning without ids when unsupported). One existing assertion updated as instructed. 197 odoo tests pass; ruff and black clean. Sequential fallback. Close: fail-closed parametrized approval test for both tools lands with TASK-6572 (needs the new tool).
