@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1045
 **Date**: 2026-12-18
 **Author**: Juan (with Claude)
-**Status**: draft
+**Status**: approved
 **Target version**: next parrot-formdesigner release (owned by the repository owner)
 
 Source: [`sdd/proposals/formdesigner-photo-uuid.proposal.md`](../proposals/formdesigner-photo-uuid.proposal.md)
@@ -545,3 +545,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 |---|---|---|---|
 | 0.1 | 2026-12-18 | Juan (with Claude) | Initial draft from the FEAT-1045 proposal; U1 = a, U3 = no |
 | 0.2 | 2026-12-18 | Juan (with Claude) | Blind codex review of the spec (7 findings, 5 confirmed / 2 rejected, run from another session): `photo_uuid` becomes `str` with a shared `PHOTO_UUID_PATTERN` (value kept as sent; the JSON-mode deferral is gone); call site uses `UPLOAD_FIELD_TYPES`; Does NOT Exist and the `asyncdb_store` non-goal corrected; uppercase and legacy-malformed tests added; ARRAY-nested uploads recorded as a P1 gap covered by P2. Rejected: persistence tests for partial saves and submissions (they store the dict whole and nothing rebuilds the envelope); closing unknown envelope keys on submit (clients send `tags`/`insight`, F013) |
+| 0.3 | 2026-12-18 | Juan | Approved; U1 resolution recorded in the FieldSync brainstorm (`7388bb456`) |
