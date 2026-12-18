@@ -95,7 +95,7 @@ def _photo_uuid_errors(value: Any, label: str) -> list[str]:
     """
 
     def _bad(candidate: Any) -> bool:
-        return candidate is not None and not (isinstance(candidate, str) and _PHOTO_UUID_RE.match(candidate))
+        return candidate is not None and not (isinstance(candidate, str) and _PHOTO_UUID_RE.fullmatch(candidate))
 
     if isinstance(value, dict):
         if "photo_uuid" in value and _bad(value["photo_uuid"]):

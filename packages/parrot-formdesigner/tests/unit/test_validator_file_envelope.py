@@ -190,7 +190,7 @@ class TestPhotoUuid:
             assert result.sanitized_data["upload"] == value
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("bad", ["not-a-uuid", 123, {}, "{" + VALID_UUID + "}"])
+    @pytest.mark.parametrize("bad", ["not-a-uuid", 123, {}, "{" + VALID_UUID + "}", VALID_UUID + "\n"])
     async def test_photo_uuid_malformed_rejected_submit(self, validator: FormValidator, bad):
         env = {**_ENV, "photo_uuid": bad}
         for ft in (FieldType.FILE, FieldType.IMAGE, FieldType.IMAGE_DROPZONE):
