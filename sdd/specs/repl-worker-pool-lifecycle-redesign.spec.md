@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-1046
 **Date**: 2026-12-19
 **Author**: Jesus Lara with Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next dev release
 
 [Proposal](../proposals/repl-worker-pool-lifecycle-redesign.proposal.md) · [Consumer measurements and AC1–AC7](../state/FEAT-1046/source.md)
@@ -34,19 +34,20 @@ not been repeated here. Measure before profiler teardown.
 2. Bound child and task counts by live sessions and explicit budgets. B opts compatible agents into safe reuse.
 3. Preserve sandbox execution, dataset permissions and the authorized catalog cache. Make ownership,
    capacity, latency and resource recovery measurable in both modes.
+4. Retire healthy workers gracefully on normal cleanup or explicit system request. Let an
+   authorized LLM request retirement of its own worker without losing pending results.
 
 ### Non-Goals (explicitly out of scope)
 
 Keep the public execution API, static sanitizer, existing memory guards and explicit in-process mode.
 No Fargate resizing, consumer repository edits or catalog cache removal.
-- Deferred: Graceful (SIGTERM/exit-request) worker retirement — Every retirement is already SIGKILL + wait and the source only asks for escalation to forced termination; build it if workers gain state that must be flushed.
 - Deferred: Namespace persistence or worker affinity across replicas — The source excludes it and accepts a cold start per process; build it only if cross-replica latency becomes a requirement.
 - Deferred: Bounded wait (queue) at the worker ceiling — Decided against in U3: immediate rejection stays. Reconsider if the staging soak (AC7) shows rejections under bursts that a short wait would absorb.
 - Deferred: Session-end hooks for non-HTTP channels (Telegram, Slack, Teams, voice) — U2 limits hooks to HTTP in this feature; build per channel when a channel exposes a session-end event and TTL proves too slow.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:9cf1f998b19f39f8383571e592f4571e9d705dfe5765456a01ba180c25193ac7 evaluation_digest=sha256:ef454e27184db2296ccfa52be4d1e8472fb81fb015923718122fa2b93d0701fb rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a7e6f0151ff0686950342ad0732cbe8b85729a0c0c4cfc45578cc237b8eaa59a evaluation_digest=sha256:ff7521f1763d3ed871f6df7ff9cedb5f1a172a4a47e72c201f84efffc1f099e1 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -83,11 +84,34 @@ redirects and callbacks. Unwind in reverse after the last result read. Close str
 explicitly on early exit. Restore ContextVars in the task that set them. Clear hooks and discard
 clone-only frames, locals, results and snapshot references without clearing shared containers.
 Only the root tool shuts down its own executor at bot cleanup. Pool close never acquires resources.
-Use a retained, shielded cleanup task with a monotonic deadline. On timeout force kill and reap,
+Use a retained, shielded cleanup task with a monotonic deadline. On final timeout force kill and reap,
 observe late results and surface cleanup failures without masking the original exception or
 cancellation. Signal overdue cleanup even if OS exit is pending. Give every maintenance, refill,
 stdio, observer, readiness and stall task and its completion callbacks a separate empty
 `contextvars.Context()`. Avoid request captures in closures.
+
+#### Graceful retirement (A and B)
+
+Use the existing control-pipe EOF as the cooperative exit request. No new protocol frame.
+Apply it to healthy private close, idle eviction, explicit retirement, drained reload, agent
+removal and shutdown. A returns no private workers. B retains healthy unmarked assignments
+at turn end. Ordinary end-of-session cleanup may drain. Revocation, hard memory breaches,
+compromised or uncertain children and lethal execution deadlines retain immediate kill
+and reap. A forced stop always preempts a graceful stop.
+
+1. Fence new operations on the target generation atomically. Coalesce concurrent retirement,
+   TTL and shutdown into one supervised cleanup per handle. Drain admitted work and IPC,
+   including pending result reads. Never wait for a caller's own lease inside that lease.
+2. Once idle, close only the parent's command writer. Keep reply and stdio readers alive
+   through exit. On POSIX send `SIGTERM` if the child has not exited by 80% of the original
+   `drain_timeout_seconds` budget. Use the platform termination primitive elsewhere.
+   At the absolute deadline invoke the existing forced kill path. If work is still active
+   at escalation, skip EOF and terminate without racing the writer. Use one monotonic budget
+   across drain, EOF and signals, shared by children draining concurrently on pool shutdown.
+3. Use bounded process waits on the lifecycle executor. Keep the kill path available during
+   waits. Reap even after cancellation, then join tasks and close pipes and owned executors
+   once. Hold the capacity slot until confirmed exit. On overdue reap keep supervision and
+   report failure. Never report success on a signal alone. Intentional exit is not a crash.
 
 **B.** One registry per application loop in the server process, with a process-wide slot counter
 shared across registries and private worker pools. Serialize registration by stable logical agent
@@ -136,10 +160,33 @@ Validate its aggregate effect before rollout.
   unused locks. Invalidation fences pending acquisitions first, aborts affected operations and
   destroys their children. On successful reload drain the old generation, preserving in-flight
   work up to the deadline. Failed reload leaves it serving. Synchronous removal fences immediately
-  and tracks an async drain. Shutdown refuses new work, joins background tasks, kills and waits
-  for remaining and late children, closes owned executors and drops registry entries.
+  and tracks an async drain. Shutdown refuses new work, stops refill, retires healthy children,
+  kills late unadopted children, joins tasks and closes owned executors before dropping entries.
 
 ### New Public Interfaces
+
+System callers use `WorkerPool.retire_session(session_id)` with an internal assignment token.
+An idle target retires immediately. For an active turn mark its generation for retirement
+on release and return `scheduled`. Reject new borrowers of that generation. The current turn
+may finish its existing work and host materialization. At release, detach the mapping under
+lock, retire outside the lock and remove stale bookkeeping. A queued authorized turn must
+resolve a fresh assignment. A delayed cleanup must never detach a replacement.
+
+`PythonREPLTool.end_session()` targets only the current tool's existing worker. It keeps
+the tool, logical login and catalog usable. After retirement, clear worker-local seed and
+namespace tracking. The next REPL turn starts with a fresh process or virgin spare and
+revalidates data. Closing an unused tool must never trigger acquisition.
+
+In B, opt in with `PandasAgent.enable_repl_retirement_tool` (class attribute or constructor
+kwarg, default false). Offer `end_repl_session()` in either scope only alongside an authorized
+worker-mode REPL. The tool takes no arguments. Resolve the request-bound clone at invocation
+and check the live turn and its permissions. Never fall back to the shared base tool.
+Reject unknown input including PID, agent, session and signal. Return `{"status": "scheduled"}`
+for a bound worker and `{"status": "no_worker"}` for an authorized unused clone. Duplicate
+requests are idempotent. Reject unbound, stale or unauthorized calls without disclosing worker
+state. Block new model execution on that clone after scheduling, but allow host result reads.
+Retirement occurs after materialization even on stream abandonment. Automatic cleanup remains
+mandatory when the model never calls the tool.
 
 Per channel: HTTP through a session-end hook; every other channel through idle TTL.
 Register aiohttp middleware before app freeze for the named `api_logout` route. Capture the
@@ -160,8 +207,9 @@ must keep A wherever immediate cross-process revocation is required.
 | M2 | R7 | `kill` at `packages/ai-parrot/src/parrot/tools/repl_worker/handle.py:1212`, shield. D2 `rg 'def _reap_late_spawn' packages/*/src` | G1 AC6 | Supervised resource transfer and drain | 110 |
 | M3 | R7 | `acquire` at `packages/ai-parrot/src/parrot/tools/repl_worker/pool.py:527`. D3 `rg 'class ReplWorkerBudget\|class ReplPoolRegistry' packages/*/src` | G2 AC2–6 | Registry, leases and slot accounting | 290 |
 | M4 | R7 | `_cleanup_all_bots` at `packages/ai-parrot-server/src/parrot/manager/manager.py:2075`. D4 `rg 'def invalidate_repl_session\|def _repl_session_end' packages/*/src` | G2–3 AC2,4,5,7 | Ownership wiring, configuration and instrumentation | 180 |
+| M5 | R7 | EOF at `packages/ai-parrot/src/parrot/tools/repl_worker/worker.py:381` and existing kill path. D5 `rg -e 'class EndReplSessionTool' -e 'def retire_session\(' -e 'def end_repl_session' packages/*/src` | G4 AC8–9 | Session retirement and optional tool | 120 |
 
-**Totals**: reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 4 · est. new LOC 695 (production only)
+**Totals**: reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 5 · deferred 3 · est. new LOC 815 (production only)
 
 #### Delegation-eligible modules
 
@@ -171,6 +219,7 @@ must keep A wherever immediate cross-process revocation is required.
 | M2 | no | Existing kill path and deadline | Verify cancellation races with real processes |
 | M3 | no | M3 signatures and immediate exhaustion | Review atomicity and security invariants |
 | M4 | no | M4 settings, session hook and bounded dimensions | Validate host-specific authorization and event delivery |
+| M5 | no | EOF, timed escalation, current-clone-only tool | Exercise races with forced cleanup and post-tool reads |
 
 ### Module 1: A — clone ownership
 
@@ -223,9 +272,9 @@ async def inject_dataframe(self, name: str, df: Any, *, strict: bool = False,
     """Preserve transport checks, unlink owned segments exactly once and propagate errors."""
 # WorkerPool, verified: packages/ai-parrot/src/parrot/tools/repl_worker/pool.py:617
 async def shutdown(self) -> None:
-    """Fence admission, drain until deadline, force termination and join supervised cleanup once."""
+    """Fence admission, retire healthy workers via EOF, escalate on deadline and join cleanup once."""
 # WorkerConfig, verified: packages/ai-parrot/src/parrot/tools/repl_worker/protocol.py:837
-drain_timeout_seconds: float = Field(default=10.0, gt=0, description="Maximum drain before forced retirement.")
+drain_timeout_seconds: float = Field(default=10.0, gt=0, description="Total budget through final kill escalation.")
 ```
 
 ### Module 3: B — session lease and budget
@@ -299,6 +348,7 @@ repl_pool_scope: Literal["turn", "agent"] | None
 repl_max_workers: int | None
 repl_idle_ttl_seconds: int | None
 repl_prewarm_workers: int | None
+enable_repl_retirement_tool: bool = False
 
 # BotManager, verified: packages/ai-parrot-server/src/parrot/manager/manager.py:263
 async def invalidate_repl_session(self, *, tenant: str, principal: str, login: str) -> None:
@@ -318,10 +368,47 @@ agent, process, scope and bounded state/reason. Remove sensitive session keys fr
 logs. Never include user or session IDs, code, paths or data. Alert on cap breach, ownerless child
 or overdue private cleanup.
 
+### Module 5: Graceful worker retirement and model access
+
+**M5a (A)** extends handle.py, pool.py and pythonrepl.py using M2's supervisor. Preserve
+`kill()` as the hard stop. Store the shared retirement task until teardown completes.
+**M5b (B)** connects the M3 lease and registry.py to the same API. Add the optional tool
+in bots/data.py through the existing core data bundle and policy checks. Record graceful,
+terminated, killed and overdue outcomes plus elapsed time through M4. This feature adds
+no worker management command accepting arbitrary process identifiers.
+
+```python
+# WorkerHandle, verified: packages/ai-parrot/src/parrot/tools/repl_worker/handle.py:842
+async def retire(self, *, deadline: float) -> None:
+    """Request EOF when idle, escalate within the owner's monotonic deadline and confirm exit."""
+
+# WorkerPool, verified: packages/ai-parrot/src/parrot/tools/repl_worker/pool.py:607
+async def retire_session(self, session_id: str) -> Literal["retired", "scheduled", "no_worker"]:
+    """Retire only the matching generation or defer until release. Propagate teardown errors."""
+
+# PythonREPLTool, verified: packages/ai-parrot/src/parrot/tools/pythonrepl.py:139
+async def end_session(self) -> Literal["retired", "scheduled", "no_worker"]:
+    """Retire the bound worker without allocation. In-process and unused tools return no_worker."""
+
+# bots/data.py, verified: packages/ai-parrot/src/parrot/bots/data.py:1337
+class EndReplSessionTool(AbstractTool):
+    """End this REPL session after pending results are read. Temporary variables will be lost."""
+    name: str = "end_repl_session"
+    description: str = "End this REPL session after pending results are read. Temporary variables will be lost."
+    async def _execute(self, **kwargs: Any) -> dict[str, str]:
+        """Reject caller arguments and unauthorized contexts. Schedule only the live clone's worker."""
+```
+
+Pass the agent's request-local ContextVar to the tool at construction, never the active
+clone. Use an empty Pydantic input schema with extra fields forbidden. Keep runtime framework
+context separate from model arguments. Never expose the pool token or the system API.
+
 ## Worktree Strategy
 
 Isolation: per-spec. One feature worktree with task sub-worktrees. M1 → M2 (bounded shutdown),
-M3 → M1 (clone owner), M3 → M2 (admission fence), M4 → M3 (registry). Release A before B.
+M3 → M1 (clone owner), M3 → M2 (admission fence), M4 → M3 (registry).
+M5a → M2 (supervisor), M5b → M5a (retirement API), M5b → M4 (authorized agent binding).
+Release A including M5a before B. M2 and M5a jointly deliver the private shutdown path.
 Serialize edits to pool.py, registry.py, pythonrepl.py, data.py, agent.py and overlapping test
 files. No exclusive builds, migrations or cross-feature dependencies. Keep process tests isolated
 by temporary output roots and individual child inventories.
@@ -336,6 +423,7 @@ by temporary output roots and individual child inventories.
 | Failed handoff | M2 | Fail each pipe and Popen, cancel before spawn result and after allocation, fail request construction, cancel close twice. Assert balanced descriptors, unlink and original error |
 | Admission races | M3 | Fake clock, barrier-controlled starts, cancellation while waiting, two agents, late refill, shutdown race, pressure and restart budget. Check counts at each transition |
 | Identity and lifecycle | M4 | Precedence including zero, invalid config, spoofed IDs, logout success/failure, silent expiry, revocation during use, scoped cleanup, failed reload and redacted metrics |
+| Retirement | M5 | Fake clock and process spies verify EOF before signals, deadline sharing, emergency preemption, no duplicate reap or slot return, cancelled callers and replacement generation safety. Test disabled, denied, stale and unused tool calls. |
 
 ### Integration Tests
 
@@ -345,6 +433,8 @@ by temporary output roots and individual child inventories.
 | Real workers | Extend pool, handle and transport suites with AC1–6. Compare PIDs, new data, task inventories and IPC resources before fixture cleanup. Escalate resource_tracker warnings. |
 | App ownership | Extend scoped lifecycle tests with concurrent first registration, user-instance eviction, removal, replacement, registry-only and full app shutdown. |
 | Canary | AC7 is a staging release check outside pytest. Record the deployed versions and process count. |
+| Retirement | Use test_handle.py and test_pool.py with real children that exit on EOF, stall, or ignore SIGTERM on POSIX. Race retirement with TTL, shutdown and cancellation. Verify exit status, descriptors and task counts before fixture teardown. |
+| Optional tool | Exercise both routing modes in the dataset router suite and handler profiles. Simulate a model call before final DataFrame extraction. Verify result integrity, session isolation and a fresh namespace on next use. |
 
 ### Validation Contract
 
@@ -353,6 +443,7 @@ tests:
 - packages/ai-parrot/tests/repl_worker/test_handle.py
 - packages/ai-parrot/tests/repl_worker/test_transport.py
 - packages/ai-parrot/tests/repl_worker/test_inprocess.py
+- packages/ai-parrot/tests/bots/test_pandasagent_dataset_router.py
 - packages/ai-parrot/tests/unit/test_startup_memory_settings.py
 - packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py
 - packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py
@@ -375,6 +466,9 @@ monotonic time, bounded event barriers and per-test descriptor and shared-memory
 - [ ] AC7. In staging run three cycles of 24 repeated, new and concurrent turns separated by more than TTL plus a sweep. Require counts to return to baseline. Compare parent and child PSS, cgroup usage, descriptors and shared memory with a warm catalog. Report latency percentiles and spare hit rate. Block expansion on sustained growth.
 
 
+- [ ] AC8. A healthy idle child exits cleanly on EOF without a signal. A stalled child escalates within the original deadline. Emergency kill preempts drain. Repeated and racing retirement requests reap once and free capacity only after exit. Verify private shutdown in A and shared retirement in B.
+- [ ] AC9. System calls retire idle workers and schedule active ones. The optional no-argument model tool can only schedule the current authorized worker. Reject injected targets and denied calls. An unused clone creates nothing. Preserve the final result, release the worker without closing the agent pool, leave other sessions unchanged and verify fresh state at next use.
+
 ## 6. Codebase Contract
 
 Verified against `449600f06281e54e7b4003a055951b5ed418d2fe`. Paths below use
@@ -382,6 +476,10 @@ Verified against `449600f06281e54e7b4003a055951b5ed418d2fe`. Paths below use
 and `S/` for `packages/ai-parrot-server/src/parrot/`. The edit table expands every path.
 
 ### Verified Imports
+
+- `C/bots/data.py:28` imports `AbstractTool` from `C/tools/__init__.py:150`.
+  `C/tools/abstract.py:423,438–440,782` defines its name, description, schema and
+  `async _execute(self, **kwargs) -> Any` contract.
 
 - `parrot.tools.repl_worker` exports `WorkerHandle`, `InProcessHandle`, `WorkerPool`,
   `WorkerPoolExhaustedError` and `WorkerConfig` at `W/__init__.py:14–17,39`.
@@ -392,6 +490,17 @@ and `S/` for `packages/ai-parrot-server/src/parrot/`. The edit table expands eve
   `navigator_session.get_session` is imported at `S/handlers/agent.py:25`.
 
 ### Existing Class Signatures
+
+`W/worker.py:335,378–383` verifies `serve(config: WorkerConfig, in_stream: BinaryIO,
+out_stream: BinaryIO, output_dir: Optional[str] = None, repl_kwargs: Optional[dict[str, Any]] = None,
+started_at: float | None = None) -> None` returns on EOF. `W/handle.py:218–231,269,636,842–868`
+separates command writes, operation serialization, the kill lock and the lifecycle executor.
+`async _kill_process(self) -> None` already checks for exit and runs kill and wait off-loop.
+
+`C/bots/data.py:1301,1337–1346,3725–3750` verifies `_get_default_tools(self, tools: list = None,
+use_tools: bool = True) -> List[AbstractTool]` and `_collect_deferred_data_tools(self) -> List[AbstractTool]`.
+Resolve `_session_pandas_tool_var.get()` directly. The broader lookup can fall back to
+a shared tool. Host variable inference still reads frames at `C/bots/data.py:4052–4065`.
 
 | Verified at | Contract and state used |
 |---|---|
@@ -414,6 +523,10 @@ and `S/` for `packages/ai-parrot-server/src/parrot/`. The edit table expands eve
 | HTTP invalidation | Navigator | Installed `.venv/lib/python3.12/site-packages/navigator_auth/auth.py:330–337,677` calls storage `forgot` and returns 202. `navigator_session/data.py:213` exposes identity. Sibling `../navigator-session/navigator_session/storages/abstract.py:145` invalidates then clears request keys. Verify host route on deployment. | `S/handlers/agent.py:1316–1330,2352,2612` |
 
 ### Does NOT Exist (Anti-Hallucination)
+
+D5 found no session retirement API or corresponding LLM tool. `C/tools/pythonrepl.py:1202`
+`reset_environment(self) -> None` schedules replacement on next use. It cannot deliver
+bounded retirement of an idle worker. EOF covers only the cooperative child exit.
 
 The §3 queries returned no matches. D1 has no clone turn owner or conditional hook clear.
 The default `_close` at `C/tools/abstract.py:714` resets an open flag. D2 has no late spawn
@@ -446,6 +559,7 @@ Base commit `449600f06281e54e7b4003a055951b5ed418d2fe`. Counts from `grep -Fc`.
 | `packages/ai-parrot/tests/unit/test_startup_memory_settings.py` | MODIFY | `def test_repl_tool_uses_the_worker_settings(monkeypatch):` | `packages/ai-parrot/tests/unit/test_startup_memory_settings.py:145` | 1 |
 | `packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py` | MODIFY | `async def test_session_repl_is_invisible_to_other_callers() -> None:` | `packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py:808` | 1 |
 | `packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py` | MODIFY | `async def test_reload_retires_scoped_instances(stub_bot_factory):` | `packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py:714` | 1 |
+| `packages/ai-parrot/tests/bots/test_pandasagent_dataset_router.py` | MODIFY | `def test_router_enabled_defers_data_tools(sample_sales_df) -> None:` | `packages/ai-parrot/tests/bots/test_pandasagent_dataset_router.py:200` | 1 |
 | `wiki/tools/repl-worker-sandbox.md` | MODIFY | `# PythonREPLTool Sandbox: Worker-Process Execution Model` | `wiki/tools/repl-worker-sandbox.md:5` | 1 |
 | `packages/ai-parrot/src/parrot/tools/repl_worker/registry.py` | CREATE | — | — | — |
 
@@ -468,7 +582,7 @@ the running image. An environment change alone cannot repair 3.0.2.
   Size against parent peak, real frames, CPU, cgroup headroom and aggregate server process count.
 - Roll out compatible A versions first with zero turn spares. For VerizonAnalyst only, compare
   A with B at zero then one spare, six workers including the spare and 600 s idle TTL.
-  Use the real handler before owner shutdown. Require AC1–7 before expansion. Disable B,
+  Use the real handler before owner shutdown. Require AC1–9 before expansion. Disable B,
   drain and revert to A on isolation failure, saturation, sustained growth or orphan children.
 
 ### External Dependencies
@@ -488,6 +602,15 @@ No cross-replica invalidation service is introduced.
 schema_version: 1
 document_id: repl-worker-pool-lifecycle-redesign
 entries:
+  - id: graceful-worker-retirement
+    statement: Healthy workers must receive bounded cooperative retirement while emergency termination remains immediate.
+    relation: requires
+    about: [tools]
+    targets: ["file:packages/ai-parrot/src/parrot/tools/repl_worker/handle.py", "file:packages/ai-parrot/src/parrot/tools/repl_worker/pool.py"]
+    contradicts: []
+    supersedes: []
+    rationale: Control-pipe EOF allows normal child exit while the deadline preserves resource bounds.
+    rejected_alternatives: ["Unbounded drain", "Exposing process identifiers to the model"]
   - id: worker-admission
     statement: Both scopes must reject excess demand immediately with WorkerPoolExhaustedError.
     relation: requires
@@ -510,7 +633,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:9cf1f998b19f39f8383571e592f4571e9d705dfe5765456a01ba180c25193ac7 evaluation_digest=sha256:ef454e27184db2296ccfa52be4d1e8472fb81fb015923718122fa2b93d0701fb rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a7e6f0151ff0686950342ad0732cbe8b85729a0c0c4cfc45578cc237b8eaa59a evaluation_digest=sha256:ff7521f1763d3ed871f6df7ff9cedb5f1a172a4a47e72c201f84efffc1f099e1 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -523,7 +646,7 @@ Diagnostics:
 Coverage:
 - Subsystems: auth, bots, clients, config, flows, knowledge-graphindex, knowledge-pageindex, knowledge-wiki, memory, outputs, server, skills, tools
 - Unmapped tags: lifecycle, pandas-agent, repl-worker, session-isolation, worker-pool
-- Targets resolved: 4/4
+- Targets resolved: 5/5
 - Impact complete: true
 - Inventory complete: true
 - Omitted ids: not recorded
@@ -549,8 +672,8 @@ Coverage:
       "skills",
       "tools"
     ],
-    "targets_resolved": 4,
-    "targets_total": 4,
+    "targets_resolved": 5,
+    "targets_total": 5,
     "unmapped_tags": [
       "lifecycle",
       "pandas-agent",
@@ -560,10 +683,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:ef454e27184db2296ccfa52be4d1e8472fb81fb015923718122fa2b93d0701fb",
+  "evaluation_digest": "sha256:ff7521f1763d3ed871f6df7ff9cedb5f1a172a4a47e72c201f84efffc1f099e1",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:9cf1f998b19f39f8383571e592f4571e9d705dfe5765456a01ba180c25193ac7",
+  "input_digest": "sha256:a7e6f0151ff0686950342ad0732cbe8b85729a0c0c4cfc45578cc237b8eaa59a",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -579,7 +702,7 @@ Coverage:
       "adr:doc:e7c5ae770b06db3b35cdd4cba93001a58bfa7bef": "394f4656c71618a256427d81350fdc32335fa791"
     },
     "rules_version": 1,
-    "structural_revision": "sha256:9c26b4fecc14c9dea95b414761fa0cac72294258319e638f2ea06eb1c02574d5",
+    "structural_revision": "sha256:e3e1d4b22353b9ceffee4097bc68bc7eec0ec00ad0f4b9cdc562f974e82cdfa2",
     "taxonomy_digest": "27e82ce95be2f39f18b60533117a3fe30f38b4a95c87fb24c1911ecf4d2e4bda"
   },
   "status": "pass"
@@ -587,6 +710,8 @@ Coverage:
 ```
 
 ## 8. Open Questions
+
+- [x] Promote graceful retirement — requested after proposal review. Stage A delivers bounded cooperative shutdown. Stage B adds lease coordination and opt-in model access.
 
 - [x] **How should stages A and B be delivered: one feature with A tasks first, two separate specs, or A as a hotfix onto main for a 3.0.x patch?** — *Resolved*: One spec, stage A tasks first (single feature, single branch).
 - [x] **What represents session end for the registry in v1: idle TTL plus an explicit invalidation API only, or a logout/expiry hook from navigator-auth/navigator-session wired in this feature?** — *Resolved*: Per channel: HTTP through a session-end hook; every other channel through idle TTL.
@@ -609,10 +734,13 @@ Status: skipped (proposal status is `review`, independent research requires `acc
 
 Update `wiki/tools/repl-worker-sandbox.md` with lifecycle ownership, global and per-agent
 settings, budget arithmetic, identity requirements, invalidation limitations, failure semantics,
-observability, staging procedure and rollback to A.
+observability, staging procedure and rollback to A. Document system retirement outcomes,
+EOF and escalation deadlines, emergency exceptions, the opt-in model tool, loss of temporary
+variables and the distinction between ending a worker and logging out.
 
 ## Revision History
 
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-19 | Jesus Lara with Codex | Draft from the reserved FEAT-1046 proposal |
+| 0.2 | 2026-12-19 | Jesus Lara with Codex | Promote graceful retirement and add AC8–9 |
