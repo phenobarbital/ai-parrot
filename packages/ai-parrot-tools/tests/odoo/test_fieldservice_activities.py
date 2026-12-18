@@ -593,3 +593,137 @@ async def test_partial_never_completes_order() -> None:
     toolkit, _t, _m, _s = _tk(first_unknown)
     result = await toolkit.complete_fso(1, [1])
     assert result.status == "partial" and result.activities_applied is None
+
+
+def _approval_double(kind: str):
+    from parrot.human import InteractionStatus
+
+    if kind == "rejected":
+        return _approval(status=InteractionStatus.COMPLETED, value=False), {7: ["m"]}
+    if kind == "timeout":
+        return _approval(status=InteractionStatus.TIMEOUT, value=True, timed_out=True), {7: ["m"]}
+    if kind == "not_true":
+        return _approval(value="yes"), {7: ["m"]}
+    if kind == "no_route":
+        return _approval(), {}
+    manager = _approval()
+    manager.request_human_input.side_effect = RuntimeError("down")
+    return manager, {7: ["m"]}
+
+
+@pytest.mark.parametrize("approval", ["rejected", "timeout", "no_route", "not_true", "raises"])
+@pytest.mark.parametrize("entry", ["complete_fso", "complete_fso_activities"])
+async def test_activity_tools_fail_closed_on_approval(entry: str, approval: str, monkeypatch) -> None:
+    import parrot_tools.odoo.fieldservice as module
+
+    monkeypatch.setattr(module, "get_default_human_manager", lambda: None)
+    manager, targets = _approval_double(approval)
+    transport = _fake_transport(
+        {
+            k: v
+            for k, v in _activity_routes(_complete_routes([1, 1, 2]), [_row(1, "A", required=True)]).items()
+            if k != "state"
+        }
+    )
+    toolkit = _make_fieldservice_toolkit(transport=transport, human_manager=manager, approval_targets=targets)
+    result = await getattr(toolkit, entry)(1, [1])
+    assert result.status in {"denied"}
+    assert _writes(transport) == [] and _calls(transport, "action_complete") == []
+
+
+async def test_activities_tool_refusal_table() -> None:
+    acts = [_row(1, "A"), _row(2, "Done", state="done")]
+    cases = [
+        (_complete_routes([2]), {}, [1], ("conflict", ["order_closed"])),
+        (_complete_routes([3]), {}, [1], ("conflict", ["order_closed"])),
+        (_complete_routes([1], person=None), {}, [1], ("denied", ["no_representative"])),
+        (_complete_routes([1], company=(6, "X")), {"company_id": 5}, [1], ("error", ["out_of_company"])),
+        (_complete_routes([1]), {}, [99], ("conflict", ["activity_not_in_order:99"])),
+        (_complete_routes([1]), {}, [2], ("conflict", ["activity_not_todo:2"])),
+        ({("fsm.order", "read"): lambda a, k: []}, {}, [1], ("error", ["not_found"])),
+    ]
+    for base, kw, ids, expected in cases:
+        routes = (
+            _activity_routes(base, acts)
+            if ("fsm.order", "read") in base and base[("fsm.order", "read")](None, None)
+            else _activity_routes(base, acts)
+        )
+        toolkit, transport, manager, _s = _tk(routes, **kw)
+        result = await toolkit.complete_fso_activities(1, ids)
+        assert (result.status, result.warnings) == expected, expected
+        assert result.activities_applied is False
+        manager.request_human_input.assert_not_awaited()
+        assert _writes(transport) == []
+
+
+async def test_activities_tool_ignores_pending_returns_and_required_changes() -> None:
+    routes = _activity_routes(_complete_routes([1, 1], pending=True), [_row(1, "A"), _row(2, "Req", required=True)])
+    toolkit, transport, manager, state = _tk(routes)
+
+    async def change(*a, **k):
+        state[2]["state"] = "done"  # unrelated required activity changes during approval
+        return manager.request_human_input.return_value
+
+    manager.request_human_input.side_effect = change
+    result = await toolkit.complete_fso_activities(1, [1])
+    assert result.status == "done" and result.activities_applied is True
+    assert _calls(transport, "action_complete") == []  # the order is never completed here
+    question = manager.request_human_input.await_args.args[0].question
+    assert question.startswith("Mark activities of field service order FSO/00001 (#1) as done: A (#1).")
+    assert "completed by Rep One" in question and manager.request_human_input.await_count == 1
+
+
+async def test_activities_tool_author_fallback_in_summary() -> None:
+    routes = _activity_routes(_complete_routes([1]), [_row(1, "A")])
+    routes[("res.users", "search_read")] = lambda a, k: []
+    toolkit, _t, manager, _s = _tk(routes)
+    result = await toolkit.complete_fso_activities(1, [1])
+    assert result.status == "done"
+    assert (
+        "integration user (representative's user not found)" in manager.request_human_input.await_args.args[0].question
+    )
+
+
+async def test_activities_result_table() -> None:
+    def make(on_done):
+        return _tk(_activity_routes(_complete_routes([1]), [_row(1, "A"), _row(2, "B")], on_done=on_done))
+
+    def answered_error(aid, state):
+        raise OdooRPCError("no", error_data={"faultCode": 2, "faultString": "Nope"})
+
+    def timeout(aid, state):
+        raise TimeoutError("t")
+
+    def second_fails(aid, state):
+        if aid == 2:
+            raise OdooRPCError("no", error_data={"faultCode": 2, "faultString": "Nope"})
+        state[aid]["state"] = "done"
+
+    toolkit, *_ = make(None)
+    result = await toolkit.complete_fso_activities(1, [1, 2])
+    assert (result.status, result.activities_applied) == ("done", True)
+    toolkit, *_ = make(second_fails)
+    result = await toolkit.complete_fso_activities(1, [1, 2])
+    assert (result.status, result.activities_applied) == ("partial", True)
+    assert [o.outcome for o in result.activities] == ["done", "error"]
+    toolkit, *_ = make(answered_error)
+    result = await toolkit.complete_fso_activities(1, [1, 2])
+    assert (result.status, result.activities_applied) == ("error", False)
+    assert [o.outcome for o in result.activities] == ["error", "not_attempted"] and result.activities[
+        0
+    ].detail == "Nope"
+    toolkit, transport, *_ = make(timeout)
+    result = await toolkit.complete_fso_activities(1, [1, 2])
+    assert (result.status, result.activities_applied, result.warnings) == ("partial", None, ["outcome_unknown"])
+    assert len(_calls(transport, "action_done")) == 1  # never replayed
+
+
+async def test_input_validation_activities_tool_and_surface() -> None:
+    toolkit, transport, _m, _s = _tk(_activity_routes(_complete_routes([1]), [_row(1, "A")]))
+    for bad in ([], [1, 1], [0], list(range(1, 22))):
+        with pytest.raises(ValidationError):
+            await toolkit.complete_fso_activities(1, bad)
+    assert transport.execute_kw.await_count == 0
+    names = {t.name for t in toolkit.get_tools()}
+    assert "odoo_complete_fso_activities" in names
+    assert not any("cancel" in n and "activit" in n for n in names)

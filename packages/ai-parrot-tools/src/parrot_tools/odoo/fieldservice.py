@@ -28,6 +28,7 @@ from . import fieldservice_activities as activities
 from . import fieldservice_returns as returns
 from .models.fieldservice_entities import FsmActivity, FsmLocation, FsmOrder
 from .models.fieldservice_envelopes import (
+    FsmActivitiesResult,
     FsmActivityOutcome,
     FsmMoveLine,
     FsmOrderDetail,
@@ -38,6 +39,7 @@ from .models.fieldservice_envelopes import (
     ReturnSummaryLine,
 )
 from .models.fieldservice_inputs import (
+    CompleteFsoActivitiesInput,
     CompleteFsoInput,
     CreateReturnDraftInput,
     GetFsoDetailInput,
@@ -676,7 +678,14 @@ class OdooFieldServiceToolkit(OdooToolkit):
         return None if any(o.outcome == "unknown" for o in outcomes) else False
 
     def _completion_summary(
-        self, order_id: int, before: dict[str, Any], acts: list[FsmActivity], ids: list[int], rep: str | None
+        self,
+        order_id: int,
+        before: dict[str, Any],
+        acts: list[FsmActivity],
+        ids: list[int],
+        rep: str | None,
+        *,
+        completes_order: bool = True,
     ) -> str:
         """Single-line approval text naming the order, every activity (with id) and the recorded author (§2.6)."""
         label = f"{activities.clean_name(before['name'])} " if before.get("name") else ""
@@ -684,10 +693,12 @@ class OdooFieldServiceToolkit(OdooToolkit):
             return f"Complete field service order {label}(#{order_id})?"
         who = rep or "the integration user (representative's user not found)"
         items = activities.summary_items(acts, ids)
-        return (
-            f"Complete field service order {label}(#{order_id}) and mark as done: {items}. "
-            f"Recorded as completed by {who}."
+        head = (
+            f"Complete field service order {label}(#{order_id}) and mark as done"
+            if completes_order
+            else (f"Mark activities of field service order {label}(#{order_id}) as done")
         )
+        return f"{head}: {items}. Recorded as completed by {who}."
 
     @requires_permission("odoo.write")
     @tool_schema(CompleteFsoInput)
@@ -802,6 +813,71 @@ class OdooFieldServiceToolkit(OdooToolkit):
             )
         return self._stage_result(
             order_id, "error", before, stage_id=after.get("stage_id"), stage_name=name, warnings=["no_state_change"]
+        )
+
+    async def _activities_preflight(
+        self, order_id: int, ids: list[int]
+    ) -> tuple[dict[str, Any], list[FsmActivity]] | FsmActivitiesResult:
+        """Refusals of complete_fso_activities before anyone is asked (§2.3, §2.4); else (order, snapshot)."""
+
+        def refused(status: str, warnings: list[str], detail: str | None = None) -> FsmActivitiesResult:
+            return FsmActivitiesResult(order_id=order_id, status=status, warnings=warnings, detail=detail)  # type: ignore[arg-type]
+
+        before = await self._read_order_stage(order_id)
+        if not before:
+            return refused("error", ["not_found"])
+        order_refusal = await self._order_refusal(order_id, before, tool="activities", with_activities=True)
+        if order_refusal is not None:
+            return refused(*order_refusal)
+        acts, warning = await self._activity_snapshot(order_id)
+        if warning:
+            return refused("error", [warning])
+        refusal = activities.refuse_activities(acts, ids, require_all_required=False)
+        if refusal is not None:
+            return refused(*refusal)
+        return before, acts
+
+    @requires_permission("odoo.write")
+    @tool_schema(CompleteFsoActivitiesInput)
+    async def complete_fso_activities(self, order_id: int, activity_ids: list[int]) -> FsmActivitiesResult:
+        """Mark activities of a field service order as done after the representative's approval.
+
+        One approval covers the whole batch and names every activity and the user recorded as having completed
+        them. Refused before approval when the order is missing, outside the company, closed or without a
+        representative, or when an id is unknown, not todo or unnamed. Activities are read back after each write
+        and never replayed. This tool never completes the order and never cancels an activity.
+        """
+        ids = CompleteFsoActivitiesInput(order_id=order_id, activity_ids=activity_ids).activity_ids
+        pre = await self._activities_preflight(order_id, ids)
+        if isinstance(pre, FsmActivitiesResult):
+            return pre
+        before, acts = pre
+        rep_id = self._m2o_id(before.get("person_id")) or 0
+        author_id, rep_name, _ = await activities.representative_user(self._execute, rep_id)
+        summary = self._completion_summary(order_id, before, acts, ids, rep_name, completes_order=False)
+        if not await self._confirm_rep(rep_id, "complete_fso_activities", summary):
+            return FsmActivitiesResult(order_id=order_id, status="denied", warnings=["approval_not_granted"])
+        if await self._state_changed_since(order_id, before, check_returns=False):
+            return FsmActivitiesResult(order_id=order_id, status="conflict", warnings=["stage_changed_after_approval"])
+        after, after_warning = await self._activity_snapshot(order_id)
+        if activities.changed_after_approval(acts, None if after_warning else after, ids, compare_required=False):
+            return FsmActivitiesResult(
+                order_id=order_id, status="conflict", warnings=["activities_changed_after_approval"]
+            )
+        outcomes = await activities.apply_activities(
+            self._execute, acts, ids, author_id=author_id, answered=_server_answered, user_message=_user_error_message
+        )
+        if all(o.outcome == "done" for o in outcomes):
+            status = "done"
+        else:
+            status = "error" if outcomes[0].outcome == "error" else "partial"
+        warnings = ["outcome_unknown"] if outcomes[0].outcome == "unknown" else []
+        return FsmActivitiesResult(
+            order_id=order_id,
+            status=status,
+            activities=outcomes,
+            activities_applied=self._activities_applied(outcomes),
+            warnings=warnings,
         )
 
     # ------------------------------------------------------------------ returns (v0.6)
