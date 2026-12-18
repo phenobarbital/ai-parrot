@@ -229,10 +229,14 @@ async def test_fastpath_publishes_clamped_trigger_cap(plane: Path) -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**BLOCKED, not complete** (sdd-worker, 2026-12-19). Nothing is merged.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**:
-
-**Deviations from spec**: none | describe if any
+- Execution `da1da08e-d3b3-4a66-81ef-b688fee985ee`; seat kimi-k3 (nova), two attempts, both 40 passed / 1 failed.
+- Attempt 1 `e7f4d364a6ba4ac08a1bde2403106c02`: source correct. The failing test's fixture is wrong: the confirmation
+  has a non-matching `solution_rev` and is in the repo-local log, so the lesson never becomes confirmed.
+- Attempt 2 `cf904bafb3214b82bb4937e9308b5cf7`: additionally inverts the priority sort (`reverse=True`).
+- Both recovery decisions are `repair` with verified transfer; dispatch then fails with `recovery_stale`
+  (two handoffs for one task). Ledger: issue:fef87537cbce.
+- Feedback: coder-feedback:c2163c17f01db2f0b89b8c66, coder-feedback:d8220a151d5ff939ce5e581b.
+- Remaining: fix the test fixture from attempt 1, add repo-before-global and `lesson_id` tie-break tests.
+- Reuse preflight: not run (no code written by this worker).
