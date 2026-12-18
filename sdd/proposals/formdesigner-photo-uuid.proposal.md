@@ -4,7 +4,7 @@ title: Optional photo_uuid on FileEnvelope (spec P1 of FieldSync photo copy)
 slug: formdesigner-photo-uuid
 type: feature
 mode: enrichment
-status: discussion
+status: review
 source:
   kind: inline
   jira_key: null
@@ -149,7 +149,7 @@ Paths are relative to `packages/parrot-formdesigner/src/parrot_formdesigner/`.
   `test_validator_file_envelope.py` (all four types round-trip, legacy shapes included; a malformed value is
   rejected; an envelope without the key is unchanged), an a2ui prefill preservation test, and a regenerated
   `form_controls_snapshot.json`. *Evidence*: F006, F008
-- **`api/file_upload.py::_finalize_envelope`**: depends on U1 below.
+- **`api/file_upload.py::_finalize_envelope`**: unchanged (U1 = a).
 
 ### What's Untouched (Non-Goals)
 
@@ -205,9 +205,18 @@ Distribution: **8** high, **0** medium, **1** low.
 
 ## 5. Open Questions
 
+### Resolved
+
+- [x] **U1: Does the upload endpoint assign `photo_uuid`?** *Resolved 2026-12-18 (Juan)*: **(a) accept only**. The
+  upload endpoint does not assign or accept an identity. Clients generate the UUID when a photo is attached and merge
+  it onto the returned envelope (P3), and the P2 fallback covers envelopes without one. Option (b) can be added
+  later without breaking anything, because the field is optional. `_finalize_envelope` is out of P1 except for the
+  JSON-mode response dump.
+- [x] **U2** is moot under U1 (a).
+
 ### Unresolved
 
-- [ ] **U1: Does the upload endpoint assign `photo_uuid`?** *Owner*: Jesus Lara.
+- [ ] ~~U1~~ (resolved above). Original analysis kept for the record: *Owner*: Jesus Lara.
   *Blocks*: the `_finalize_envelope` row in §3.
   Facts that bear on it (F005):
   - Clients that upload through `/file-upload` (rep app, public HTML5 form, Teams) get an envelope from the server.
