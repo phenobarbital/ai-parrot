@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1044
 **Date**: 2026-12-18
 **Author**: Juan2coder (specification via Claude; design research and review via Codex; adversarial review via a Claude subagent)
-**Status**: draft
+**Status**: approved
 **Target version**: next ai-parrot-tools release
 **Source**: `sdd/proposals/odoo-fso-activities.proposal.md` (accepted) · research `sdd/state/FEAT-1044/`
 **Extends**: FEAT-936 `sdd/specs/odoo-fieldservice-toolkit.spec.md` — its §2 "Authorization, secrets and state
