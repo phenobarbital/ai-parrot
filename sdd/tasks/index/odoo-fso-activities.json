@@ -1,0 +1,153 @@
+{
+  "feature": "odoo-fso-activities",
+  "feature_id": "FEAT-1044",
+  "spec": "sdd/specs/odoo-fso-activities.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-18T05:05:07+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-tools/tests/odoo/test_fieldservice_activities.py",
+          "packages/ai-parrot-tools/tests/odoo/test_fieldservice_toolkit.py",
+          "packages/ai-parrot-tools/tests/odoo/test_fieldservice_models.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:1fa3a9c6649f8985a1c86cd3fb28c8c206bf142be51a72190dff8b6f51ca7a4b"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6568",
+      "slug": "activity-models-and-exports",
+      "title": "Activity models, exports and the activities test file",
+      "feature_id": "FEAT-1044",
+      "feature": "odoo-fso-activities",
+      "spec": "sdd/specs/odoo-fso-activities.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: creates the models, exports, tests/odoo/__init__.py and test_fieldservice_activities.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6568-activity-models-and-exports.md"
+    },
+    {
+      "id": "TASK-6569",
+      "slug": "activities-module-read-side",
+      "title": "Activities module — capability probe, snapshot read and pure rules",
+      "feature_id": "FEAT-1044",
+      "feature": "odoo-fso-activities",
+      "spec": "sdd/specs/odoo-fso-activities.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6568"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports FsmActivity from TASK-6568 (models/fieldservice_entities.py); appends to test_fieldservice_activities.py created there",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6569-activities-module-read-side.md"
+    },
+    {
+      "id": "TASK-6570",
+      "slug": "activities-module-write-side",
+      "title": "Activities module — representative user and the per-activity write",
+      "feature_id": "FEAT-1044",
+      "feature": "odoo-fso-activities",
+      "spec": "sdd/specs/odoo-fso-activities.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6569"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies fieldservice_activities.py created by TASK-6569 (same file) and its test file",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6570-activities-module-write-side.md"
+    },
+    {
+      "id": "TASK-6571",
+      "slug": "toolkit-detail-and-complete-with-activities",
+      "title": "Toolkit wiring — activity snapshot, detail, refusal split and complete_fso(activity_ids)",
+      "feature_id": "FEAT-1044",
+      "feature": "odoo-fso-activities",
+      "spec": "sdd/specs/odoo-fso-activities.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6570"
+      ],
+      "parallel": true,
+      "parallelism_notes": "calls activities.apply_activities/representative_user from TASK-6570 (fieldservice_activities.py); shares test_fieldservice_activities.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6571-toolkit-detail-and-complete-with-activities.md"
+    },
+    {
+      "id": "TASK-6572",
+      "slug": "complete-fso-activities-tool",
+      "title": "New tool complete_fso_activities and its surface tests",
+      "feature_id": "FEAT-1044",
+      "feature": "odoo-fso-activities",
+      "spec": "sdd/specs/odoo-fso-activities.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6571"
+      ],
+      "parallel": true,
+      "parallelism_notes": "uses _activity_snapshot/_order_refusal/_state_changed_since(check_returns) from TASK-6571 (fieldservice.py, same file) and edits test_fieldservice_toolkit.py after it",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6572-complete-fso-activities-tool.md"
+    },
+    {
+      "id": "TASK-6573",
+      "slug": "documentation-odoo-fieldservice-activities",
+      "title": "Documentation — wiki/tools/odoo-fieldservice.md and CHANGELOG",
+      "feature_id": "FEAT-1044",
+      "feature": "odoo-fso-activities",
+      "spec": "sdd/specs/odoo-fso-activities.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6572"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents complete_fso_activities created by TASK-6572 (fieldservice.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6573-documentation-odoo-fieldservice-activities.md"
+    }
+  ]
+}
