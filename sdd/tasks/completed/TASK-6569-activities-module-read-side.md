@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1044 — Field-service activities in OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fso-activities.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6568
@@ -271,4 +271,4 @@ def test_changed_after_approval_definition() -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified; no deviations. 8 tests pass in test_fieldservice_activities.py; ruff and black clean. Sequential fallback (coder MCP not configured). Close: no omissions.

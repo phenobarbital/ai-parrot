@@ -57,7 +57,7 @@
       "feature_id": "FEAT-1044",
       "feature": "odoo-fso-activities",
       "spec": "sdd/specs/odoo-fso-activities.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -67,8 +67,9 @@
       "parallelism_notes": "imports FsmActivity from TASK-6568 (models/fieldservice_entities.py); appends to test_fieldservice_activities.py created there",
       "assigned_to": null,
       "started_at": "2026-12-18T05:26:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6569-activities-module-read-side.md"
+      "completed_at": "2026-12-18T05:37:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6569-activities-module-read-side.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6570",
