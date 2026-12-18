@@ -41,7 +41,7 @@
       "feature_id": "FEAT-1045",
       "feature": "formdesigner-photo-uuid",
       "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "no dependency: creates PHOTO_UUID_PATTERN and FileEnvelope.photo_uuid (core/file_envelope.py); regenerates its own declared snapshot fixture",
       "assigned_to": null,
       "started_at": "2026-12-18T20:19:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6574-file-envelope-photo-uuid-contract.md"
+      "completed_at": "2026-12-18T20:21:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6574-file-envelope-photo-uuid-contract.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6575",
