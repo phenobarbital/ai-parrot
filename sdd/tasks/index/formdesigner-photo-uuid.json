@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-18T20:09:12+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-18T20:23:18+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -102,7 +102,7 @@
       "feature_id": "FEAT-1045",
       "feature": "formdesigner-photo-uuid",
       "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -113,8 +113,9 @@
       "parallelism_notes": "documents PHOTO_UUID_PATTERN/FileEnvelope.photo_uuid from TASK-6574 and the _photo_uuid_errors check from TASK-6575 (services/validators.py)",
       "assigned_to": null,
       "started_at": "2026-12-18T20:19:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6577-docs-photo-uuid.md"
+      "completed_at": "2026-12-18T20:23:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6577-docs-photo-uuid.md",
+      "verification": "verified"
     }
   ]
 }

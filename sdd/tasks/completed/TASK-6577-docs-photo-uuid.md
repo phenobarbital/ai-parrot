@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1045 — Optional photo_uuid on FileEnvelope
 **Spec**: `sdd/specs/formdesigner-photo-uuid.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6574, TASK-6575
@@ -141,8 +141,8 @@ summary: Optional, client-generated attachment identity on parrot-formdesigner u
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (fallback sequential loop)
+**Date**: 2026-12-18
+**Notes**: Wiki page created; `parrot sdd techwiki check` reports "Docs: required — ok".
 
 **Deviations from spec**: none
