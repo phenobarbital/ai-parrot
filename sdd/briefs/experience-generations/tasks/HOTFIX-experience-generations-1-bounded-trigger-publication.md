@@ -2,7 +2,7 @@
 
 **Feature**: experience-generations — The experience plane is unreadable through wiki federation and has stopped publishing
 **Spec**: `sdd/briefs/experience-generations.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -229,14 +229,19 @@ async def test_fastpath_publishes_clamped_trigger_cap(plane: Path) -> None:
 
 ## Completion Note
 
-**BLOCKED, not complete** (sdd-worker, 2026-12-19). Nothing is merged.
-
-- Execution `da1da08e-d3b3-4a66-81ef-b688fee985ee`; seat kimi-k3 (nova), two attempts, both 40 passed / 1 failed.
-- Attempt 1 `e7f4d364a6ba4ac08a1bde2403106c02`: source correct. The failing test's fixture is wrong: the confirmation
-  has a non-matching `solution_rev` and is in the repo-local log, so the lesson never becomes confirmed.
-- Attempt 2 `cf904bafb3214b82bb4937e9308b5cf7`: additionally inverts the priority sort (`reverse=True`).
-- Both recovery decisions are `repair` with verified transfer; dispatch then fails with `recovery_stale`
-  (two handoffs for one task). Ledger: issue:fef87537cbce.
+**Completed by**: sdd-worker (orchestrator), from kimi-k3 attempt 1
+**Date**: 2026-12-19
+**Notes**:
+- Two kimi-k3 attempts were rejected (40 passed / 1 failed) and the engine then refused to re-dispatch with
+  `recovery_stale` (issue:fef87537cbce). The user authorised applying attempt 1
+  (`e7f4d364a6ba4ac08a1bde2403106c02`) by hand, outside the recovery gate.
+- Commits: ef95e7105c (attempt 1's four files), 6662ca45ad (review fixes: confirmed-lesson fixture, tier and
+  `lesson_id` ordering tests). Attempt 2's inverted sort was not carried over.
+- Task validation on the final HEAD: 43 passed. `parrot sdd lint apply`: no edits, no errors.
 - Feedback: coder-feedback:c2163c17f01db2f0b89b8c66, coder-feedback:d8220a151d5ff939ce5e581b.
-- Remaining: fix the test fixture from attempt 1, add repo-before-global and `lesson_id` tie-break tests.
-- Reuse preflight: not run (no code written by this worker).
+- Reuse Assessment | bounded publication, marker resolution, generation removal | 3e9ca8833c | index.py callers
+- Decision | R7 | grep of the experience package for resolver, removal helper, rmtree | none found; the wiki
+  lookup was unavailable (sqlite could not open the database)
+- Close | omitted: nothing in scope | unverified: wiki symbol search | risk: none known
+
+**Deviations from spec**: none

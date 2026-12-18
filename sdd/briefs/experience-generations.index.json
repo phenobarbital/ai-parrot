@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-experience-generations",
       "feature": "experience-generations",
       "spec": "sdd/briefs/experience-generations.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -27,7 +27,7 @@
       "parallelism_notes": "task 2 imports published_generation_dir from this task",
       "assigned_to": null,
       "started_at": "2026-12-18T23:35:58+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-18T23:54:00+00:00",
       "file": "sdd/briefs/experience-generations/tasks/HOTFIX-experience-generations-1-bounded-trigger-publication.md"
     },
     {
