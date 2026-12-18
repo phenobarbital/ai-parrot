@@ -345,7 +345,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
             # same predicate as _returns_pending, over the pickings already read (cancelled ones excluded)
             returns_pending=any(p.state not in _CLOSED_PICKING_STATES for p in returns),
             activities=acts,
-            activities_pending=[a.name or "" for a in activities.pending_required(acts)],
+            activities_pending=[activities.clean_name(a.name) or f"#{a.id}" for a in activities.pending_required(acts)],
             warnings=[*warnings, act_warning] if act_warning else warnings,
         )
 
@@ -613,7 +613,13 @@ class OdooFieldServiceToolkit(OdooToolkit):
         return acts, None
 
     async def _order_refusal(
-        self, order_id: int, before: dict[str, Any], *, tool: Literal["complete", "activities"], with_activities: bool
+        self,
+        order_id: int,
+        before: dict[str, Any],
+        *,
+        tool: Literal["complete", "activities"],
+        with_activities: bool,
+        check_person: bool = True,
     ) -> tuple[str, list[str]] | None:
         """§2.3 table minus returns_pending; awaits _stage_flags (:538). None = may proceed."""
         company = self._m2o_id(before.get("company_id"))
@@ -626,7 +632,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
             return "conflict", ["order_closed"]
         if closed:
             return "conflict", ["order_closed_not_completed" if tool == "complete" else "order_closed"]
-        if self._m2o_id(before.get("person_id")) is None:
+        if check_person and self._m2o_id(before.get("person_id")) is None:
             return "denied", ["no_representative"]
         return None
 
@@ -634,13 +640,17 @@ class OdooFieldServiceToolkit(OdooToolkit):
         self, order_id: int, before: dict[str, Any], activity_ids: Sequence[int] = ()
     ) -> FsmStageResult | None:
         """Read-only refusals evaluated before anyone is asked to approve; None means "may proceed"."""
-        refusal = await self._order_refusal(order_id, before, tool="complete", with_activities=bool(activity_ids))
+        refusal = await self._order_refusal(
+            order_id, before, tool="complete", with_activities=bool(activity_ids), check_person=False
+        )
         if refusal is not None:
             status, warnings = refusal
             extra = {"stage_id": before.get("stage_id")} if status == "already_complete" else {}
             return self._stage_result(order_id, status, before, warnings=warnings, **extra)
         if await self._returns_pending(order_id):
             return self._stage_result(order_id, "blocked", before, warnings=["returns_pending"])
+        if self._m2o_id(before.get("person_id")) is None:  # after returns_pending, as before FEAT-1044
+            return self._stage_result(order_id, "denied", before, warnings=["no_representative"])
         return None
 
     async def _state_changed_since(self, order_id: int, before: dict[str, Any], *, check_returns: bool = True) -> bool:
@@ -740,7 +750,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
         if await self._state_changed_since(order_id, before):
             return self._stage_result(order_id, "conflict", before, warnings=["stage_changed_after_approval"])
         outcomes: list[FsmActivityOutcome] = []
-        if ids or acts:
+        if ids or warning is None:  # the first snapshot was read: a later change must be noticed
             after, after_warning = await self._activity_snapshot(order_id)
             if activities.changed_after_approval(acts, None if after_warning else after, ids, compare_required=True):
                 return self._stage_result(order_id, "conflict", before, warnings=["activities_changed_after_approval"])

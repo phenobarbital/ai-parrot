@@ -740,3 +740,90 @@ async def test_author_warning_reaches_toolkit_outcomes() -> None:
     toolkit, _t, _m, _s = _tk(routes)
     result = await toolkit.complete_fso_activities(1, [1])
     assert result.status == "done" and result.activities[0].warnings == ["completed_by_unreadable"]
+
+
+async def test_required_activity_added_during_approval_to_empty_order_is_conflict() -> None:
+    routes = _activity_routes(_complete_routes([1, 1, 2]), [])
+    toolkit, transport, manager, state = _tk(routes)
+
+    async def add(*a, **k):
+        state[5] = _row(5, "New req", required=True)
+        return manager.request_human_input.return_value
+
+    manager.request_human_input.side_effect = add
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.warnings) == ("conflict", ["activities_changed_after_approval"])
+    assert _calls(transport, "action_complete") == []
+
+
+async def test_returns_pending_wins_over_no_representative_for_complete_fso() -> None:
+    toolkit, transport, manager, _s = _tk(_complete_routes([1], pending=True, person=None))
+    result = await toolkit.complete_fso(1)
+    assert (result.status, result.warnings) == ("blocked", ["returns_pending"])
+    manager.request_human_input.assert_not_awaited()
+    toolkit, _t, _m, _s = _tk(_activity_routes(_complete_routes([1], pending=True, person=None), [_row(1, "A")]))
+    result = await toolkit.complete_fso_activities(1, [1])  # the activities tool never applies returns
+    assert (result.status, result.warnings) == ("denied", ["no_representative"])
+
+
+async def test_resolved_user_with_empty_name_is_named_by_id() -> None:
+    routes = _activity_routes(_complete_routes([1]), [_row(1, "A")])
+    routes[("res.users", "search_read")] = lambda a, k: [{"id": 42, "name": False}]
+    toolkit, _t, manager, _s = _tk(routes)
+    result = await toolkit.complete_fso_activities(1, [1])
+    question = manager.request_human_input.await_args.args[0].question
+    assert result.status == "done" and "completed by user #42." in question and "integration user" not in question
+
+
+async def test_detail_pending_names_are_never_empty() -> None:
+    acts = [_row(1, "", required=True), _row(2, "Sign\nnow", required=True)]
+    toolkit, _t, _m, _s = _tk(_activity_routes(_detail_routes(), acts))
+    assert (await toolkit.get_fso_detail(1)).activities_pending == ["#1", "Sign now"]
+
+
+async def test_revalidation_snapshot_unreadable_after_approval_is_conflict() -> None:
+    for entry, args, stages in (("complete_fso", (1, [1]), [1, 1, 2]), ("complete_fso_activities", (1, [1]), [1, 1])):
+        routes = _activity_routes(_complete_routes(stages), [_row(1, "A")])
+        toolkit, transport, manager, state = _tk(routes)
+
+        _break_snapshot_on_approval(transport, manager)
+        result = await getattr(toolkit, entry)(*args)
+        assert result.status == "conflict" and result.warnings == ["activities_changed_after_approval"], entry
+        assert _writes(transport) == [] and _calls(transport, "action_complete") == []
+
+
+def _break_snapshot_on_approval(transport, manager) -> None:
+    result = manager.request_human_input.return_value
+
+    async def hook(*a, **k):
+        transport.execute_kw.side_effect = _broken(transport.execute_kw.side_effect)
+        return result
+
+    manager.request_human_input.side_effect = hook
+
+
+def _broken(original):
+    async def inner(model, method, args=None, kwargs=None):
+        if model == "fsm.activity" and method == "search_read":
+            raise RuntimeError("snapshot down")
+        return await original(model, method, args, kwargs)
+
+    return inner
+
+
+async def test_stage_changed_after_approval_on_activities_path() -> None:
+    routes = _activity_routes(_complete_routes([1, 3]), [_row(1, "A")])
+    toolkit, transport, _m, _s = _tk(routes)
+    result = await toolkit.complete_fso_activities(1, [1])
+    assert (result.status, result.warnings) == ("conflict", ["stage_changed_after_approval"])
+    assert _writes(transport) == []
+
+
+async def test_full_complete_run_never_cancels() -> None:
+    toolkit, transport, _m, _s = _tk(_activity_routes(_complete_routes([1, 1, 2]), [_row(1, "A", required=True)]))
+    await toolkit.complete_fso(1, [1])
+    for call in transport.execute_kw.await_args_list:
+        model, method, args = call.args[0], call.args[1], call.args[2] if len(call.args) > 2 else None
+        assert method != "action_cancel"
+        if method == "write" and model == "fsm.activity":
+            assert "state" not in args[1]

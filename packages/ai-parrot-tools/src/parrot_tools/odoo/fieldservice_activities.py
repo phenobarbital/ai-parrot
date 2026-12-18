@@ -160,7 +160,8 @@ async def representative_user(execute: Execute, person_id: int) -> tuple[int | N
         return None, None, "completed_by_unreadable"
     if not isinstance(users, list) or len(users) != 1:
         return None, None, "completed_by_unresolved"
-    return users[0]["id"], clean_name(users[0].get("name")) or None, None
+    user_id = users[0]["id"]
+    return user_id, clean_name(users[0].get("name")) or f"user #{user_id}", None
 
 
 async def _read_state(execute: Execute, activity_id: int) -> str | None:
