@@ -1,0 +1,419 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Source is a fully designed two-stage proposal authored in the consumer repo (navigator-agent-server). Stage A is fix-shaped, stage B is a redesign; the research goal is to ground every named ai-parrot component/method, find what dev already ships (ccbd738fda, 0df3794ff5), and locate integration points (app lifecycle, session end, config, metrics).",
+  "queries": [
+    {
+      "id": "Q001",
+      "type": "wiki_query",
+      "priority": 0,
+      "intent": "Orient: REPL worker pool pages, prior tasks and specs.",
+      "params": {
+        "question": "repl worker pool prewarm idle eviction shutdown"
+      }
+    },
+    {
+      "id": "Q002",
+      "type": "wiki_page",
+      "priority": 0,
+      "intent": "Read the original WorkerPool lifecycle task (prewarm, TTL, ceiling, orphan reaping) for the design contract in force.",
+      "params": {
+        "page_id": "file:sdd/tasks/completed/TASK-1942-repl-worker-pool-lifecycle.md"
+      },
+      "parent_id": "Q001"
+    },
+    {
+      "id": "Q003",
+      "type": "wiki_query",
+      "priority": 0,
+      "intent": "Locate the session-clone machinery of the pandas tool.",
+      "params": {
+        "question": "PythonPandasTool create_session_clone"
+      }
+    },
+    {
+      "id": "Q004",
+      "type": "wiki_query",
+      "priority": 0,
+      "intent": "Find the FEAT-521 idle/busy detection + memory guardrails spec and what it already guarantees.",
+      "params": {
+        "question": "REPL worker idle busy detection memory guardrails"
+      }
+    },
+    {
+      "id": "Q005",
+      "type": "wiki_query",
+      "priority": 0,
+      "intent": "Find the handler path that binds per-request session datasets.",
+      "params": {
+        "question": "bind session datasets agent handler"
+      }
+    },
+    {
+      "id": "Q006",
+      "type": "wiki_query",
+      "priority": 0,
+      "intent": "Find documentation of REPL startup-memory settings / prewarm configuration.",
+      "params": {
+        "question": "PYTHON_REPL_PREWARM_WORKERS startup memory settings"
+      }
+    },
+    {
+      "id": "Q007",
+      "type": "wiki_query",
+      "priority": 0,
+      "intent": "Find an existing app-lifecycle-owned registry pattern (on_startup/on_cleanup, per-agent resource) to reuse for a pool registry.",
+      "params": {
+        "question": "bot manager on_cleanup shutdown agent resources registry"
+      }
+    },
+    {
+      "id": "Q010",
+      "type": "read",
+      "priority": 1,
+      "intent": "Read the WorkerPool in full: _ensure_started, acquire, release, maintenance task, prewarm, shutdown, counters.",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/pool.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q011",
+      "type": "grep",
+      "priority": 1,
+      "intent": "Locate pool acquisition, ownership and close paths in the REPL tool.",
+      "params": {
+        "pattern": "_acquire_worker_pool|_worker_pool|WorkerPool|executor|async def (close|aclose|cleanup|shutdown)",
+        "path": "packages/ai-parrot/src/parrot/tools/pythonrepl.py",
+        "case_sensitive": true,
+        "max_results": 60
+      }
+    },
+    {
+      "id": "Q012",
+      "type": "read",
+      "priority": 1,
+      "intent": "Read the regions of pythonrepl.py that Q011 surfaces (pool creation, config, close).",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/pythonrepl.py",
+        "lines": "as located by Q011"
+      },
+      "parent_id": "Q011"
+    },
+    {
+      "id": "Q013",
+      "type": "grep",
+      "priority": 1,
+      "intent": "Locate create_session_clone and what a clone shares/owns (id, executor, pool, dataset manager links).",
+      "params": {
+        "pattern": "create_session_clone|session_id|_worker_pool|executor|callback|getter",
+        "path": "packages/ai-parrot/src/parrot/tools/pythonpandas.py",
+        "case_sensitive": true,
+        "max_results": 60
+      }
+    },
+    {
+      "id": "Q014",
+      "type": "read",
+      "priority": 1,
+      "intent": "Read create_session_clone and the DatasetManager binding code in pythonpandas.py.",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/pythonpandas.py",
+        "lines": "as located by Q013"
+      },
+      "parent_id": "Q013"
+    },
+    {
+      "id": "Q015",
+      "type": "grep",
+      "priority": 1,
+      "intent": "Locate _bind_session_datasets, its ExitStack, and every caller incl. stream/resume paths.",
+      "params": {
+        "pattern": "_bind_session_datasets|ExitStack|create_session_clone",
+        "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+        "case_sensitive": true,
+        "max_results": 40
+      }
+    },
+    {
+      "id": "Q016",
+      "type": "read",
+      "priority": 1,
+      "intent": "Read _bind_session_datasets and its call sites in the agent handler.",
+      "params": {
+        "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+        "lines": "as located by Q015"
+      },
+      "parent_id": "Q015"
+    },
+    {
+      "id": "Q017",
+      "type": "grep",
+      "priority": 1,
+      "intent": "Locate _catalog_snapshot_operation and direct-call clone creation in the data bot.",
+      "params": {
+        "pattern": "_catalog_snapshot_operation|create_session_clone|session_clone",
+        "path": "packages/ai-parrot/src/parrot/bots/data.py",
+        "case_sensitive": true,
+        "max_results": 40
+      }
+    },
+    {
+      "id": "Q018",
+      "type": "read",
+      "priority": 2,
+      "intent": "Read _catalog_snapshot_operation and neighbours.",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/bots/data.py",
+        "lines": "as located by Q017"
+      },
+      "parent_id": "Q017"
+    },
+    {
+      "id": "Q019",
+      "type": "grep",
+      "priority": 2,
+      "intent": "Find every other create_session_clone / WorkerPool consumer across all packages (blast radius).",
+      "params": {
+        "pattern": "create_session_clone|WorkerPool\\(|_acquire_worker_pool",
+        "path": "packages/",
+        "case_sensitive": true,
+        "max_results": 60
+      }
+    },
+    {
+      "id": "Q020",
+      "type": "grep",
+      "priority": 2,
+      "intent": "Find long-lived tasks and context capture inside repl_worker (maintenance, replenish, pipe readers, observer).",
+      "params": {
+        "pattern": "create_task|ensure_future|copy_context|contextvars|add_done_callback",
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/",
+        "case_sensitive": true,
+        "max_results": 40
+      }
+    },
+    {
+      "id": "Q021",
+      "type": "read",
+      "priority": 2,
+      "intent": "Read WorkerHandle spawn / terminate / wait / close paths (child reaping, pipes, fds, failure on start).",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/handle.py",
+        "lines": "spawn, close/terminate, reset-namespace regions"
+      }
+    },
+    {
+      "id": "Q022",
+      "type": "read",
+      "priority": 2,
+      "intent": "Read the transport shared-memory lifecycle (create/unlink, cancellation).",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/transport.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q023",
+      "type": "grep",
+      "priority": 2,
+      "intent": "Find REPL configuration keys and where they are read (prewarm, max workers, idle TTL, scope).",
+      "params": {
+        "pattern": "PYTHON_REPL_|prewarm|idle_ttl|max_workers",
+        "path": "packages/",
+        "case_sensitive": true,
+        "max_results": 60
+      }
+    },
+    {
+      "id": "Q024",
+      "type": "read",
+      "priority": 2,
+      "intent": "Read WorkerConfig (fields, defaults, env resolution).",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/protocol.py",
+        "lines": "WorkerConfig region"
+      },
+      "parent_id": "Q023"
+    },
+    {
+      "id": "Q025",
+      "type": "glob",
+      "priority": 2,
+      "intent": "List existing repl_worker tests.",
+      "params": {
+        "pattern": "packages/ai-parrot/tests/repl_worker/**"
+      }
+    },
+    {
+      "id": "Q026",
+      "type": "read",
+      "priority": 3,
+      "intent": "Read pool tests to learn the fixtures/clock control available for AC1–AC6.",
+      "params": {
+        "path": "packages/ai-parrot/tests/repl_worker/test_pool.py",
+        "lines": null
+      },
+      "parent_id": "Q025"
+    },
+    {
+      "id": "Q027",
+      "type": "grep",
+      "priority": 3,
+      "intent": "Find server-side session-end signals (logout, expiry, cleanup hooks) that stage B must connect to.",
+      "params": {
+        "pattern": "on_cleanup|on_shutdown|logout|session.*expir|invalidate",
+        "path": "packages/ai-parrot-server/src/parrot/",
+        "case_sensitive": false,
+        "max_results": 50
+      }
+    },
+    {
+      "id": "Q028",
+      "type": "grep",
+      "priority": 3,
+      "intent": "Find existing REPL/worker observability (metrics, counters) to extend.",
+      "params": {
+        "pattern": "metric|counter|gauge|prometheus|otel",
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/",
+        "case_sensitive": false,
+        "max_results": 30
+      }
+    },
+    {
+      "id": "Q029",
+      "type": "grep",
+      "priority": 3,
+      "intent": "Find how DatasetManager stores callbacks/getters that may point at a discarded clone.",
+      "params": {
+        "pattern": "callback|_getter|set_.*provider|weakref",
+        "path": "packages/ai-parrot/src/parrot/tools/dataset_manager/",
+        "case_sensitive": true,
+        "max_results": 40
+      }
+    },
+    {
+      "id": "Q030",
+      "type": "read",
+      "priority": 4,
+      "intent": "Read the ProcessObserver task lifecycle (start/stop, what it captures).",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/observer.py",
+        "lines": null
+      }
+    },
+    {
+      "id": "Q031",
+      "type": "grep",
+      "priority": 4,
+      "intent": "Find handler tests covering session datasets binding/streaming for AC1 reuse.",
+      "params": {
+        "pattern": "_bind_session_datasets|create_session_clone",
+        "path": "packages/ai-parrot-server/tests/",
+        "case_sensitive": true,
+        "max_results": 20
+      }
+    },
+    {
+      "id": "Q040",
+      "type": "git_log",
+      "priority": 1,
+      "intent": "Recent history of the repl_worker package.",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/repl_worker/",
+        "since": "120.days.ago",
+        "max_results": 30
+      }
+    },
+    {
+      "id": "Q041",
+      "type": "git_log",
+      "priority": 1,
+      "intent": "Inspect ccbd738fda (evict prewarmed spares of an idle pool): what changed vs 3.0.2.",
+      "params": {
+        "rev": "ccbd738fda",
+        "with_diff": true
+      }
+    },
+    {
+      "id": "Q042",
+      "type": "git_log",
+      "priority": 1,
+      "intent": "Inspect 0df3794ff5 (settings to cut startup memory): which REPL settings it adds.",
+      "params": {
+        "rev": "0df3794ff5",
+        "with_diff": true
+      }
+    },
+    {
+      "id": "Q043",
+      "type": "git_log",
+      "priority": 2,
+      "intent": "Diff of the REPL surface between tag 3.0.2 (08cf528d9d) and origin/dev.",
+      "params": {
+        "range": "08cf528d9d..origin/dev",
+        "path": "packages/ai-parrot/src/parrot/tools/",
+        "stat": true
+      }
+    },
+    {
+      "id": "Q044",
+      "type": "git_log",
+      "priority": 2,
+      "intent": "History of session-clone introduction (create_session_clone, _bind_session_datasets; 1f628441e8).",
+      "params": {
+        "pickaxe": "create_session_clone",
+        "path": "packages/",
+        "max_results": 15
+      }
+    },
+    {
+      "id": "Q045",
+      "type": "git_log",
+      "priority": 3,
+      "intent": "Recent history of pythonrepl.py / pythonpandas.py.",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/tools/pythonrepl.py packages/ai-parrot/src/parrot/tools/pythonpandas.py",
+        "since": "120.days.ago",
+        "max_results": 20
+      }
+    }
+  ],
+  "expected_findings": [
+    "Current WorkerPool lifecycle and where the maintenance task inherits request context",
+    "Tool-level pool ownership and the missing async close",
+    "Clone creation paths (handler + direct) and what outlives the turn",
+    "What dev already ships vs 3.0.2 (idle spare eviction, prewarm setting)",
+    "Config surface and missing PYTHON_REPL_POOL_SCOPE",
+    "App lifecycle / session-end hooks for a per-agent registry",
+    "Existing tests and observability to extend"
+  ],
+  "meta": {
+    "source_signals": {
+      "named_entities": [
+        "_bind_session_datasets",
+        "_catalog_snapshot_operation",
+        "create_session_clone",
+        "_acquire_worker_pool",
+        "WorkerPool",
+        "WorkerHandle",
+        "transport",
+        "PYTHON_REPL_PREWARM_WORKERS",
+        "PYTHON_REPL_POOL_SCOPE"
+      ],
+      "verbs": [
+        "cerrar",
+        "introducir",
+        "registrar",
+        "desvincular"
+      ],
+      "polarity": "mixed"
+    },
+    "estimated_budget_use": {
+      "wiki_queries": 7,
+      "files_read": 11,
+      "grep_calls": 12,
+      "git_calls": 6
+    }
+  }
+}
