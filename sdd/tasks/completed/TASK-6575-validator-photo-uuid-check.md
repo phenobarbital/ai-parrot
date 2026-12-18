@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1045 — Optional photo_uuid on FileEnvelope
 **Spec**: `sdd/specs/formdesigner-photo-uuid.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6574
@@ -259,8 +259,8 @@ class TestPhotoUuid:
 
 *(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+**Completed by**: sdd-worker (fallback sequential loop)
+**Date**: 2026-12-18
+**Notes**: Added _PHOTO_UUID_RE/_photo_uuid_errors, mapper carry-over of photo_uuid, call site in _validate_by_type. 23 tests pass. Reuse Assessment: R7, reused PHOTO_UUID_PATTERN and UPLOAD_FIELD_TYPES. Lint: `parrot sdd lint apply` unavailable (no black executable in sandbox); manual `black --check -l 120` clean.
 
 **Deviations from spec**: none

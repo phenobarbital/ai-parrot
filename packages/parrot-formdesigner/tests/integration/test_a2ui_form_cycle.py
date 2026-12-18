@@ -205,3 +205,27 @@ async def test_legacy_and_a2ui_submissions_persist_identically():
     assert a2ui_resp.status == 200
 
     assert legacy_storage.stored[0].data == a2ui_storage.stored[0].data == {"name": "Ada"}
+
+
+@pytest.mark.asyncio
+async def test_a2ui_prefill_preserves_photo_uuid():
+    """A prefilled upload envelope's photo_uuid reaches dataModel.answers unchanged (FEAT-1045)."""
+    envelope = {
+        "filename": "a.jpg",
+        "content_type": "image/jpeg",
+        "size": 1,
+        "photo_uuid": "9CED0B6F-9FF1-4AC8-849F-F392597DC84E",
+    }
+    form = FormSchema(
+        form_id="photo",
+        title={"en": "Photo"},
+        sections=[
+            FormSection(
+                section_id="s",
+                fields=[FormField(field_id="photo", field_type=FieldType.IMAGE, label={"en": "Photo"})],
+            )
+        ],
+    )
+    rendered = await A2UIFormRenderer().render(form, prefilled={"photo": envelope})
+    answers = rendered.content["createSurface"]["dataModel"]["answers"]
+    assert answers["photo"] == envelope

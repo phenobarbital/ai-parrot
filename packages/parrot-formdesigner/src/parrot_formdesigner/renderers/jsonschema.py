@@ -100,6 +100,7 @@ FILE_ENVELOPE_SCHEMA: dict[str, Any] = {
         "data_url": {"type": ["string", "null"]},
         "thumbnail_url": {"type": ["string", "null"]},
         "checksum": {"type": ["string", "null"]},
+        "photo_uuid": {"type": ["string", "null"], "format": "uuid"},
     },
     "required": ["filename", "content_type", "size"],
     "additionalProperties": False,

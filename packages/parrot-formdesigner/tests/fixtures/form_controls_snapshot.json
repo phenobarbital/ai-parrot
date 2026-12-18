@@ -621,6 +621,13 @@
               "filename": {
                 "type": "string"
               },
+              "photo_uuid": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "size": {
                 "minimum": 0,
                 "type": "integer"
@@ -813,6 +820,13 @@
               "filename": {
                 "type": "string"
               },
+              "photo_uuid": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "size": {
                 "minimum": 0,
                 "type": "integer"
@@ -898,6 +912,13 @@
               "filename": {
                 "type": "string"
               },
+              "photo_uuid": {
+                "format": "uuid",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "size": {
                 "minimum": 0,
                 "type": "integer"
@@ -943,6 +964,13 @@
                 },
                 "filename": {
                   "type": "string"
+                },
+                "photo_uuid": {
+                  "format": "uuid",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "size": {
                   "minimum": 0,
@@ -1273,6 +1301,13 @@
             },
             "filename": {
               "type": "string"
+            },
+            "photo_uuid": {
+              "format": "uuid",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "size": {
               "minimum": 0,
