@@ -1,0 +1,117 @@
+{
+  "feature": "formdesigner-photo-uuid",
+  "feature_id": "FEAT-1045",
+  "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-18T20:09:12+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/parrot-formdesigner/tests/unit/test_file_envelope.py",
+          "packages/parrot-formdesigner/tests/unit/test_jsonschema_file_envelope.py",
+          "packages/parrot-formdesigner/tests/unit/test_validator_file_envelope.py",
+          "packages/parrot-formdesigner/tests/unit/test_controls_registry.py",
+          "packages/parrot-formdesigner/tests/integration/test_file_upload.py",
+          "packages/parrot-formdesigner/tests/integration/test_a2ui_form_cycle.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:ca51cecb54526d543f666f2c59c33876e543a9560a456b894f606ef0acc31b09"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6574",
+      "slug": "file-envelope-photo-uuid-contract",
+      "title": "FileEnvelope photo_uuid field and published schema property",
+      "feature_id": "FEAT-1045",
+      "feature": "formdesigner-photo-uuid",
+      "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: creates PHOTO_UUID_PATTERN and FileEnvelope.photo_uuid (core/file_envelope.py); regenerates its own declared snapshot fixture",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6574-file-envelope-photo-uuid-contract.md"
+    },
+    {
+      "id": "TASK-6575",
+      "slug": "validator-photo-uuid-check",
+      "title": "Submit-path photo_uuid round-trip and format check",
+      "feature_id": "FEAT-1045",
+      "feature": "formdesigner-photo-uuid",
+      "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6574"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports PHOTO_UUID_PATTERN from TASK-6574 (core/file_envelope.py) into services/validators.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6575-validator-photo-uuid-check.md"
+    },
+    {
+      "id": "TASK-6576",
+      "slug": "photo-uuid-integration-tests",
+      "title": "Integration coverage — upload response and a2ui prefill",
+      "feature_id": "FEAT-1045",
+      "feature": "formdesigner-photo-uuid",
+      "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6574"
+      ],
+      "parallel": true,
+      "parallelism_notes": "asserts the photo_uuid key in the /file-upload response, which exists only once TASK-6574 adds FileEnvelope.photo_uuid (core/file_envelope.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6576-photo-uuid-integration-tests.md"
+    },
+    {
+      "id": "TASK-6577",
+      "slug": "docs-photo-uuid",
+      "title": "Documentation — wiki/outputs/formdesigner-file-envelope-photo-uuid.md",
+      "feature_id": "FEAT-1045",
+      "feature": "formdesigner-photo-uuid",
+      "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6574",
+        "TASK-6575"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents PHOTO_UUID_PATTERN/FileEnvelope.photo_uuid from TASK-6574 and the _photo_uuid_errors check from TASK-6575 (services/validators.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6577-docs-photo-uuid.md"
+    }
+  ]
+}
