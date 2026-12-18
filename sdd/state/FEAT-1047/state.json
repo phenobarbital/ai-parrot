@@ -3,7 +3,7 @@
   "feat_id": "FEAT-1047",
   "feature_slug": "semantic-data-access-integration",
   "started_at": "2026-12-18T23:27:48Z",
-  "updated_at": "2026-12-18T23:48:45Z",
+  "updated_at": "2026-12-18T23:49:47Z",
   "source": {
     "kind": "inline",
     "jira_key": null,
@@ -12,7 +12,7 @@
     "summary_oneline": "Unified semantic data access for agent definitions, DataCatalog and DatasetManager"
   },
   "mode": "enrichment",
-  "phase": "proposal_drafted",
+  "phase": "committed",
   "phases": {
     "source": {
       "status": "completed"
@@ -60,7 +60,7 @@
     "output": {
       "status": "completed",
       "proposal_path": "sdd/proposals/semantic-data-access-integration.proposal.md",
-      "commit_sha": null,
+      "commit_sha": "08b322d06da4d10da59525dc95ad7140e0e6b515",
       "next_command_recommended": "sdd-spec",
       "next_command_rationale": "The reviewed hybrid design and answers U1–U3 settle the architectural choices. Specify the authorization and revocation tests before implementation."
     }
@@ -80,8 +80,8 @@
     "wall_seconds": 78
   },
   "resume_hint": {
-    "next_phase": "committed",
-    "next_action": "Verify proposal and commit scoped artifacts"
+    "next_phase": "sdd-spec",
+    "next_action": "$sdd-spec semantic-data-access-integration"
   },
   "detected_mode": "enrichment"
 }
