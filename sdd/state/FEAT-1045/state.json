@@ -1,0 +1,42 @@
+{
+ "feature_id": "FEAT-1045",
+ "phase": "proposal_drafted",
+ "mode": "enrichment",
+ "started_at": "2026-12-18T14:30:00-04:00",
+ "budget": {
+  "profile": "default"
+ },
+ "wiki_available": true,
+ "source": {
+  "kind": "inline",
+  "upstream": "fieldsync c73a414d1 sdd/proposals/photo-copy-stores-photos.brainstorm.md (P1)"
+ },
+ "phases": {
+  "plan": {
+   "approved_by_user": false,
+   "note": "plan given in the invocation; no gate"
+  },
+  "research": {
+   "parallel": {
+    "enabled": false,
+    "fallback_reason": "inline research, exact symbols known, 11 findings"
+   },
+   "reproduction": "repro_photo_uuid.py R1-R4 run against dev source and the release installed in fieldsync/.venv"
+  },
+  "qa": {
+   "status": "skipped",
+   "reason": "U1 owner is Jesus Lara, not present; recorded as unresolved"
+  },
+  "review": {
+   "reviewer": "codex",
+   "status": "triaged",
+   "confirmed": 10,
+   "rejected": 2,
+   "escalated": 0,
+   "file": "reviews/codex-2026-12-18.triage.md"
+  },
+  "output": {
+   "proposal_path": "sdd/proposals/formdesigner-photo-uuid.proposal.md"
+  }
+ }
+}
