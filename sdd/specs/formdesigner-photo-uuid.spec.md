@@ -59,12 +59,12 @@ The research reproduced the current behaviour (`sdd/state/FEAT-1045/repro_photo_
 - Canonicalizing the stored string. The submit path keeps the value as sent; consumers compare parsed UUIDs.
 - Renderers. html5, pdf and adaptive_card read `filename` (and `thumbnail_url`), a2ui passes the value through
   whole, and teams links to the web form. None rebuilds an envelope (proposal F006).
-- Pre-existing envelope gaps in the `postgres_table`, `asyncdb_store`, `csv_file` and `gsheet` sinks. They fail or
-  stringify any envelope, with or without `photo_uuid` (proposal F012).
+- Pre-existing envelope gaps in the `postgres_table` sink (an upload dict bound unencoded to a TEXT column), the
+  `asyncdb_store` sink in tabular (BigQuery) mode only (answers rebuilt from `doc["data"]`; document mode, Mongo and
+  Arango, nests the submission with `nest_submission` and keeps envelopes, `services/sinks/asyncdb_store.py:129-131`),
+  and the `csv_file` and `gsheet` exports. They fail or stringify any envelope, with or without `photo_uuid`
+  (proposal F012).
 - Raising FieldSync's parrot-formdesigner pin. That belongs to P2, in the FieldSync repository.
-- Deferred: `model_dump(mode="json")` in `handle_file_upload`'s response (`api/file_upload.py:345-346`). Under U1
-  (a) the endpoint never sets `photo_uuid`, so the Python-mode dump never meets a `UUID`. Build it when the endpoint
-  starts accepting or assigning one (U1 option b).
 - Deferred: `photo_uuid` in the LLM-facing `value_example` envelopes of `tools/field_helpers.py`. No goal needs
   it. Justified if an agent tool is expected to produce identities.
 
@@ -72,7 +72,7 @@ The research reproduced the current behaviour (`sdd/state/FEAT-1045/repro_photo_
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:3776a7a8b0bfea30937226cad3a687779dc0a70f43761394232c3cd575461e4a evaluation_digest=sha256:364fe980f5cb54758d404ee8a0596ec2971427020ec82eca6820c17644ec82dc rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:64ebebdf24f98433112b6758f93d789349e33bb08d5b4f286e9fee00d0ffb9d3 evaluation_digest=sha256:4f3cd265b8106474246dcbb11f9839dc8e2c03b7b695cbd155d27505e3404ea9 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: none
 
@@ -82,18 +82,22 @@ No eligible decisions govern subsystems: none
 
 Three small changes to existing code, with no new module or file:
 
-1. **Contract.** Add `photo_uuid: uuid.UUID | None = None` to `FileEnvelope`, and
+1. **Contract.** Define the canonical UUID pattern once, as `PHOTO_UUID_PATTERN` in `core/file_envelope.py`. Add
+   `photo_uuid: str | None = Field(default=None, pattern=PHOTO_UUID_PATTERN)` to `FileEnvelope`, and
    `"photo_uuid": {"type": ["string", "null"], "format": "uuid"}` to `FILE_ENVELOPE_SCHEMA`.
    `additionalProperties: False` and `extra="forbid"` stay. The controls snapshot is regenerated with its script.
 2. **Submit path.** In `services/validators.py`:
    - Both legacy mappers copy `photo_uuid` when the source item carries the key, and add nothing when it does not.
-   - `_validate_by_type` gains one trailing check for the four upload types. When an envelope dict (or a list item)
+   - `_validate_by_type` gains one trailing check for `UPLOAD_FIELD_TYPES`, using the same `PHOTO_UUID_PATTERN`
+     imported from `core/file_envelope.py`. When an envelope dict (or a list item)
      carries a `photo_uuid` that is neither `None` nor a canonical UUID string, it appends one error per offending
      value. The value is otherwise left exactly as submitted.
 3. **Release.** Publishing is an external completion dependency. The repository owner cuts the release; this
    feature does not bump `version.py`.
 
-Values accepted by the submit check are canonical 8-4-4-4-12 hexadecimal strings, case-insensitive, which is the
+The model and the submit check apply the same rule, and both keep the value exactly as it arrived (no lowercasing,
+no conversion to a `uuid.UUID` object), so `model_dump()` stays JSON-serializable in Python mode. Values accepted are
+canonical 8-4-4-4-12 hexadecimal strings, case-insensitive, which is the
 form `crypto.randomUUID()` and `str(uuid.uuid4())` produce and the form JSON Schema `format: uuid` describes. A
 non-string value (number, object) is rejected too.
 
@@ -124,12 +128,13 @@ FILE_ENVELOPE_SCHEMA (M1) ──→ controls catalog ──→ catalog clients
 class FileEnvelope(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # ... existing seven fields unchanged ...
-    photo_uuid: uuid.UUID | None = Field(default=None, description="Stable identity of this attachment occurrence")
+    photo_uuid: str | None = Field(default=None, pattern=PHOTO_UUID_PATTERN, description="Stable attachment identity (UUID)")
 ```
 
 ### New Public Interfaces
 
-None beyond the new model field and schema property. The validator helper is module-private.
+The model field, the schema property and the constant `PHOTO_UUID_PATTERN` (shared by the model and the
+validator). The validator helper is module-private.
 
 ---
 
@@ -139,18 +144,18 @@ None beyond the new model field and schema property. The validator helper is mod
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1: envelope contract | R6 | `FileEnvelope` — verified: `core/file_envelope.py:41`; `FILE_ENVELOPE_SCHEMA` — verified: `renderers/jsonschema.py:102`; snapshot script — verified: `tests/unit/test_controls_registry.py:307-310` | G1, G2, AC1, AC2, AC3 | one field + import, one schema property | ~4 |
-| M2: submit-path round-trip and check | R7 | upload branches of `_validate_by_type` — verified: `services/validators.py:1374-1412`; mappers — verified: `services/validators.py:91-134`; stdlib `re` (already imported, `validators.py:12`). Nothing covers the format check: Does NOT Exist any UUID validator in `services/validators.py` or the package (query: `grep -rn -i "uuid_pattern\|_UUID_RE\|is_valid_uuid" src/`; `grep -n -i uuid services/validators.py` → no matches) | G3, AC4, AC5, AC6 | 1 regex constant, 1 private helper, 2 mapper lines, 1 call site | ~25 |
+| M1: envelope contract | R6 | `FileEnvelope` — verified: `core/file_envelope.py:41`; `Field(pattern=...)` (pydantic, already declared); `FILE_ENVELOPE_SCHEMA` — verified: `renderers/jsonschema.py:102`; snapshot script — verified: `tests/unit/test_controls_registry.py:307-310` | G1, G2, AC1, AC2, AC3 | one constant, one field, one schema property | ~5 |
+| M2: submit-path round-trip and check | R7 | upload branches of `_validate_by_type` — verified: `services/validators.py:1374-1412`; mappers — verified: `services/validators.py:91-134`; `UPLOAD_FIELD_TYPES` — verified: `core/file_envelope.py:44`; `PHOTO_UUID_PATTERN` from M1; stdlib `re` (already imported, `validators.py:12`). The only existing UUID checks, `extract_form_uid` / `extract_uid` (`api/handlers.py:46`), parse a `web.Request` path segment and raise `HTTPBadRequest`, so they cannot check a value inside submitted data; no data-level UUID check exists (query: `grep -rn -i "uuid_pattern\|_UUID_RE\|is_valid_uuid" src/`; `grep -n -i uuid services/validators.py` → no matches) | G3, AC4, AC5, AC6 | 1 compiled pattern, 1 private helper, 2 mapper lines, 1 call site | ~22 |
 | M3: release | R1-exempt (hard constraint) | `version.py` dynamic version — verified: `pyproject.toml:80-81`; owner-run release command — verified: `.claude/commands/release.md:26-30` | G4, AC8 | none (external action) | 0 |
 
-Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 1 · external 1 · deferred 2 · est. new LOC ~29
+Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 1 · external 1 · deferred 1 · est. new LOC ~27
 
 #### Delegation-eligible modules
 
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
 | M1 | yes | field name, type, default, description; schema fragment exactly as in §2 Overview | — |
-| M2 | yes | helper signature and error wording in the skeleton; check placed before the final `return errors` | — |
+| M2 | yes | helper signature and error wording in the skeleton; pattern imported from M1; check placed before the final `return errors` | — |
 | M3 | no | — | a release is the repository owner's act, not code |
 
 ### Module 1: Envelope contract
@@ -162,20 +167,24 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Interface Skeleton**:
   ```python
   # core/file_envelope.py  (modifies core/file_envelope.py:11 and :41)
-  import uuid
-
   from pydantic import BaseModel, ConfigDict, Field  # verified: core/file_envelope.py:11
+
+  PHOTO_UUID_PATTERN: str = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+  """Canonical 8-4-4-4-12 hexadecimal UUID, case-insensitive. Shared by
+  ``FileEnvelope.photo_uuid`` and the submit-time check in services/validators.py."""
 
   class FileEnvelope(BaseModel):  # verified: core/file_envelope.py:16
       """... existing docstring; Attributes gains:
-          photo_uuid: Stable identity of this attachment occurrence (UUID),
+          photo_uuid: Stable identity of this attachment occurrence (canonical UUID string, kept as sent),
               generated by the client when the file is attached and preserved
               across drafts, retries and revisions. None when the client sent
               none; the host resolves it (FieldSync P2). Never assigned here.
       """
       model_config = ConfigDict(extra="forbid")  # unchanged
       checksum: str | None = Field(default=None, description="SHA-256 hash")  # verified: :41
-      photo_uuid: uuid.UUID | None = Field(default=None, description="Stable attachment identity (UUID)")
+      photo_uuid: str | None = Field(
+          default=None, pattern=PHOTO_UUID_PATTERN, description="Stable attachment identity (UUID)"
+      )  # kept exactly as sent: no lowercasing, no uuid.UUID conversion
 
   # renderers/jsonschema.py  (modifies renderers/jsonschema.py:102)
   FILE_ENVELOPE_SCHEMA: dict[str, Any] = {
@@ -195,10 +204,10 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 - **Depends on**: none (it reads dicts and does not import M1's field).
 - **Interface Skeleton**:
   ```python
-  # services/validators.py  (modifies validators.py:71, :91, :113, :1412)
-  _PHOTO_UUID_PATTERN = re.compile(
-      r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
-  )  # placed after _FILE_ENVELOPE_REQUIRED_KEYS, verified: validators.py:71
+  # services/validators.py  (modifies validators.py:19 imports, :71, :91, :113, :1412)
+  from ..core.file_envelope import PHOTO_UUID_PATTERN, UPLOAD_FIELD_TYPES  # new import; UPLOAD_FIELD_TYPES verified: core/file_envelope.py:44
+
+  _PHOTO_UUID_RE = re.compile(PHOTO_UUID_PATTERN)  # placed after _FILE_ENVELOPE_REQUIRED_KEYS, verified: validators.py:71
 
   def _photo_uuid_errors(value: Any, label: str) -> list[str]:
       """Return one error per malformed ``photo_uuid`` in an upload value.
@@ -208,7 +217,7 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
       of dicts (IMAGE_DROPZONE, MULTI_UPLOAD) or a legacy string. Strings,
       non-dict list items and dicts without the key yield no error (other
       checks own those shapes). A present key whose value is ``None`` is valid.
-      Any other value that is not a string matching ``_PHOTO_UUID_PATTERN`` is
+      Any other value that is not a string matching ``_PHOTO_UUID_RE`` is
       an error, worded ``"{label} photo_uuid must be a UUID"`` for a dict and
       ``"{label} item {i} photo_uuid must be a UUID"`` for list item ``i``.
       The value itself is never modified.
@@ -223,7 +232,7 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
   # FormValidator._validate_by_type — immediately before its final ``return errors``
   # (verified: validators.py:1412, the line after the MULTI_UPLOAD branch):
-  #     if ft in (FieldType.FILE, FieldType.IMAGE, FieldType.IMAGE_DROPZONE, FieldType.MULTI_UPLOAD):
+  #     if ft in UPLOAD_FIELD_TYPES:
   #         errors.extend(_photo_uuid_errors(value, label))
   ```
 
@@ -241,14 +250,16 @@ Totals: 3 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 | Test | Module | Description |
 |---|---|---|
-| `test_photo_uuid_accepted` | M1 | `FileEnvelope(..., photo_uuid=<uuid4 str>)` validates; `model_dump(mode="json")["photo_uuid"]` equals the canonical string (`tests/unit/test_file_envelope.py`) |
+| `test_photo_uuid_accepted` | M1 | `FileEnvelope(..., photo_uuid=<uuid4 str>)` validates; `model_dump()["photo_uuid"]` is that same `str` and `json.dumps(model_dump())` succeeds (`tests/unit/test_file_envelope.py`) |
+| `test_photo_uuid_uppercase_kept_as_sent` | M1 | an uppercase UUID validates and comes back uppercase from `model_dump()` |
 | `test_photo_uuid_defaults_none` | M1 | omitted → `None`; existing `test_extra_forbid` keeps passing for another unknown key |
-| `test_photo_uuid_malformed_rejected` | M1 | `photo_uuid="not-a-uuid"` raises `ValidationError` |
+| `test_photo_uuid_malformed_rejected` | M1 | `"not-a-uuid"`, a braced UUID and an unhyphenated UUID each raise `ValidationError` |
 | `test_file_envelope_schema_photo_uuid` | M1 | the schema property exists with `{"type": ["string", "null"], "format": "uuid"}`, is not required, and `additionalProperties` stays `False` (`tests/unit/test_jsonschema_file_envelope.py`) |
-| `test_photo_uuid_round_trip_all_upload_types` | M2 | FILE, IMAGE, IMAGE_DROPZONE (dict and list), MULTI_UPLOAD: valid UUID and `None` pass and survive unchanged in `sanitized_data` (`tests/unit/test_validator_file_envelope.py`) |
+| `test_photo_uuid_round_trip_all_upload_types` | M2 | FILE, IMAGE, IMAGE_DROPZONE (dict and list), MULTI_UPLOAD: valid UUID (lowercase and uppercase) and `None` pass and survive unchanged in `sanitized_data` (`tests/unit/test_validator_file_envelope.py`) |
 | `test_photo_uuid_malformed_rejected_submit` | M2 | `"not-a-uuid"`, `123`, `{}` and a braced UUID each produce the documented error, with the item index for lists |
 | `test_photo_uuid_absent_unchanged` | M2 | an envelope without the key validates as before and gains no key |
 | `test_legacy_mappers_carry_photo_uuid` | M2 | both legacy shapes with the key keep it after mapping; without it, the result has no `photo_uuid` key |
+| `test_legacy_shape_malformed_photo_uuid_rejected` | M2 | a legacy IMAGE_DROPZONE `{name,type,size,dataUrl}` item and a legacy MULTI_UPLOAD `{answer,blob_ref,display}` item carrying `"not-a-uuid"`, sent through `FormValidator.validate`, each produce the error: the mapping runs before the check |
 
 ### Integration Tests
 
@@ -281,8 +292,9 @@ ENVELOPE = {"filename": "a.jpg", "content_type": "image/jpeg", "size": 10,
 
 ## 5. Acceptance Criteria
 
-- [ ] **AC1** `FileEnvelope` accepts `photo_uuid` as a UUID or `None` (default `None`), rejects a malformed value,
-      serializes it as a canonical string in JSON mode, and still raises `extra_forbidden` for any other unknown key.
+- [ ] **AC1** `FileEnvelope` accepts `photo_uuid` as a canonical UUID string or `None` (default `None`), keeps it
+      exactly as sent (an uppercase value stays uppercase) in both `model_dump()` and `model_dump(mode="json")`,
+      rejects a malformed value, and still raises `extra_forbidden` for any other unknown key.
 - [ ] **AC2** `FILE_ENVELOPE_SCHEMA` declares `photo_uuid` as `{"type": ["string", "null"], "format": "uuid"}`, not
       required, with `additionalProperties: False` kept. A `jsonschema.validate` of an envelope carrying a valid
       `photo_uuid` passes for all four upload-type shapes.
@@ -290,8 +302,9 @@ ENVELOPE = {"filename": "a.jpg", "content_type": "image/jpeg", "size": 10,
       `packages/parrot-formdesigner/scripts/generate_form_controls_snapshot.py`, not hand-edited.
 - [ ] **AC4** `FormValidator.validate` keeps a valid `photo_uuid` (or `None`) unchanged in `sanitized_data` for
       FILE, IMAGE, IMAGE_DROPZONE (dict and list) and MULTI_UPLOAD.
-- [ ] **AC5** `FormValidator.validate` reports a field error for a present, non-null `photo_uuid` that is not a
-      canonical UUID string, naming the list index for multi-file values.
+- [ ] **AC5** `FormValidator.validate` reports a field error for a present, non-null `photo_uuid` that does not
+      match `PHOTO_UUID_PATTERN`, naming the list index for multi-file values, legacy shapes included. The model and
+      the validator use the same `PHOTO_UUID_PATTERN` constant.
 - [ ] **AC6** Both legacy-shape mappers carry a supplied `photo_uuid` and add none when absent. Envelopes without
       the key validate exactly as before.
 - [ ] **AC7** The `/file-upload` endpoint is unchanged in behaviour and its response carries `"photo_uuid": null`.
@@ -310,6 +323,8 @@ ENVELOPE = {"filename": "a.jpg", "content_type": "image/jpeg", "size": 10,
 
 ```python
 from parrot_formdesigner.core.file_envelope import FileEnvelope, UPLOAD_FIELD_TYPES  # verified: core/file_envelope.py:16, :44
+# validators.py does NOT import core.file_envelope today; M2 adds:
+#   from ..core.file_envelope import PHOTO_UUID_PATTERN, UPLOAD_FIELD_TYPES
 from parrot_formdesigner.renderers.jsonschema import FILE_ENVELOPE_SCHEMA  # verified: renderers/jsonschema.py:93
 from parrot_formdesigner.services.validators import FormValidator  # verified: tests/unit/test_validator_file_envelope.py:7
 from parrot_formdesigner.core.schema import FormField, FormSchema, FormSection  # verified: services/validators.py:23
@@ -347,16 +362,19 @@ class FormValidator:                                                 # line 206
 |---|---|---|---|
 | `photo_uuid` schema property | `_UNION_SHAPES` FILE/IMAGE/IMAGE_DROPZONE, MULTI_UPLOAD items | shared dict reference | `renderers/jsonschema.py:128-135, 212-213` |
 | `_photo_uuid_errors` | `FormValidator._validate_by_type` | call before `return errors` | `services/validators.py:1412` |
+| `PHOTO_UUID_PATTERN` | `FileEnvelope.photo_uuid`, `_photo_uuid_errors` | `Field(pattern=...)`; import in `validators.py` | `core/file_envelope.py:11` |
 
 ### Does NOT Exist (Anti-Hallucination)
 
-- ~~any UUID-format helper in `services/validators.py` or elsewhere in the package~~ (query:
-  `grep -rn -i "uuid_pattern\|_UUID_RE\|is_valid_uuid" packages/parrot-formdesigner/src/` → none)
+- ~~a data-level UUID check~~ (query: `grep -rn -i "uuid_pattern\|_UUID_RE\|is_valid_uuid"
+  packages/parrot-formdesigner/src/` → none). The UUID checks that DO exist, `extract_form_uid` and `extract_uid`
+  (`api/handlers.py:46`), take a `web.Request` path segment and raise `HTTPBadRequest`. They are not reusable for
+  values inside submitted data.
+- ~~`PHOTO_UUID_PATTERN`~~ before this feature — M1 adds it
 - ~~`FileEnvelope.photo_uuid`~~ before this feature
 - ~~an identity argument on `_finalize_envelope` or `_process_file_part`~~ — and none is added (U1 a)
 - ~~a JSON Schema validation of submissions~~ — the submit path never runs `FILE_ENVELOPE_SCHEMA`; only
   `_validate_by_type` checks envelopes
-- ~~`import uuid` in `core/file_envelope.py`~~ — M1 adds it
 
 ### Edit Sites (Blueprint Anchors)
 
@@ -367,6 +385,7 @@ Verified against: `92f36c91fd`. Paths are relative to `packages/parrot-formdesig
 | `src/parrot_formdesigner/core/file_envelope.py` | MODIFY | `from pydantic import BaseModel, ConfigDict, Field` | `file_envelope.py:11` | 1 |
 | `src/parrot_formdesigner/core/file_envelope.py` | MODIFY | `checksum: str \| None = Field(default=None, description="SHA-256 hash")` | `file_envelope.py:41` | 1 |
 | `src/parrot_formdesigner/renderers/jsonschema.py` | MODIFY | `"checksum": {"type": ["string", "null"]},` | `jsonschema.py:102` | 1 |
+| `src/parrot_formdesigner/services/validators.py` | MODIFY | `from ..core.mime_match import file_type_allowed` (new import of `PHOTO_UUID_PATTERN`, `UPLOAD_FIELD_TYPES` added next to it) | `validators.py:19` | 1 |
 | `src/parrot_formdesigner/services/validators.py` | MODIFY | `_FILE_ENVELOPE_REQUIRED_KEYS = ("filename", "content_type", "size")` | `validators.py:71` | 1 |
 | `src/parrot_formdesigner/services/validators.py` | MODIFY | `def _map_legacy_dropzone(value: dict) -> dict:` | `validators.py:91` | 1 |
 | `src/parrot_formdesigner/services/validators.py` | MODIFY | `def _map_legacy_multi_upload_item(item: dict) -> dict:` | `validators.py:113` | 1 |
@@ -392,10 +411,10 @@ Verified against: `92f36c91fd`. Paths are relative to `packages/parrot-formdesig
   even when validation reports errors. No producer was found in `fieldsync/` or `navigator-svelte/src`, but a
   stored malformed value would now fail a later submit. *Mitigation*: the error names the field and the item, so a
   re-attach fixes it.
-- **Model vs submit strictness.** Pydantic's `uuid.UUID` also accepts braced, URN and unhyphenated forms; the
-  submit check accepts only the canonical form. The model is built only by the upload endpoint, which never sets
-  the field (U1 a), so the two never disagree on live data. The spec keeps them as they are rather than adding a
-  custom model validator.
+- **Uploads inside an ARRAY are not checked in P1.** An upload field inside an `ARRAY` field's `item_template`
+  reaches the validator as part of the ARRAY value, which `_coerce_value` returns as-is
+  (`services/validators.py:1041-1044`), so the new check never runs on it. The value still travels unchanged, and
+  FieldSync P2 validates every `photo_uuid` it accepts.
 - **Catalog clients.** Clients already send undeclared envelope keys (`tags`, `insight`) that the schema forbids
   (proposal F013), so catalog enforcement on clients is weaker than the FEAT-448 comments suggest. The schema change
   is still required for the contract to be truthful.
@@ -411,7 +430,7 @@ None. `uuid` and `re` are standard library; `pydantic` and `jsonschema` are alre
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:3776a7a8b0bfea30937226cad3a687779dc0a70f43761394232c3cd575461e4a evaluation_digest=sha256:364fe980f5cb54758d404ee8a0596ec2971427020ec82eca6820c17644ec82dc rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:64ebebdf24f98433112b6758f93d789349e33bb08d5b4f286e9fee00d0ffb9d3 evaluation_digest=sha256:4f3cd265b8106474246dcbb11f9839dc8e2c03b7b695cbd155d27505e3404ea9 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -454,10 +473,10 @@ Coverage:
       "path": "/home/juanfran1512/Documents/navigator/AI-BOTS/ai-parrot/sdd/specs/formdesigner-photo-uuid.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:364fe980f5cb54758d404ee8a0596ec2971427020ec82eca6820c17644ec82dc",
+  "evaluation_digest": "sha256:4f3cd265b8106474246dcbb11f9839dc8e2c03b7b695cbd155d27505e3404ea9",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:3776a7a8b0bfea30937226cad3a687779dc0a70f43761394232c3cd575461e4a",
+  "input_digest": "sha256:64ebebdf24f98433112b6758f93d789349e33bb08d5b4f286e9fee00d0ffb9d3",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -525,3 +544,4 @@ Summary: **0** confirmed · **0** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-18 | Juan (with Claude) | Initial draft from the FEAT-1045 proposal; U1 = a, U3 = no |
+| 0.2 | 2026-12-18 | Juan (with Claude) | Blind codex review of the spec (7 findings, 5 confirmed / 2 rejected, run from another session): `photo_uuid` becomes `str` with a shared `PHOTO_UUID_PATTERN` (value kept as sent; the JSON-mode deferral is gone); call site uses `UPLOAD_FIELD_TYPES`; Does NOT Exist and the `asyncdb_store` non-goal corrected; uppercase and legacy-malformed tests added; ARRAY-nested uploads recorded as a P1 gap covered by P2. Rejected: persistence tests for partial saves and submissions (they store the dict whole and nothing rebuilds the envelope); closing unknown envelope keys on submit (clients send `tags`/`insight`, F013) |
