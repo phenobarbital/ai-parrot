@@ -60,7 +60,7 @@
       "feature_id": "FEAT-1045",
       "feature": "formdesigner-photo-uuid",
       "spec": "sdd/specs/formdesigner-photo-uuid.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -70,8 +70,9 @@
       "parallelism_notes": "imports PHOTO_UUID_PATTERN from TASK-6574 (core/file_envelope.py) into services/validators.py",
       "assigned_to": null,
       "started_at": "2026-12-18T20:19:49+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6575-validator-photo-uuid-check.md"
+      "completed_at": "2026-12-18T20:22:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6575-validator-photo-uuid-check.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6576",
