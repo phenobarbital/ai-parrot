@@ -1,0 +1,4 @@
+- [ ] U1: Is a post-`action_done` write of `completed_by` accepted on the deployment, and is `action_done` overridden?
+      Needs one live write on a test order in the pre-production copy before release. — *Owner: consuming app*
+- [ ] U2: Should `complete_fso` refuse when an optional activity is pending? Default: no (Odoo does not).
+

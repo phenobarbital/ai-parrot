@@ -1,0 +1,20 @@
+
+OCA `fieldservice_activity` (installed in the target deployment, listed in the FEAT-936 spec) adds per-order activities
+and makes `fsm.order.action_complete` raise while any `required` activity is `todo` (F001, F002). The toolkit's
+`_refuse_complete` checks company, stage, pending returns and representative, but not activities (F004), and
+`FsmOrderDetail` carries no activities (F005). In practice representatives complete activities with their own user and
+warehouse users close orders (F003). `action_done` stamps `completed_by` with the RPC user, so through the toolkit the
+integration user would be recorded unless the toolkit writes the representative's user afterwards (F001, F003).
+
+
+A consuming application asked `complete_fso` to complete an order its representative's manager had approved. Odoo
+refused `action_complete` with *"You must complete activity '<name>' before completing this order."* The order had six
+`fsm.activity` rows in `todo`, two `required`. The toolkit cannot see activities and offers no way to complete them,
+so the approval was spent on a write Odoo was always going to refuse (F003, F004).
+
+Owner decisions (2026-12-17), carried verbatim from `sdd/state/FEAT-1044/source.md`:
+- read activities in `get_fso_detail`; refuse `complete_fso` while a required activity is pending, before approval;
+- activities can be completed through the toolkit, recorded under the representative's own Odoo user;
+- completing activities takes the toolkit's human approval path (G4); one approval covers a batch;
+- cancelling activities is not offered.
+
