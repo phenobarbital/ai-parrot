@@ -146,6 +146,16 @@ class StalePlaneError(RuntimeError):
     """
 
 
+class UnpublishedGenerationError(FileNotFoundError):
+    """A generation-published store has no valid published generation.
+
+    The experience plane publishes ``generations/<generation>/wiki.db``
+    selected by its ``index.json`` marker. When the marker is absent,
+    malformed, or names a missing generation, the namespace cannot be
+    opened until ``parrot sdd experience rebuild`` publishes one.
+    """
+
+
 async def _assert_plane_readable(store: BaseWikiStore) -> None:
     """Reject a foreign SQLite plane whose schema predates this code.
 
@@ -187,6 +197,29 @@ async def _assert_plane_readable(store: BaseWikiStore) -> None:
                     )
     except sqlite3.Error as exc:
         raise StalePlaneError(f"plane at {store.db_path} could not be inspected: {exc}") from exc
+
+
+def _generation_plane(storage_dir: Path) -> tuple[Path | None, bool]:
+    """Resolve a generation-published plane and detect generation-managed stores.
+
+    Lazily imports ``published_generation_dir`` to keep federation import-light.
+
+    Args:
+        storage_dir: The store directory to inspect.
+
+    Returns:
+        ``(published, managed)`` where ``published`` is the selected
+        generation directory (or ``None``), and ``managed`` is ``True``
+        when the directory is a generation-published plane (has marker,
+        generations directory, or events.jsonl).
+    """
+    from parrot.knowledge.wiki.experience.index import published_generation_dir
+
+    published = published_generation_dir(storage_dir)
+    managed = (
+        published is not None or (storage_dir / "generations").is_dir() or (storage_dir / "events.jsonl").is_file()
+    )
+    return published, managed
 
 
 def _entry_target(cfg: WikiNamespaceConfig) -> str | None:
@@ -411,6 +444,26 @@ async def open_namespace_store(
                 f"namespace {name!r}: backend 'arangodb' needs a `database` " "entry, not a `store` directory"
             )
         storage_dir = _resolve_dir(cfg.store or "", base_dir)
+        if cfg.backend == "sqlite":
+            published, managed = _generation_plane(storage_dir)
+            if managed and not read_only:
+                raise ValueError(
+                    f"namespace {name!r}: {storage_dir} is a generation-published plane "
+                    "rebuilt from its event log; it cannot be written through a namespace"
+                )
+            if published is not None:
+                store = _open_local_plane(
+                    published,
+                    wiki_name=name,
+                    backend="sqlite",
+                    read_only=True,
+                )
+                await _assert_plane_readable(store)
+                return store, published
+            if managed:
+                raise UnpublishedGenerationError(
+                    f"generation-published plane at {storage_dir} has no published generation"
+                )
         store = _open_local_plane(
             storage_dir,
             wiki_name=name,
@@ -448,22 +501,22 @@ async def open_namespace_store(
 
 def _skip_for(name: str, cfg: WikiNamespaceConfig, exc: BaseException) -> NamespaceSkip:
     """Classify a failed namespace open into a :class:`NamespaceSkip`."""
+    if isinstance(exc, UnpublishedGenerationError):
+        return NamespaceSkip(
+            name=name,
+            reason="unbuilt",
+            detail=str(exc),
+            hint="parrot sdd experience rebuild",
+        )
     if isinstance(exc, FileNotFoundError):
         hint = ""
         if cfg.kind in ("path", "vault"):
             hint = f"wikitoolkit build --path {cfg.target}"
-        elif cfg.kind == "store":
-            hint = f"wikitoolkit build --store {cfg.target}"
         return NamespaceSkip(name=name, reason="unbuilt", detail=str(exc), hint=hint)
     if isinstance(exc, (StalePlaneError, ValueError, TypeError)):
         hint = ""
-        if isinstance(exc, StalePlaneError) and cfg.kind in (
-            "path",
-            "vault",
-            "store",
-        ):
-            flag = "--store" if cfg.kind == "store" else "--path"
-            hint = f"wikitoolkit build {flag} {cfg.target} --force"
+        if isinstance(exc, StalePlaneError) and cfg.kind in ("path", "vault"):
+            hint = f"wikitoolkit build --path {cfg.target} --force"
         return NamespaceSkip(name=name, reason="invalid", detail=str(exc), hint=hint)
     return NamespaceSkip(name=name, reason="unreachable", detail=str(exc))
 
