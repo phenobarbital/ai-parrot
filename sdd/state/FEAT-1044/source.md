@@ -4,7 +4,7 @@ jira_key: null
 fetched_at: 2026-12-17T23:59:00-04:00
 summary_oneline: complete_fso is refused by Odoo when required fsm.activity rows are pending; the toolkit cannot read or complete activities
 ---
-A consuming application (FieldSync) asked `complete_fso` to complete an order that was approved by the representative's
+A consuming application asked `complete_fso` to complete an order that was approved by the representative's
 manager. Odoo answered `action_complete` with a ValidationError: "You must complete activity '<name>' before completing
 this order." The order had six `fsm.activity` rows in `todo`, two of them `required`. The toolkit neither shows these
 activities nor lets the representative complete them, so the approval was spent on a write Odoo was always going to refuse.
