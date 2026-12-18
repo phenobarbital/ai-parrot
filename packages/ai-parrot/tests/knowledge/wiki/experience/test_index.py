@@ -282,20 +282,29 @@ async def test_rebuild_trims_oversize_triggers(plane: Path) -> None:
     assert sorted(kept) == sorted(expected)
 
 
-def test_bounded_triggers_is_deterministic_and_prefers_confirmed(plane: Path) -> None:
-    """Repeat builds are byte-identical and a confirmed lesson beats newer candidates."""
-    _append(
-        plane / "events.jsonl",
-        _recorded("pit-index", ts="2026-11-13T12:00:00Z"),
-        _confirmation(),
-        _recorded("pit-newer", ts="2026-11-20T12:00:00Z", executable="rg"),
-    )
-    index = ExperienceIndex(plane)
+def _bounded_input(
+    index: ExperienceIndex,
+) -> tuple[dict[str, object], dict[tuple[str, str], str]]:
+    """Reduce the plane's current event logs into the input of ``_bounded_triggers``."""
     snapshot = index._snapshot()
     assert snapshot is not None
     events, _ = snapshot
     lessons = reduce_events(events, index.config)
-    recording_sessions = index._recording_sessions(events, lessons)
+    return lessons, index._recording_sessions(events, lessons)
+
+
+def test_bounded_triggers_is_deterministic_and_prefers_confirmed(plane: Path) -> None:
+    """Repeat builds are byte-identical and a confirmed lesson beats newer candidates."""
+    record = _record()
+    newer = _recorded("pit-newer", ts="2026-11-20T12:00:00Z", executable="rg")
+    _append(plane / "events.jsonl", record, newer)
+    # Only a revision-matching attestation from a shared log confirms a lesson.
+    shared_log = plane.parents[1] / "sdd" / "experience" / "lessons" / "definition.jsonl"
+    _append(shared_log, record, _confirmation())
+    index = ExperienceIndex(plane)
+    lessons, recording_sessions = _bounded_input(index)
+    assert lessons["pit-index"].state == "confirmed"
+    assert lessons["pit-newer"].state == "candidate"
     full_size = len(index._json_bytes(index._triggers(lessons, recording_sessions)))
 
     first_triggers, first_stats = index._bounded_triggers(lessons, recording_sessions, full_size - 1)
@@ -304,6 +313,34 @@ def test_bounded_triggers_is_deterministic_and_prefers_confirmed(plane: Path) ->
     assert index._json_bytes(first_triggers) == index._json_bytes(second_triggers)
     assert first_stats == second_stats == {"published": 1, "dropped": 1, "excluded": 0}
     assert _trigger_lesson_ids(first_triggers) == ["pit-index"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "kept"),
+    [
+        # A repo lesson beats a newer global one.
+        (("pit-b", "2026-11-13T12:00:00Z", "repo"), ("pit-a", "2026-11-20T12:00:00Z", "global"), "pit-b"),
+        # With equal state, tier and time, the lowest lesson id wins.
+        (("pit-b", "2026-11-13T12:00:00Z", "repo"), ("pit-a", "2026-11-13T12:00:00Z", "repo"), "pit-a"),
+    ],
+)
+def test_bounded_triggers_orders_by_tier_then_lesson_id(
+    plane: Path, first: tuple[str, str, str], second: tuple[str, str, str], kept: str
+) -> None:
+    """The single stub that fits is the highest-priority one."""
+    events = [
+        _recorded(lesson_id, ts=ts, tier=tier, executable=executable)
+        for (lesson_id, ts, tier), executable in ((first, "gh"), (second, "rg"))
+    ]
+    _append(plane / "events.jsonl", *events)
+    index = ExperienceIndex(plane)
+    lessons, recording_sessions = _bounded_input(index)
+    full_size = len(index._json_bytes(index._triggers(lessons, recording_sessions)))
+
+    triggers, stats = index._bounded_triggers(lessons, recording_sessions, full_size - 1)
+
+    assert stats["published"] == 1
+    assert _trigger_lesson_ids(triggers) == [kept]
 
 
 @pytest.mark.asyncio
