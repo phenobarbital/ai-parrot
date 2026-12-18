@@ -62,7 +62,7 @@ Coders never touch `sdd/`.
      from `env/.env` — they are NOT read from `os.environ` directly.** If
      you export them as plain shell env vars but never put them in
      `env/.env`, the seat is dropped as unavailable.
-   - `codex` (GPT-5.3-codex-spark): the `codex` CLI's own login; the probe
+   - `codex` (GPT-5.6 models): the `codex` CLI's own login; the probe
      only checks the binary is on `PATH`.
    - `haiku` (native seat): no credentials — a Claude Code sub-agent
      (`.claude/agents/sdd-coder.md`), never an MCP dispatch.
@@ -141,13 +141,11 @@ id, backend, or provider key appears in Python or in either the
 | `ergo` | mcp | `nova` | `us.amazon.ergo-1.0` | — | plain |
 | `minimax` | mcp | `nova` | `minimax.minimax-m2.5` | — | plain |
 | `gemini` | mcp | `google-compat` | `gemini-3.6-flash` | — | plain |
-| `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | — | plain |
 | `gpt-5.6-terra` | mcp | `codex` | `gpt-5.6-terra` | — | plain |
 | `haiku` | native | — | `haiku` | — | plain |
 | `sonnet` | native | — | `sonnet` | — | plain |
 | `gpt-5.6-sol` | mcp | `codex` | `gpt-5.6-sol` | — | strong |
 | `kimi-k3` | mcp | `nova` | `us.moonshotai.kimi-k3` | — | strong |
-| `agy` | mcp | `google_coding` | `gemini-4-neon-high` | — | strong |
 | `opus` | native | — | `opus` | — | strong |
 
 `ergo` (Amazon Ergo 1.0) is a plain seat, never in `complexity.strong_models`. It qualified in the
