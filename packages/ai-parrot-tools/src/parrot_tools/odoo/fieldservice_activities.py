@@ -1,6 +1,6 @@
 """OCA field-service activities (FEAT-1044): probe, snapshot, refusal rules and approval text.
 
-Private helpers of ``OdooFieldServiceToolkit``; no tools live here. Write helpers are added by TASK-6570.
+Private helpers of ``OdooFieldServiceToolkit``; no tools live here.
 """
 
 from __future__ import annotations

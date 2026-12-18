@@ -727,3 +727,16 @@ async def test_input_validation_activities_tool_and_surface() -> None:
     names = {t.name for t in toolkit.get_tools()}
     assert "odoo_complete_fso_activities" in names
     assert not any("cancel" in n and "activit" in n for n in names)
+
+
+async def test_author_warning_reaches_toolkit_outcomes() -> None:
+    routes = _activity_routes(_complete_routes([1, 1, 2]), [_row(1, "A", required=True)])
+    routes[("res.users", "search_read")] = lambda a, k: []
+    toolkit, _t, _m, _s = _tk(routes)
+    result = await toolkit.complete_fso(1, [1])
+    assert result.status == "completed" and result.activities[0].warnings == ["completed_by_unresolved"]
+    routes = _activity_routes(_complete_routes([1]), [_row(1, "A")])
+    routes[("fsm.person", "read")] = lambda a, k: (_ for _ in ()).throw(RuntimeError("acl"))
+    toolkit, _t, _m, _s = _tk(routes)
+    result = await toolkit.complete_fso_activities(1, [1])
+    assert result.status == "done" and result.activities[0].warnings == ["completed_by_unreadable"]

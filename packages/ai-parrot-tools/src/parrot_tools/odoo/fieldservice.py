@@ -671,6 +671,15 @@ class OdooFieldServiceToolkit(OdooToolkit):
         return self._stage_result(order_id, status, before, warnings=warnings, detail=detail)
 
     @staticmethod
+    def _flag_author(outcomes: list[FsmActivityOutcome], warning: str | None) -> list[FsmActivityOutcome]:
+        """AC9: a done activity written without a resolved author carries the resolution warning."""
+        if not warning:
+            return outcomes
+        return [
+            o.model_copy(update={"warnings": [*o.warnings, warning]}) if o.outcome == "done" else o for o in outcomes
+        ]
+
+    @staticmethod
     def _activities_applied(outcomes: Sequence[FsmActivityOutcome]) -> bool | None:
         """§2.10: True when any outcome is done; None when none is done but one is unknown; else False."""
         if any(o.outcome == "done" for o in outcomes):
@@ -722,7 +731,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
             return refusal
         extra = ["activities_unreadable"] if warning == "activities_unreadable" else []
         rep_id = self._m2o_id(before.get("person_id")) or 0
-        author_id, rep_name, _ = (
+        author_id, rep_name, author_warning = (
             await activities.representative_user(self._execute, rep_id) if ids else (None, None, None)
         )
         summary = self._completion_summary(order_id, before, acts, ids, rep_name)
@@ -744,6 +753,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
                 answered=_server_answered,
                 user_message=_user_error_message,
             )
+            outcomes = self._flag_author(outcomes, author_warning)
             if any(o.outcome != "done" for o in outcomes):
                 return self._stage_result(
                     order_id,
@@ -853,7 +863,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
             return pre
         before, acts = pre
         rep_id = self._m2o_id(before.get("person_id")) or 0
-        author_id, rep_name, _ = await activities.representative_user(self._execute, rep_id)
+        author_id, rep_name, author_warning = await activities.representative_user(self._execute, rep_id)
         summary = self._completion_summary(order_id, before, acts, ids, rep_name, completes_order=False)
         if not await self._confirm_rep(rep_id, "complete_fso_activities", summary):
             return FsmActivitiesResult(order_id=order_id, status="denied", warnings=["approval_not_granted"])
@@ -867,6 +877,7 @@ class OdooFieldServiceToolkit(OdooToolkit):
         outcomes = await activities.apply_activities(
             self._execute, acts, ids, author_id=author_id, answered=_server_answered, user_message=_user_error_message
         )
+        outcomes = self._flag_author(outcomes, author_warning)
         if all(o.outcome == "done" for o in outcomes):
             status = "done"
         else:
