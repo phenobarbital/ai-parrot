@@ -217,9 +217,7 @@ def _generation_plane(storage_dir: Path) -> tuple[Path | None, bool]:
 
     published = published_generation_dir(storage_dir)
     managed = (
-        published is not None
-        or (storage_dir / "generations").is_dir()
-        or (storage_dir / "events.jsonl").is_file()
+        published is not None or (storage_dir / "generations").is_dir() or (storage_dir / "events.jsonl").is_file()
     )
     return published, managed
 

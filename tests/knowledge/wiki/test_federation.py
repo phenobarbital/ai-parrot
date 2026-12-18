@@ -619,7 +619,7 @@ class TestGenerationPublishedStore:
         """AC-2: A store with events.jsonl but no valid marker is skipped as unbuilt."""
         store_dir = tmp_path / "exp"
         store_dir.mkdir()
-        (store_dir / "events.jsonl").write_text('{}\n')
+        (store_dir / "events.jsonl").write_text("{}\n")
 
         config = WikiProjectConfig(namespaces={"exp": WikiNamespaceConfig(store=str(store_dir))})
         handles, skipped = await resolve_namespaces(tmp_path, config, registry_path=tmp_path / "absent.json")
