@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1044 — Field-service activities in OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fso-activities.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6572
@@ -136,4 +136,4 @@ Template: sdd/templates/techwiki-page.md
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Wiki tool list, completion gate bullet and new Activities section plus CHANGELOG entry; techwiki check ok. No deployment identifiers or local paths. Close: no omissions.

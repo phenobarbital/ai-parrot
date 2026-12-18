@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1044 — Field-service activities in OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fso-activities.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6571
@@ -184,4 +184,4 @@ async def test_activity_tools_fail_closed_on_approval(entry: str, approval: str)
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented per spec: new tool complete_fso_activities with _activities_preflight helper; _completion_summary gained completes_order kw. Surface/permission test edits done. 212 odoo tests pass; ruff clean, black clean on changed files. Fail-closed matrix covers both entry points. Sequential fallback. Close: no omissions.

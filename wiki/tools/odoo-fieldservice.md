@@ -26,7 +26,8 @@ connection settings and uses none of the Helpdesk credentials, field mappings or
 - `odoo_get_kiosk(location_id)` — one kiosk (`fsm.location`) as `FsmLocation`; raises when it is missing
 - `odoo_get_loading_summary(rep_id, date=None)` — outbound (delivery) quantities as `list[LoadingSummaryLine]`
 - `odoo_get_return_summary(rep_id, date=None)` — pending return quantities as `list[ReturnSummaryLine]`
-- `odoo_complete_fso(order_id)` — completes an order after approval, returns `FsmStageResult`
+- `odoo_complete_fso(order_id, activity_ids=None)` — completes an order (and, under the same approval, the listed activities) after approval, returns `FsmStageResult`
+- `odoo_complete_fso_activities(order_id, activity_ids)` — marks activities done after one approval, never completes the order, returns `FsmActivitiesResult`
 - `odoo_get_fso_detail(order_id)` — one order with its kiosk, delivery and return pickings and their move lines, as `FsmOrderDetail`; raises when the order is missing or outside `company_id`
 - `odoo_create_return_draft(order_id, lines, reason, photo=None)` — creates an **unvalidated** return (Reverse Transfer) after approval, returns `FsmReturnDraftResult`
 - `list_models()` is overridden: it lists `fsm.order` and `fsm.location` first, then the generic models, each
@@ -133,6 +134,11 @@ Use fake identifiers and take credentials from the environment; never put them i
   language). If the call raises, the order is read back before reporting. It never writes `stage_id` directly
   and never replays the action. "Returns" are `fsm.order.picking_return_ids`: the order's pickings whose type
   code is `incoming`.
+  With the OCA `fieldservice_activity` addon it is also **blocked** (`activities_pending`, names in `detail`)
+  while a required activity would stay `todo` and is not listed in `activity_ids`. When any listed activity is
+  not confirmed done the result is `partial` (`applied=False`) and `action_complete` is not called.
+  `activities_applied` says whether activities were committed (`True`, `False`, or `None` when unknowable);
+  `applied` keeps meaning "the order changed in this call".
 - **Approval fails closed.** Missing targets, no manager or channel, any exception while asking (including a
   journal failure), a rejection, a timeout, a cancellation or anything other than a literal `True` means no
   mutation. A delivery problem usually surfaces as a timeout.
@@ -181,6 +187,32 @@ Use fake identifiers and take credentials from the environment; never put them i
   messages on pickings.
 - **Not available yet.** `validate_loading_pick` and `validate_returns` wait on a server-side manager-PIN
   method in the target Odoo (spec §8 Q4). They are not exposed as tools.
+
+## Activities
+
+Field-service activities (OCA `fieldservice_activity`, model `fsm.activity`) are per-order checklist items. Odoo
+refuses `action_complete` while a `required` activity is `todo`.
+
+- **Detail.** `get_fso_detail` returns `activities` and `activities_pending` (names of required activities still
+  `todo`). Warning `activities_unsupported` means the addon is absent; `activities_unreadable` means the read failed
+  or returned fewer records than `order_activity_ids` (a record rule). Both give `[]`; an unreadable probe is not
+  cached and is retried on the next call.
+- **Refusals before approval.** For `complete_fso` (with `activity_ids`) and `complete_fso_activities`: unknown or
+  foreign ids (`activity_not_in_order:<id>`), ids not `todo` (`activity_not_todo:<id>`), unnamed activities
+  (`activity_unreadable:<id>`), more than 20 or duplicate ids, and ids given while activities are unsupported or
+  unreadable. Nothing is written or approved. Pending returns never block `complete_fso_activities`.
+- **One approval per call.** The single-line summary names the order, every activity with its id and the user
+  recorded as author. After approval the order and activities are re-read; any change returns `conflict`
+  (`activities_changed_after_approval` or `stage_changed_after_approval`) without writes.
+- **Author.** `completed_by` is set to the representative's single internal Odoo user (the `fsm.person` partner's
+  `res.users`) when it can be resolved and written, then read back. `write_uid` stays the integration user; the
+  approval is the authorization. Otherwise the activity stays done with `completed_by_unresolved`,
+  `completed_by_unreadable`, `author_not_set` or `author_unverified`.
+- **Fault after commit.** Over XML-RPC `action_done` can commit and then fault. Every activity is read back after
+  `action_done`: a done activity is `done` (`action_done_no_response` if the call raised). An answered refusal is
+  `error`, an unanswered one `unknown`; nothing is replayed and the batch stops at the first `error`/`unknown`
+  (later ids are `not_attempted`).
+- **No cancel.** The toolkit never cancels or re-opens activities.
 
 ## Related
 

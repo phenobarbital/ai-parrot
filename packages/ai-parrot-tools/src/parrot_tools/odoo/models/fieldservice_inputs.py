@@ -200,10 +200,45 @@ class GetReturnSummaryInput(_OdooBaseInput):
         return _check_iso_date(value)
 
 
+MAX_ACTIVITIES = 20  # the approval names every activity (FEAT-1044 §2.5)
+
+
+def _unique_positive_ids(value: list[int]) -> list[int]:
+    """Require every id >= 1 and no duplicates; the error names the offending id."""
+    seen: set[int] = set()
+    for item in value:
+        if item < 1:
+            raise ValueError(f"activity id must be >= 1, got {item}")
+        if item in seen:
+            raise ValueError(f"duplicate activity id {item}")
+        seen.add(item)
+    return value
+
+
 class CompleteFsoInput(_OdooBaseInput):
     """Input for complete_fso."""
 
     order_id: int = Field(..., ge=1)
+    activity_ids: list[int] = Field(default_factory=list, max_length=MAX_ACTIVITIES)
+
+    @field_validator("activity_ids")
+    @classmethod
+    def _check_activity_ids(cls, value: list[int]) -> list[int]:
+        """Unique, positive ids (FEAT-1044 §2.5)."""
+        return _unique_positive_ids(value)
+
+
+class CompleteFsoActivitiesInput(_OdooBaseInput):
+    """Input for complete_fso_activities (FEAT-1044)."""
+
+    order_id: int = Field(..., ge=1)
+    activity_ids: list[int] = Field(..., min_length=1, max_length=MAX_ACTIVITIES)
+
+    @field_validator("activity_ids")
+    @classmethod
+    def _check_activity_ids(cls, value: list[int]) -> list[int]:
+        """Unique, positive ids (FEAT-1044 §2.5)."""
+        return _unique_positive_ids(value)
 
 
 class GetFsoDetailInput(_OdooBaseInput):

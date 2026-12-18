@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1044 — Field-service activities in OdooFieldServiceToolkit
 **Spec**: `sdd/specs/odoo-fso-activities.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -320,4 +320,4 @@ def test_result_defaults_are_backward_compatible() -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified (no deviations). Validation: 171 odoo tests pass; ruff clean; black clean on changed files (pre-existing models/{entities,envelopes,inputs}.py are untouched and not black-clean). Sequential fallback (sdd-coder MCP not configured); no reuse alternatives applicable (new models). Close: no omissions.
