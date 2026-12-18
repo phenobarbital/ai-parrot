@@ -1,5 +1,7 @@
 """Unit tests for FileEnvelope, UPLOAD_FIELD_TYPES, is_single_cardinality."""
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -44,6 +46,32 @@ class TestFileEnvelope:
             checksum="sha256:abc123",
         )
         assert env.blob_ref == "s3://bucket/key"
+
+    VALID_UUID = "9ced0b6f-9ff1-4ac8-849f-f392597dc84e"
+
+    def test_photo_uuid_accepted(self):
+        env = FileEnvelope(filename="a.jpg", content_type="image/jpeg", size=1, photo_uuid=self.VALID_UUID)
+        dumped = env.model_dump()
+        assert dumped["photo_uuid"] == self.VALID_UUID
+        assert json.loads(json.dumps(dumped))["photo_uuid"] == self.VALID_UUID
+
+    def test_photo_uuid_uppercase_kept_as_sent(self):
+        upper = self.VALID_UUID.upper()
+        env = FileEnvelope(filename="a.jpg", content_type="image/jpeg", size=1, photo_uuid=upper)
+        assert env.model_dump()["photo_uuid"] == upper
+        assert env.model_dump(mode="json")["photo_uuid"] == upper
+
+    def test_photo_uuid_defaults_none(self):
+        env = FileEnvelope(filename="a.jpg", content_type="image/jpeg", size=1)
+        assert env.photo_uuid is None
+
+    @pytest.mark.parametrize(
+        "bad",
+        ["not-a-uuid", "{9ced0b6f-9ff1-4ac8-849f-f392597dc84e}", "9ced0b6f9ff14ac8849ff392597dc84e"],
+    )
+    def test_photo_uuid_malformed_rejected(self, bad):
+        with pytest.raises(ValidationError):
+            FileEnvelope(filename="a.jpg", content_type="image/jpeg", size=1, photo_uuid=bad)
 
 
 class TestUploadFieldTypes:
