@@ -539,7 +539,7 @@ class TestReviewRegressions:
         assert not handles
         assert skipped[0].reason == "invalid"
         assert "predates the current schema" in skipped[0].detail
-        assert "wikitoolkit build" in skipped[0].hint
+        assert "--store" not in skipped[0].hint
 
     async def test_healthy_plane_passes_the_schema_probe(self, tmp_path: Path):
         await _build_plane(tmp_path / "ok", [("file:x", "x", "body")])
@@ -572,3 +572,129 @@ class TestReviewRegressions:
         assert not handles
         assert skipped[0].reason == "unbuilt"
         assert created == []
+
+
+_GEN = "generation-" + "a" * 32
+
+
+async def _publish(plane: Path, pages: list[tuple[str, str, str]]) -> Path:
+    """Build generations/<_GEN>/wiki.db and write index.json naming it."""
+    gen_dir = plane / "generations" / _GEN
+    gen_dir.mkdir(parents=True)
+    store = SQLiteWikiStore(gen_dir / "wiki.db")
+    await store.upsert_pages(
+        [WikiPageRecord(concept_id=cid, title=title, summary=body, body=body) for cid, title, body in pages]
+    )
+    (plane / "index.json").write_text(f'{{"generation": "{_GEN}"}}')
+    return gen_dir
+
+
+class TestGenerationPublishedStore:
+    """Generation-published experience stores (HOTFIX-experience-generations-2)."""
+
+    async def test_store_opens_published_generation(self, tmp_path: Path):
+        """AC-1: A store with a valid marker opens the generation, not root wiki.db."""
+        store_dir = tmp_path / "exp"
+        store_dir.mkdir()
+        gen_dir = await _publish(store_dir, [("file:x", "x", "published page")])
+
+        config = WikiProjectConfig(namespaces={"exp": WikiNamespaceConfig(store=str(store_dir))})
+        handles, skipped = await resolve_namespaces(tmp_path, config, registry_path=tmp_path / "absent.json")
+
+        assert not skipped
+        assert len(handles) == 1
+        handle = handles[0]
+        assert handle.storage_dir == gen_dir
+        assert handle.read_only is True
+
+        # Verify the page from the published generation is found
+        page = await handle.store.get_page("file:x")
+        assert page is not None
+        assert page["title"] == "x"
+
+        # Verify no root wiki.db was created
+        assert not (store_dir / "wiki.db").exists()
+
+    async def test_unpublished_generation_store_is_unbuilt(self, tmp_path: Path):
+        """AC-2: A store with events.jsonl but no valid marker is skipped as unbuilt."""
+        store_dir = tmp_path / "exp"
+        store_dir.mkdir()
+        (store_dir / "events.jsonl").write_text('{}\n')
+
+        config = WikiProjectConfig(namespaces={"exp": WikiNamespaceConfig(store=str(store_dir))})
+        handles, skipped = await resolve_namespaces(tmp_path, config, registry_path=tmp_path / "absent.json")
+
+        assert not handles
+        assert len(skipped) == 1
+        assert skipped[0].reason == "unbuilt"
+        assert "parrot sdd experience rebuild" in skipped[0].hint
+
+    async def test_unpublished_generation_store_with_generations_dir(self, tmp_path: Path):
+        """AC-2: A store with generations/ but no valid marker is skipped as unbuilt."""
+        store_dir = tmp_path / "exp"
+        store_dir.mkdir()
+        (store_dir / "generations").mkdir()
+
+        config = WikiProjectConfig(namespaces={"exp": WikiNamespaceConfig(store=str(store_dir))})
+        handles, skipped = await resolve_namespaces(tmp_path, config, registry_path=tmp_path / "absent.json")
+
+        assert not handles
+        assert len(skipped) == 1
+        assert skipped[0].reason == "unbuilt"
+        assert "parrot sdd experience rebuild" in skipped[0].hint
+
+    async def test_generation_store_refuses_writes(self, tmp_path: Path):
+        """AC-3: Opening a generation store with read_only=False raises ValueError."""
+        store_dir = tmp_path / "exp"
+        store_dir.mkdir()
+        await _publish(store_dir, [("file:x", "x", "body")])
+
+        from parrot.knowledge.wiki.federation import open_namespace_store, UnpublishedGenerationError
+
+        with pytest.raises(ValueError) as exc_info:
+            await open_namespace_store(
+                "exp",
+                WikiNamespaceConfig(store=str(store_dir)),
+                base_dir=tmp_path,
+                read_only=False,
+            )
+        assert "generation-published plane" in str(exc_info.value)
+        assert "cannot be written through a namespace" in str(exc_info.value)
+
+        # Verify no root wiki.db was created
+        assert not (store_dir / "wiki.db").exists()
+
+    async def test_plain_store_hint_names_no_store_flag(self, tmp_path: Path):
+        """AC-4: Plain unbuilt store skips without --store hint."""
+        store_dir = tmp_path / "plain"
+        store_dir.mkdir()
+
+        config = WikiProjectConfig(namespaces={"plain": WikiNamespaceConfig(store=str(store_dir))})
+        handles, skipped = await resolve_namespaces(tmp_path, config, registry_path=tmp_path / "absent.json")
+
+        assert not handles
+        assert len(skipped) == 1
+        assert skipped[0].reason == "unbuilt"
+        assert "--store" not in skipped[0].hint
+
+    async def test_namespace_built_sees_published_generation(self, tmp_path: Path):
+        """AC-5: _namespace_built returns True for a published-generation store."""
+        from parrot.knowledge.wiki.cli import _namespace_built
+
+        store_dir = tmp_path / "exp"
+        store_dir.mkdir()
+
+        # Empty store directory - should be False
+        config = WikiNamespaceConfig(store=str(store_dir))
+        assert _namespace_built(config, tmp_path) is False
+
+        # With published generation - should be True
+        await _publish(store_dir, [("file:x", "x", "body")])
+        assert _namespace_built(config, tmp_path) is True
+
+        # Plain store with root wiki.db - should be True
+        plain_dir = tmp_path / "plain"
+        plain_dir.mkdir()
+        await _build_plane(plain_dir, [("file:y", "y", "body")])
+        plain_config = WikiNamespaceConfig(store=str(plain_dir))
+        assert _namespace_built(plain_config, tmp_path) is True

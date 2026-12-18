@@ -3041,6 +3041,11 @@ def _namespace_built(cfg: WikiNamespaceConfig, base_dir: Path) -> bool | None:
         return foreign.is_built(target)
     if cfg.backend == "memory":
         return (target / "pages").exists()
+    # Check for generation-published plane (experience store)
+    from parrot.knowledge.wiki.experience.index import published_generation_dir
+
+    if published_generation_dir(target) is not None:
+        return True
     return (target / "wiki.db").exists()
 
 
