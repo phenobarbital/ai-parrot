@@ -797,7 +797,7 @@ def _leading_tokens(tokens: list[str]) -> tuple[str, str]:
         if tokens[index] in {"&&", ";", "||", "|"}:
             index += 1
             continue
-        if tokens[index] == "cd":
+        if tokens[index] in {"cd", "source", "."}:
             index = _next_segment(tokens, index)
             continue
         while index < len(tokens) and _ASSIGNMENT_RE.match(tokens[index]):
@@ -823,6 +823,8 @@ def _leading_tokens(tokens: list[str]) -> tuple[str, str]:
             continue
         if basename == "rtk":
             index += 1
+            if index < len(tokens) and tokens[index] == "proxy":
+                index += 1
             continue
         if not basename or basename.startswith("-"):
             return "", ""
