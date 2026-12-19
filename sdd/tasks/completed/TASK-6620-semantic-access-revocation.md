@@ -163,3 +163,5 @@ and then rejects that seat with `standard_seat_unavailable`. The candidate tests
 `add_semantic` path instead of a catalog declaration, so it needs a rewrite. Candidate:
 `artifacts/logs/sdd-coder-usage/recovery/563c558a45894ab3926caf03321c2d23/candidate-dfadfcefa9472cd8`
 (in the main checkout). Waiting for an owner decision.
+
+Resolved: the owner approved sdd-worker finishing the task from this candidate (see the Completion Note).
