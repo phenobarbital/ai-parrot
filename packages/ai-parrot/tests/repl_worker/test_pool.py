@@ -1906,9 +1906,7 @@ class TestLeaseRetirement:
             return await real_spawn()
 
         pool._spawn_handle = gated_spawn
-        key = registry_module.ReplSessionKey(
-            agent="analyst", tenant="t", principal="p", login="l", conversation="c"
-        )
+        key = registry_module.ReplSessionKey(agent="analyst", tenant="t", principal="p", login="l", conversation="c")
 
         async def turn() -> None:
             async with registry.lease(key, "revision"):
@@ -2115,4 +2113,3 @@ class TestReplPoolTelemetry:
         for gauge in ("pools", "children", "tasks"):
             assert sum(value for (name, _), value in totals.items() if name == gauge) == 0
         assert not pool._first_release_done and not pool._close_started
-
