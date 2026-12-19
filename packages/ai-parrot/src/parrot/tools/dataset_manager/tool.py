@@ -2951,11 +2951,13 @@ class DatasetManager(AbstractToolkit):
     def _pandas_copy_on_write_verified() -> bool:
         """Return True only when pandas verifies copy-on-write isolation for shallow copies.
 
-        Reads the runtime ``mode.copy_on_write`` option; pandas >= 3.0 always enables CoW,
-        while an older pandas with the option disabled must fall back to a deep copy.
+        pandas >= 3.0 always enables CoW (reading the option there is deprecated). On an older
+        pandas only ``True`` isolates: the ``"warn"`` mode still shares data with shallow copies.
         """
+        if int(pd.__version__.split(".", 1)[0]) >= 3:
+            return True
         try:
-            return bool(pd.get_option("mode.copy_on_write"))
+            return pd.get_option("mode.copy_on_write") is True
         except (AttributeError, KeyError, TypeError):
             return False
 
@@ -3188,7 +3190,7 @@ class DatasetManager(AbstractToolkit):
                     hits += 1
                 continue  # an unchanged seed of a superseded version waits for its next turn
             frame = self._snapshot_frame_for_adoption(
-                version.frame, policy, frame_safe=getattr(version, "frame_safe", None)
+                version.frame, policy, frame_safe=version.frame_safe
             )
             if frame is None:
                 continue  # unsafe or uncopyable cells stay lazy

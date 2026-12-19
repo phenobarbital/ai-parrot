@@ -549,6 +549,26 @@ class TestCatalogSessionSnapshotAdoption:
         assert owner.__dict__.get("_catalog_snapshot_primed") is not True
         monkeypatch.undo()
 
+        # A load still primes the owner when its only waiter is cancelled.
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        owner.__dict__.pop("_catalog_snapshot_loading", None)
+        release = asyncio.Event()
+
+        async def _gated_refresh(manager: DatasetManager) -> frozenset[str]:
+            await release.wait()
+            return frozenset()
+
+        monkeypatch.setattr(cache, "refresh", _gated_refresh)
+        waiter = asyncio.create_task(owner._publish_catalog_snapshots())
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        await owner.__dict__["_catalog_snapshot_loading"]
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
+        monkeypatch.undo()
+
         # 4. Missing owner: adoption is a no-op and the session manager stays lazy.
         borrower = object.__new__(PandasAgent)
         borrower.__dict__["_agent_dataset_manager"] = DatasetManager(

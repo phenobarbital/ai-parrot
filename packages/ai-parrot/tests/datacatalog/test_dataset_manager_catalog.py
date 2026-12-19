@@ -734,15 +734,9 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert published.column_metadata["amount"]["description"] != "edited in session one"
     assert second_entry.metadata["columns"]["amount"]["description"] != "edited in session one"
 
-    # 3. Unsafe mutable cells are rejected: nothing is adopted, the entry stays lazy.
-    unsafe = DatasetManager(generate_guide=False)
-    unsafe.dataset_cache_policy = DatasetCachePolicy(enabled=True)
-    unsafe_entry = DatasetEntry(
-        name="sales",
-        source=QuerySlugSource(slug="public_sales"),
-        metadata=dict(first_entry.metadata),
-    )
-    unsafe._datasets["sales"] = unsafe_entry
+    # 3. Unsafe mutable cells are rejected: a session that would otherwise adopt stays lazy.
+    unsafe = _lazy_session_manager(store)
+    unsafe_entry = unsafe._datasets["sales"]
     unsafe_frame = _SALES_FRAME.copy(deep=True)
     unsafe_frame["payload"] = [{"nested": []}, {"nested": []}, {"nested": []}]
     unsafe_version = type(published)(
@@ -751,7 +745,9 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
         generation=published.generation,
         loaded_at=published.loaded_at,
         due_at=published.due_at,
+        frame_safe=DatasetManager._snapshot_frame_is_safe(unsafe_frame),
     )
+    assert unsafe_version.frame_safe is False
     monkeypatch.setattr(cache, "snapshot", lambda key, v=unsafe_version: v)
     assert await unsafe.seed_public_snapshot(cache) == ()
     assert unsafe_entry._df is None

@@ -69,7 +69,7 @@ class _SnapshotVersion:
     generation: int
     loaded_at: float
     due_at: float
-    frame_safe: bool = True
+    frame_safe: bool
 
 
 @dataclass

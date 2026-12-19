@@ -945,24 +945,28 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
     async def _owner_load(self, cache: CatalogSnapshotCache) -> None:
         """Publish public versions with the owner's own manager. Runs in a clean context, never a request's.
 
-        The shared cold load is bounded by the policy's positive ``load_timeout_seconds``:
-        a timeout or failure leaves the cache unprimed so the next adoption retries, and
-        sessions keep their lazy fallback. ``_publish_catalog_snapshots`` marks the load
-        primed only when it completes without an exception or cancellation.
+        The whole shared cold load is bounded by the policy's positive ``load_timeout_seconds``.
+        The owner is marked primed only when the load completes, whether or not any waiter is
+        still there; a timeout, failure or cancellation leaves it unprimed so the next adoption
+        retries, and sessions keep their lazy fallback.
         """
         manager = self.__dict__.get("_agent_dataset_manager")
         if manager is None:
             return  # a missing owner manager leaves the cache unprimed and retryable
-        timeout = cache.policy.load_timeout_seconds
-        await asyncio.wait_for(cache.refresh(manager), timeout)
-        await asyncio.wait_for(cache.run_due(), timeout)
+
+        async def load() -> None:
+            """Resolve the public view, then finish the loads it started."""
+            await cache.refresh(manager)
+            await cache.run_due()
+
+        await asyncio.wait_for(load(), cache.policy.load_timeout_seconds)
+        self.__dict__["_catalog_snapshot_primed"] = True
 
     async def _publish_catalog_snapshots(self) -> None:
         """Run (or join) the owner's single load in a context free of request credentials.
 
-        Waiters are shielded: cancelling one waiter never cancels the shared owner task,
-        while cancelling the owner task itself propagates to the waiters. A failed or timed
-        out load stays unprimed and retryable; only a clean completion is marked primed.
+        Waiters are shielded: cancelling one waiter never cancels the shared owner task.
+        A cancelled, failed or timed-out owner load is logged and leaves waiters on the lazy path.
         """
         owner = self.__dict__.get("_catalog_snapshot_owner")
         cache = self.__dict__.get("_catalog_snapshot_cache")
@@ -981,8 +985,6 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             self.logger.warning("Catalog snapshot load was cancelled; sessions stay lazy until the next retry")
         except Exception as exc:  # noqa: BLE001 - a failed or timed-out load leaves the lazy path intact
             self.logger.warning("Catalog snapshot load failed: %s", type(exc).__name__)
-        else:
-            owner.__dict__["_catalog_snapshot_primed"] = True
 
     def _kick_catalog_due_check(self, policy: DatasetCachePolicy) -> None:
         """Start at most one owner ``run_due`` in a clean context when no scheduler polls. Zero disables it."""
