@@ -222,6 +222,10 @@ def view():
     class _FakeView:
         logger = MagicMock()
 
+        async def _session_identity(self) -> None:
+            """Default trusted-identity hook (FEAT-1058): no host override."""
+            return None
+
         def _format_response(
             self,
             ai_message,
