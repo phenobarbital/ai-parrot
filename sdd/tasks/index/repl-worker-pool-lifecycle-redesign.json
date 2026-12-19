@@ -230,7 +230,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -241,8 +241,9 @@
       "parallelism_notes": "imports ReplPoolRegistry from TASK-6585 (repl_worker/registry.py) and reads PandasAgent._repl_pool_scope/_repl_worker_config from TASK-6586 (bots/data.py)",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6587-botmanager-repl-registry-lifecycle.md"
+      "completed_at": "2026-12-19T11:21:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6587-botmanager-repl-registry-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6588",
