@@ -46,7 +46,7 @@ import pandas as pd
 from navconfig.logging import logging
 from ..toolkit import AbstractToolkit
 from ...conf import REDIS_DATASET_URL
-from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource
+from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource, SemanticRequirement
 from .sources.base import DataSource
 from .refresh import DatasetRefreshError, DatasetRefreshStatus
 from .catalog_snapshots import (
@@ -833,6 +833,10 @@ class DatasetManager(AbstractToolkit):
         "replay_datasources",
         "load_catalog",
         "refresh_snapshot_scope",
+        # FEAT-1049: host-only semantic wiring. These stay unreachable even when
+        # expose_admin_tools=True restores the ordinary registration helpers.
+        "add_semantic",
+        "set_semantic_toolkit",
     )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
@@ -939,6 +943,18 @@ class DatasetManager(AbstractToolkit):
         # FEAT-949: context name -> datasource descriptors (models or dicts); activated per session by the
         # server, never replayed by the constructor.
         self.contexts: Dict[str, List[Any]] = dict(contexts or {})
+        # FEAT-1049: host-only semantic wiring. The toolkit/connection mapping and the
+        # validated agent requirements have different lifetimes: the host supplies the
+        # former before session creation, the agent declares the latter. Requirements
+        # stay as typed models here; bound sources and frames live only on private
+        # session managers (never on the shared agent manager).
+        self._semantic_toolkit: Optional[Any] = None
+        self._semantic_connections: Dict[str, str] = {}
+        self._semantic_requirements: Dict[str, SemanticRequirement] = {}
+        self._semantic_aliases: set[str] = set()
+        self._semantic_generation: int = 0
+        # Alias -> private bound source on a per-session manager. Never populated here.
+        self._semantic_bindings: Dict[str, Any] = {}
         # FEAT-949: state of a session catalog built by the server from an agent's manager.
         self._inherited_names: set[str] = set()  # agent datasets already offered to this catalog
         self._policy_hidden: Dict[str, DatasetEntry] = {}  # entries the access policy currently denies
@@ -2195,6 +2211,220 @@ class DatasetManager(AbstractToolkit):
         self.logger.debug("Semantic dataset '%s' registered (model: %s)", name, model)
         return f"Semantic dataset '{name}' registered (model: {model})"
 
+    # ── FEAT-1049: host semantic binding and alias reservation ────
+
+    @staticmethod
+    def _semantic_connection_map(connections: Any) -> Dict[str, str]:
+        """Validate and copy a host connection mapping.
+
+        A mapping must be a non-empty ``{model connection name: catalog environment
+        name}`` pair map. Both sides are non-empty strings; values must be the
+        uppercase environment-variable grammar used by ``CatalogEntry.connection_env``.
+        No credentials or DSNs are accepted from the agent.
+
+        Args:
+            connections: Candidate host mapping.
+
+        Returns:
+            A defensive copy of the mapping.
+
+        Raises:
+            ValueError: If the mapping is invalid.
+        """
+        if not isinstance(connections, Mapping) or not connections:
+            raise ValueError("connections must be a non-empty mapping")
+        validated: Dict[str, str] = {}
+        for model_connection, connection_env in connections.items():
+            if not isinstance(model_connection, str) or not model_connection.strip():
+                raise ValueError("semantic connection names must be non-empty strings")
+            if (
+                not isinstance(connection_env, str)
+                or re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", connection_env) is None
+            ):
+                raise ValueError("semantic connection targets must be uppercase environment names")
+            validated[model_connection] = connection_env
+        return validated
+
+    @staticmethod
+    def _semantic_requirement_copy(requirement: SemanticRequirement) -> SemanticRequirement:
+        """Return an immutable-by-convention copy of one validated requirement.
+
+        Pydantic models are copied deeply so a caller cannot mutate the manager's
+        reservation after validation. No host toolkit, binding or row data is stored
+        in the requirement.
+        """
+        return requirement.model_copy(deep=True)
+
+    def set_semantic_toolkit(self, toolkit: Any, *, connections: dict[str, str]) -> None:
+        """Bind host dependencies only; invalidate prior bindings on replacement.
+
+        This is a Python-only host entry point. It never appears in generated tools
+        (even with ``expose_admin_tools=True``) and never serializes the toolkit,
+        caller, or catalog view. The optional ``ai-parrot-semantic`` package is
+        imported lazily when activation needs it, not here.
+
+        Args:
+            toolkit: Host-owned ``SemanticLayerToolkit``.
+            connections: Mapping of semantic model connection name to the catalog
+                entry's ``connection_env``. Values are environment variable names,
+                never credentials.
+
+        Raises:
+            ValueError: If ``connections`` is not a valid non-empty mapping.
+        """
+        validated_connections = self._semantic_connection_map(connections)
+        changed = (
+            self._semantic_toolkit is not toolkit
+            or self._semantic_connections != validated_connections
+        )
+        self._semantic_toolkit = toolkit
+        self._semantic_connections = validated_connections
+        if changed:
+            self._semantic_generation += 1
+            self._invalidate_semantic_bindings()
+
+    def _invalidate_semantic_bindings(self) -> None:
+        """Drop host-bound private sources/frames from this (session) manager.
+
+        Only aliases that were registered by the semantic binding path are removed;
+        ordinary datasets, user entries and catalog slugs are untouched. On the
+        shared agent manager there are no bindings by design, so this is a no-op.
+        """
+        for alias in list(self._semantic_bindings):
+            entry = self._datasets.get(alias)
+            if entry is not None and not self._semantic_entry_owned(alias, entry):
+                continue
+            self._datasets.pop(alias, None)
+            self._policy_hidden.pop(alias, None)
+            self._snapshot_seeds.pop(alias, None)
+            self._semantic_bindings.pop(alias, None)
+        self._semantic_bindings.clear()
+
+    def _semantic_entry_owned(self, alias: str, entry: DatasetEntry) -> bool:
+        """Return True when ``entry`` was installed by the private semantic binding.
+
+        A user or catalog entry that replaced the reserved alias is never removed.
+        """
+        binding = self._semantic_bindings.get(alias)
+        if binding is None:
+            return False
+        source = getattr(entry, "source", None)
+        return entry.protected and source is getattr(binding, "source", binding)
+
+    def reserve_semantic_datasets(
+        self,
+        datasources: Sequence[Any],
+        *,
+        configured_names: Optional[set[str]] = None,
+        user_names: Optional[set[str]] = None,
+    ) -> list[SemanticRequirement]:
+        """Validate and reserve semantic aliases before physical replay.
+
+        The input may mix physical descriptors and ``SemanticRequirement`` models or
+        dicts. Only semantic requirements are validated/reserved; physical descriptors
+        are ignored here and replayed by the caller's ordinary path. Aliases are
+        reserved even when the optional package is absent or later activation fails,
+        so a failed semantic declaration can never be registered as a physical
+        dataset. No ``DatasetEntry`` (empty or otherwise) is created.
+
+        Args:
+            datasources: Agent-level descriptors from file and/or inline config.
+            configured_names: Names already configured for this manager (physical or
+                otherwise). A semantic alias colliding with one is rejected.
+            user_names: Names of user-added/session entries that must not be replaced.
+
+        Returns:
+            The validated, defensively copied requirements.
+
+        Raises:
+            ValueError: With a stable ``invalid_semantic_requirement`` prefix and a
+                safe location when a requirement is invalid or its alias conflicts.
+        """
+        if not isinstance(datasources, Sequence) or isinstance(datasources, (str, bytes, bytearray)):
+            raise ValueError("invalid_semantic_requirement: datasources must be a sequence")
+        occupied = set(configured_names or ())
+        occupied.update(user_names or ())
+        occupied.update(self._datasets)
+        occupied.update(self._file_entries)
+        occupied.update(self._inherited_names)
+        occupied.update(self._policy_hidden)
+        occupied.update(self._pending_semantic_aliases())
+        requirements: list[SemanticRequirement] = []
+        seen: set[str] = set()
+        adapter = TypeAdapter(SemanticRequirement)
+        for index, raw in enumerate(datasources):
+            is_requirement = isinstance(raw, SemanticRequirement)
+            if not is_requirement:
+                if isinstance(raw, BaseModel):
+                    continue
+                if not isinstance(raw, dict) or raw.get("kind") != "semantic":
+                    continue
+            location = f"datasources.{index}"
+            try:
+                requirement = (
+                    self._semantic_requirement_copy(raw) if is_requirement else adapter.validate_python(raw)
+                )
+            except Exception:
+                # Only the index is exposed; never raw values or hidden names.
+                raise ValueError(f"invalid_semantic_requirement: {location}") from None
+            alias = requirement.name
+            if alias in seen:
+                raise ValueError(f"invalid_semantic_requirement: {location} duplicates a semantic alias")
+            existing = self._semantic_requirements.get(alias)
+            if existing is not None:
+                if existing.model_dump(mode="python") != requirement.model_dump(mode="python"):
+                    raise ValueError(f"invalid_semantic_requirement: {location} conflicts with an existing name")
+                # Idempotent re-reservation of the same validated requirement.
+                seen.add(alias)
+                requirements.append(existing)
+                continue
+            if alias in occupied or alias in self._semantic_aliases:
+                raise ValueError(f"invalid_semantic_requirement: {location} conflicts with an existing name")
+            seen.add(alias)
+            requirements.append(requirement)
+        # Commit only after the whole batch validates: no partial state on rejection.
+        for requirement in requirements:
+            self._semantic_requirements[requirement.name] = self._semantic_requirement_copy(requirement)
+        self._semantic_aliases.update(seen)
+        return requirements
+
+    def _pending_semantic_aliases(self) -> set[str]:
+        """Return aliases reserved by requirements but not yet bound on this manager."""
+        return set(self._semantic_requirements).difference(self._semantic_bindings)
+
+    def load_semantic_requirements(
+        self,
+        datasources: Sequence[Any],
+        *,
+        configured_names: Optional[set[str]] = None,
+        user_names: Optional[set[str]] = None,
+    ) -> list[str]:
+        """Reserve semantic aliases and return their names, ignoring physical descriptors.
+
+        This is the manager-owned intake used by both file and inline setup.
+        ``Datasources`` may include already validated ``SemanticRequirement`` models.
+        """
+        requirements = self.reserve_semantic_datasets(
+            datasources,
+            configured_names=configured_names,
+            user_names=user_names,
+        )
+        return [requirement.name for requirement in requirements]
+
+    def _semantic_unavailable(self) -> Optional[str]:
+        """Return ``semantic_unavailable`` when a reserved alias needs the optional package.
+
+        Unrelated physical descriptors are never affected. The check is local and
+        lazy: it imports no model code unless a semantic requirement exists.
+        """
+        if not self._semantic_requirements:
+            return None
+        try:
+            lazy_import("parrot.semantic.dataset_source", package_name="ai-parrot-semantic")
+        except ImportError:
+            return "semantic_unavailable"
+        return None
+
     def add_query(
         self,
         name: str,
@@ -3277,7 +3507,37 @@ class DatasetManager(AbstractToolkit):
         """
         adapter = TypeAdapter(DatasourceSpec)
         registered: list[str] = []
+        # Partition validated requirements before physical replay. Semantic aliases
+        # stay reserved even when optional support is absent or activation later
+        # fails; physical descriptors continue on their established path. Invalid
+        # semantic input is reported safely and never becomes a physical dataset.
+        semantic_aliases = set(self._semantic_aliases) | set(self._semantic_requirements)
+        if any(
+            isinstance(raw, SemanticRequirement) or (isinstance(raw, dict) and raw.get("kind") == "semantic")
+            for raw in datasources
+        ):
+            try:
+                reserved = self.reserve_semantic_datasets(datasources)
+            except ValueError as exc:
+                self.logger.warning("replay_datasources: %s", exc)
+            else:
+                semantic_aliases.update(requirement.name for requirement in reserved)
         for index, raw in enumerate(datasources):
+            if isinstance(raw, SemanticRequirement) or (
+                isinstance(raw, dict) and raw.get("kind") == "semantic"
+            ):
+                continue  # requirement only; no physical replay and no empty DatasetEntry
+            if isinstance(raw, BaseModel):
+                raw_name = getattr(raw, "name", None)
+            elif isinstance(raw, dict):
+                raw_name = raw.get("name")
+            else:
+                raw_name = None
+            if isinstance(raw_name, str) and raw_name in semantic_aliases:
+                self.logger.warning(
+                    "replay_datasources: skipped datasources.%s (semantic alias conflict)", index
+                )
+                continue
             failure_identifier = f"datasources.{index}"
             fetch_started: Optional[float] = None
             try:
