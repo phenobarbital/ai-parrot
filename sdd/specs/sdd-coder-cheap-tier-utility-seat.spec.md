@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-1047
 **Date**: 2026-12-19
 **Author**: Jesus Lara (with Codex)
-**Status**: draft
+**Status**: approved
 **Target version**: next release after 3.0.2 (unassigned)
 
 ## 1. Motivation & Business Requirements
@@ -416,7 +416,7 @@ Shared decisions from the brainstorm. Routing belongs to FEAT-1047 and utility o
 - [x] Record type for utility candidates — *Owner: Jesus Lara*: its own record type on the same ledger store and report.
 - [x] Initial closed operation list — *Owner: Jesus Lara*: not decided up front; ship candidate recording plus "condense a validation log", choose the rest from recorded evidence.
 - [x] How native seats write telemetry rows — *Owner: spec author*. FEAT-1047 uses verified terminal observations and merge reconciliation keyed by attempt UID.
-- [ ] Size bounds (input and output) for utility operations — *Owner: Jesus Lara*. Applies only to FEAT-1048.
+- [x] Size bounds (input and output) for utility operations — *Owner: Jesus Lara*. Applies only to FEAT-1048: evaluate first.
 
 ## 9. Design Research Cross-Check
 
