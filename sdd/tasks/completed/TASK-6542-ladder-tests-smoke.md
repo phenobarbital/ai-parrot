@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-909 - Deterministic check of a spec's Necessity Ladder
 **Spec**: `sdd/specs/sdd-spec-ladder-check.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6540, TASK-6541
@@ -243,4 +243,16 @@ Use the feature worktree. Read the spec and confirm dependencies in `sdd/tasks/i
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6542
+- Feature: sdd-spec-ladder-check
+- Implementation SHA: 9d4559325a520fd2ce5cf9fbcb6a6a540f64c8d0
+- Closed at (UTC): 2026-12-19T02:57:23+00:00
+- Fix commits: 9d4559325a520fd2ce5cf9fbcb6a6a540f64c8d0
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review | Fixed call-site test targets and added pipe/quoted-heading tests (coder-feedback:be456cd2fff3dc6108063b0d). 19 passed. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 192.814s · Tokens: 3928137/11344 |

@@ -681,6 +681,20 @@ and never blocks closeout.
 
 ### 5a. Lean Review (checks the Necessity Ladder — never asks)
 
+Write the table's `Totals` line first (the command verifies it and fails while it is missing or
+wrong), then run the mechanical checks:
+```bash
+parrot sdd spec ladder sdd/specs/<feature-name>.spec.md
+```
+
+Exit codes: `0` pass or skipped · `1` findings · `2` invalid table. The command checks `Totals`
+and L1, L4, L5 and L9 (L9 findings are warnings: fix or justify them). For L2 and L3 it checks
+only that the evidence is there (cited path and line exist, R2 paths appear in §6, R7 rows carry
+"Does NOT Exist" and `query:`). Fix every `ERROR` in the spec and re-run. **Refuse
+`**Status**: approved` on a non-zero exit.** Copy the `Ladder:` line it prints into the §7
+output. By hand, using the table below: L6, L7, L8, L10, that each L2 line shows the cited
+symbol, and that each L3 query really comes back empty.
+
 Run over the scaffolded spec before §5b. Every check is mechanical. A failing
 check is fixed in the spec and the review re-run; anything that needs a human
 becomes a `[ ]` item in §8. **Do not set `**Status**: approved` while a check
@@ -704,7 +718,7 @@ fails.**
 grep -niE 'future|later|extensib|pluggable|generic|just in case' sdd/specs/<feature-name>.spec.md
 ```
 
-Fill the table's `Totals` line once the checks pass; §7 prints it.
+If a fix changes the table, update `Totals` and re-run the command; §7 prints that line.
 
 ### 5b. Consequence Gate
 

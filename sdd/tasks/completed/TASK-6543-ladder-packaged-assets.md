@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-909 - Deterministic check of a spec's Necessity Ladder
 **Spec**: `sdd/specs/sdd-spec-ladder-check.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6541
@@ -154,4 +154,16 @@ Use the feature worktree. Read the spec and confirm dependencies in `sdd/tasks/i
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6543
+- Feature: sdd-spec-ladder-check
+- Implementation SHA: f46896a97cfd97a06dacab2c2dca115b5161e5db
+- Closed at (UTC): 2026-12-19T02:51:06+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| generated_output | Manifest unchanged; check_asset_sync.py --check exits 0. |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 63.018s · Tokens: 639137/2584 |

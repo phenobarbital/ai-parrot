@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-909 - Deterministic check of a spec's Necessity Ladder
 **Spec**: `sdd/specs/sdd-spec-ladder-check.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6540, TASK-6541, TASK-6542, TASK-6543
@@ -133,4 +133,16 @@ Use the feature worktree. Read the spec and confirm dependencies in `sdd/tasks/i
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6544
+- Feature: sdd-spec-ladder-check
+- Implementation SHA: 7b4a5e770fdcdbb8990a123f2ba1d3e1f30423be
+- Closed at (UTC): 2026-12-19T03:00:41+00:00
+- Fix commits: 7b4a5e770fdcdbb8990a123f2ba1d3e1f30423be
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review | Replaced invented sample output with a real run; added two codes (coder-feedback:83199f38f5a708c63a3aa4f6). |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 90.035s · Tokens: 554936/2793 |
