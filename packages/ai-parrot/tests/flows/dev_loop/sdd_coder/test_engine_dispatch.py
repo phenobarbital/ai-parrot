@@ -1155,9 +1155,7 @@ class TestComplexityDispatchAdmission:
 
         items, cursor = [], None
         while True:
-            last = await engine.recovery_report(
-                "demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, cursor
-            )
+            last = await engine.recovery_report("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, cursor)
             items += last["items"]
             cursor = last["cursor"]
             if cursor is None:
