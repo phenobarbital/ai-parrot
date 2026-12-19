@@ -204,7 +204,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -214,8 +214,9 @@
       "parallelism_notes": "modifies bots/data.py after TASK-6581 (same file; settings resolve before super().__init__ next to the direct owner)",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6586-pandasagent-repl-pool-settings.md"
+      "completed_at": "2026-12-19T04:11:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6586-pandasagent-repl-pool-settings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6587",
