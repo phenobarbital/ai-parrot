@@ -292,7 +292,9 @@ def is_cheap_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     return any((cm.backend, cm.model) == (backend, seat.model or "") for cm in policy.cheap_models)
 
 
-def routing_band(assessment: ComplexityAssessment, policy: ComplexityPolicy) -> Literal["trivial", "cheap_eligible", "plain_only"] | None:
+def routing_band(
+    assessment: ComplexityAssessment, policy: ComplexityPolicy
+) -> Literal["trivial", "cheap_eligible", "plain_only"] | None:
     """Apply §2 to validated evidence. Fail closed on inconsistent scored metrics.
 
     Derive a routing band from a validated complexity assessment and active policy.
@@ -361,9 +363,7 @@ def routing_band(assessment: ComplexityAssessment, policy: ComplexityPolicy) -> 
     # plain_only: other measured standard
 
     # Check if any two-point component exists
-    has_two_point_component = any(
-        assessment.component_points.get(key, 0) >= 2 for key in scored_keys
-    )
+    has_two_point_component = any(assessment.component_points.get(key, 0) >= 2 for key in scored_keys)
 
     if has_two_point_component:
         return "plain_only"
