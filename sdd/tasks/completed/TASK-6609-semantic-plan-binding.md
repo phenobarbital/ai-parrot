@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6603, TASK-6605
@@ -143,4 +143,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6609
+- Feature: semantic-data-access-integration
+- Implementation SHA: 5cd3bc6652b1929ce71f302fdab2a66235688c01
+- Closed at (UTC): 2026-12-19T02:19:29+00:00
+- Fix commits: 5cd3bc6652b1929ce71f302fdab2a66235688c01
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:0831825eac99d1e12a0619d5 |
+| review | Critical defects rewritten by reviewer. TASK-6612 must build the binding with SemanticBinding.revision_of and assign source._binding; TASK-6611 must replace the fail-closed bound fetch. Contract tests run directly on 35e4bdffbd: 37 passed. |
+| seat_summary | Seat: minimax · Backend: nova · Model: minimax.minimax-m2.5 · Attempts: 1 · Duration: 151.634s · Tokens: 1318108/9604 |
