@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -467,6 +468,7 @@ def _resolution(items, last, **over) -> RecoveryResolution:
         paths=[
             RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="reuse", reason="keep it") for i in items
         ],
+        remaining_work="the rest of the task remains",
     )
     base.update(over)
     return RecoveryResolution(**base)
@@ -623,6 +625,7 @@ def _decision(items, last, request_id: str, reuse: set) -> RecoveryResolution:
             )
             for i in items
         ],
+        remaining_work="the rest of the task remains",
     )
 
 
@@ -985,7 +988,8 @@ async def test_resolution_replay_and_dispatch(git_sandbox_feature, noop_probe, d
     items, last = await _read_pages(engine, worktree, task)
     args = ("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid)
     selected = set() if decision == "discard" else {"pkg/t1.py"}
-    request = _decision(items, last, "request-123", selected).model_copy(update={"decision": decision})
+    extra = {"repair_unsuitable": "same seat cannot fix this"} if decision == "redispatch" else {}
+    request = _decision(items, last, "request-123", selected).model_copy(update={"decision": decision, **extra})
     if decision != "adopt":
         with pytest.raises(CoderFailure) as partial:
             await engine.resolve_recovery(*args, request.model_copy(update={"decision": "adopt"}))
@@ -1131,6 +1135,100 @@ async def test_second_non_discard_handoff_for_task_is_refused(tmp_path: Path) ->
     # The seed for the next attempt of T is A's verified handoff.
     seed = store.pending_seed(OWNER, "T", worktree)
     assert seed is not None and seed["uid"] == uid_a and seed["decision"] == "repair"
+
+
+# --------------------------------------------------------------------------- AC5 decision rules (TASK-6595)
+
+
+async def test_redispatch_requires_repair_unsuitable(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(UID, OWNER, _resolution(items, last, decision="redispatch"), classify=_classify)
+    assert raised.value.code == "recovery_review_required"
+    assert not (store._attempt_dir(UID) / "decision.json").exists()
+
+
+async def test_salvage_requires_remaining_work(tmp_path: Path) -> None:
+    store = await _captured(tmp_path)
+    items, last = await _read_all(store)
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(
+            UID, OWNER, _resolution(items, last, decision="salvage", remaining_work=""), classify=_classify
+        )
+    assert raised.value.code == "recovery_review_required"
+    assert not (store._attempt_dir(UID) / "decision.json").exists()
+
+
+def test_pre_change_payload_replays_unchanged() -> None:
+    """A RecoveryResolution built without the new fields hashes to the digest dev computed and replays its receipt."""
+    res = RecoveryResolution(
+        report_ref="a" * 64,
+        snapshot_digest="b" * 64,
+        revision=1,
+        request_id="req-00000001",
+        decision="discard",
+        reason="not wanted",
+        review_evidence="read every page",
+        paths=[RecoveryPathDisposition(path="f.py", layer="untracked", action="exclude", reason="not wanted")],
+    )
+    payload = recovery_mod._resolution_payload(res)
+    assert "repair_unsuitable" not in payload and "remaining_work" not in payload
+    digest = hashlib.sha256(recovery_mod._canonical(payload)).hexdigest()
+    legacy = res.model_dump(mode="json")
+    legacy.pop("repair_unsuitable")
+    legacy.pop("remaining_work")
+    assert digest == hashlib.sha256(recovery_mod._canonical(legacy)).hexdigest()
+
+
+async def test_reviewed_route_unavailable_is_refused_at_decision(git_sandbox_feature, noop_probe) -> None:
+    """redispatch with a one-seat pool: no other seat can run it -> recovery_route_unavailable, no decision.json."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="a", backend="nova", model="model-a")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=_CountingBuilder({"nova": "leave_then_fail"}),
+    )
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    items, last = await _read_pages(engine, worktree, task)
+    request = _decision(items, last, "req-route-0001", {"pkg/t1.py"}).model_copy(
+        update={"decision": "redispatch", "repair_unsuitable": "same seat cannot fix this"}
+    )
+    with pytest.raises(CoderFailure) as raised:
+        await engine.resolve_recovery("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid, request)
+    assert raised.value.code == "recovery_route_unavailable"
+    assert not (engine._recovery._attempt_dir(task.attempt_uid) / "decision.json").exists()
+
+
+async def test_reviewed_decision_refused_when_budget_spent(git_sandbox_feature, noop_probe) -> None:
+    """Every attempt slot taken -> a non-discard decision is recovery_budget_exhausted; discard still accepted."""
+    worktree, feature_branch, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured"
+    exec_hex = EXEC_ID.replace("-", "")
+    for n in range(2, 21):  # attempt 1 is already held by the failed attempt
+        _git("branch", f"{feature_branch}--TASK-0001-a{n}-{exec_hex}", cwd=worktree)
+    items, last = await _read_pages(engine, worktree, task)
+    request = _decision(items, last, "req-budget-001", {"pkg/t1.py"}).model_copy(update={"decision": "salvage"})
+    with pytest.raises(CoderFailure) as raised:
+        await engine.resolve_recovery("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid, request)
+    assert raised.value.code == "recovery_budget_exhausted"
+    assert not (engine._recovery._attempt_dir(task.attempt_uid) / "decision.json").exists()
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    discard = _decision(items, last, "req-budget-002", set()).model_copy(
+        update={"decision": "discard", "paths": excluded}
+    )
+    out = await engine.resolve_recovery("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid, discard)
+    assert out["receipt"]["decision"] == "discard"
 
 
 async def test_pending_recovery_error_lists_every_attempt(git_sandbox_feature, noop_probe) -> None:
