@@ -365,6 +365,15 @@ git commit -m "sdd: complete TASK-<NNN> — <title>"
 ### h) Continue
 Move to the next task. Do NOT stop between tasks unless divergence was detected.
 
+**Native observations and retry (FEAT-1047).** Record `coder_record_native_observation` with the issued task and
+attempt UID when a native coder is dispatched and when it finishes, before `coder_merge`. On a verified native
+failure (a failed observation or a rejected merge) call
+`coder_retry_native(feature, worktree, task_id, execution_id, attempt_uid)` once, and act on the outcome:
+`retry_native` → dispatch the returned `native_retry` preparation; `retry_dispatched` → `coder_wait` on `job_id`;
+`failed` → terminal. Error `same_seat_repair_pending` → call `coder_prepare_native` again for the repair. Error
+`seat_reassigned` (from `coder_prepare_native` or `coder_run_chunk`) → dispatch the listed tasks with the other
+call. Recovery holds still require review first. Never launch a fourth attempt.
+
 ## Completion
 
 **Light profile (FEAT-965).** When `PROFILE == light` (Brief Lane only): in step 1 run exactly one
