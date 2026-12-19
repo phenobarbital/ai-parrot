@@ -1046,3 +1046,142 @@ async def test_native_repair_seeds_fresh_worktree(git_sandbox_feature, noop_prob
     assert (target / "pkg/t1.py").read_text() == "# keep\n"
     assert not (target / "notes.txt").exists()
     assert "read every page" in repair.validation_verdict
+
+
+# --------------------------------------------------------------------------- one handoff per task (TASK-6594)
+
+
+async def _captured_uid(tmp_path: Path, uid: str, *, task_id: str = "TASK-1", worktree: str = "") -> RecoveryStore:
+    """Hold + capture one attempt under *uid*; meta carries the feature worktree like the engine records it."""
+    repo = _init_repo(tmp_path / f"attempt-{uid[:4]}")
+    (repo / "seed.txt").write_text("seed\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "f00.txt").write_text("print(0)\n")
+    store = RecoveryStore(tmp_path / "durable")
+    meta = {"feature_worktree": worktree} if worktree else {}
+    await store.hold(uid, task_id=task_id, branch="b", path=str(repo), execution_id=OWNER, meta=meta)
+    await store.capture(
+        attempt_uid=uid, task_id=task_id, branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    return store
+
+
+async def _read_all_uid(store: RecoveryStore, uid: str, owner: str = OWNER):
+    items, cursor, last = [], None, {}
+    while True:
+        last = await store.report(uid, owner, cursor, classify=_classify)
+        items += last["items"]
+        cursor = last["cursor"]
+        if cursor is None:
+            return items, last
+
+
+async def test_second_non_discard_handoff_for_task_is_refused(tmp_path: Path) -> None:
+    """Two held attempts of task T: A repair (transfer verified), then B repair -> recovery_conflict naming A;
+    B discard -> accepted; pending_seed(OWNER, "T", wt) returns A."""
+    uid_a, uid_b = "a" * 32, "b" * 32
+    worktree = str(tmp_path / "feature-wt")
+    store = await _captured_uid(tmp_path, uid_a, task_id="T", worktree=worktree)
+    repo_b = _init_repo(tmp_path / "attempt-bbbb")
+    (repo_b / "seed.txt").write_text("seed\n")
+    _git("add", "-A", cwd=repo_b)
+    _git("commit", "-m", "base", cwd=repo_b)
+    base_b = _git("rev-parse", "HEAD", cwd=repo_b).strip()
+    (repo_b / "f00.txt").write_text("print(0)\n")
+    await store.hold(
+        uid_b, task_id="T", branch="b2", path=str(repo_b), execution_id=OWNER, meta={"feature_worktree": worktree}
+    )
+    await store.capture(
+        attempt_uid=uid_b, task_id="T", branch="b2", path=str(repo_b), base_ref=base_b, declared=[], execution_id=OWNER
+    )
+
+    # A: repair decision, then a verified transfer (the handoff is live and unspent).
+    items_a, last_a = await _read_all_uid(store, uid_a)
+    res_a = _resolution(items_a, last_a, request_id="req-a-repair", decision="repair")
+    await store.resolve(uid_a, OWNER, res_a, classify=_classify)
+    repo_a = tmp_path / "attempt-aaaa"
+    transfer = await store.transfer(uid_a, OWNER, res_a, base_cwd=str(repo_a), current_ref="HEAD")
+    assert transfer["state"] == "verified"
+
+    # B: a second non-discard decision is refused, names A, and writes nothing.
+    items_b, last_b = await _read_all_uid(store, uid_b)
+    res_b = _resolution(items_b, last_b, request_id="req-b-repair", decision="repair")
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(uid_b, OWNER, res_b, classify=_classify)
+    assert raised.value.code == "recovery_conflict"
+    assert uid_a in str(raised.value)
+    assert not (store._attempt_dir(uid_b) / "decision.json").exists()
+
+    # B: a discard is accepted and releases the hold.
+    excluded_b = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted")
+        for i in items_b
+    ]
+    receipt_b, is_new_b = await store.resolve(
+        uid_b, OWNER, _resolution(items_b, last_b, request_id="req-b-discard", decision="discard", paths=excluded_b),
+        classify=_classify,
+    )
+    assert is_new_b and receipt_b.state == "resolved"
+    assert uid_b not in await store.pending_attempts()
+
+    # The seed for the next attempt of T is A's verified handoff.
+    seed = store.pending_seed(OWNER, "T", worktree)
+    assert seed is not None and seed["uid"] == uid_a and seed["decision"] == "repair"
+
+
+async def test_pending_recovery_error_lists_every_attempt(git_sandbox_feature, noop_probe) -> None:
+    """Two pending holds for T -> one CoderFailure recovery_review_required, details['attempt_uids'] == sorted both."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder(), noop_probe)
+    uid_a, uid_b = "a" * 32, "b" * 32
+    for uid in (uid_b, uid_a):  # register out of order: the error must sort them
+        await engine._recovery.hold(
+            uid,
+            task_id="TASK-0001",
+            branch=f"br-{uid[:2]}",
+            path=str(worktree),
+            execution_id=EXEC_ID,
+            meta={"feature_worktree": str(worktree)},
+        )
+        engine._recovery._held[uid]["snapshot_digest"] = "d" * 64
+    with pytest.raises(CoderFailure) as raised:
+        await engine._require_no_pending_recovery("TASK-0001")
+    assert raised.value.code == "recovery_review_required"
+    assert raised.value.details["attempt_uids"] == sorted([uid_a, uid_b])
+    assert raised.value.details["attempt_uid"] == sorted([uid_a, uid_b])[0]
+    assert uid_a in raised.value.message and uid_b in raised.value.message
+    await engine._require_no_pending_recovery("TASK-0002")  # a different task is unaffected
+
+
+async def test_recovery_held_diagnostic_names_sibling_attempts(git_sandbox_feature, noop_probe, monkeypatch) -> None:
+    """A task whose same-seat repair is red again -> the recovery_held line names both attempt uids."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "ok"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+
+    from parrot.flows.dev_loop.test_scope.datatypes import ValidationVerdict
+
+    gate_calls = 0
+
+    async def _red_gate(self, ctx, task, **kwargs):
+        nonlocal gate_calls
+        gate_calls += 1
+        return ValidationVerdict(
+            schema=1, status="failed", tier="task", runners=(), failures=(), notes=(f"red gate {gate_calls}",)
+        )
+
+    monkeypatch.setattr(SddCoderEngine, "_task_tier_gate", _red_gate)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.outcome == "validation_failed" and task.recovery_state == "captured"
+    assert "recovery_held: attempt " in task.diagnostics
+    uids = sorted(a.attempt_uid for a in task.attempts)
+    assert len(uids) == 2, "the red first attempt plus its same-seat repair"
+    # The line names the retained attempt in its prefix and the sibling pending attempt in the suffix.
+    assert f"recovery_held: attempt {task.attempt_uid}" in task.diagnostics
+    sibling = next(u for u in uids if u != task.attempt_uid)
+    assert f"also pending review for TASK-0001: {sibling}" in task.diagnostics
+    assert "at most one may hand off work" in task.diagnostics

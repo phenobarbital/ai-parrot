@@ -922,6 +922,14 @@ class RecoveryStore:
         prior = _existing()
         if prior is not None:
             return prior, False
+        if res.decision != "discard":
+            sibling = self._sibling_handoff_sync(attempt_uid, execution_id, record)
+            if sibling:
+                raise RecoveryReviewError(
+                    "recovery_conflict",
+                    f"task {record.get('task_id', '')} already has a reviewed handoff in attempt {sibling}; at most one "
+                    f"attempt per task may hand off work -- resolve attempt {attempt_uid} with decision=discard",
+                )
         revision = int(record.get("revision", 1))
         if res.snapshot_digest != snapshot.digest or res.revision != revision:
             raise RecoveryReviewError("recovery_stale", "resolution targets a superseded snapshot or revision")
@@ -1250,6 +1258,25 @@ class RecoveryStore:
 
     # -- durable retention across cleanup and restart (FEAT-1039 M5) -------------------------------------
 
+    def _sibling_handoff_sync(self, attempt_uid: str, execution_id: str, record: Dict[str, Any]) -> str:
+        """Return another attempt of the same task whose non-discard handoff is still unspent, else an empty string.
+
+        FEAT-1050 (issue:fef87537cbce): a task may carry at most one reviewed handoff; a second one would make
+        pending_seed ambiguous forever.
+        """
+        task_id = record.get("task_id")
+        worktree = record.get("meta", {}).get("feature_worktree")
+        for uid, hold in sorted(self._inventory_sync().items()):
+            if uid == attempt_uid or not self.owned_by(hold, execution_id):
+                continue
+            if hold.get("task_id") != task_id or hold.get("meta", {}).get("feature_worktree") != worktree:
+                continue
+            directory = self._attempt_dir(uid)
+            stored = self._read_json(directory / "decision.json")
+            if stored and stored.get("decision") != "discard" and not (directory / "seeded.json").exists():
+                return uid
+        return ""
+
     def pending_seed(self, execution_id: str, task_id: str, worktree: str) -> Optional[Dict[str, Any]]:
         """Find the verified handoff for the next authorized attempt, including after restart."""
         if not execution_id:
@@ -1280,7 +1307,11 @@ class RecoveryStore:
                 or transfer.get("request_id") != receipt["request_id"]
                 or set(transfer["files"]) != {d["path"] for d in evidence["paths"] if d["action"] == "reuse"}
             ):
-                raise RecoveryReviewError("recovery_stale", "ambiguous or unverifiable recovery handoff")
+                raise RecoveryReviewError(
+                    "recovery_stale",
+                    f"ambiguous or unverifiable recovery handoff for {task_id}: attempt {uid}"
+                    + (f" and attempt {found['uid']}" if found is not None else ""),
+                )
             found = {
                 "uid": uid,
                 "seat": hold["meta"].get("seat_label", ""),
