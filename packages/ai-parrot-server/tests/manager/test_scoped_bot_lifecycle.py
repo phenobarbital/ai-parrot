@@ -3,6 +3,7 @@ import asyncio
 import contextvars
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,7 +12,7 @@ from aiohttp import web
 from parrot.auth.context import UserContext
 from parrot.bots.abstract import AbstractBot
 from parrot.manager import manager as manager_module
-from parrot.manager.manager import BotManager, ScopedBotBuildError
+from parrot.manager.manager import AgentReloadError, BotManager, ScopedBotBuildError
 from parrot.manager.scoped import ScopedBotCache, ScopedBotLimitError
 from parrot.registry.registry import AgentKind, BotMetadata
 from typing import Any, AsyncIterator, Awaitable, Callable
@@ -30,6 +31,8 @@ from parrot.models.basic import CompletionUsage
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.catalog_snapshots import DatasetCachePolicy
 from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+from parrot.tools.repl_worker.protocol import WorkerConfig
+from parrot.tools.repl_worker.registry import ReplPoolRegistry
 
 
 class _Bot(AbstractBot):
@@ -798,6 +801,138 @@ async def test_cancelled_build_cleans_half_built_instance(stub_bot_factory):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert built.cleaned == 1
+
+
+def _repl_agent(name: str = "agent", *, scope: str = "agent") -> PandasAgent:
+    """Build the minimum real PandasAgent instance needed by manager registry wiring."""
+    agent = PandasAgent.__new__(PandasAgent)
+    agent.name = name
+    agent.chatbot_id = name
+    agent._repl_pool_scope = scope
+    agent._repl_worker_config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_registration_registers_once(
+    stub_bot_factory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path)
+    manager = stub_bot_factory()
+    registry = ReplPoolRegistry()
+    manager._repl_registry = registry
+    agent = _repl_agent()
+
+    await asyncio.gather(manager._register_repl_agent(agent), manager._register_repl_agent(agent))
+
+    assert list(registry._pools) == ["agent"]
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_user_instance_eviction_never_shuts_the_registry(stub_bot_factory):
+    registry = AsyncMock()
+    base = _Bot("agent")
+    meta = _meta()
+    meta.get_instance = AsyncMock(side_effect=lambda **kw: _Bot("agent"))
+    manager = stub_bot_factory(meta=meta, max_per_user=1)
+    manager._repl_registry = registry
+    first = await manager.lease_scoped_bot(base, _ctx(session="s1"))
+    await manager.release_scoped_bot(first)
+
+    await manager.lease_scoped_bot(base, _ctx(session="s2"))
+
+    assert first.bot.cleaned == 1
+    registry.shutdown.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_remove_agent_fences_and_drains(stub_bot_factory):
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def retire(agent: str) -> None:
+        assert agent == "agent"
+        started.set()
+        await release.wait()
+
+    registry = MagicMock()
+    registry.retire = AsyncMock(side_effect=retire)
+    agent = _repl_agent()
+    manager = stub_bot_factory(bots={"agent": agent})
+    manager._repl_registry = registry
+
+    manager.remove_agent(agent)
+    assert "agent" not in manager._bots
+    await asyncio.wait_for(started.wait(), 1)
+    assert manager._repl_tasks
+    release.set()
+    await asyncio.gather(*manager._repl_tasks)
+    registry.retire.assert_awaited_once_with("agent")
+
+
+@pytest.mark.asyncio
+async def test_failed_reload_keeps_old_generation_serving(stub_bot_factory):
+    old = _Bot("agent")
+    metadata = _meta()
+    manager = stub_bot_factory(meta=metadata, bots={"agent": old})
+    manager._repl_registry = AsyncMock()
+    manager._rebuild_registry_agent = AsyncMock(side_effect=AgentReloadError("broken definition"))
+
+    with pytest.raises(AgentReloadError):
+        await manager.reload_agent("agent")
+
+    assert manager._bots["agent"] is old
+    manager._repl_registry.retire.assert_not_awaited()
+    manager._repl_registry.register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_registry_only_app_with_no_bots_drains_on_cleanup():
+    app = web.Application()
+    manager = BotManager(
+        enable_database_bots=False,
+        enable_crews=False,
+        enable_registry_bots=False,
+        enable_swagger_api=False,
+    )
+    manager.setup_registry_only(app)
+    registry = app["repl_pool_registry"]
+    registry.shutdown = AsyncMock(wraps=registry.shutdown)
+
+    await manager._cleanup_all_bots(app)
+
+    assert manager._repl_registry is registry
+    registry.shutdown.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_logout_success_invalidates_failure_does_not(stub_bot_factory, monkeypatch: pytest.MonkeyPatch):
+    manager = stub_bot_factory()
+    manager.invalidate_repl_session = AsyncMock()
+    monkeypatch.setattr(manager_module, "resolve_request_tenant", AsyncMock(return_value="trusted-tenant"))
+    request = MagicMock()
+    request.app = web.Application()
+    request.match_info.route.name = "api_logout"
+    request.user = SimpleNamespace(id="trusted-principal")
+    request.session = SimpleNamespace(session_id="trusted-login")
+    request.query = {"tenant": "spoofed", "principal": "spoofed", "login": "spoofed"}
+
+    response = await manager._repl_session_end(request, AsyncMock(return_value=web.Response(status=202)))
+
+    assert response.status == 202
+    manager.invalidate_repl_session.assert_awaited_once_with(
+        tenant="trusted-tenant", principal="trusted-principal", login="trusted-login"
+    )
+
+    manager.invalidate_repl_session.reset_mock()
+
+    async def rejected(_request: web.Request) -> web.StreamResponse:
+        raise web.HTTPUnauthorized(reason="logout rejected")
+
+    with pytest.raises(web.HTTPUnauthorized, match="logout rejected"):
+        await manager._repl_session_end(request, rejected)
+    manager.invalidate_repl_session.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
