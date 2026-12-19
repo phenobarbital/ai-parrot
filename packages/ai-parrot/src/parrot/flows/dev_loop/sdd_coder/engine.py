@@ -2472,8 +2472,14 @@ class SddCoderEngine:
         looks the seats up from that execution's own pool (not the legacy
         global `self.seats`), same rationale as `_assessment_for`.
         """
+        return await self._eligible_retry_labels_for_id(ctx, task.task_id, execution_id=execution_id)
+
+    async def _eligible_retry_labels_for_id(
+        self, ctx: _FeatureCtx, task_id: str, *, execution_id: Optional[str] = None
+    ) -> Optional[Set[str]]:
+        """`_eligible_retry_labels` for a caller that has only the task id (FEAT-1050); same rule, same fail-closed."""
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
-        assessment = plan.assessments.get(task.task_id)
+        assessment = plan.assessments.get(task_id)
         if assessment is None:
             # A task reaching retry was, by definition, just dispatched under SOME
             # cached plan/assessment (`_run_attempt`'s own admission check just used
@@ -2547,6 +2553,23 @@ class SddCoderEngine:
         Returns:
             The attempt number to use.
         """
+        if requested > _MAX_ATTEMPT_NUMBER or requested not in await self._taken_attempt_numbers(
+            ctx, task_id, execution_id
+        ):
+            return requested
+        # `requested` is taken, so `used` is never empty.
+        used = sorted(await self._taken_attempt_numbers(ctx, task_id, execution_id))
+        free = max(used) + 1
+        if free <= _MAX_ATTEMPT_NUMBER:
+            self.logger.info(
+                "attempt %d of %s is still held by a kept sub-worktree; using attempt %d", requested, task_id, free
+            )
+            return free
+        self.logger.warning("no free attempt slot up to %d for %s", _MAX_ATTEMPT_NUMBER, task_id)
+        return requested
+
+    async def _taken_attempt_numbers(self, ctx: _FeatureCtx, task_id: str, execution_id: Optional[str]) -> Set[int]:
+        """Attempt numbers 1.._MAX_ATTEMPT_NUMBER held by a live branch or sub-worktree (the _free_attempt rule)."""
         prefix = f"{ctx.feature_branch}--{task_id}-a"
         rc, out, _err = await _git("branch", "--list", f"{prefix}*", "--format=%(refname:short)", cwd=ctx.worktree)
         # Only what would make `git worktree add -b` fail counts: a live branch or directory.
@@ -2559,18 +2582,7 @@ class SddCoderEngine:
                 return True
             return await asyncio.to_thread(os.path.isdir, self._path_for(ctx, task_id, n, execution_id))
 
-        if requested > _MAX_ATTEMPT_NUMBER or not await taken(requested):
-            return requested
-        # `requested` is taken, so `used` is never empty.
-        used = [n for n in range(1, _MAX_ATTEMPT_NUMBER + 1) if await taken(n)]
-        free = max(used) + 1
-        if free <= _MAX_ATTEMPT_NUMBER:
-            self.logger.info(
-                "attempt %d of %s is still held by a kept sub-worktree; using attempt %d", requested, task_id, free
-            )
-            return free
-        self.logger.warning("no free attempt slot up to %d for %s", _MAX_ATTEMPT_NUMBER, task_id)
-        return requested
+        return {n for n in range(1, _MAX_ATTEMPT_NUMBER + 1) if await taken(n)}
 
     async def _merged_attempt_branch(
         self, ctx: _FeatureCtx, task_id: str, execution_id: Optional[str]
@@ -4160,6 +4172,32 @@ class SddCoderEngine:
             )
             if replay is not None:
                 return replay
+            if resolution.decision != "discard":
+                # FEAT-1050 AC5: refuse a decision whose route cannot run BEFORE any receipt exists.
+                if len(await self._taken_attempt_numbers(ctx, task_id, execution_id)) >= _MAX_ATTEMPT_NUMBER:
+                    raise CoderFailure(
+                        "recovery_budget_exhausted",
+                        f"task {task_id} has no free attempt number left for a {resolution.decision}",
+                        attempt_uid=attempt_uid,
+                    )
+                if resolution.decision in ("repair", "redispatch"):
+                    pool = self._executions.get(execution_id)
+                    original_seat = self._recovery_meta.get(attempt_uid, {}).get("seat_label", "") or (
+                        (self._recovery.hold_record(attempt_uid) or {}).get("meta", {}).get("seat_label", "")
+                    )
+                    labels = (
+                        await self._reviewed_route_labels(
+                            ctx, task_id, resolution.decision, original_seat, pool, execution_id
+                        )
+                        if pool is not None
+                        else set()
+                    )
+                    if not labels:
+                        raise CoderFailure(
+                            "recovery_route_unavailable",
+                            f"no eligible seat can run this {resolution.decision} decision",
+                            attempt_uid=attempt_uid,
+                        )
             _ctx, classify, _context = await self._recovery_target(
                 ctx.feature, ctx.worktree, task_id, execution_id, attempt_uid
             )
@@ -4193,6 +4231,23 @@ class SddCoderEngine:
                 raise CoderFailure("recovery_scope_mismatch", "candidate no longer matches the task contract")
         return seed
 
+    async def _reviewed_route_labels(
+        self,
+        ctx: _FeatureCtx,
+        task_id: str,
+        decision: str,
+        original_seat: str,
+        pool: "ExecutionPool",
+        execution_id: Optional[str],
+    ) -> Set[str]:
+        """Eligible seat labels for a reviewed repair (original seat) or redispatch (any other seat)."""
+        allowed = await self._eligible_retry_labels_for_id(ctx, task_id, execution_id=execution_id)
+        return {
+            s.label
+            for s in pool.seats
+            if (s.label == original_seat) == (decision == "repair") and (allowed is None or s.label in allowed)
+        }
+
     async def _reviewed_seat(
         self,
         ctx: _FeatureCtx,
@@ -4207,12 +4262,9 @@ class SddCoderEngine:
             return seat
         if not pool or not seed["seat"]:
             raise CoderFailure("recovery_scope_mismatch", "cannot establish original seat")
-        allowed = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
-        labels = {
-            s.label
-            for s in pool.seats
-            if (s.label == seed["seat"]) == (seed["decision"] == "repair") and (allowed is None or s.label in allowed)
-        }
+        labels = await self._reviewed_route_labels(
+            ctx, task.task_id, seed["decision"], seed["seat"], pool, execution_id
+        )
         chosen = await pool.select_free_seat(
             kind="native" if seat.backend is None else "mcp", tried_seats=set(), eligible_labels=labels
         )

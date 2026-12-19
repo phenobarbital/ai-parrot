@@ -87,6 +87,11 @@ def _canonical(model: Any) -> bytes:
     return json.dumps(model, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+def _resolution_payload(res: RecoveryResolution) -> Dict[str, Any]:
+    """Canonical resolution payload (FEAT-1050): defaulted fields are omitted so pre-change payloads keep their digest."""
+    return res.model_dump(mode="json", exclude_defaults=True)
+
+
 def _snapshot_digest(snapshot: RecoverySnapshot) -> str:
     payload = snapshot.model_dump(mode="json")
     payload["digest"] = ""
@@ -350,6 +355,15 @@ class RecoveryStore:
     def is_held(self, attempt_uid: str) -> bool:
         """True while *attempt_uid* has an unreleased hold in this process."""
         return attempt_uid in self._held
+
+    def hold_record(self, attempt_uid: str) -> Optional[Dict[str, Any]]:
+        """The in-memory hold record of *attempt_uid*, else its durable hold.json; None when unknown (sync, disk I/O)."""
+        record = self._held.get(attempt_uid)
+        if record is not None:
+            return record
+        if self.root is None or not _ATTEMPT_UID_RE.fullmatch(attempt_uid or ""):
+            return None
+        return self._read_json(self._attempt_dir(attempt_uid) / "hold.json")
 
     # -- capture -------------------------------------------------------------
 
@@ -859,7 +873,7 @@ class RecoveryStore:
         if not stored:
             return None
         receipt = RecoveryReceipt.model_validate(stored)
-        digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
         if receipt.reviewer_execution_id != execution_id or receipt.attempt_uid != attempt_uid:
             raise RecoveryReviewError("recovery_scope_mismatch", "decision owner mismatch")
         if receipt.payload_digest != digest:
@@ -906,7 +920,7 @@ class RecoveryStore:
     ) -> Tuple[RecoveryReceipt, bool]:
         record, snapshot, directory = self._load_review_target(attempt_uid, execution_id)
         attempt_dir = self._attempt_dir(attempt_uid)
-        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        payload_digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
 
         def _existing() -> Optional[RecoveryReceipt]:
             stored = self._read_json(attempt_dir / "decision.json")
@@ -964,6 +978,14 @@ class RecoveryStore:
             raise RecoveryReviewError("recovery_review_required", "adoption requires every change")
         if res.decision != "discard" and "reuse" not in actions:
             raise RecoveryReviewError("recovery_review_required", "a reuse decision needs at least one reused path")
+        if res.decision == "redispatch" and len(res.repair_unsuitable) < 3:
+            raise RecoveryReviewError(
+                "recovery_review_required", "redispatch requires repair_unsuitable: why a repair on the same seat cannot fix it"
+            )
+        if res.decision in ("salvage", "reuse") and len(res.remaining_work) < 3:
+            raise RecoveryReviewError(
+                "recovery_review_required", "salvage requires remaining_work: what the selected subset leaves undone"
+            )
         if res.decision == "discard" and not snapshot.complete:
             raise RecoveryReviewError(
                 "recovery_review_required", "the snapshot is incomplete; the original attempt must be retained"
@@ -982,7 +1004,7 @@ class RecoveryStore:
             decided_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
         # Keep the original reasons and evidence private, keyed by the winning receipt digest.
-        _atomic_write(attempt_dir / f"review-{payload_digest}.json", _canonical(res.model_dump(mode="json")))
+        _atomic_write(attempt_dir / f"review-{payload_digest}.json", _canonical(_resolution_payload(res)))
         tmp = attempt_dir / f".decision.{uuid.uuid4().hex}.tmp"
         _atomic_write(tmp, _canonical(receipt.model_dump(mode="json")))
         try:
@@ -1078,7 +1100,7 @@ class RecoveryStore:
         if not stored:
             raise RecoveryReviewError("recovery_review_required", "no recorded decision to transfer")
         receipt = RecoveryReceipt.model_validate(stored)
-        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        payload_digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
         if receipt.payload_digest != payload_digest or receipt.snapshot_digest != snapshot.digest:
             raise RecoveryReviewError("recovery_stale", "the resolution does not match the recorded decision")
         if receipt.decision == "discard" or receipt.state != "pending_transfer":
@@ -1098,7 +1120,7 @@ class RecoveryStore:
         directory: Path,
     ) -> Dict[str, Any]:
         attempt_dir = self._attempt_dir(attempt_uid)
-        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        payload_digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
         if not snapshot.complete:
             raise RecoveryReviewError(
                 "recovery_review_required", "the snapshot is incomplete; no partial transfer is allowed"

@@ -115,6 +115,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "recovery_scope_mismatch",
         "recovery_review_required",
         "recovery_pending",
+        "recovery_route_unavailable",
+        "recovery_budget_exhausted",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -580,6 +582,10 @@ class RecoveryResolution(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
     review_evidence: str = Field(..., min_length=3, max_length=4000)
     paths: List[RecoveryPathDisposition] = Field(..., min_length=1, max_length=2000)
+    repair_unsuitable: str = Field("", max_length=2000)
+    """FEAT-1050: why a repair on the original seat cannot fix this; required for `redispatch`."""
+    remaining_work: str = Field("", max_length=4000)
+    """FEAT-1050: what the salvaged subset leaves undone; required for `salvage` and the legacy `reuse`."""
 
 
 class RecoveryReceipt(BaseModel):

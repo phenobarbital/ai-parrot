@@ -58,6 +58,26 @@ def test_roster_native_rejects_backend():
         RosterSeat(label="h", kind="native", backend="nova")
 
 
+def test_recovery_resolution_new_fields_default_empty():
+    from parrot.flows.dev_loop.sdd_coder.models import RecoveryPathDisposition, RecoveryResolution
+
+    res = RecoveryResolution(
+        report_ref="a" * 64,
+        snapshot_digest="b" * 64,
+        revision=1,
+        request_id="req-00000001",
+        decision="discard",
+        reason="not wanted",
+        review_evidence="read every page",
+        paths=[RecoveryPathDisposition(path="f.py", layer="untracked", action="exclude", reason="not wanted")],
+    )
+    assert res.repair_unsuitable == "" and res.remaining_work == ""
+    assert "recovery_route_unavailable" in ERROR_CODES
+    assert "recovery_budget_exhausted" in ERROR_CODES
+    CoderError(code="recovery_route_unavailable", message="m")
+    CoderError(code="recovery_budget_exhausted", message="m")
+
+
 def test_coder_result_error_codes_closed_set():
     with pytest.raises(ValidationError):
         CoderError(code="bogus", message="m")
