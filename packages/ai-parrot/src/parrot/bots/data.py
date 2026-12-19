@@ -523,6 +523,36 @@ class DataRouteDecision(BaseModel):
     reason: str = Field(default="", description="Short 1-sentence rationale for logging.")
 
 
+class _EndReplSessionArgs(BaseModel):
+    """No arguments: the tool acts only on this request's REPL session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EndReplSessionTool(AbstractTool):
+    """End this REPL session after pending results are read. Temporary variables will be lost."""
+
+    name: str = "end_repl_session"
+    description: str = "End this REPL session after pending results are read. Temporary variables will be lost."
+    args_schema = _EndReplSessionArgs
+
+    def __init__(self, clone_var: ContextVar[Optional[PythonPandasTool]], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._clone_var = clone_var
+
+    async def _execute(self, **kwargs: Any) -> dict[str, str]:
+        """Reject caller arguments and unauthorized contexts. Schedule only the live clone's worker."""
+        if kwargs:
+            raise ValueError("REPL session is unavailable")
+        clone = self._clone_var.get()
+        if clone is None or getattr(clone, "_repl_closed", False) or clone.execution_mode != "worker":
+            raise ValueError("REPL session is unavailable")
+        status = await clone.end_session()
+        if status == "no_worker":
+            return {"status": "no_worker"}
+        return {"status": "scheduled"}
+
+
 class PandasAgent(IntentRouterMixin, BasicAgent):
     """
     A specialized agent for data analysis using pandas DataFrames.
@@ -1453,6 +1483,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             "Specify the dataframe, date column, value column, forecast horizon, and frequency."
         )
         core_tools: List[AbstractTool] = [pandas_tool, prophet_tool, ToJsonTool()]
+        if getattr(self, "_enable_repl_retirement_tool", False) and pandas_tool.execution_mode == "worker":
+            core_tools.append(EndReplSessionTool(clone_var=self._session_pandas_tool_var))
         if self._dataset_router_enabled:
             # FEAT-931: held out of the persistent ToolManager; injected per request on DATA_ANALYSIS only.
             self._deferred_data_tools = core_tools

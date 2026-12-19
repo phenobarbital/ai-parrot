@@ -867,6 +867,62 @@ async def test_session_repl_is_invisible_to_other_callers() -> None:
 
 
 @pytest.mark.asyncio
+async def test_model_retirement_before_final_dataframe_extraction_keeps_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model retirement call preserves host reads, sibling state and a fresh next-turn namespace."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df=pd.DataFrame({"value": [1, 2]}),
+        generate_eda=False,
+        python_repl_execution_mode="worker",
+        enable_repl_retirement_tool=True,
+    )
+
+    @asynccontextmanager
+    async def session(**_: Any) -> AsyncIterator[PandasAgent]:
+        yield agent
+
+    agent.session = session
+    talk = _post_talk(monkeypatch)
+    shared = agent._get_python_pandas_tool()
+    assert shared is not None
+    sibling = shared.create_session_clone()
+    sibling.locals["other_session_value"] = "untouched"
+    retirement_tool = next(tool for tool in agent.tool_manager.get_tools() if tool.name == "end_repl_session")
+    clones: list[PythonPandasTool] = []
+    extracted: list[pd.DataFrame] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        clone = _bound_clone(agent)
+        clones.append(clone)
+        assert "final_result" not in clone.locals
+        clone.locals["final_result"] = pd.DataFrame({"total": [3]})
+
+        async def end_session() -> str:
+            clone._retire_requested = True
+            return "scheduled"
+
+        clone.end_session = AsyncMock(side_effect=end_session)
+        clone.get_var = AsyncMock(side_effect=lambda name: clone.locals[name])
+        assert await retirement_tool._execute() == {"status": "scheduled"}
+        extracted.append((await clone.get_var("final_result")).copy())
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    try:
+        await talk._run_locked(agent, **_turn_kwargs({"query": "first total"}))
+        await talk._run_locked(agent, **_turn_kwargs({"query": "second total"}))
+    finally:
+        await sibling.aclose()
+
+    assert len(clones) == 2 and clones[0] is not clones[1]
+    assert all(clone._retire_requested for clone in clones)
+    assert sibling.locals["other_session_value"] == "untouched"
+    assert [frame.to_dict(orient="list") for frame in extracted] == [{"total": [3]}, {"total": [3]}]
+
+
+@pytest.mark.asyncio
 async def test_pbac_removes_lazy_protected_datasets(monkeypatch: pytest.MonkeyPatch) -> None:
     """A denied dataset is removed even when it is a lazy, protected context entry."""
     _enable_dataset_pbac(monkeypatch)

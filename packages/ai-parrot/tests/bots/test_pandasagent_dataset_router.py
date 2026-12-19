@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 from pydantic import BaseModel
 
-from parrot.bots.data import DataRouteDecision, DataToolRoute, PandasAgent, PandasAgentResponse
+from parrot.bots.data import DataRouteDecision, DataToolRoute, EndReplSessionTool, PandasAgent, PandasAgentResponse
 from parrot.bots.guardrails.base import (
     Guardrail,
     GuardrailAction,
@@ -933,3 +933,117 @@ async def test_cleanup_closes_root_tool_once(sample_sales_df) -> None:
         aclose_spy.assert_awaited_once()
     finally:
         root_tool.aclose = original_aclose
+
+
+def test_retirement_tool_absent_by_default_and_in_inprocess_mode(sample_sales_df) -> None:
+    """The opt-in tool is absent by default and cannot accompany an in-process REPL."""
+    default_agent = _agent(sample_sales_df, python_repl_execution_mode="worker")
+    inprocess_agent = _agent(
+        sample_sales_df,
+        python_repl_execution_mode="inprocess",
+        enable_repl_retirement_tool=True,
+    )
+
+    assert "end_repl_session" not in _registered_names(default_agent)
+    assert "end_repl_session" not in _registered_names(inprocess_agent)
+
+
+def test_retirement_tool_in_both_routing_modes(sample_sales_df) -> None:
+    """The worker-only tool is registered normally or deferred with the data bundle."""
+    registered_agent = _agent(
+        sample_sales_df,
+        python_repl_execution_mode="worker",
+        enable_repl_retirement_tool=True,
+    )
+    routed_agent = _agent(
+        sample_sales_df,
+        dataset_router=True,
+        python_repl_execution_mode="worker",
+        enable_repl_retirement_tool=True,
+    )
+
+    assert _registered_names(registered_agent).count("end_repl_session") == 1
+    assert "end_repl_session" not in _registered_names(routed_agent)
+    assert [tool.name for tool in routed_agent._collect_deferred_data_tools()].count("end_repl_session") == 1
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_rejects_any_argument() -> None:
+    """The public schema and the tool body both reject injected worker targets."""
+    clone_var = contextvars.ContextVar("retirement_argument_clone", default=None)
+    tool = EndReplSessionTool(clone_var=clone_var)
+
+    for argument in ("pid", "agent", "session", "signal"):
+        result = await tool.execute(**{argument: "attacker-controlled"})
+        assert result.status == "error"
+        assert result.result is None
+
+    with pytest.raises(ValueError, match="REPL session is unavailable"):
+        await tool._execute(pid=123)
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_unbound_or_stale_call_is_rejected() -> None:
+    """Unbound, closed and non-worker calls fail with the same non-disclosing message."""
+    clone_var = contextvars.ContextVar("retirement_stale_clone", default=None)
+    tool = EndReplSessionTool(clone_var=clone_var)
+
+    with pytest.raises(ValueError, match="REPL session is unavailable"):
+        await tool._execute()
+
+    for clone in (
+        SimpleNamespace(_repl_closed=True, execution_mode="worker"),
+        SimpleNamespace(_repl_closed=False, execution_mode="inprocess"),
+    ):
+        token = clone_var.set(clone)
+        try:
+            with pytest.raises(ValueError, match="REPL session is unavailable"):
+                await tool._execute()
+        finally:
+            clone_var.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_unused_clone_returns_no_worker() -> None:
+    """An authorized unused clone reports no worker without attempting allocation."""
+    clone_var = contextvars.ContextVar("retirement_unused_clone", default=None)
+    clone = SimpleNamespace(
+        _repl_closed=False,
+        execution_mode="worker",
+        end_session=AsyncMock(return_value="no_worker"),
+    )
+    tool = EndReplSessionTool(clone_var=clone_var)
+    token = clone_var.set(clone)
+    try:
+        assert await tool._execute() == {"status": "no_worker"}
+    finally:
+        clone_var.reset(token)
+
+    clone.end_session.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_retirement_tool_is_idempotent_and_blocks_new_execution(sample_sales_df) -> None:
+    """Duplicate retirement requests coalesce and the retired clone executes no more model code."""
+    agent = _agent(sample_sales_df, python_repl_execution_mode="worker")
+    source = agent._get_python_pandas_tool()
+    assert source is not None
+    clone = source.create_session_clone()
+    clone._repl_turn_owned = True
+    clone._worker_pool = object()
+    clone.list_vars = AsyncMock(return_value=[])
+    clone_var = contextvars.ContextVar("retirement_live_clone", default=None)
+    tool = EndReplSessionTool(clone_var=clone_var)
+    token = clone_var.set(clone)
+    try:
+        assert await tool._execute() == {"status": "scheduled"}
+        assert await tool._execute() == {"status": "scheduled"}
+        result = await clone._execute("should_not_run = True")
+    finally:
+        clone_var.reset(token)
+        clone._worker_pool = None
+        await clone.aclose()
+
+    assert clone._retire_requested is True
+    assert result["status"] == "error"
+    assert "runs no more code" in result["error"]
