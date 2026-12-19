@@ -556,6 +556,93 @@ class DataCatalog:
         resolved.sort(key=lambda item: item.exposed_name)
         return CatalogView(tuple(resolved), catalogued_slugs, shared_tables)
 
+    async def resolve_semantic_binding(
+        self, caller: CallerScope, catalog_ref: str
+    ) -> tuple[ResolvedEntry, CatalogView]:
+        """Return one publication and only its mapped tables. Raise CatalogAccessDenied on incomplete or ambiguous scope.
+
+        The full graph is authorized against a fresh, uncached view: the publication and
+        every mapped physical table must be visible to this same caller, active, of kind
+        table, on one canonical driver and one connection identity. The returned view is
+        narrowed to the mapped table entries while the hidden shared-table and slug guard
+        key sets are preserved, so tenant predicates from outside the visible subset still
+        apply. Every denial raises :class:`CatalogAccessDenied` without exposing hidden
+        names, and the narrowed view is never serialized to the agent.
+        """
+        denied = CatalogAccessDenied("Semantic binding denied by data catalog")
+        if caller.anonymous or caller.permission_context is None:
+            raise denied
+        grant_tenant = self.grant.tenant if self.grant is not None else None
+        active_tenant = grant_tenant if grant_tenant is not None else caller.active_tenant
+        effective_tenants = caller.effective_tenants(grant_tenant)
+        if active_tenant is not None and active_tenant not in effective_tenants:
+            raise denied  # conflicting tenant pin: the pinned tenant is not in the caller's membership
+        if len(effective_tenants) > 1 and active_tenant is None:
+            raise denied  # several tenants available and nothing narrows the scope to one
+
+        view = await self._resolve_fresh(caller)  # a failed store read raises and grants nothing
+
+        publications = [
+            resolved
+            for resolved in view.entries
+            if resolved.entry.payload.kind == "semantic_model" and resolved.exposed_name == catalog_ref
+        ]
+        if len(publications) != 1:
+            raise denied  # missing, hidden or ambiguous publication identity
+        publication = publications[0]
+        tables = publication.entry.payload.tables
+
+        by_id: dict[str, ResolvedEntry] = {}
+        for resolved in view.entries:
+            entry_id = resolved.entry.entry_id
+            if entry_id is not None and entry_id not in by_id:
+                by_id[entry_id] = resolved
+
+        mapped: list[ResolvedEntry] = []
+        seen_ids: set[str] = set()
+        sql_identities: set[str] = set()
+        canonical_driver: str | None = None
+        connection_env: str | None = None
+        for physical_name, entry_id in tables.items():
+            resolved = by_id.get(entry_id)
+            if resolved is None or entry_id in seen_ids:
+                raise denied  # missing, hidden or reused dependency entry
+            seen_ids.add(entry_id)
+            entry = resolved.entry
+            payload = entry.payload
+            if payload.kind != "table":
+                raise denied  # non-table dependencies (curated slugs cannot satisfy a model)
+            if not entry.is_active:
+                raise denied
+            if entry.tenant is not None and entry.tenant not in effective_tenants:
+                raise denied
+            if resolved.tenant is not None and resolved.tenant not in effective_tenants:
+                raise denied
+            if payload.table.lower().removeprefix("public.") != physical_name.lower().removeprefix("public."):
+                raise denied  # the mapped entry covers a different physical table
+            identity = payload.table.lower()
+            if identity in sql_identities:
+                raise denied  # duplicate SQL identity after normalization
+            sql_identities.add(identity)
+            if not identity.removeprefix("public."):
+                raise denied  # unqualified ambiguity: no usable physical identity
+            if not entry.connection_env:
+                raise denied  # missing connection identity
+            driver = _normalize_driver(payload.driver)
+            if canonical_driver is None:
+                canonical_driver = driver
+                connection_env = entry.connection_env
+            elif driver != canonical_driver or entry.connection_env != connection_env:
+                raise denied  # mixed drivers or connections inside one publication
+            if getattr(payload, "allowed_columns", None):
+                raise denied  # column restrictions are not representable in a semantic binding
+            if getattr(payload, "permanent_filter", None):
+                raise denied  # permanent filters have no enforced equivalent in the semantic layer
+            mapped.append(resolved)
+
+        narrowed = CatalogView(tuple(mapped), view._catalogued_slugs, view._shared_tables)
+        return publication, narrowed
+
     @property
     def generation(self) -> int:
         """Invalidation generation of the neutral caches this catalog reads (the owner's when borrowed).
