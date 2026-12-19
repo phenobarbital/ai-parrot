@@ -115,6 +115,16 @@ class DeltaTableDatasource(_DatasourceBase):
     credentials: dict[str, Any] | None = Field(default=None, json_schema_extra=_SECRET)
 
 
+class SemanticRequirement(BaseModel):
+    """Agent request. Forbid extras and unsupported query keys. Raise ValueError on malformed input."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["semantic"]
+    name: str
+    catalog_ref: str
+    default_query: dict[str, Any] | None = None
+
+
 DatasourceSpec = Annotated[
     Union[
         QuerySlugDatasource,
@@ -126,6 +136,7 @@ DatasourceSpec = Annotated[
         IcebergDatasource,
         MongoDatasource,
         DeltaTableDatasource,
+        SemanticRequirement,
     ],
     Field(discriminator="kind"),
 ]
