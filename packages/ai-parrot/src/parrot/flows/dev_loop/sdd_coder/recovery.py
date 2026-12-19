@@ -989,6 +989,15 @@ class RecoveryStore:
                 "recovery_conflict", f"attempt {attempt_uid} already has a different recorded decision"
             )
 
+        returned = record.get("returned_digest")
+        if returned:
+            stored = self._read_json(attempt_dir / "decision.json") or {}
+            if stored.get("payload_digest") == returned:
+                # FEAT-1055: finish a return that stopped after re-holding. decision.json only -- review.json now
+                # holds the reviewer's fresh report at the new revision.
+                with contextlib.suppress(OSError):
+                    os.unlink(attempt_dir / "decision.json")
+
         prior = _existing()
         if prior is not None:
             return prior, False
@@ -1147,6 +1156,85 @@ class RecoveryStore:
         for stale in ("decision.json", "review.json"):
             with contextlib.suppress(OSError):
                 os.unlink(attempt_dir / stale)
+
+    async def return_to_review(self, attempt_uid: str, execution_id: str, *, code: str, cause: str) -> Dict[str, Any]:
+        """Re-hold a released, unspent repair/redispatch handoff and void its receipt so it is reviewed again (FEAT-1055).
+
+        Args:
+            attempt_uid: The reviewed attempt whose handoff can no longer dispatch.
+            execution_id: Owning execution (must own the hold).
+            code: Why it returns (e.g. ``recovery_route_unavailable``); stored with the voided receipt.
+            cause: Human-readable cause (truncated to 1000 characters).
+
+        Returns:
+            The re-held hold record (``state == "held"``, ``revision`` + 1, ``returned_digest``).
+
+        Raises:
+            RecoveryReviewError: ``recovery_scope_mismatch`` (unknown or foreign attempt), ``recovery_conflict`` (not an
+                unspent repair/redispatch handoff), ``recovery_stale`` (its snapshot is gone). Nothing changes on a refusal.
+        """
+        async with self.lock_for(attempt_uid):
+            record = await asyncio.to_thread(self._return_to_review_sync, attempt_uid, execution_id, code, cause)
+            self._held[attempt_uid] = record
+            return record
+
+    def _return_to_review_sync(self, attempt_uid: str, execution_id: str, code: str, cause: str) -> Dict[str, Any]:
+        if self.root is None or not _ATTEMPT_UID_RE.fullmatch(attempt_uid or ""):
+            raise RecoveryReviewError("recovery_scope_mismatch", "no durable recovery root or an unsafe attempt uid")
+        directory = self._attempt_dir(attempt_uid)
+        hold = self._read_json(directory / "hold.json")
+        if not hold or not execution_id or not self.owned_by(hold, execution_id):
+            raise RecoveryReviewError(
+                "recovery_scope_mismatch", f"attempt {attempt_uid} is not owned by execution {execution_id}"
+            )
+        receipt = self._read_json(directory / "decision.json") or {}
+        if hold.get("state") == "held" and hold.get("returned_digest"):
+            # Idempotent retry: a return that stopped after step 1 left decision.json carrying the returned digest;
+            # finish steps 2 and 3 for it. The revision never moves twice.
+            if receipt.get("payload_digest") == hold["returned_digest"]:
+                self._void_receipt_sync(directory, receipt, code, cause)
+            return hold
+        if (
+            hold.get("state") != "released"
+            or receipt.get("decision") not in ("repair", "redispatch")
+            or (directory / "seeded.json").exists()
+        ):
+            raise RecoveryReviewError(
+                "recovery_conflict", "only an unspent repair or redispatch handoff can return to review"
+            )
+        digest = str(hold.get("snapshot_digest") or "")
+        if not digest or not (self.snapshot_dir(attempt_uid, digest) / "manifest.json").is_file():
+            raise RecoveryReviewError("recovery_stale", f"the reviewed snapshot of attempt {attempt_uid} is gone")
+        payload_digest = str(receipt.get("payload_digest", ""))
+        record = dict(hold, state="held", revision=int(hold.get("revision", 1)) + 1, returned_digest=payload_digest)
+        self._write_hold_sync(attempt_uid, record)  # (1) commit point: reviewable from here on
+        self._void_receipt_sync(directory, receipt, code, cause)  # (2) + (3)
+        return record
+
+    @staticmethod
+    def _void_receipt_sync(directory: Path, receipt: Dict[str, Any], code: str, cause: str) -> None:
+        """Steps 2 and 3 of a return to review: record the voided receipt, then unlink decision/review receipts.
+
+        The candidate directory and ``review-<digest>.json`` stay, exactly as after a refused transfer.
+        """
+        payload_digest = str(receipt.get("payload_digest", ""))
+        returned = {
+            "receipt": receipt,
+            "code": code,
+            "cause": cause[:1000],
+            "returned_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        _atomic_write(directory / f"returned-{payload_digest}.json", _canonical(returned))
+        transfer = {
+            "state": "returned",
+            "code": code,
+            "cause": cause[:1000],
+            "request_id": receipt.get("request_id", ""),
+        }
+        _atomic_write(directory / "transfer.json", _canonical(transfer))
+        for stale in ("decision.json", "review.json"):
+            with contextlib.suppress(OSError):
+                os.unlink(directory / stale)
 
     def _transfer_precheck_sync(
         self, attempt_uid: str, execution_id: str, res: RecoveryResolution
@@ -1372,6 +1460,25 @@ class RecoveryStore:
             receipt = self._read_json(directory / "decision.json")
             if receipt and receipt.get("decision") != "discard" and not (directory / "seeded.json").exists():
                 yield uid, hold, directory, receipt
+
+    def unspent_handoff_branches(self, inventory: Dict[str, Dict[str, Any]]) -> Set[str]:
+        """Branches of released holds in *inventory* whose non-discard handoff is not seeded yet (sync, disk reads).
+
+        FEAT-1055: cleanup keeps these sources (and so their snapshots) until the handoff is seeded, because a handoff
+        that can no longer dispatch returns to review and needs its snapshot.
+        """
+        branches: Set[str] = set()
+        for uid, rec in inventory.items():
+            if rec.get("state") != "released" or not rec.get("branch"):
+                continue
+            try:
+                directory = self._attempt_dir(uid)
+            except RecoveryCaptureError:
+                continue
+            receipt = self._read_json(directory / "decision.json")
+            if receipt and receipt.get("decision") != "discard" and not (directory / "seeded.json").exists():
+                branches.add(str(rec["branch"]))
+        return branches
 
     def pending_seed(self, execution_id: str, task_id: str, worktree: str) -> Optional[Dict[str, Any]]:
         """Find the verified handoff for the next authorized attempt, including after restart."""

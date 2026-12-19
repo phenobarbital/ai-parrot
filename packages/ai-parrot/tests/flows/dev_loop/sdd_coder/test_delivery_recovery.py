@@ -1637,3 +1637,202 @@ async def test_reviewed_repair_refused_when_its_seat_is_suspended(git_sandbox_fe
     assert raised.value.code == "recovery_route_unavailable"
     attempt_dir = engine._recovery._attempt_dir(task.attempt_uid)  # noqa: SLF001
     assert not (attempt_dir / "decision.json").exists(), "a refused route must never write a receipt"
+
+
+# --------------------------------------------------------------------------- return to review (TASK-6663, FEAT-1055 M2)
+
+
+async def _released_handoff(tmp_path: Path, uid: str, *, task_id: str = "T", worktree: str = ""):
+    """Resolve a repair on a captured attempt and transfer it, so the hold is released and unspent."""
+    store = await _captured_uid(tmp_path, uid, task_id=task_id, worktree=worktree)
+    items, last = await _read_all_uid(store, uid)
+    res = _resolution(items, last, request_id=f"req-{uid[:4]}-repair", decision="repair")
+    await store.resolve(uid, OWNER, res, classify=_classify)
+    repo = tmp_path / f"attempt-{uid[:4]}"
+    transfer = await store.transfer(uid, OWNER, res, base_cwd=str(repo), current_ref="HEAD")
+    assert transfer["state"] == "verified"
+    assert store.hold_record(uid)["state"] == "released"
+    return store, res, repo
+
+
+async def test_return_to_review_reopens_an_unspent_handoff(tmp_path: Path) -> None:
+    """FEAT-1055 M2: a released, unspent repair handoff is re-held, its receipt voided, and can be decided again."""
+    uid = "d" * 32
+    worktree = str(tmp_path / "feature-wt")
+    store, res, _repo = await _released_handoff(tmp_path, uid, task_id="T", worktree=worktree)
+    attempt_dir = store._attempt_dir(uid)
+    before = store.hold_record(uid)
+    payload_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(res))).hexdigest()
+
+    record = await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="seat suspended")
+
+    assert record["state"] == "held"
+    assert record["revision"] == int(before.get("revision", 1)) + 1
+    assert record["returned_digest"] == payload_digest
+    assert store.hold_record(uid) == record and store.is_held(uid)
+    assert not (attempt_dir / "decision.json").exists()
+    assert not (attempt_dir / "review.json").exists()
+    returned = json.loads((attempt_dir / f"returned-{payload_digest}.json").read_text("utf-8"))
+    assert returned["code"] == "recovery_route_unavailable" and returned["cause"] == "seat suspended"
+    assert returned["receipt"]["payload_digest"] == payload_digest and returned["returned_at"]
+    transfer = json.loads((attempt_dir / "transfer.json").read_text("utf-8"))
+    assert transfer["state"] == "returned" and transfer["request_id"] == res.request_id
+    # The candidate directory and the private review evidence stay.
+    assert list(attempt_dir.glob("candidate-*")) and (attempt_dir / f"review-{payload_digest}.json").exists()
+    assert uid in await store.pending_attempts()
+    assert store.pending_seed(OWNER, "T", worktree) is None
+
+    # Replaying the old resolution fails: the revision moved.
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.resolve(uid, OWNER, res, classify=_classify)
+    assert raised.value.code == "recovery_stale"
+
+    # A full report at the new revision plus a discard is accepted and releases the hold.
+    items, last = await _read_all_uid(store, uid)
+    assert last["revision"] == record["revision"]
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    receipt, is_new = await store.resolve(
+        uid,
+        OWNER,
+        _resolution(items, last, request_id="req-dddd-discard", decision="discard", paths=excluded),
+        classify=_classify,
+    )
+    assert is_new and receipt.decision == "discard"
+    assert store.hold_record(uid)["state"] == "released" and not store.is_held(uid)
+
+
+async def test_return_to_review_refuses_spent_foreign_or_routeless_handoffs(tmp_path: Path) -> None:
+    """Seeded -> recovery_conflict; discard / adopt receipt -> recovery_conflict; FOREIGN -> recovery_scope_mismatch;
+    snapshots/ removed -> recovery_stale; hold.json and decision.json bytes unchanged after each refusal."""
+    uid = "e" * 32
+    store, res, _repo = await _released_handoff(tmp_path, uid)
+    attempt_dir = store._attempt_dir(uid)
+    hold_bytes = (attempt_dir / "hold.json").read_bytes()
+    decision_bytes = (attempt_dir / "decision.json").read_bytes()
+
+    def _unchanged() -> None:
+        assert (attempt_dir / "hold.json").read_bytes() == hold_bytes
+        assert (attempt_dir / "decision.json").read_bytes() == decision_bytes
+
+    # A foreign execution is refused before anything else.
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.return_to_review(uid, FOREIGN, code="recovery_route_unavailable", cause="foreign")
+    assert raised.value.code == "recovery_scope_mismatch"
+    _unchanged()
+
+    # A seeded handoff is spent.
+    (attempt_dir / "seeded.json").write_text("{}")
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="spent")
+    assert raised.value.code == "recovery_conflict"
+    _unchanged()
+    (attempt_dir / "seeded.json").unlink()
+
+    # A discard receipt carries no route.
+    payload_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(res))).hexdigest()
+    stored = json.loads((attempt_dir / "decision.json").read_text("utf-8"))
+    (attempt_dir / "decision.json").write_text(json.dumps(dict(stored, decision="discard")))
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="no route")
+    assert raised.value.code == "recovery_conflict"
+    (attempt_dir / "decision.json").write_bytes(decision_bytes)
+
+    # An adopt receipt carries no route either.
+    (attempt_dir / "decision.json").write_text(json.dumps(dict(stored, decision="adopt")))
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="no route")
+    assert raised.value.code == "recovery_conflict"
+    (attempt_dir / "decision.json").write_bytes(decision_bytes)
+    _unchanged()
+
+    # The reviewed snapshot is gone.
+    snapshot_dir = store.snapshot_dir(uid, str(store.hold_record(uid)["snapshot_digest"]))
+    moved = snapshot_dir.rename(tmp_path / "snapshots-aside")
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="gone")
+    assert raised.value.code == "recovery_stale"
+    _unchanged()
+    moved.rename(snapshot_dir)
+    assert (attempt_dir / f"review-{payload_digest}.json").exists()
+
+
+async def test_return_to_review_is_idempotent(tmp_path: Path) -> None:
+    """Two calls return the same record; the revision moves once."""
+    uid = "f" * 32
+    store, _res, _repo = await _released_handoff(tmp_path, uid)
+
+    first = await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="seat suspended")
+    second = await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="seat suspended")
+
+    assert second == first
+    assert second["revision"] == first["revision"]
+    assert store.hold_record(uid)["revision"] == first["revision"]
+
+
+async def test_interrupted_return_is_completed_by_the_next_resolution(tmp_path: Path) -> None:
+    """Simulate step 1 only (re-held hold with returned_digest; decision.json kept); a full report + a new discard
+    decision is accepted (not recovery_conflict), and review.json survives the void."""
+    uid = "1" * 32
+    store, res, _repo = await _released_handoff(tmp_path, uid)
+    attempt_dir = store._attempt_dir(uid)
+    hold = store.hold_record(uid)
+    payload_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(res))).hexdigest()
+
+    # Step 1 of the return only: the process dies before voiding the receipt.
+    record = dict(hold, state="held", revision=int(hold.get("revision", 1)) + 1, returned_digest=payload_digest)
+    store._write_hold_sync(uid, record)
+    store._held[uid] = record
+    assert (attempt_dir / "decision.json").exists()
+
+    # The reviewer reads the full report at the new revision, then decides discard.
+    items, last = await _read_all_uid(store, uid)
+    assert last["revision"] == record["revision"]
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    receipt, is_new = await store.resolve(
+        uid,
+        OWNER,
+        _resolution(items, last, request_id="req-1111-discard", decision="discard", paths=excluded),
+        classify=_classify,
+    )
+    assert is_new and receipt.decision == "discard"
+    stored = json.loads((attempt_dir / "decision.json").read_text("utf-8"))
+    assert stored["decision"] == "discard" and stored["payload_digest"] != payload_digest
+    assert (attempt_dir / "review.json").exists(), "the void never deletes the reviewer's fresh report"
+    assert store.hold_record(uid)["state"] == "released"
+
+
+async def test_unspent_handoff_branches(tmp_path: Path) -> None:
+    """Lists a released, unseeded repair handoff's branch; omits discard, seeded and held attempts."""
+    uid_repair, uid_discard, uid_seeded, uid_held = "2" * 32, "3" * 32, "4" * 32, "5" * 32
+    store, _res, _repo = await _released_handoff(tmp_path, uid_repair, task_id="T-repair")
+    await store.annotate(uid_repair, branch="br-repair")
+
+    # A released discard handoff is not kept.
+    store = await _captured_uid(tmp_path, uid_discard, task_id="T-discard")
+    items, last = await _read_all_uid(store, uid_discard)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
+    ]
+    await store.resolve(
+        uid_discard,
+        OWNER,
+        _resolution(items, last, request_id="req-3333-discard", decision="discard", paths=excluded),
+        classify=_classify,
+    )
+    await store.annotate(uid_discard, branch="br-discard")
+
+    # A seeded repair handoff is spent.
+    store, _res2, _repo2 = await _released_handoff(tmp_path, uid_seeded, task_id="T-seeded")
+    (store._attempt_dir(uid_seeded) / "seeded.json").write_text("{}")
+    await store.annotate(uid_seeded, branch="br-seeded")
+
+    # A held attempt is not listed (it is not a released handoff).
+    store = await _captured_uid(tmp_path, uid_held, task_id="T-held")
+    await store.annotate(uid_held, branch="br-held")
+
+    inventory = await store.inventory()
+    assert store.unspent_handoff_branches(inventory) == {"br-repair"}
