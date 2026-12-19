@@ -1,7 +1,9 @@
 """FEAT-707 — per-tenant DB-like store (TASK-4504)."""
 
 import asyncio
+import gc
 import threading
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -11,7 +13,7 @@ import pytest
 
 from parrot.embeddings.registry import EmbeddingRegistry
 from parrot.skills.mixin import SkillRegistryMixin
-from parrot.skills.store import SkillRegistry
+from parrot.skills.store import _SYNC_EMBEDDING_CONCURRENCY, SkillRegistry
 
 
 class FakeRegistry:
@@ -21,12 +23,19 @@ class FakeRegistry:
         self.namespace = namespace
         self.persistence_path = persistence_path
         self._embedding_model = object()
+        self._borrowed_encoder_lease = None
+        self._borrowed_from = None
         self.configure = AsyncMock()
         self.search_skills = AsyncMock(return_value=[])
         self.get_relevant_skills = AsyncMock(return_value="")
         self.upload_skill = AsyncMock(return_value=(SimpleNamespace(skill_id="id"), SimpleNamespace()))
         self.extract_skill_from_conversation = AsyncMock(return_value=None)
         self.cleanup = AsyncMock()
+
+    def borrow_encoder_from(self, parent: object) -> None:
+        """Mirror SkillRegistry.borrow_encoder_from for the mixin call site."""
+        self._borrowed_encoder_lease = getattr(parent, "_encoder_lease", None)
+        self._borrowed_from = getattr(parent, "namespace", None) if self._borrowed_encoder_lease is not None else None
 
 
 def _result(name: str, score: float, content: str | None = None) -> SimpleNamespace:
@@ -373,7 +382,8 @@ async def test_ranking_equivalence(
     # The second shared store has its own private index and no cross-hits.
     assert await shared_b.search_skills(query, max_results=3) == []
 
-    # A cancelled awaiter leaves the worker protected and the gate drained.
+    # A cancelled awaiter of a running call leaves the lease pin held until
+    # the worker returns (the worker owns the release, not the awaiter).
     blocker = threading.Event()
     release_worker = threading.Event()
 
@@ -384,33 +394,34 @@ async def test_ranking_equivalence(
             return super().encode(texts, convert_to_numpy=convert_to_numpy, normalize_embeddings=normalize_embeddings)
 
     blocking_encoder = BlockingEncoder("blocking")
+    blocking_lease = await clean_embedding_registry.acquire_skill_encoder(
+        "blocking-model", loader=lambda _name: blocking_encoder
+    )
     blocking_store = SkillRegistry(namespace="t/blocking", persistence_path=tmp_path / "blocking")
-    await blocking_store.configure(embedding_model=blocking_encoder)
+    blocking_store._embedding_model = blocking_lease.model
+    blocking_store._encoder_lease = blocking_lease
+    entry = next(
+        entry
+        for entry in clean_embedding_registry._skill_entries.values()
+        if entry.future.done() and entry.future.exception() is None and entry.future.result() is blocking_encoder
+    )
+    baseline_pins = entry.pins
     task = asyncio.create_task(blocking_store.embed_text("slow"))
     await asyncio.to_thread(blocker.wait, 10)
     task.cancel()
+    # The cancelled awaiter left the running worker holding its pin: check
+    # before awaiting the task so a fast unschedule cannot finish the worker
+    # first and make the assertion race.
+    assert entry.pins > baseline_pins
     with pytest.raises(asyncio.CancelledError):
         await task
-    # The cancelled awaiter left the worker running under its gate.
-    from parrot.skills import store as _store_module
-
-    blocking_id = id(blocking_encoder)
-    with _store_module._SYNC_EMBEDDING_GATES_LOCK:
-        assert blocking_id in _store_module._SYNC_EMBEDDING_GATES
     release_worker.set()
-    # Cleanup detaches the model; once the worker drains and no user keeps a
-    # reference, the strong gate reference is reclaimed even for a private
-    # (injected) model.
-    await blocking_store.cleanup()
-    del blocking_encoder, blocking_store
     for _ in range(200):
+        if entry.pins == baseline_pins:
+            break
         await asyncio.sleep(0.01)
-        _store_module._reclaim_sync_embedding_gates()
-        with _store_module._SYNC_EMBEDDING_GATES_LOCK:
-            if blocking_id not in _store_module._SYNC_EMBEDDING_GATES:
-                break
-    with _store_module._SYNC_EMBEDDING_GATES_LOCK:
-        assert blocking_id not in _store_module._SYNC_EMBEDDING_GATES
+    assert entry.pins == baseline_pins
+    await blocking_store.cleanup()
 
     for store in (private, shared_a, shared_b):
         await store.cleanup()
@@ -568,12 +579,64 @@ async def test_shared_path_missing_dependency_warns_and_continues(
 
 
 @pytest.mark.asyncio
-async def test_cleanup_reclaims_inference_gate_after_owners_drain(
+async def test_cancel_before_start_releases_pin_once(
     tmp_path: Path,
     clean_embedding_registry: EmbeddingRegistry,
 ) -> None:
-    """After the last owner releases, no inference-gate entry remains for the model."""
-    from parrot.skills import store as _store_module
+    """A call cancelled while queued never runs and its pin is released exactly once."""
+    entered = 0
+    entered_lock = threading.Lock()
+    all_running = threading.Event()
+    release_workers = threading.Event()
+
+    class BlockingEncoder:
+        def encode(self, texts, convert_to_numpy: bool = True, normalize_embeddings: bool = True):
+            nonlocal entered
+            with entered_lock:
+                entered += 1
+                if entered >= _SYNC_EMBEDDING_CONCURRENCY:
+                    all_running.set()
+            release_workers.wait(timeout=10)
+            return np.ones(4, dtype=np.float32)
+
+        def get_sentence_embedding_dimension(self) -> int:
+            return 4
+
+    lease = await clean_embedding_registry.acquire_skill_encoder("queued-model", loader=lambda _n: BlockingEncoder())
+    store = SkillRegistry(namespace="t/queued", persistence_path=tmp_path / "queued", dimension=4)
+    store._embedding_model = lease.model
+    store._encoder_lease = lease
+    entry = next(iter(clean_embedding_registry._skill_entries.values()))
+    baseline_pins = entry.pins
+
+    blockers = [asyncio.create_task(store.embed_text(f"blocker-{i}")) for i in range(_SYNC_EMBEDDING_CONCURRENCY)]
+    await asyncio.to_thread(all_running.wait, 10)
+    assert entry.pins == baseline_pins + _SYNC_EMBEDDING_CONCURRENCY
+
+    queued = asyncio.create_task(store.embed_text("queued"))
+    await asyncio.sleep(0.05)  # let the fifth call reserve its pin and queue behind the full executor
+    assert entry.pins == baseline_pins + _SYNC_EMBEDDING_CONCURRENCY + 1
+    queued.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await queued
+    # The queued call never ran and its pin was released by the awaiter.
+    assert entered == _SYNC_EMBEDDING_CONCURRENCY
+    assert entry.pins == baseline_pins + _SYNC_EMBEDDING_CONCURRENCY
+
+    release_workers.set()
+    await asyncio.gather(*blockers)
+    assert entry.pins == baseline_pins
+    await store.cleanup()
+    assert clean_embedding_registry._skill_entries == {}
+
+
+@pytest.mark.asyncio
+async def test_no_module_reference_keeps_encoder_alive(
+    tmp_path: Path,
+    clean_embedding_registry: EmbeddingRegistry,
+) -> None:
+    """After cleanup() and del, no store-module structure keeps the encoder alive."""
+    import parrot.skills.store as _store_module
 
     class Enc:
         def encode(self, texts, convert_to_numpy: bool = True, normalize_embeddings: bool = True):
@@ -582,16 +645,50 @@ async def test_cleanup_reclaims_inference_gate_after_owners_drain(
         def get_sentence_embedding_dimension(self) -> int:
             return 4
 
-    lease = await clean_embedding_registry.acquire_skill_encoder("gate-model", loader=lambda _n: Enc())
-    store = SkillRegistry(namespace="t/gate", persistence_path=tmp_path / "gate", dimension=4)
+    lease = await clean_embedding_registry.acquire_skill_encoder("weak-model", loader=lambda _n: Enc())
+    store = SkillRegistry(namespace="t/weak", persistence_path=tmp_path / "weak", dimension=4)
     store._embedding_model = lease.model
     store._encoder_lease = lease
-    model_id = id(lease.model)
+    encoder_ref = weakref.ref(lease.model)
     del lease
-    await store.embed_text("x")
-    with _store_module._SYNC_EMBEDDING_GATES_LOCK:
-        assert model_id in _store_module._SYNC_EMBEDDING_GATES
+    task = asyncio.create_task(store.embed_text("x"))
+    await task
+    del task  # drop the task object before polling so no frame keeps the encoder
     await store.cleanup()
-    with _store_module._SYNC_EMBEDDING_GATES_LOCK:
-        assert model_id not in _store_module._SYNC_EMBEDDING_GATES
+    del store
+    for _ in range(200):
+        gc.collect()
+        if encoder_ref() is None:
+            break
+        await asyncio.sleep(0.01)
+    assert encoder_ref() is None, "encoder still alive after cleanup(); a module reference keeps it"
+    assert not hasattr(_store_module, "_SYNC_EMBEDDING_GATES")
     assert clean_embedding_registry._skill_entries == {}
+
+
+@pytest.mark.asyncio
+async def test_borrowed_lease_after_parent_cleanup_names_both_stores(
+    tmp_path: Path,
+    clean_embedding_registry: EmbeddingRegistry,
+) -> None:
+    """Embedding through a released borrowed lease names the child and the parent store."""
+    parent = SkillRegistry(namespace="t/parent", persistence_path=tmp_path / "parent", dimension=4)
+    parent._encoder_lease = await clean_embedding_registry.acquire_skill_encoder(
+        "parent-model", loader=lambda _n: FakeEncoder("parent-model", dimension=4)
+    )
+    parent._embedding_model = parent._encoder_lease.model
+
+    child = SkillRegistry(namespace="t/parent/child", persistence_path=tmp_path / "child", dimension=4)
+    child.borrow_encoder_from(parent)
+    child._embedding_model = parent._embedding_model
+    assert child._borrowed_from == "t/parent"
+
+    await parent.cleanup()
+    with pytest.raises(RuntimeError) as excinfo:
+        await child.embed_text("x")
+    message = str(excinfo.value)
+    assert "t/parent/child" in message
+    assert "t/parent" in message
+    assert "borrowed" in message
+    assert isinstance(excinfo.value.__cause__, RuntimeError)
+    await child.cleanup()

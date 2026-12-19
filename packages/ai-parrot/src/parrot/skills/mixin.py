@@ -553,7 +553,7 @@ class SkillRegistryMixin:
             # Borrow the parent's lease solely to pin the shared encoder
             # during tenant inference; the child never acquires an extra
             # owner and never releases the parent's lease (FEAT-1035).
-            registry._borrowed_encoder_lease = getattr(self._skill_registry, "_encoder_lease", None)
+            registry.borrow_encoder_from(self._skill_registry)
             try:
                 await registry.configure(embedding_model=embedding_model)
             except BaseException:
