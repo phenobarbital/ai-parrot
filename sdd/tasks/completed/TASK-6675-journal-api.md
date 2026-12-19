@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1058 — AgentTalk outcomes, session identity and journal ingress
 **Spec**: `sdd/specs/handlers-agent-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6674
@@ -121,3 +121,17 @@ Assert the accessor before and after binding. Exercise normal and nested ingress
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6675
+- Feature: handlers-agent-tech-debt
+- Implementation SHA: 108364e9d39a73db6887f0eb0037a1705b27eaee
+- Closed at (UTC): 2026-12-19T23:12:21+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 374s · Tokens: 3951233 in / 41844 out |
