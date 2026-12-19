@@ -110,3 +110,43 @@ def test_packaged_google_autopilot_matches_source() -> None:
     """The wheel copy is regenerated from `.agents/agents/sdd-autopilot/agent.md`."""
     packaged = REPO_ROOT / "packages/ai-parrot/src/parrot/sdd/_assets/agents/agents/sdd-autopilot/agent.md"
     assert packaged.read_text(encoding="utf-8") == AUTOPILOT.read_text(encoding="utf-8")
+
+
+#: autopilot and QA agents of both hosts -> their packaged copies (FEAT-1054).
+_PORTABLE_AGENTS = {
+    ".claude/agents/sdd-autopilot.md": "claude/agents/sdd-autopilot.md",
+    ".agents/agents/sdd-autopilot/agent.md": "agents/agents/sdd-autopilot/agent.md",
+    ".claude/agents/sdd-qa.md": "claude/agents/sdd-qa.md",
+    ".agents/agents/sdd-qa/agent.md": "agents/agents/sdd-qa/agent.md",
+}
+_ASSETS_DIR = REPO_ROOT / "packages/ai-parrot/src/parrot/sdd/_assets"
+#: Jira names and field IDs outside the standard SDD credential contract (issue:0fde5329542d, issue:760be221467e).
+_NONSTANDARD_JIRA = re.compile(r"JIRA_SERVER_URL|\bJIRA_TOKEN\b|OAUTH_|JIRA_OAUTH|customfield_100(?:21|22|35)")
+_SKIPPED_LINT = "skipped (not configured)"
+
+
+@pytest.mark.parametrize("source", sorted(_PORTABLE_AGENTS))
+def test_portable_autopilot_qa(source: str) -> None:
+    """Autopilot and QA read Jira with the standard credentials and skip unconfigured lint; packaged == source."""
+    packaged = (_ASSETS_DIR / _PORTABLE_AGENTS[source]).read_text(encoding="utf-8")
+    assert packaged == (REPO_ROOT / source).read_text(encoding="utf-8"), f"{source}: packaged copy differs"
+    found = _NONSTANDARD_JIRA.search(packaged)
+    assert found is None, f"{source}: non-standard Jira value {found and found[0]!r}"
+    if "sdd-autopilot" in source:
+        assert all(name in packaged for name in ("JIRA_INSTANCE", "JIRA_USERNAME", "JIRA_API_TOKEN"))
+        qa_stage = packaged[packaged.index("# Stage 3: QA") : packaged.index("# Stage 4:")]
+        assert "ruff check + mypy" not in qa_stage
+        assert qa_stage.count(_SKIPPED_LINT) == 2, "the first QA run and its retry both need the configured-only rule"
+        assert "/.autopilot/" in packaged, "consumers are not told to ignore the local reports"
+    else:
+        assert "both ruff and mypy returned 0" not in packaged
+        assert "``lint_command``" in packaged and _SKIPPED_LINT in packaged
+
+
+@pytest.mark.parametrize("output", ["worker-output.log", "qa-report.md", "review-report.md", "state.json"])
+def test_autopilot_reports_are_git_ignored(output: str) -> None:
+    """`.autopilot/` run output never appears as untracked files in this repository (issue:fdbfee7bb20e)."""
+    result = subprocess.run(
+        ["git", "check-ignore", "--no-index", "-q", f".autopilot/{output}"], cwd=REPO_ROOT, check=False
+    )
+    assert result.returncode == 0, f".autopilot/{output} is not ignored"
