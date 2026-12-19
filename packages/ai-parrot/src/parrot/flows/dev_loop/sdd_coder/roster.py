@@ -341,9 +341,10 @@ def routing_band(
         if evidence.state not in ("ok", "not_applicable"):
             # unknown state is inconsistent for standard tasks
             raise ValueError(f"scored metric {key!r} has state {evidence.state!r}, expected ok or not_applicable")
-        # Get component points from assessment
-        component_point = assessment.component_points.get(key, 0)
-        total_component_points += component_point
+        # A missing score is missing evidence, never a measured zero.
+        if key not in assessment.component_points:
+            raise ValueError(f"missing component points for scored metric {key!r}")
+        total_component_points += assessment.component_points[key]
 
     # Verify component points match total_points
     if total_component_points != assessment.total_points:
