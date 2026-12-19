@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1057 — Dataset refresh isolation and turn measurements
 **Spec**: `sdd/specs/bots-data-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6669
@@ -124,3 +124,17 @@ Drive two sessions against one blocked load. Only the joiner records wait time. 
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6671
+- Feature: bots-data-tech-debt
+- Implementation SHA: 0e0ccbae25c5dcf02cee7effd348880964b786f3
+- Closed at (UTC): 2026-12-19T23:20:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo (after 2 kimi-k3 attempts) · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 3 · Duration: 534s · Tokens: 5000596 in / 35700 out |
