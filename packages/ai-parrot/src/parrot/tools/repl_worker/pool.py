@@ -53,6 +53,160 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Bounded close/retirement reasons exported as telemetry labels (spec §3 M4:
+#: "bounded state/reason"). Anything outside this set is reported as "other".
+_TELEMETRY_REASONS = frozenset({
+    "graceful", "terminated", "killed", "overdue", "idle_ttl", "spare_evicted", "pressure", "crash",
+    "reset_failed", "access_changed", "invalidated", "shutdown", "retired", "other",
+})
+
+#: Bounded child lifecycle states exported as telemetry labels.
+_TELEMETRY_STATES = frozenset({"starting", "virgin", "assigned", "retiring"})
+
+
+class _ReplPoolTelemetry:
+    """Optional OpenTelemetry instruments with an in-memory aggregate fallback.
+
+    Spec §3 M4: "Use optional OpenTelemetry instruments with structured
+    aggregate logs when unavailable." Instruments are created lazily on first
+    use through a guarded import; when OTel is absent the same aggregates are
+    kept in memory and emitted as ONE structured INFO line per maintenance
+    tick (only when a value changed) and on shutdown. Dimensions are bounded
+    by construction: ``agent`` (registered logical agent, else
+    ``"unregistered"``), ``scope`` (``"turn"`` | ``"agent"``), ``process``
+    (pid) and a bounded ``state``/``reason`` — never user or session ids,
+    pool tokens, code, paths or data. Every record path is wrapped so an
+    exporter failure is logged at DEBUG and dropped: telemetry never raises
+    into the pool.
+    """
+
+    def __init__(self) -> None:
+        self._meter: Any = None
+        self._instruments: dict[str, Any] = {}
+        self._aggregates: dict[tuple[str, ...], float] = {}
+        self._otel_checked = False
+        self._otel_available = False
+        self._last_logged: Optional[dict[tuple[str, ...], float]] = None
+
+    def _ensure_meter(self) -> None:
+        """Resolve the meter once; an ImportError disables OTel for the process."""
+        if self._otel_checked:
+            return
+        self._otel_checked = True
+        try:
+            from opentelemetry import metrics  # noqa: PLC0415
+        except ImportError:
+            self._otel_available = False
+            return
+        self._meter = metrics.get_meter_provider().get_meter("parrot.repl_worker")
+        self._otel_available = True
+
+    @staticmethod
+    def _bound(reason: Optional[str], state: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+        """Map any reason/state outside the bounded sets to ``"other"``."""
+        if reason is not None and reason not in _TELEMETRY_REASONS:
+            reason = "other"
+        if state is not None and state not in _TELEMETRY_STATES:
+            state = "other"
+        return reason, state
+
+    def _labels(self, agent: str, scope: str, reason: Optional[str], state: Optional[str]) -> dict[str, str]:
+        labels = {"agent": agent, "scope": scope, "process": str(os.getpid())}
+        if reason is not None:
+            labels["reason"] = reason
+        if state is not None:
+            labels["state"] = state
+        return labels
+
+    def count(
+        self,
+        name: str,
+        agent: str,
+        scope: str,
+        reason: Optional[str] = None,
+        value: float = 1,
+        state: Optional[str] = None,
+    ) -> None:
+        """Add ``value`` to a counter (an up-down counter for negative deltas).
+
+        The in-memory aggregate is always updated — it backs the structured
+        fallback log and is bounded by the spec's fixed dimension sets.
+        """
+        reason, state = self._bound(reason, state)
+        key = (name, agent, scope, reason or "", state or "")
+        self._aggregates[key] = self._aggregates.get(key, 0.0) + value
+        self._ensure_meter()
+        if not self._otel_available:
+            return
+        try:
+            instrument = self._instruments.get(name)
+            if instrument is None:
+                if value < 0:
+                    instrument = self._meter.create_up_down_counter(
+                        f"parrot.repl_worker.{name}", description=f"REPL worker pool {name} gauge delta."
+                    )
+                else:
+                    instrument = self._meter.create_counter(
+                        f"parrot.repl_worker.{name}", description=f"REPL worker pool {name} count."
+                    )
+                self._instruments[name] = instrument
+            instrument.add(value, self._labels(agent, scope, reason, state))
+        except Exception:  # noqa: BLE001 - telemetry never raises into the pool
+            logger.debug("WorkerPool telemetry: failed to record counter %s", name, exc_info=True)
+
+    def observe(
+        self,
+        name: str,
+        seconds: float,
+        agent: str,
+        scope: str,
+        reason: Optional[str] = None,
+    ) -> None:
+        """Record a parent-side monotonic duration in a histogram (unit ``s``)."""
+        reason, _ = self._bound(reason, None)
+        key = (name, agent, scope, reason or "", "")
+        self._aggregates[key] = self._aggregates.get(key, 0.0) + seconds
+        self._ensure_meter()
+        if not self._otel_available:
+            return
+        try:
+            instrument = self._instruments.get(name)
+            if instrument is None:
+                instrument = self._meter.create_histogram(
+                    f"parrot.repl_worker.{name}", unit="s", description=f"REPL worker pool {name} duration."
+                )
+                self._instruments[name] = instrument
+            instrument.record(seconds, self._labels(agent, scope, reason, None))
+        except Exception:  # noqa: BLE001 - telemetry never raises into the pool
+            logger.debug("WorkerPool telemetry: failed to record histogram %s", name, exc_info=True)
+
+    def log_aggregates(self, *, force: bool = False) -> None:
+        """Emit ONE structured INFO line with the aggregates when OTel is unavailable.
+
+        Emitted only when a value changed since the last emission (per
+        maintenance tick), or unconditionally with ``force=True`` (shutdown).
+        The line carries only bounded key=value pairs — no ids, no paths.
+        """
+        self._ensure_meter()
+        if self._otel_available:
+            return
+        snapshot = dict(self._aggregates)
+        if not force and snapshot == self._last_logged:
+            return
+        self._last_logged = snapshot
+        if not snapshot:
+            return
+        pairs = " ".join(
+            f"{name}{{agent={agent},scope={scope},reason={reason},state={state}}}={value:g}"
+            for (name, agent, scope, reason, state), value in sorted(snapshot.items())
+        )
+        logger.info("repl_pool_telemetry %s", pairs)
+
+
+#: One private telemetry instance per process, shared by every pool and the
+#: registry, so instruments and the ``process`` label stay process-wide.
+_telemetry = _ReplPoolTelemetry()
+
 #: Absolute cap on the effective ceiling, regardless of `cpu_count()`.
 _CEILING_CAP = 16
 #: Sliding window (seconds) over which session worker restarts are counted
@@ -215,6 +369,12 @@ class WorkerPool:
         #: FEAT-1046: set once by shutdown(); acquire() then rejects, and later shutdown() calls join the same task.
         self._closed = False
         self._shutdown_task: Optional[asyncio.Task] = None
+        #: FEAT-1046 M4 telemetry dimensions (private; the registry sets them
+        #: on the pools it owns at register()). Never a user or session id.
+        self._telemetry_agent = "unregistered"
+        self._telemetry_scope = "turn"
+        #: Workers that have completed their first release (first-execution timing).
+        self._first_release_done: set[WorkerHandle] = set()
 
     def _warn_if_executor_undersized(self) -> None:
         """Warn when the shared executor cannot serve every live worker.
@@ -355,6 +515,14 @@ class WorkerPool:
         if not getattr(handle, "is_alive", False):
             self._retiring.pop(handle, None)
             self._release_slot(handle)
+            # M4: record the close and the retirement outcome/elapsed once the
+            # exit is confirmed (TASK-6583's handle._retirement_outcome /
+            # _retirement_elapsed; a bare kill() records neither).
+            outcome = getattr(handle, "_retirement_outcome", None)
+            _telemetry.count("closes", self._telemetry_agent, self._telemetry_scope, reason=outcome or "killed")
+            elapsed = getattr(handle, "_retirement_elapsed", None)
+            if outcome is not None and elapsed is not None:
+                _telemetry.observe("retirement", elapsed, self._telemetry_agent, self._telemetry_scope, reason=outcome)
 
     def _begin_kill(self, handle: WorkerHandle) -> asyncio.Task:
         """Like :meth:`_begin_retire`, but for an immediate forced kill."""
@@ -373,14 +541,17 @@ class WorkerPool:
         handle = WorkerHandle(
             self._config, output_dir=self._output_dir, repl_kwargs=self._repl_kwargs, executor=self._executor
         )
+        started = time.monotonic()
         try:
             await handle.start()
         except BaseException:
+            _telemetry.count("errors", self._telemetry_agent, self._telemetry_scope, reason="other")
             # A cancelled start() can leave a late child behind; kill() joins
             # and reaps it, so the caller's slot is returned only after that.
             with contextlib.suppress(Exception):
                 await asyncio.shield(handle.kill())
             raise
+        _telemetry.observe("readiness", time.monotonic() - started, self._telemetry_agent, self._telemetry_scope)
         return handle
 
     async def _top_up_prewarmed(self) -> None:
@@ -394,32 +565,41 @@ class WorkerPool:
         if self._topup_lock.locked():
             return
         async with self._topup_lock:
-            while True:
-                async with self._lock:
-                    if not self._started:
-                        return  # shutdown() ran — stop topping up
-                    if len(self._prewarmed) >= self._config.prewarm_pool_size:
-                        return
-                    # FEAT-521 G5: never grow the prewarmed pool while the
-                    # host is below its memory reserve — protecting the
-                    # host takes priority over keeping spares topped up.
-                    if self._config.host_memory_reserve_bytes > 0:
-                        available = _effective_host_available_bytes()
-                        if available < self._config.host_memory_reserve_bytes:
-                            logger.debug(
-                                "WorkerPool: skipping prewarm top-up — host available memory "
-                                "%d bytes is below host_memory_reserve_bytes=%d",
-                                available,
-                                self._config.host_memory_reserve_bytes,
-                            )
+            started = time.monotonic()
+            refilled = False
+            try:
+                while True:
+                    async with self._lock:
+                        if not self._started:
+                            return  # shutdown() ran — stop topping up
+                        if len(self._prewarmed) >= self._config.prewarm_pool_size:
                             return
-                    try:
-                        budget = self._reserve()
-                    except WorkerPoolExhaustedError:
+                        # FEAT-521 G5: never grow the prewarmed pool while the
+                        # host is below its memory reserve — protecting the
+                        # host takes priority over keeping spares topped up.
+                        if self._config.host_memory_reserve_bytes > 0:
+                            available = _effective_host_available_bytes()
+                            if available < self._config.host_memory_reserve_bytes:
+                                logger.debug(
+                                    "WorkerPool: skipping prewarm top-up — host available memory "
+                                    "%d bytes is below host_memory_reserve_bytes=%d",
+                                    available,
+                                    self._config.host_memory_reserve_bytes,
+                                )
+                                return
+                        try:
+                            budget = self._reserve()
+                        except WorkerPoolExhaustedError:
+                            return
+                        self._refill_pending = True
+                    if not await self._refill_one(budget):
                         return
-                    self._refill_pending = True
-                if not await self._refill_one(budget):
-                    return
+                    refilled = True
+            finally:
+                if refilled:
+                    _telemetry.observe(
+                        "refill", time.monotonic() - started, self._telemetry_agent, self._telemetry_scope
+                    )
 
     async def _refill_one(self, budget: "ReplWorkerBudget") -> bool:
         """Spawn one worker on an already reserved slot.
@@ -500,8 +680,36 @@ class WorkerPool:
                 # TTL eviction — neither ever touches a borrowed worker.
                 await self._evict_under_pressure()
                 self._log_aggregate_rss_if_pressured()
+                self._report_children_by_state()
+                # M4: without OTel, one structured INFO line per tick when a
+                # value changed (a no-op when OTel exports instead).
+                _telemetry.log_aggregates()
         except asyncio.CancelledError:
             raise
+
+    def _report_children_by_state(self) -> None:
+        """Reconcile the children-by-state gauges with the current maps (M4).
+
+        Gauges are exported as up-down deltas against the last reported
+        snapshot, so a pool that shuts down between ticks never leaves a
+        stale non-zero gauge behind.
+        """
+        current = {
+            "starting": len(self._spawning) + (1 if self._booting is not None else 0),
+            "virgin": len(self._prewarmed),
+            "assigned": len(self._sessions),
+            "retiring": len(self._retiring),
+        }
+        last = getattr(self, "_children_reported", None)
+        if last is None:
+            last = {state: 0 for state in current}
+        for state, count in current.items():
+            delta = count - last.get(state, 0)
+            if delta:
+                _telemetry.count(
+                    "children", self._telemetry_agent, self._telemetry_scope, value=delta, state=state
+                )
+        self._children_reported = current
 
     async def _evict_idle(self) -> None:
         """Unmap and retire any session worker idle longer than `idle_ttl_seconds`.
@@ -525,7 +733,7 @@ class WorkerPool:
                     # starts from a clean slate.
                     self._restarts.pop(session_id, None)
                     if handle is not None:
-                        logger.info("WorkerPool: evicting idle session %r (TTL exceeded)", session_id)
+                        logger.info("WorkerPool: evicting an idle session (TTL exceeded)")
                         tasks.append(self._begin_retire(handle, deadline))
             if not self._sessions and now - self._last_used > self._config.idle_ttl_seconds and self._prewarmed:
                 logger.info("WorkerPool: evicting %d prewarmed spare(s) of an idle pool", len(self._prewarmed))
@@ -573,7 +781,7 @@ class WorkerPool:
                 self._last_active.pop(session_id, None)
                 self._retire_on_release.pop(session_id, None)
                 self._restarts.pop(session_id, None)
-                logger.info("WorkerPool: evicting idle session %r (host memory pressure)", session_id)
+                logger.info("WorkerPool: evicting an idle session (host memory pressure)")
                 task = self._begin_retire(handle, self._drain_deadline())
             await asyncio.wait({task})
 
@@ -719,6 +927,9 @@ class WorkerPool:
                             handle, self._booting = self._booting, None
                             return self._bind(session_id, handle)
                         if not self._refill_pending or self._refill_claim is not None:
+                            _telemetry.count(
+                                "capacity_refusals", self._telemetry_agent, self._telemetry_scope
+                            )
                             raise
                         pending = asyncio.get_event_loop().create_future()
                         self._spawning[session_id] = pending
@@ -731,6 +942,9 @@ class WorkerPool:
                             available = _effective_host_available_bytes()
                             if available < self._config.host_memory_reserve_bytes:
                                 self._unreserve(budget)
+                                _telemetry.count(
+                                    "capacity_refusals", self._telemetry_agent, self._telemetry_scope
+                                )
                                 raise WorkerPoolExhaustedError(
                                     f"WorkerPool: host available memory ({available} bytes) is below "
                                     f"host_memory_reserve_bytes={self._config.host_memory_reserve_bytes}; "
@@ -782,19 +996,22 @@ class WorkerPool:
             if existing.is_alive:
                 self._last_active[session_id] = self._clock()
                 self._borrows[session_id] = self._borrows.get(session_id, 0) + 1
+                _telemetry.count("reuse", self._telemetry_agent, self._telemetry_scope)
                 return existing
             # Worker died since last use (crash/OOM/kill). The interrupted
             # call already got its namespace-loss error from
             # WorkerHandle.execute() at the time of death — our job here
             # is just to make the session usable again.
-            logger.warning("WorkerPool: session %r worker is dead, restarting", session_id)
+            logger.warning("WorkerPool: a session worker is dead, restarting")
+            _telemetry.count("restarts", self._telemetry_agent, self._telemetry_scope)
             self._record_restart(session_id, existing)
             self._sessions.pop(session_id, None)
             self._last_active.pop(session_id, None)
             self._release_slot(existing)
         if self._prewarmed:
             # Consuming a spare spawns nothing: its slot moves with it.
-            logger.debug("WorkerPool: session %r bound to a prewarmed worker", session_id)
+            logger.debug("WorkerPool: session bound to a prewarmed worker")
+            _telemetry.count("spare_hits", self._telemetry_agent, self._telemetry_scope)
             return self._bind(session_id, self._prewarmed.pop(0))
         return None
 
@@ -820,7 +1037,8 @@ class WorkerPool:
             async with self._lock:
                 if self._closed:
                     raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
-                logger.debug("WorkerPool: session %r spawned a fresh worker", session_id)
+                logger.debug("WorkerPool: session spawned a fresh worker")
+                _telemetry.count("cold_starts", self._telemetry_agent, self._telemetry_scope)
                 self._bind(session_id, handle)
                 adopted = True
             return handle
@@ -884,6 +1102,18 @@ class WorkerPool:
             if self._borrows.get(session_id, 0) == 0:
                 # Idle time starts at the final return only.
                 if session_id in self._sessions:
+                    # M4: first-execution timing — acquire of a fresh worker to
+                    # its first release (parent-side monotonic), measured
+                    # before the idle stamp below overwrites the acquire time.
+                    current_handle = self._sessions[session_id]
+                    if current_handle not in self._first_release_done:
+                        self._first_release_done.add(current_handle)
+                        _telemetry.observe(
+                            "first_execution",
+                            self._clock() - self._last_active.get(session_id, self._clock()),
+                            self._telemetry_agent,
+                            self._telemetry_scope,
+                        )
                     self._last_active[session_id] = self._last_used = self._clock()
                 targets = self._superseded.pop(session_id, [])
                 marked = self._retire_on_release.pop(session_id, None)
@@ -983,6 +1213,7 @@ class WorkerPool:
                     len(reap_tasks),
                     self._config.drain_timeout_seconds,
                 )
+                _telemetry.count("overdue_cleanups", self._telemetry_agent, self._telemetry_scope, reason="overdue")
             if pending:
                 # Never cancel a reap: an unconfirmed kill can leave a live
                 # child behind. The warning above is advisory; the wait is not.
@@ -990,6 +1221,25 @@ class WorkerPool:
             for task in reap_tasks:
                 if not task.cancelled() and task.exception() is not None:
                     failures.append(task.exception())
+
+        # M4 alerts: a child still alive with no owner after the drain, and a
+        # budget reservation above the configured cap (both "should never
+        # happen" — surfaced as ERROR + counter when they do).
+        ownerless = [handle for handle in handles if getattr(handle, "is_alive", False)]
+        if ownerless:
+            logger.error(
+                "WorkerPool: %d ownerless child(ren) still alive after shutdown", len(ownerless)
+            )
+            _telemetry.count("ownerless_children", self._telemetry_agent, self._telemetry_scope, value=len(ownerless))
+        if self._local_budget.in_use > self._ceiling:
+            logger.error(
+                "WorkerPool: budget reservations (%d) exceed the configured cap (%d)",
+                self._local_budget.in_use,
+                self._ceiling,
+            )
+            _telemetry.count("cap_breaches", self._telemetry_agent, self._telemetry_scope)
+        # M4: final structured aggregate flush when OTel is unavailable.
+        _telemetry.log_aggregates(force=True)
 
         if failures:
             raise failures[0]
