@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-19T00:00:47Z",
-  "completed_at": null,
+  "completed_at": "2026-12-19T12:22:37+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -339,7 +339,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -359,8 +359,9 @@
       "parallelism_notes": "documents drain_timeout_seconds (TASK-6579), ReplTurn (TASK-6580), retire/end_session (TASK-6583), ReplWorkerBudget (TASK-6584), ReplPoolRegistry (TASK-6585), PandasAgent repl_* settings (TASK-6586), invalidate_repl_session (TASK-6587), ReplSessionKey binding (TASK-6588), telemetry (TASK-6589), lease retirement (TASK-6590), EndReplSessionTool (TASK-6591)",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6592-documentation.md"
+      "completed_at": "2026-12-19T12:22:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6592-documentation.md",
+      "verification": "verified"
     }
   ]
 }
