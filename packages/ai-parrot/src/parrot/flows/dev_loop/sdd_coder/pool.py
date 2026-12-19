@@ -307,8 +307,7 @@ class ExecutionPool:
         # Check for missing configured cheap pairs (cheap models that don't exist in the roster)
         if self._complexity.cheap_models:
             roster_backend_model_pairs = {
-                ("native" if s.kind == "native" else (s.backend or ""), s.model or "")
-                for s in self._seats
+                ("native" if s.kind == "native" else (s.backend or ""), s.model or "") for s in self._seats
             }
             for cm in self._complexity.cheap_models:
                 cm_pair = (cm.backend, cm.model)
