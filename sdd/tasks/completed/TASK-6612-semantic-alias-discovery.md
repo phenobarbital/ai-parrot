@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6606, TASK-6607, TASK-6611
@@ -158,4 +158,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6612
+- Feature: semantic-data-access-integration
+- Implementation SHA: 5e371638ba6ccbf546f446e6815b7050d1cbac64
+- Closed at (UTC): 2026-12-19T03:33:29+00:00
+- Fix commits: 5e371638ba6ccbf546f446e6815b7050d1cbac64
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:b78e4dfe5a121de0f9f0bec7 |
+| review | Ownership check now unwraps the guard wrapper. datacatalog + semantic on the fix: 442 passed, 3 failures unrelated to this branch (2 also fail on origin/dev, 1 sandbox read denial). |
+| seat_summary | Seats: ergo (us.amazon.ergo-1.0) x3, rejected for scratch files and salvaged; then kimi-k3 (nova, us.moonshotai.kimi-k3) · Attempts: 4 · Duration: 196.389s (final) · Tokens: 2516680/7291 (final) |

@@ -228,7 +228,7 @@
       "feature_id": "FEAT-1049",
       "feature": "semantic-data-access-integration",
       "spec": "sdd/specs/semantic-data-access-integration.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -240,8 +240,9 @@
       "parallelism_notes": "Consumes publication-free datasources from TASK-6606 (catalog.py). Consumes host setter and requirement state from TASK-6607 (tool.py). Consumes bound _run_governed from TASK-6611 (toolkit.py).",
       "assigned_to": null,
       "started_at": "2026-12-19T01:35:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6612-semantic-alias-discovery.md"
+      "completed_at": "2026-12-19T03:33:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6612-semantic-alias-discovery.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6613",
