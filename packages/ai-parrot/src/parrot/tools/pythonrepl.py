@@ -1050,11 +1050,17 @@ print("Use 'execution_results' dict to store intermediate results.")
         """Exit the entered lease, if any (``_repl_lease_lock`` held)."""
         stack = getattr(self, "_repl_lease_stack", None)
         self._repl_lease_stack = self._repl_lease_handle = None
-        uncertain = getattr(self, "_repl_lease_uncertain", False) or getattr(self, "_retire_requested", False)
+        uncertain = getattr(self, "_repl_lease_uncertain", False)
+        retire_requested = getattr(self, "_retire_requested", False)
         self._repl_lease_uncertain = False
         if stack is None:
             return
-        if uncertain:
+        if retire_requested:
+            from .repl_worker.registry import _LeaseRetirementRequested
+
+            error = _LeaseRetirementRequested()
+            await stack.__aexit__(type(error), error, None)
+        elif uncertain:
             error = _ReplLeaseUncertain()
             await stack.__aexit__(type(error), error, None)
         else:
@@ -1169,6 +1175,12 @@ print("Use 'execution_results' dict to store intermediate results.")
         Returns:
             ``"retired"``, ``"scheduled"`` or ``"no_worker"``.
         """
+        provider = getattr(self, "_repl_lease_provider", None)
+        if provider is not None and self.execution_mode == "worker":
+            if getattr(self, "_repl_lease_handle", None) is None or getattr(self, "_repl_lease_stack", None) is None:
+                return "no_worker"
+            self._retire_requested = True
+            return "scheduled"
         if self._execution_mode == "inprocess" or self._worker_pool is None:
             return "no_worker"
         if getattr(self, "_repl_turn_owned", False):

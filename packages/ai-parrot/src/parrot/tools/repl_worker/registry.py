@@ -24,6 +24,10 @@ from .protocol import WorkerConfig
 logger = logging.getLogger(__name__)
 
 
+class _LeaseRetirementRequested(Exception):
+    """Signal that a lease should retire its healthy worker cooperatively."""
+
+
 class ReplSessionKey(BaseModel, frozen=True):
     """Validated nonempty server identity. Never serialize into telemetry or worker messages."""
 
@@ -303,18 +307,31 @@ class ReplPoolRegistry:
                 try:
                     assignment, handle = await self._assign(key, pool, access_revision, epoch)
                     clean = False
+                    graceful_retirement = False
                     try:
                         yield handle
                         clean = True
+                    except _LeaseRetirementRequested:
+                        clean = True
+                        graceful_retirement = True
                     finally:
                         reusable = (
                             clean
+                            and not graceful_retirement
                             and handle.is_alive
                             and not handle.ran_user_code
                             and self._epochs.get(key) == epoch
                             and self._pools.get(key.agent) is pool
                         )
-                        await self._run_shielded(self._finish(key, assignment, reusable))
+                        await self._run_shielded(
+                            self._finish(
+                                key,
+                                assignment,
+                                handle.generation,
+                                reusable,
+                                graceful_retirement or (clean and handle.is_alive),
+                            )
+                        )
                 finally:
                     pool.leave()
                     _telemetry.count("active_leases", key.agent, "agent", value=-1)
@@ -346,7 +363,7 @@ class ReplPoolRegistry:
             if assignment is not None and (assignment.pool is not pool or assignment.revision != revision):
                 # M4: the access revision (or generation) changed — close by reason.
                 assignment.pool._mark_close(assignment.token, "access_changed")
-                await self._discard(key, assignment)
+                await self._discard(key, assignment, assignment.generation)
                 continue
             if assignment is None:
                 assignment = self._assignments[key] = _Assignment(pool, revision)
@@ -363,15 +380,15 @@ class ReplPoolRegistry:
                     borrowed = False
                     pool._mark_close(assignment.token, "reset_failed")
                     await pool.release(assignment.token)
-                    await self._discard(key, assignment)
+                    await self._discard(key, assignment, assignment.generation, graceful=False)
                     continue
                 self._check_fence(key, epoch)
                 return assignment, handle
             except BaseException:
                 if borrowed:
-                    await self._run_shielded(self._finish(key, assignment, False))
+                    await self._run_shielded(self._finish(key, assignment, handle.generation, False, False))
                 else:
-                    await self._run_shielded(self._discard(key, assignment))
+                    await self._run_shielded(self._discard(key, assignment, assignment.generation, graceful=False))
                 raise
 
     @staticmethod
@@ -402,21 +419,40 @@ class ReplPoolRegistry:
         handle.written.clear()
         return clean
 
-    async def _finish(self, key: ReplSessionKey, assignment: _Assignment, reusable: bool) -> None:
+    async def _finish(
+        self,
+        key: ReplSessionKey,
+        assignment: _Assignment,
+        generation: str,
+        reusable: bool,
+        graceful: bool,
+    ) -> None:
         """Return one borrow; retire the worker unless it may serve this identity again."""
         try:
             await assignment.pool.release(assignment.token)
             if not reusable or self._assignments.get(key) is not assignment:
-                await self._discard(key, assignment)
+                await self._discard(key, assignment, generation, graceful=graceful)
         except Exception:  # noqa: BLE001 - cleanup must not mask the turn's outcome
             logger.warning("ReplPoolRegistry: lease cleanup failed", exc_info=True)
 
-    async def _discard(self, key: ReplSessionKey, assignment: _Assignment) -> None:
-        """Detach ``assignment`` and retire its worker."""
-        if self._assignments.get(key) is assignment:
+    async def _discard(
+        self, key: ReplSessionKey, assignment: _Assignment, generation: str | None = None, *, graceful: bool = True
+    ) -> None:
+        """Detach one matching assignment, then retire or kill its exact worker."""
+        async with self._lock:
+            current = self._assignments.get(key)
+            if current is not assignment or (generation is not None and current.generation != generation):
+                return
             del self._assignments[key]
         try:
-            await assignment.pool.retire_session(assignment.token)
+            handle = assignment.pool._sessions.get(assignment.token)
+            graceful = graceful and handle is not None and handle.is_alive
+            if graceful:
+                assignment.pool._mark_close(assignment.token, "retired")
+                await assignment.pool.retire_session(assignment.token)
+            else:
+                assignment.pool._mark_close(assignment.token, "uncertain")
+                await assignment.pool.destroy(assignment.token)
         except Exception:  # noqa: BLE001 - cleanup must not mask the turn's outcome
             logger.warning("ReplPoolRegistry: worker retirement failed", exc_info=True)
 
