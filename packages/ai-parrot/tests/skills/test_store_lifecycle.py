@@ -69,11 +69,11 @@ async def test_configure_retry_after_failure_persists_on_cleanup(tmp_path) -> No
     """A successful retry after a failed configure() still persists on cleanup()."""
     # Use a simple encoder to avoid loading real models
     encoder = FakeEncoder("test_model", dimension=8)
-    
+
     # Create the persistence directory so _load_from_disk is called
     persist_dir = tmp_path / "retry"
     persist_dir.mkdir(exist_ok=True)
-    
+
     store = SkillRegistry(namespace="test/retry", persistence_path=persist_dir)
 
     # Mock _load_from_disk to raise an exception on first call
@@ -181,7 +181,7 @@ async def test_reconfigure_keeps_ids_aligned(tmp_path) -> None:
 
     # Second configure - should load the persisted skill
     await store.configure(embedding_model=encoder)
-    
+
     # Check that the first skill was loaded
     assert len(store._skill_ids) == store._faiss_index.ntotal
     # Skill.to_dict() does not persist embeddings (known out-of-scope bug), so after cleanup() + configure()
