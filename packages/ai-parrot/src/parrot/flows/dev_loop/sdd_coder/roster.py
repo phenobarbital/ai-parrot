@@ -430,11 +430,7 @@ def eligible_seats(
                 continue
             backend = "native" if seat.kind == "native" else (seat.backend or "")
             identity = next(
-                (
-                    cm
-                    for cm in policy.cheap_models
-                    if (cm.backend, cm.model) == (backend, seat.model or "")
-                ),
+                (cm for cm in policy.cheap_models if (cm.backend, cm.model) == (backend, seat.model or "")),
                 None,
             )
             if identity is not None:
