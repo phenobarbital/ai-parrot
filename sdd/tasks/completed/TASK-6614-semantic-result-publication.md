@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6613
@@ -129,4 +129,16 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6614
+- Feature: semantic-data-access-integration
+- Implementation SHA: 82ee5498b7a289864bd5a66309f0d15fb57afa1a
+- Closed at (UTC): 2026-12-19T04:02:01+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | No corrections. |
+| seat_summary | Seat: sonnet · Backend: native · Attempts: 1 · Duration: 124s · Tokens: 122114 total |
