@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1058 — AgentTalk outcomes, session identity and journal ingress
 **Spec**: `sdd/specs/handlers-agent-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6672
@@ -109,3 +109,17 @@ Cover integers and mixed labels in both framings. Include colliding 1 and string
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6673
+- Feature: handlers-agent-tech-debt
+- Implementation SHA: a52283dbba0b31bbe9226502efe27567e6ab34cf
+- Closed at (UTC): 2026-12-19T22:43:40+00:00
+- Fix commits: a52283dbba0b31bbe9226502efe27567e6ab34cf
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 196s · Tokens: 880601 in / 4195 out |
