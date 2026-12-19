@@ -304,29 +304,29 @@ class ExecutionPool:
         """
         warnings: List[str] = []
 
-        # Check for missing configured cheap pairs (cheap models that don't exist in the roster)
+        # Cheap diagnostics look at seats this pool could actually admit: a suspended or
+        # probe-failed cheap seat is as unavailable as a missing one. Reads only, no reservation.
+        available: List[RosterSeat] = []
+        for seat in self._seats:
+            key = effective_key(seat)
+            view = self._seat_views.get(key) if key is not None else None
+            if view is not None and view.available and not view.suspended and not view.probe_unavailable:
+                available.append(seat)
+
         if self._complexity.cheap_models:
-            roster_backend_model_pairs = {
-                ("native" if s.kind == "native" else (s.backend or ""), s.model or "") for s in self._seats
-            }
+            pairs = {("native" if s.kind == "native" else (s.backend or ""), s.model or "") for s in available}
             for cm in self._complexity.cheap_models:
-                cm_pair = (cm.backend, cm.model)
-                if cm_pair not in roster_backend_model_pairs:
+                if (cm.backend, cm.model) not in pairs:
                     warnings.append(
                         f"Configured cheap identity {cm.canonical_model} ({cm.backend}/{cm.model}) "
-                        "does not match any roster seat."
+                        "has no available roster seat."
                     )
 
-        # Check for plain-only starvation (rosters whose only non-strong seats are cheap)
-        # This means there are no plain (standard) seats available
-        has_plain_seat = any(
-            not is_strong_seat(seat, self._complexity) and not is_cheap_seat(seat, self._complexity)
-            for seat in self._seats
-        )
-        if not has_plain_seat and any(not is_strong_seat(seat, self._complexity) for seat in self._seats):
+        non_strong = [seat for seat in available if not is_strong_seat(seat, self._complexity)]
+        if non_strong and all(is_cheap_seat(seat, self._complexity) for seat in non_strong):
             warnings.append(
-                "Roster has only cheap non-strong seats; every standard task will be routed to cheap "
-                "seats even when plain seats are available."
+                "Roster has only cheap non-strong seats; standard tasks above the cheap ceiling "
+                "have no plain seat and will block at admission."
             )
 
         # Existing strong warnings - do not return early, accumulate with cheap warnings
@@ -345,6 +345,7 @@ class ExecutionPool:
         if not any(not is_strong_seat(seat, self._complexity) for seat in self._seats):
             warnings.append("Roster has only strong seats; every standard task will block at admission.")
         return warnings
+
     def snapshot(self) -> ExecutionSnapshot:
         """Return a durable snapshot for journaling/restoration (TASK-3282 owns the filesystem side).
 
