@@ -379,7 +379,7 @@
       "feature_id": "FEAT-1049",
       "feature": "semantic-data-access-integration",
       "spec": "sdd/specs/semantic-data-access-integration.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -394,8 +394,9 @@
       "parallelism_notes": "Consumes validated requirement and publication types from TASK-6603 (config.py). Consumes resolve_semantic_binding from TASK-6605 (catalog.py). Consumes publication-free datasources from TASK-6606 (catalog.py). Consumes file and inline intake from TASK-6608 (tools.py). Consumes private alias binding and discovery from TASK-6612 (tool.py). Consumes server session reconciliation from TASK-6616 (user_objects.py).",
       "assigned_to": null,
       "started_at": "2026-12-19T01:35:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6619-semantic-catalog-matrix.md"
+      "completed_at": "2026-12-19T09:17:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6619-semantic-catalog-matrix.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6620",

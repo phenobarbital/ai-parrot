@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6603, TASK-6605, TASK-6606, TASK-6608, TASK-6612, TASK-6616
@@ -142,4 +142,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6619
+- Feature: semantic-data-access-integration
+- Implementation SHA: c40cb17aa79065a07368d95b0d9325687560c8e1
+- Closed at (UTC): 2026-12-19T09:17:42+00:00
+- Fix commits: c40cb17aa79065a07368d95b0d9325687560c8e1
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:a8134a287db30545a1705982 |
+| review | Both semantic nodes rewritten; 16 tests pass. Not covered here: inline versus file declaration parity and forced tenant predicates. |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 328.667s · Tokens: 1288875 in / 14531 out |
