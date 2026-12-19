@@ -5966,7 +5966,10 @@ class SddCoderEngine:
                 )
                 return final_result
 
-        if err:
+        # FEAT-1047: the cheap ladder keeps advancing (cheap -> plain -> strong, at most
+        # `max_launches`); every other path gets one retry, as before.
+        retried = False
+        while err and (ladder or not retried):
             # FEAT-559: Classify failure and suspend model if qualifying. A validation red
             # (FEAT-709) is the code's failure, not the model's: never suspend for it.
             if pool is not None and execution_id is not None and not validation_red and fidelity_result is None:
@@ -6028,8 +6031,18 @@ class SddCoderEngine:
                 seat.label,
                 tried_seats,
                 eligible_labels=eligible_labels,
-                wait=not ladder,
+                # Only the last rung may wait for a busy seat.
+                wait=not ladder or self._retry_stage_of(seat) == "plain",
             )
+            # A cheap failure with plain capacity busy skips to strong rather than giving up.
+            if retry is None and ladder and pool is not None and eligible_labels and self._retry_stage_of(seat) == "cheap":
+                if await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels) is None:
+                    retry = await self._select_retry_seat(
+                        pool,
+                        seat.label,
+                        tried_seats,
+                        eligible_labels=self._stage_labels(pool.seats, "strong"),
+                    )
             if retry is None and fidelity_result is not None:
                 # FEAT-1040: no strong MCP seat left -- the fidelity violation stays the outcome, unchanged.
                 self._latest_attempt[task.task_id] = rec
@@ -6051,8 +6064,10 @@ class SddCoderEngine:
                 # cheap ladder explicitly put a native seat in their next rung
                 # (a native cheap identity). `_assessment_for` below raises once a
                 # sibling merge moves HEAD, losing the attempt record.
-                native_retry_seat = await self._select_native_retry_seat(
-                    pool, tried_seats, eligible_labels=eligible_labels
+                native_retry_seat = (
+                    None
+                    if is_standard and not ladder
+                    else await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels)
                 )
                 if native_retry_seat is not None:
                     assessment = await self._assessment_for(ctx, task, task.task_file, execution_id=execution_id)
@@ -6167,6 +6182,10 @@ class SddCoderEngine:
                 if not err:
                     rec, err = await self._check_delivery(ctx, task, retry, rec, branch=branch, path=path)
                     attempts[-1] = rec
+                seat = retry
+                retried = True
+            else:
+                break
 
         if err:
             # FEAT-559: Classify failure for attempt 2 if it also failed. `retry`
