@@ -37,6 +37,11 @@ call isolation, input guardrails, normal turn persistence and existing exception
 - Offline tests. Exercise both entry points with AsyncMock and the existing recording client.
   Simulate pre-start failure, cancellation, post-start failure, direct replies and opt-outs.
 
+**Amendment (2026-12-19, approved by the owner).** The failure and cancellation handlers do not gate on
+"invocation open". They skip the terminal event only for the router's own turn (the routing call and a
+direct reply). Failures before the start event, such as an input guardrail or tenant setup error, still
+emit InvokeFailedEvent, as FEAT-971 requires.
+
 ## 4. Test specification
 
 Check that clarification writes carry question, answer, routing metadata and original identity.

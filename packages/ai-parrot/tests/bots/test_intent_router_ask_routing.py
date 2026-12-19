@@ -403,6 +403,22 @@ async def test_cancellation_during_before_event_emits_terminal(stream: bool) -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError("store"), asyncio.CancelledError()], ids=["error", "cancel"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_failure_emits_no_event(stream: bool, error: BaseException) -> None:
+    """A failure while storing the clarification propagates without any invoke event."""
+    bot, _client = _bot()
+    events = _record(bot)
+    bot._resolve_routed_context = AsyncMock(return_value=_routed(direct_reply="Which one?"))
+    bot._persist_finalized_turn = AsyncMock(side_effect=error)
+
+    with pytest.raises(type(error)):
+        await _run_turn(bot, stream, **_KWARGS)
+
+    assert events == []
+
+
+@pytest.mark.asyncio
 async def test_blocked_input_never_routes() -> None:
     """AC4: an input blocked by the input guardrail never calls the hook."""
     bot, _ = _bot()

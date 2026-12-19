@@ -1625,7 +1625,7 @@ class BaseBot(AbstractBot):
         _trace_ctx = trace_context or TraceContext.new_root()
         _ask_started_ms = time.perf_counter()
         _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
-        _invoke_open = False  # True once BeforeInvokeEvent dispatch began
+        _router_turn = False  # True while routing, or answering directly: that turn has no invoke events
         turn_id = None  # FEAT-971: assigned inside the try; the failure handlers read it
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         _tool_sources_list, _tool_sources_token = bind_tool_sources()
@@ -1729,7 +1729,9 @@ class BaseBot(AbstractBot):
             if in_internal_llm_call():
                 _intent_routed = None
             else:
+                _router_turn = True
                 _intent_routed = await self._resolve_routed_context(_skill_question)
+                _router_turn = _intent_routed is not None and _intent_routed.direct_reply is not None
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
                 # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
                 # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
@@ -1753,8 +1755,6 @@ class BaseBot(AbstractBot):
             # turn and must leave that turn's trace context in place.
             if not in_internal_llm_call():
                 self._current_trace_context = _trace_ctx
-            # Set before dispatch: a cancellation inside a subscriber still needs the terminal event.
-            _invoke_open = True
             await self.events.emit(
                 BeforeInvokeEvent(
                     trace_context=_trace_ctx,
@@ -2397,7 +2397,7 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            if _invoke_open and not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -2424,7 +2424,7 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            if _invoke_open and not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -2595,7 +2595,8 @@ class BaseBot(AbstractBot):
         _skill_scope = enter_active_skill_scope()
         # FEAT-971: bound BEFORE the try because every failure handler reads them.
         _invoke_terminal = False  # one terminal invoke event per turn
-        _invoke_open = False  # True once BeforeInvokeEvent dispatch began
+        _invoke_open = False  # True once BeforeInvokeEvent was emitted
+        _router_turn = False  # True while routing, or answering directly: that turn has no invoke events
         _turn_id = None
         _trace_ctx_stream = trace_context or TraceContext.new_root()
         _stream_started_ms = time.perf_counter()
@@ -2682,7 +2683,9 @@ class BaseBot(AbstractBot):
             if in_internal_llm_call():
                 _intent_routed = None
             else:
+                _router_turn = True
                 _intent_routed = await self._resolve_routed_context(_skill_question)
+                _router_turn = _intent_routed is not None and _intent_routed.direct_reply is not None
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
                 # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
                 # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
@@ -2703,8 +2706,6 @@ class BaseBot(AbstractBot):
 
             # FEAT-176: emit BeforeInvokeEvent (FEAT-971: after the INPUT guardrail, as `ask` does, so a
             # blocked request emits no invoke event).
-            # Set before dispatch: a cancellation inside a subscriber still needs the terminal event.
-            _invoke_open = True
             await self.events.emit(
                 BeforeInvokeEvent(
                     trace_context=_trace_ctx_stream,
@@ -2717,6 +2718,7 @@ class BaseBot(AbstractBot):
                     source_name=self.name,
                 )
             )
+            _invoke_open = True
 
             default_max_tokens = self._llm_kwargs.get("max_tokens", None)
             max_tokens = kwargs.get("max_tokens", default_max_tokens)
@@ -3213,7 +3215,7 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask stream task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            if _invoke_open and not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -3262,7 +3264,7 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask_stream: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            if _invoke_open and not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
