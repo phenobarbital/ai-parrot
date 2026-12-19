@@ -162,6 +162,103 @@ and the switch is reported (`fallback_used=True`). Dropped seats are never
 silently skipped — `coder_plan`'s response lists every seat with its
 availability and reason, and `sdd-worker` prints it.
 
+### Measured bands and ceiling overrides
+
+FEAT-1047 adds cheap-tier seats to the roster. A cheap seat is one whose
+exact `(backend, model)` pair matches a configured `cheap_models` entry in
+the `complexity` block of the YAML. The default ceiling is `cheap_max_points: 0`,
+meaning cheap seats are only admitted for fully measured standard-zero tasks.
+An explicit `max_points` on a cheap identity overrides the global ceiling,
+including an explicit zero — the per-entry value wins even when the global
+ceiling rises.
+
+**Band calculation** (see `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py:276`):
+
+| Assessment | Band | Allowed initial seats | Preference |
+|---|---|---|---|
+| No cheap policy | `null` | Existing behavior | None |
+| Complex or unknown | `null` | Strong only | None |
+| Standard, all scored metrics ok or not_applicable, zero | `trivial` | Plain and cheap | Cheap |
+| Standard, positive, every component below two and at least one configured ceiling admits | `cheap_eligible` | Plain plus individually qualifying cheap | None |
+| Other measured standard | `plain_only` | Plain only | None |
+
+A known hard limit can still yield `complex`. Missing or unknown scored
+evidence cannot yield `trivial`. Reject inconsistent cached standard evidence
+and reassess. Keep expert-tier selection separate from task scoring.
+
+**Example cheap configuration** (from `packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml:50`):
+
+```yaml
+complexity:
+  cheap_max_points: 0
+  cheap_models:
+    - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
+    - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
+    - {canonical_model: haiku, backend: native, model: haiku}
+  strong_models:
+    - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
+    - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
+    - {canonical_model: opus-4, backend: native, model: opus}
+```
+
+**Analyzer invocation** to generate the report denominator and sample-gated
+advice:
+
+```bash
+parrot sdd analyze-usage --root artifacts/logs/sdd-coder-usage
+```
+
+The analyzer counts complete first attempts, flags gaps and suppresses
+unsupported ceilings. It reports incomplete, unscored and legacy counts
+separately. For each cheap identity it proposes the highest contiguous score
+from zero with at least 12 settled first attempts per score, no two-point
+components and observed success at least its zero-point baseline.
+
+### Retry examples and exhaustion
+
+For cheap-enabled standard tasks the retry ladder advances:
+`cheap → plain → strong` on dispatch errors, empty delivery, timeout,
+validation red or fidelity violation. Skip unavailable plain directly to
+strong. Choose a healthy untried free matching seat, MCP then native within
+each retry stage. Stop at success, cancellation, unresolved merge conflict,
+exhaustion or three launches. Count repairs within the limit.
+
+**Busy, missing and suspended seats** are handled by the probe and the
+retry logic:
+
+- **Busy**: The seat is in use by another chunk. The probe reports it as
+  unavailable; the retry logic skips it and tries the next free seat.
+- **Missing**: Credentials or CLI are absent. The probe drops the seat with
+  a `reason`; the retry logic never retries a dropped seat.
+- **Suspended**: A previous failure triggered a suspension (e.g., a
+  fidelity_violation). The seat is excluded from the plan; the retry logic
+  never re-uses it until the suspension expires or is cleared.
+
+**Worker authority**: The worker owns the retry decision and the three-launch
+cap. It records the failed seat and escalates to the next tier only when
+authorized. A validation red on the first rung gets the same-seat repair
+(FEAT-709), counted within the three launches; rejected work that was captured
+is held for review (FEAT-1039) and never advances to another seat.
+
+### Reading first-attempt success and sample gaps
+
+The analyzer's `success_by_score` function (see
+`scripts/analyze_sdd_coder_usage.py:33`) counts complete first attempts,
+flags gaps and suppresses unsupported ceilings. It reports:
+
+- **Numerator for the trivial KPI**: cheap first attempts with effective
+  outcome `merged`.
+- **Denominator**: all settled trivial first attempts.
+- **Incomplete cases**: attempts without a matching outcome row.
+- **12-sample minimum**: at least 12 settled first attempts per score are
+  required before a score is considered calibrated.
+
+**Offline calibration**: The analyzer proposes the highest contiguous score
+from zero with at least 12 settled first attempts per score, no two-point
+components and observed success at least its zero-point baseline. This is a
+draft calibration rule — it does not write config. Operators use the report
+to decide whether to raise `cheap_max_points` or add new cheap identities.
+
 ## The loop
 
 `sdd-worker`'s "## Orchestrator Loop (FEAT-549)" section runs, per wave. Every
