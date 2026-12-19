@@ -211,7 +211,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -222,8 +222,9 @@
       "parallelism_notes": "needs TASK-6599 (last earlier editor of engine.py __init__) and TASK-6600 (roster.py and test_roster.py, which it rewrites around ChunkAssigner)",
       "assigned_to": null,
       "started_at": "2026-12-19T01:21:45+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6601-nova-model-smoke-probe.md"
+      "completed_at": "2026-12-19T02:28:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6601-nova-model-smoke-probe.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6602",
