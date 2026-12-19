@@ -24,7 +24,7 @@ description: |
 model: sonnet
 color: blue
 permissionMode: bypassPermissions
-tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
+tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_retry_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
 hooks:
   PreToolUse:
     - matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit"
@@ -372,6 +372,19 @@ on that task even after restart or with keep_conflicted=false.
    remaining budget, fidelity, import, lint, test, review and coder_merge gates on the candidate.
    Resume through normal dispatch in the same execution. The engine seeds the fresh attempt.
    Stop on recovery_pending during cleanup. Transfer alone never completes a task.
+5. One handoff per task (FEAT-1050). A recovery_review_required error lists every pending attempt of the
+   task in details.attempt_uids, and a recovery_held diagnostic names them all. Review every listed attempt
+   before deciding: at most one attempt per task may hand off work, so decide the one to keep and discard
+   the others. A recovery_conflict naming a sibling attempt means that sibling already holds the handoff:
+   resolve this attempt with discard. redispatch needs repair_unsuitable (why a repair on the same seat
+   cannot fix it); salvage and the legacy reuse need remaining_work (what the kept subset leaves undone).
+   recovery_route_unavailable means no eligible seat serves that route: choose another decision.
+   recovery_budget_exhausted means the task has no attempt number left: discard, or end the execution.
+   A held standard task that you redispatch to a strong seat runs as its FEAT-1040 escalation.
+   An execution deadlocked before FEAT-1050 recovers with coder_end_execution and a new execution.
+   coder_delivery_report carries recovery_metrics (feedback_eligible counts verified implementation
+   defects). coder_record_feedback refuses feedback_ineligible when the attempt's recovery cause is not
+   implementation_defect: do not record model feedback for that attempt.
 
 **Availability is verified, never inferred from your toolset.** MCP servers connect asynchronously, so a
 `mcp__parrot-sdd-coder__*` tool missing from your first turns is NOT unavailable. Before step 0, run
@@ -503,13 +516,13 @@ on that task even after restart or with keep_conflicted=false.
      the native seat is a strong one. Wait and report: do not implement the task yourself, do not dispatch it on a
      strong seat or under another model, and list it in the summary as needing an available plain seat. A later
      `coder_plan` dispatches it once one is back. A `failed` result whose diagnostics end with
-     `standard_seat_unavailable: no eligible retry seat` is not this block: the plain-seat retry ladder ran out after
-     attempt 1, so the `failed` rule above applies.
+     `strong_seat_unavailable: no strong MCP seat left to escalate <task>` is not this block: the failed standard
+     task spent its strong escalation seats (FEAT-1040), so the `failed` rule above applies.
    - `plan_stale` → replan the task with the current pool generation; do not consume an attempt.
    - `not_dispatched` → keep the task pending; do not treat it as completed.
    - `retry_native` → a `complex` or `unknown` task's attempt 2 was reserved on a NATIVE strong seat because no
-     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when its plain retry
-     seats run out it ends `failed`. The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
+     MCP strong seat was left (FEAT-588). A `standard` task never gets this handoff (FEAT-987): when its strong
+     escalation seats run out it ends `failed` (`strong_seat_unavailable`). The reservation is in `native_retry`; do NOT call `coder_prepare_native` again.
      Dispatch it exactly like a planned native coder — `Agent(subagent_type="sdd-coder",
      model=<native_retry.model>, prompt="Implement <native_retry.task_file> in worktree
      <native_retry.worktree_path> (branch <native_retry.branch>). Work only there. Complexity
@@ -736,6 +749,15 @@ git commit -m "sdd: complete TASK-<NNN> — <title>"
 
 ### h) Continue
 Move to the next task. Do NOT stop between tasks unless divergence was detected.
+
+**Native observations and retry (FEAT-1047).** Record `coder_record_native_observation` with the issued task and
+attempt UID when a native coder is dispatched and when it finishes, before `coder_merge`. On a verified native
+failure (a failed observation or a rejected merge) call
+`coder_retry_native(feature, worktree, task_id, execution_id, attempt_uid)` once, and act on the outcome:
+`retry_native` → dispatch the returned `native_retry` preparation; `retry_dispatched` → `coder_wait` on `job_id`;
+`failed` → terminal. Error `same_seat_repair_pending` → call `coder_prepare_native` again for the repair. Error
+`seat_reassigned` (from `coder_prepare_native` or `coder_run_chunk`) → dispatch the listed tasks with the other
+call. Recovery holds still require review first. Never launch a fourth attempt.
 
 ## Completion
 

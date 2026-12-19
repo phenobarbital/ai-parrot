@@ -162,6 +162,93 @@ and the switch is reported (`fallback_used=True`). Dropped seats are never
 silently skipped — `coder_plan`'s response lists every seat with its
 availability and reason, and `sdd-worker` prints it.
 
+### Measured bands and ceiling overrides
+
+FEAT-1047 adds cheap-tier seats to the roster. A cheap seat is one whose
+exact `(backend, model)` pair matches a configured `cheap_models` entry in
+the `complexity` block of the YAML. The default ceiling is `cheap_max_points: 0`,
+meaning cheap seats are only admitted for fully measured standard-zero tasks.
+An explicit `max_points` on a cheap identity overrides the global ceiling,
+including an explicit zero — the per-entry value wins even when the global
+ceiling rises.
+
+**Band calculation** (see `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py`, `eligible_seats`):
+
+| Assessment | Band | Allowed initial seats | Preference |
+|---|---|---|---|
+| No cheap policy | `null` | Existing behavior | None |
+| Complex or unknown | `null` | Strong only | None |
+| Standard, all scored metrics ok or not_applicable, zero | `trivial` | Plain and cheap | Cheap |
+| Standard, positive, every component below two and at least one configured ceiling admits | `cheap_eligible` | Plain plus individually qualifying cheap | None |
+| Other measured standard | `plain_only` | Plain only | None |
+
+A known hard limit can still yield `complex`. Missing or unknown scored
+evidence cannot yield `trivial`. Reject inconsistent cached standard evidence
+and reassess. Keep expert-tier selection separate from task scoring.
+
+**Example cheap configuration** (from `packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml:50`):
+
+```yaml
+complexity:
+  cheap_max_points: 0
+  cheap_models:
+    - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
+    - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
+    - {canonical_model: haiku, backend: native, model: haiku}
+  strong_models:
+    - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
+    - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
+    - {canonical_model: opus-4, backend: native, model: opus}
+```
+
+Without a cheap policy (`cheap_models` empty) no band is derived and routing behaves as before. A policy
+with a cheap identity that has no available seat, or a roster with only cheap non-strong seats, is reported in
+`roster_warnings`.
+
+**Analyzer invocation**:
+
+```bash
+python scripts/analyze_sdd_coder_usage.py --root artifacts/logs/sdd-coder-usage
+```
+
+### Retry examples and exhaustion
+
+A cheap-enabled standard task climbs `cheap → plain → strong`, at most three launches. It advances on a dispatch
+error, empty delivery or timeout, and skips a missing plain rung. Seats are tried MCP first, then native.
+
+| Situation | What happens |
+|---|---|
+| Cheap attempt leaves nothing behind (error, timeout, empty) | Next rung: plain, then strong |
+| Validation red on the first attempt | One repair on the same seat, counted within the three launches |
+| Rejected attempt left work behind (validation red, undeclared files) | Held for review; no other seat replaces it |
+| Planned seat busy | A free eligible seat of the same kind; else one of the other kind (`seat_reassigned`) |
+| Plain capacity busy or missing after a cheap failure | Skip to strong |
+| Seat missing or suspended | Never selected |
+| Three launches spent | `failed`, `retry budget exhausted` |
+
+Complex and unknown tasks only ever use strong seats.
+
+**Who decides.** The engine picks the rung and enforces the cap. The worker launches native coders, records
+`coder_record_native_observation` on dispatch and finish, and after a verified native failure calls
+`coder_retry_native` once:
+
+- `retry_native`: dispatch the returned preparation.
+- `retry_dispatched`: `coder_wait` on `job_id`.
+- `failed`: terminal.
+- Error `same_seat_repair_pending`: call `coder_prepare_native` again.
+- Error `seat_reassigned`: dispatch the listed tasks with the other call.
+
+### Reading first-attempt success and sample gaps
+
+`success_by_score` (`scripts/analyze_sdd_coder_usage.py`) counts first dispatches only, failures included.
+
+- **Trivial KPI**: cheap first attempts with outcome `merged`, over all settled trivial first attempts.
+- **Reported separately**: incomplete (no outcome), unscored and legacy rows.
+- **Proposed ceiling**: for each cheap identity, the highest contiguous score from zero with at least 12 settled
+  first attempts per score, no two-point component, and success no lower than at zero points.
+
+The report never writes configuration. An operator raises `cheap_max_points` (or a per-model `max_points`) by hand.
+
 ## The loop
 
 `sdd-worker`'s "## Orchestrator Loop (FEAT-549)" section runs, per wave. Every

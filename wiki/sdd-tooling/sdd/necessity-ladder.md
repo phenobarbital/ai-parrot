@@ -155,6 +155,60 @@ Human-facing reports end with one or two lines summarizing the assessment:
   the checkout and refresh affected references after rebase, retry or new feedback. Resume
   only from a reconciled task with fresh verification.
 
+## Command
+
+```bash
+parrot sdd spec ladder sdd/specs/<feature-name>.spec.md [--root .] [--json]
+```
+
+The `parrot sdd spec ladder` command checks a spec's Necessity Ladder table for mechanical Lean Review findings (L1–L5 and L9) and verifies the `Totals` line. It exits with:
+
+- `0` when the check passes or is skipped (no table)
+- `1` when at least one error finding is present
+- `2` when the table is invalid (unparseable or the spec file is unreadable)
+
+### Finding Matrix
+
+| Level | Code | Description |
+|---|---|---|
+| error | `module-without-row` | A `### Module N` heading has no ladder row |
+| error | `row-without-module` | A ladder row names a module with no `### Module N` heading |
+| error | `duplicate-row` | A module has more than one row |
+| error | `unknown-rung` | The Rung cell is not one of R2–R7 |
+| error | `evidence-missing` | An R2, R4 or R5 row cites no `path:NN` |
+| error | `evidence-path-missing` | A cited path does not exist under `--root` |
+| error | `evidence-line-out-of-range` | The cited file has fewer than `NN` lines |
+| error | `evidence-not-in-contract` | An R2 row's cited path does not appear in §6 |
+| error | `single-change-without-edit-site` | An R6 module has no MODIFY row in §6 Edit Sites |
+| error | `new-code-without-proof` | An R7 row does not contain both `Does NOT Exist` and `query:` |
+| error | `create-outside-new-module` | A CREATE row in Edit Sites belongs to no R7 module's `**Path**` list |
+| error | `undeclared-dependency` | A §7 External Dependencies package is in no tracked manifest and no R7 row names it |
+| warning | `new-code-without-test` | An R7 module has no §4 Unit Tests row |
+| warning | `test-for-reused-code` | A §4 Unit Tests row targets an R2–R6 module |
+| error | `totals-mismatch` | The `Totals` line is missing or disagrees with the rows and the `Deferred:` lines |
+| warning | `manifests-unreadable` | `git ls-files` failed, so L5 was not run |
+| error | `malformed-table` | The table has a row without six cells, or no rows (status `invalid`) |
+| error | `unreadable-spec` | The spec file cannot be read (status `invalid`) |
+
+### Sample Output
+
+Run against this feature's own spec (`<repo>` stands for the absolute checkout path):
+
+```
+<repo>/sdd/specs/sdd-spec-ladder-check.spec.md: pass — 5 modules, 0 error(s), 3 warning(s)
+  WARNING new-code-without-test: M4 — M4 is R7 with no §4 Unit Tests row
+  WARNING new-code-without-test: M5 — M5 is R7 with no §4 Unit Tests row
+  WARNING test-for-reused-code: M2 — §4 Unit Tests row targets M2 which is R6
+Ladder: reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 4 · deferred 4 · est. new LOC 331
+```
+
+### Statuses
+
+- **pass**: No error findings; warnings do not fail the check.
+- **fail**: At least one error finding is present.
+- **skipped**: The spec has no `#### Necessity Ladder` table.
+- **invalid**: The table exists but cannot be parsed (wrong column count, no rows, or the spec file is unreadable).
+
 ## Related
 
 - [Decision Audit](./decision-audit.md) — its consequence gate (`/sdd-spec` §5b) runs right after the

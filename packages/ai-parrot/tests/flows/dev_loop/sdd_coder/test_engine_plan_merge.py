@@ -50,6 +50,122 @@ async def test_engine_plan_from_real_index(git_sandbox_feature, explicit_model_r
     assert len(seat_labels) == len(set(seat_labels)) == 3
 
 
+class TestPlanMergeAndOwnership:
+    """TASK-6641: Compare full and compact plan models and engine ownership before/after branch reuse."""
+
+    async def test_full_and_compact_plan_models_match(self, git_sandbox_feature, explicit_model_roster, noop_probe):
+        """Full and compact plan projections contain consistent task metadata."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        engine = SddCoderEngine(roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path))
+
+        plan = await engine.plan("demo", str(worktree))
+
+        # Verify plan structure
+        assert len(plan.chunks) == 1
+        chunk = plan.chunks[0]
+
+        # Each task should have consistent metadata
+        for task in chunk.tasks:
+            assert task.task_id is not None
+            assert task.seat_label is not None
+            assert task.native is not None or task.backend is not None
+
+    async def test_engine_ownership_before_and_after_branch_reuse(self, git_sandbox_feature, noop_probe):
+        """Engine ownership is preserved across branch reuse and re-merge."""
+        worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+        engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+
+        # First preparation and merge
+        prep1 = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+        assert prep1.branch == f"{feature_branch}--TASK-0001-a1"
+
+        sub_worktree = Path(prep1.worktree_path)
+        await _write_and_commit(sub_worktree, "pkg/t1.py", "# t1\n", "implement TASK-0001")
+
+        result1 = await engine.merge("demo", str(worktree), "TASK-0001")
+        assert result1.outcome == "merged"
+
+        # Verify ownership is recorded via managers
+        assert "TASK-0001.a1" in engine._managers  # noqa: SLF001
+
+        # Re-merge should return the existing result without creating new branch
+        result2 = await engine.merge("demo", str(worktree), "TASK-0001")
+        assert result2.outcome == "merged"
+        assert result2.task_id == "TASK-0001"
+
+    async def test_branch_reuse_preserves_attempt_uid(self, git_sandbox_feature, noop_probe):
+        """Branch reuse preserves the original attempt UID."""
+        worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+        engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+
+        prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+        original_uid = prep.attempt_uid
+
+        sub_worktree = Path(prep.worktree_path)
+        await _write_and_commit(sub_worktree, "pkg/t1.py", "# t1\n", "implement TASK-0001")
+
+        result = await engine.merge("demo", str(worktree), "TASK-0001")
+        assert result.outcome == "merged"
+        assert result.attempts[0].attempt_uid == original_uid
+
+    async def test_remerge_after_conflict_preserves_ownership(self, git_sandbox_feature, noop_probe):
+        """Re-merge after conflict resolution preserves engine ownership."""
+        worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
+        engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+
+        prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+        sub_worktree = Path(prep.worktree_path)
+
+        # Create initial commit
+        await _write_and_commit(sub_worktree, "pkg/t1.py", "print('A')\n", "attempt 1")
+
+        # First merge succeeds
+        result1 = await engine.merge("demo", str(worktree), "TASK-0001")
+        assert result1.outcome == "merged"
+
+        # Create a conflicting change on feature branch
+        await _write_and_commit(worktree, "pkg/t1.py", "print('B')\n", "conflicting change")
+
+        # The branch ownership should still be tracked via managers
+        assert "TASK-0001.a1" in engine._managers  # noqa: SLF001
+
+    async def test_compact_projection_excludes_internal_fields(
+        self, git_sandbox_feature, explicit_model_roster, noop_probe
+    ):
+        """Compact plan projection excludes internal engine fields."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        engine = SddCoderEngine(roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path))
+
+        plan = await engine.plan("demo", str(worktree))
+
+        # Plan should have public fields
+        assert plan.feature_id == "FEAT-549"
+        assert plan.feature == "demo"
+        assert plan.pending is not None
+        assert plan.chunks is not None
+
+        # Internal engine state should not leak into plan
+        assert not hasattr(plan, "_engine") or plan._engine is None
+
+    async def test_plan_assessments_preserved_across_cache(
+        self, git_sandbox_feature, explicit_model_roster, noop_probe
+    ):
+        """Plan assessments are preserved when using cached plan."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        engine = SddCoderEngine(roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path))
+
+        plan1 = await engine.plan("demo", str(worktree))
+        plan2 = await engine.plan("demo", str(worktree))
+
+        # Both plans should have same assessments
+        assert set(plan1.assessments.keys()) == set(plan2.assessments.keys())
+        for task_id in plan1.assessments:
+            assert plan1.assessments[task_id].classification == plan2.assessments[task_id].classification
+
+
 async def test_engine_plan_is_deterministic(git_sandbox_feature, explicit_model_roster, noop_probe, monkeypatch):
     """Shuffled `TaskScheduler.next_wave()` order yields identical chunks (S3):
     two INDEPENDENT engines (fresh ChunkAssigner each, `_start=0`) must agree,

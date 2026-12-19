@@ -177,6 +177,8 @@ stay with the thinking model — eligibility never delegates a design choice.
    - Open Questions with resolved/unresolved state preserved
    - Run the Lean Review (full procedure §5a, checks L1–L10) before the consequence gate; never
      set `**Status**: approved` while a check fails. Print the `Ladder:` line in the output.
+     Write the table's `Totals` line, then start with `parrot sdd spec ladder <spec>` (exit 0
+     pass/skipped · 1 findings · 2 invalid); re-run it after any fix that changes the table.
 10b. Consequence gate (FEAT-784):
    - `parrot sdd spec consequences <spec> --render`, then the same without `--render`
    - exit 0 pass/skipped · 1 conflict · 2 invalid · 3 incomplete/stale/missing

@@ -220,3 +220,16 @@ def test_namespace_for_uses_contract_digest():
     assert gc.namespace_for(feature_id="FEAT-1", base_ref="origin/dev", contract=contract) == gc.cache_namespace(
         feature_id="FEAT-1", base_ref="origin/dev", contract_digest=contract.digest
     )
+
+
+def test_a_target_edited_while_it_ran_is_not_recorded(git_repo):
+    """issue:4653ba25864e: a green result must not vouch for content that was never run."""
+    plan = _plan(git_repo, TEST)
+    launched = gc.target_keys(git_repo, plan)
+    with (git_repo / TEST).open("a", encoding="utf-8") as handle:
+        handle.write("\n\ndef test_added_while_running():\n    assert False\n")
+    _green(git_repo, plan, launched=launched)
+    assert gc.filter_cached(git_repo, plan, namespace=NS).cached == ()
+
+    _green(git_repo, plan, launched=gc.target_keys(git_repo, plan))
+    assert gc.filter_cached(git_repo, plan, namespace=NS).cached == (TEST,)

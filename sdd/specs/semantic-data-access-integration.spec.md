@@ -16,7 +16,7 @@ e2e:
 **Feature ID**: FEAT-1049
 **Date**: 2026-12-19
 **Author**: Jesus Lara with Codex
-**Status**: review
+**Status**: approved
 **Target version**: next dev release
 
 [Proposal](../proposals/semantic-data-access-integration.proposal.md) · [Research and decisions U1–U3](../state/FEAT-1047/synthesis.json). FEAT-1047 identifies the proposal research. The feature ledger assigned FEAT-1049 to this specification.

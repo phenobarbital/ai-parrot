@@ -10,10 +10,11 @@ private, content-addressed snapshot kept OUTSIDE Git and outside any worker-cont
 * ``untracked``  -- every untracked file, byte for byte, with its mode
 * ``ignored``    -- ignored files the task DECLARED as deliverables (never other ignored files)
 
-Capture is fail-closed: anything it cannot store (too large, unreadable, a symlink target outside the root,
-credential-like names, an inventory that changed while reading) is listed explicitly and marks the snapshot
-incomplete, and the original work is never touched. Holds record ownership before work starts so an interrupted
-run stays identifiable; a missing hold or snapshot is never permission to delete.
+Capture is fail-closed: anything it cannot store (too large, unreadable, a path under a directory that resolves outside
+the root, credential-like names, an inventory that changed while reading) is listed explicitly and marks the snapshot
+incomplete, and the original work is never touched. A symlink is stored as a link entry (its target text only): it is
+never followed, previewed or transferred, so it cannot write outside the candidate. Holds record ownership before work
+starts so an interrupted run stays identifiable; a missing hold or snapshot is never permission to delete.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import stat
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from parrot.flows.dev_loop.procs import git_env
 from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
@@ -48,6 +49,8 @@ _PATCH_LAYER_ORDER = ("committed", "staged", "unstaged")
 MAX_BLOB_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 GIT_CAPTURE_TIMEOUT_S = 120.0
+_LITERAL_PATHSPECS: Dict[str, str] = {"GIT_LITERAL_PATHSPECS": "1"}
+"""Only for git calls whose pathspecs a seat or reviewer chose; capture's credential filters need magic."""
 _CHUNK = 1024 * 1024
 _ATTEMPT_UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _EXECUTION_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -85,6 +88,11 @@ class _TooLarge(Exception):
 
 def _canonical(model: Any) -> bytes:
     return json.dumps(model, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _resolution_payload(res: RecoveryResolution) -> Dict[str, Any]:
+    """Canonical resolution payload (FEAT-1050): defaulted fields are omitted so pre-change payloads keep their digest."""
+    return res.model_dump(mode="json", exclude_defaults=True)
 
 
 def _snapshot_digest(snapshot: RecoverySnapshot) -> str:
@@ -155,6 +163,19 @@ def _safe_relpath(rel: str) -> bool:
     return all(part not in ("", ".", "..") for part in rel.split("/"))
 
 
+def _stat_digest_sync(path: str, head: bytes, index: bytes, names: Set[str]) -> str:
+    """Digest of HEAD, the index and the lstat of every name (blocking; called through ``asyncio.to_thread``)."""
+    h = hashlib.sha256()
+    h.update(head + b"\0" + hashlib.sha256(index).digest())
+    for name in sorted(names):
+        try:
+            st = os.lstat(os.path.join(path, name))
+            h.update(f"\0{name}\0{st.st_mode}\0{st.st_size}\0{st.st_mtime_ns}".encode("utf-8", "surrogateescape"))
+        except OSError:
+            h.update(f"\0{name}\0missing".encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
 async def _inventory(path: str, declared: Sequence[str]) -> str:
     """Digest of HEAD, the index and the stat of every changed/untracked/declared-ignored path."""
     try:
@@ -167,19 +188,13 @@ async def _inventory(path: str, declared: Sequence[str]) -> str:
         names.update(
             _split_nul(
                 await _git_bytes(
-                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path
+                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared],
+                    path,
+                    env_extra=_LITERAL_PATHSPECS,
                 )
             )
         )
-    h = hashlib.sha256()
-    h.update(head + b"\0" + hashlib.sha256(index).digest())
-    for name in sorted(names):
-        try:
-            st = os.lstat(os.path.join(path, name))
-            h.update(f"\0{name}\0{st.st_mode}\0{st.st_size}\0{st.st_mtime_ns}".encode("utf-8", "surrogateescape"))
-        except OSError:
-            h.update(f"\0{name}\0missing".encode("utf-8", "surrogateescape"))
-    return h.hexdigest()
+    return await asyncio.to_thread(_stat_digest_sync, path, head, index, names)
 
 
 def _redact(text: str) -> str:
@@ -199,21 +214,55 @@ def _excerpt(data: bytes) -> Tuple[str, str]:
     return _redact(text[:EXCERPT_CHARS]), ""
 
 
+_C_ESCAPES = {b"a": b"\a", b"b": b"\b", b"t": b"\t", b"n": b"\n", b"v": b"\v", b"f": b"\f", b"r": b"\r"}
+_QUOTED_PATH = rb'"(?:[^"\\]|\\.)*"'
+
+
+def _git_path(token: bytes) -> bytes:
+    """One path as git prints it in a patch header (C-quoted or plain), minus the TAB git adds after a space."""
+    token = token.rstrip(b"\t")
+    if len(token) >= 2 and token.startswith(b'"') and token.endswith(b'"'):
+
+        def _one(m: "re.Match[bytes]") -> bytes:
+            esc = m.group(1)
+            return bytes([int(esc, 8) & 0xFF]) if len(esc) == 3 else _C_ESCAPES.get(esc, esc)
+
+        token = re.sub(rb"\\([0-7]{3}|.)", _one, token[1:-1], flags=re.DOTALL)
+    return token
+
+
+def _diff_header_paths(line: bytes) -> Optional[Tuple[bytes, bytes]]:
+    """``(a, b)`` of a ``diff --git`` line, decoded, without ``a/`` / ``b/``; None when it cannot be split."""
+    if not line.startswith(b"diff --git "):
+        return None
+    rest = line[len(b"diff --git ") :]
+    m = re.fullmatch(rb"(%s) (%s|.+)|(.+?) (%s)" % (_QUOTED_PATH, _QUOTED_PATH, _QUOTED_PATH), rest, flags=re.DOTALL)
+    half = len(rest) // 2
+    if m:
+        a, b = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+    elif len(rest) % 2 == 1 and rest[half : half + 1] == b" ":
+        a, b = rest[:half], rest[half + 1 :]  # plain "a/X b/X": the same name on both sides
+    else:
+        return None
+    a, b = _git_path(a), _git_path(b)
+    return (a[2:], b[2:]) if a.startswith(b"a/") and b.startswith(b"b/") else None
+
+
 def _patch_sections(layer: str, data: bytes) -> List[Dict[str, Any]]:
     """Split one layer patch into per-path preview items (bytes are never applied or executed)."""
     items: List[Dict[str, Any]] = []
     for chunk in re.split(rb"(?m)^(?=diff --git )", data):
         if not chunk.startswith(b"diff --git "):
             continue
-        head = chunk.split(b"\n", 1)[0].decode("utf-8", "replace")
-        plus = re.search(rb"(?m)^\+\+\+ b/(.+)$", chunk)
+        head = chunk.split(b"\n", 1)[0]
+        plus = re.search(rb"(?m)^\+\+\+ (.+)$", chunk)
         rename = re.search(rb"(?m)^rename to (.+)$", chunk)
-        if plus:
-            path = plus.group(1).decode("utf-8", "replace")
-        elif rename:
-            path = rename.group(1).decode("utf-8", "replace")
+        plus_path, pair = (_git_path(plus.group(1)) if plus else b""), _diff_header_paths(head)
+        if plus_path.startswith(b"b/"):
+            raw = plus_path[2:]
         else:
-            path = head.rsplit(" b/", 1)[-1] if " b/" in head else head
+            raw = _git_path(rename.group(1)) if rename else (pair[1] if pair else head)
+        path = raw.decode("utf-8", "replace")
         if b"GIT binary patch" in chunk or b"\nBinary files " in chunk:
             text, reason = "", "binary"
         else:
@@ -351,6 +400,15 @@ class RecoveryStore:
         """True while *attempt_uid* has an unreleased hold in this process."""
         return attempt_uid in self._held
 
+    def hold_record(self, attempt_uid: str) -> Optional[Dict[str, Any]]:
+        """The in-memory hold record of *attempt_uid*, else its durable hold.json; None when unknown (sync, disk I/O)."""
+        record = self._held.get(attempt_uid)
+        if record is not None:
+            return record
+        if self.root is None or not _ATTEMPT_UID_RE.fullmatch(attempt_uid or ""):
+            return None
+        return self._read_json(self._attempt_dir(attempt_uid) / "hold.json")
+
     # -- capture -------------------------------------------------------------
 
     async def capture(
@@ -465,7 +523,9 @@ class RecoveryStore:
         if declared:
             ignored = _split_nul(
                 await _git_bytes(
-                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared], path
+                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared],
+                    path,
+                    env_extra=_LITERAL_PATHSPECS,
                 )
             )
         declared_set = set(declared)
@@ -487,12 +547,12 @@ class RecoveryStore:
                 excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="outside_root"))
                 continue
             try:
-                st = os.lstat(full)
+                st = await asyncio.to_thread(os.lstat, full)
             except OSError:
                 excluded.append(RecoveryExcluded(layer=layer, path=rel, reason="unreadable"))
                 continue
             if stat.S_ISLNK(st.st_mode):
-                target = os.readlink(full)
+                target = await asyncio.to_thread(os.readlink, full)
                 blobs.append(RecoveryBlob(layer=layer, kind="symlink", path=rel, mode=st.st_mode, link_target=target))
                 continue
             if not stat.S_ISREG(st.st_mode):
@@ -838,6 +898,14 @@ class RecoveryStore:
         data.update(context)
         return data
 
+    def is_recorded(self, attempt_uid: str, res: RecoveryResolution) -> bool:
+        """Whether exactly this decision is already on disk, so its route and budget were accepted before."""
+        if self.root is None or not _ATTEMPT_UID_RE.fullmatch(attempt_uid):
+            return False
+        stored = self._read_json(self._attempt_dir(attempt_uid) / "decision.json")
+        digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
+        return bool(stored) and stored.get("payload_digest") == digest
+
     def completed_resolution(
         self, attempt_uid: str, execution_id: str, worktree: str, task_id: str, res: RecoveryResolution
     ) -> Optional[Dict[str, Any]]:
@@ -859,7 +927,7 @@ class RecoveryStore:
         if not stored:
             return None
         receipt = RecoveryReceipt.model_validate(stored)
-        digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
         if receipt.reviewer_execution_id != execution_id or receipt.attempt_uid != attempt_uid:
             raise RecoveryReviewError("recovery_scope_mismatch", "decision owner mismatch")
         if receipt.payload_digest != digest:
@@ -897,6 +965,8 @@ class RecoveryStore:
             receipt, is_new = await asyncio.to_thread(
                 self._resolve_sync, attempt_uid, execution_id, resolution, classify
             )
+            # decision.json is written before the hold is released. If the release fails, the hold stays held and an
+            # identical replay returns the stored receipt and retries the release, so this order is safe.
             if receipt.decision == "discard":
                 await self._release_locked(attempt_uid)
             return receipt, is_new
@@ -906,7 +976,7 @@ class RecoveryStore:
     ) -> Tuple[RecoveryReceipt, bool]:
         record, snapshot, directory = self._load_review_target(attempt_uid, execution_id)
         attempt_dir = self._attempt_dir(attempt_uid)
-        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        payload_digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
 
         def _existing() -> Optional[RecoveryReceipt]:
             stored = self._read_json(attempt_dir / "decision.json")
@@ -922,6 +992,14 @@ class RecoveryStore:
         prior = _existing()
         if prior is not None:
             return prior, False
+        if res.decision != "discard":
+            sibling = self._sibling_handoff_sync(attempt_uid, execution_id, record)
+            if sibling:
+                raise RecoveryReviewError(
+                    "recovery_conflict",
+                    f"task {record.get('task_id', '')} already has a reviewed handoff in attempt {sibling}; at most one "
+                    f"attempt per task may hand off work -- resolve attempt {attempt_uid} with decision=discard",
+                )
         revision = int(record.get("revision", 1))
         if res.snapshot_digest != snapshot.digest or res.revision != revision:
             raise RecoveryReviewError("recovery_stale", "resolution targets a superseded snapshot or revision")
@@ -956,6 +1034,15 @@ class RecoveryStore:
             raise RecoveryReviewError("recovery_review_required", "adoption requires every change")
         if res.decision != "discard" and "reuse" not in actions:
             raise RecoveryReviewError("recovery_review_required", "a reuse decision needs at least one reused path")
+        if res.decision == "redispatch" and len(res.repair_unsuitable) < 3:
+            raise RecoveryReviewError(
+                "recovery_review_required",
+                "redispatch requires repair_unsuitable: why a repair on the same seat cannot fix it",
+            )
+        if res.decision in ("salvage", "reuse") and len(res.remaining_work) < 3:
+            raise RecoveryReviewError(
+                "recovery_review_required", "salvage requires remaining_work: what the selected subset leaves undone"
+            )
         if res.decision == "discard" and not snapshot.complete:
             raise RecoveryReviewError(
                 "recovery_review_required", "the snapshot is incomplete; the original attempt must be retained"
@@ -974,7 +1061,7 @@ class RecoveryStore:
             decided_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
         # Keep the original reasons and evidence private, keyed by the winning receipt digest.
-        _atomic_write(attempt_dir / f"review-{payload_digest}.json", _canonical(res.model_dump(mode="json")))
+        _atomic_write(attempt_dir / f"review-{payload_digest}.json", _canonical(_resolution_payload(res)))
         tmp = attempt_dir / f".decision.{uuid.uuid4().hex}.tmp"
         _atomic_write(tmp, _canonical(receipt.model_dump(mode="json")))
         try:
@@ -1070,7 +1157,7 @@ class RecoveryStore:
         if not stored:
             raise RecoveryReviewError("recovery_review_required", "no recorded decision to transfer")
         receipt = RecoveryReceipt.model_validate(stored)
-        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        payload_digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
         if receipt.payload_digest != payload_digest or receipt.snapshot_digest != snapshot.digest:
             raise RecoveryReviewError("recovery_stale", "the resolution does not match the recorded decision")
         if receipt.decision == "discard" or receipt.state != "pending_transfer":
@@ -1090,7 +1177,7 @@ class RecoveryStore:
         directory: Path,
     ) -> Dict[str, Any]:
         attempt_dir = self._attempt_dir(attempt_uid)
-        payload_digest = hashlib.sha256(_canonical(res.model_dump(mode="json"))).hexdigest()
+        payload_digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
         if not snapshot.complete:
             raise RecoveryReviewError(
                 "recovery_review_required", "the snapshot is incomplete; no partial transfer is allowed"
@@ -1117,7 +1204,9 @@ class RecoveryStore:
             await _git_bytes(["merge-base", "--is-ancestor", snapshot.base_ref, current_ref], base_cwd)
             drift = _split_nul(
                 await _git_bytes(
-                    ["diff", "--name-only", "-z", snapshot.base_ref, current_ref, "--", *by_path], base_cwd
+                    ["diff", "--name-only", "-z", snapshot.base_ref, current_ref, "--", *by_path],
+                    base_cwd,
+                    env_extra=_LITERAL_PATHSPECS,
                 )
             )
         except RecoveryCaptureError as exc:
@@ -1153,7 +1242,7 @@ class RecoveryStore:
             return "unsafe path"
         if _CREDENTIAL_RE.search(rel):
             return "credential-like path"
-        if any(ch in rel for ch in "*?[]\\") or rel.startswith(".git/") or "/.git/" in rel or rel == ".git":
+        if any(ch in rel for ch in "*?[]\\") or rel.startswith((".git/", ":")) or "/.git/" in rel or rel == ".git":
             return "reserved or pattern path"
         return ""
 
@@ -1162,7 +1251,7 @@ class RecoveryStore:
     ) -> Dict[str, Any]:
         dest = cand / rel
         _private_dir(dest.parent)
-        if dest.exists() or dest.is_symlink():
+        if await asyncio.to_thread(os.path.lexists, dest):
             raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: collision in the candidate")
         file_blob = next((b for b in snapshot.blobs if b.layer == layer and b.kind == "file" and b.path == rel), None)
         if file_blob is not None:
@@ -1180,18 +1269,28 @@ class RecoveryStore:
         section = self._patch_section((directory / patch_blob.blob).read_bytes(), rel)
         # A staged/unstaged patch is relative to HEAD/the index, not to ``base_ref``: replaying it on the base
         # would silently drop an earlier layer's change to the same path and invent a version that never existed.
-        header = f"diff --git a/{rel} b/{rel}".encode("utf-8", "surrogateescape")
+        want = rel.encode("utf-8", "surrogateescape")
         for earlier in _PATCH_LAYER_ORDER[: _PATCH_LAYER_ORDER.index(layer)] if layer in _PATCH_LAYER_ORDER else ():
             other = next((b for b in snapshot.blobs if b.layer == earlier and b.kind == "patch"), None)
-            if other is not None and header in (directory / other.blob).read_bytes():
+            if other is not None and any(
+                _diff_header_paths(h) == (want, want)
+                for h in re.findall(rb"(?m)^diff --git [^\n]*", (directory / other.blob).read_bytes())
+            ):
                 raise RecoveryReviewError(
                     "recovery_scope_mismatch",
                     f"{rel}: also changed in the {earlier} layer; the {layer} patch alone is not a version the attempt had",
                 )
         try:
+            await _git_bytes(["rev-parse", "--verify", "--quiet", f"{snapshot.base_ref}^{{commit}}"], base_cwd)
+        except RecoveryCaptureError as exc:
+            raise RecoveryReviewError("recovery_stale", f"{rel}: the recorded base is not a commit: {exc}") from exc
+        creates = re.search(rb"(?m)^new file mode ", section) is not None
+        try:
             base = await _git_bytes(["show", f"{snapshot.base_ref}:{rel}"], base_cwd)
-        except RecoveryCaptureError:
-            base = b""  # a file the attempt created
+        except RecoveryCaptureError as exc:
+            if not creates:
+                raise RecoveryReviewError("recovery_stale", f"{rel}: the base version cannot be read: {exc}") from exc
+            base = b""  # absent at the verified base: a file the attempt created
         if base:
             await asyncio.to_thread(_atomic_write, dest, base)
         patch_file = cand / f".{uuid.uuid4().hex}.patch"
@@ -1214,9 +1313,9 @@ class RecoveryStore:
     @staticmethod
     def _patch_section(data: bytes, rel: str) -> bytes:
         """The single ``diff --git`` section of *rel*; renames, deletions and mode-only changes are refused."""
-        wanted = f"diff --git a/{rel} b/{rel}".encode("utf-8", "surrogateescape")
+        want = rel.encode("utf-8", "surrogateescape")
         for chunk in re.split(rb"(?m)^(?=diff --git )", data):
-            if chunk.split(b"\n", 1)[0] != wanted:
+            if _diff_header_paths(chunk.split(b"\n", 1)[0]) != (want, want):
                 continue
             if re.search(rb"(?m)^(rename (from|to) |deleted file mode |old mode |new mode |copy (from|to) )", chunk):
                 raise RecoveryReviewError("recovery_scope_mismatch", f"{rel}: rename, delete or mode change")
@@ -1250,22 +1349,37 @@ class RecoveryStore:
 
     # -- durable retention across cleanup and restart (FEAT-1039 M5) -------------------------------------
 
+    def _sibling_handoff_sync(self, attempt_uid: str, execution_id: str, record: Dict[str, Any]) -> str:
+        """Return another attempt of the same task whose non-discard handoff is still unspent, else an empty string.
+
+        FEAT-1050 (issue:fef87537cbce): a task may carry at most one reviewed handoff; a second one would make
+        pending_seed ambiguous forever.
+        """
+        worktree = record.get("meta", {}).get("feature_worktree")
+        handoffs = self._unspent_handoffs(execution_id, record.get("task_id"), worktree)
+        return next((uid for uid, _hold, _directory, _receipt in handoffs if uid != attempt_uid), "")
+
+    def _unspent_handoffs(
+        self, execution_id: str, task_id: Optional[str], worktree: Optional[str]
+    ) -> Iterator[Tuple[str, Dict[str, Any], Path, Dict[str, Any]]]:
+        """Yield (uid, hold, directory, receipt) of each non-discard decision of the task not yet seeded."""
+        for uid, hold in sorted(self._inventory_sync().items()):
+            if not self.owned_by(hold, execution_id):
+                continue
+            if hold.get("task_id") != task_id or hold.get("meta", {}).get("feature_worktree") != worktree:
+                continue
+            directory = self._attempt_dir(uid)
+            receipt = self._read_json(directory / "decision.json")
+            if receipt and receipt.get("decision") != "discard" and not (directory / "seeded.json").exists():
+                yield uid, hold, directory, receipt
+
     def pending_seed(self, execution_id: str, task_id: str, worktree: str) -> Optional[Dict[str, Any]]:
         """Find the verified handoff for the next authorized attempt, including after restart."""
         if not execution_id:
             return None
         found = None
-        for uid, hold in self._inventory_sync().items():
-            if (
-                hold["state"] != "released"
-                or not self.owned_by(hold, execution_id)
-                or hold.get("task_id") != task_id
-                or hold.get("meta", {}).get("feature_worktree") != worktree
-            ):
-                continue
-            directory = self._attempt_dir(uid)
-            receipt = self._read_json(directory / "decision.json")
-            if not receipt or receipt["decision"] == "discard" or (directory / "seeded.json").exists():
+        for uid, hold, directory, receipt in self._unspent_handoffs(execution_id, task_id, worktree):
+            if hold["state"] != "released":
                 continue
             digest = receipt["payload_digest"]
             evidence = self._read_json(directory / f"review-{digest}.json")
@@ -1280,12 +1394,19 @@ class RecoveryStore:
                 or transfer.get("request_id") != receipt["request_id"]
                 or set(transfer["files"]) != {d["path"] for d in evidence["paths"] if d["action"] == "reuse"}
             ):
-                raise RecoveryReviewError("recovery_stale", "ambiguous or unverifiable recovery handoff")
+                raise RecoveryReviewError(
+                    "recovery_stale",
+                    f"ambiguous or unverifiable recovery handoff for {task_id}: attempt {uid}"
+                    + (f" and attempt {found['uid']}" if found is not None else ""),
+                )
+            notes = "".join(
+                f"\n{key}: {evidence[key]}" for key in ("remaining_work", "repair_unsuitable") if evidence.get(key)
+            )
             found = {
                 "uid": uid,
                 "seat": hold["meta"].get("seat_label", ""),
                 "decision": evidence["decision"],
-                "brief": f"Reviewed {evidence['decision']}: {evidence['reason']}\n{evidence['review_evidence']}",
+                "brief": f"Reviewed {evidence['decision']}: {evidence['reason']}\n{evidence['review_evidence']}{notes}",
                 "transfer": transfer,
             }
         return found
@@ -1297,7 +1418,9 @@ class RecoveryStore:
         async with self.lock_for(uid):
             try:
                 drift = await _git_bytes(
-                    ["diff", "--name-only", "-z", transfer["base_ref"], "HEAD", "--", *transfer["files"]], path
+                    ["diff", "--name-only", "-z", transfer["base_ref"], "HEAD", "--", *transfer["files"]],
+                    path,
+                    env_extra=_LITERAL_PATHSPECS,
                 )
                 if drift:
                     raise RecoveryReviewError("recovery_stale", "selected base changed before dispatch")
@@ -1476,6 +1599,15 @@ class RecoveryStore:
                 with contextlib.suppress(OSError, RecoveryCaptureError):
                     purged += 1 if await asyncio.to_thread(self._purge_sync, uid) else 0
         return purged
+
+    def hold_cause(self, attempt_uid: str) -> Optional[str]:
+        """Recovery cause recorded on *attempt_uid*'s hold; ``None`` without a hold or a cause (FEAT-1050 M3).
+
+        Sync (``hold_record`` may read ``hold.json``): call it through ``asyncio.to_thread`` from async code.
+        """
+        record = self.hold_record(attempt_uid)
+        cause = record.get("cause") if record else None
+        return str(cause) if cause else None
 
     def _metrics_sync(self) -> Dict[str, Any]:
         counts: Dict[Tuple[str, str, str, str], int] = {}

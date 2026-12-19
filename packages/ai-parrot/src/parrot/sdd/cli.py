@@ -366,6 +366,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         },
         "prune-intake": ("prune_intake", (), "Prune stale /sdd-spec intake staging."),
         "consequences": ("check_spec_consequences", (), "Decision-audit gate for a spec (FEAT-784)."),
+        "ladder": ("check_spec_ladder", (), "Check a spec's Necessity Ladder (FEAT-909)."),
     },
     "brief": {v: ("brief_meta", (v,), f"brief_meta {v}") for v in ("plan", "write-index")},
     "docs": {
