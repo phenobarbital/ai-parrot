@@ -52,6 +52,10 @@ Warnings (exit 0):
     ``## Files to Create / Modify`` (FEAT-563).
   * ``test-contract-task-tests-uncovered`` — a task validation test file is
     absent from the ``test_contract`` operands (FEAT-699).
+  * ``host-protected-target`` — a task declares host-applied agent configuration
+    (``.claude/agents|commands|hooks|skills|workflows/``, ``.claude/settings*.json``) that no
+    coder seat may write and finalize refuses, and its ``parallelism_notes`` do not say
+    ``host-applied`` (issue:2dbafd651d08).
 
 Usage:
     python -m scripts.sdd.check_task_graph sdd/tasks/index/<feature>.json [--root .] [--json]
@@ -67,6 +71,7 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, Field
 
+from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
 from parrot.sdd.config import SddConfigError, load_sdd_config
 
 PARALLEL_SEMANTICS = "exclusive"
@@ -678,6 +683,21 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
                         message=f"{tid} is exclusive but names no resource",
                     )
                 )
+    for tid, task in tasks.items():
+        protected = [path for path in task.files if is_protected_agent_config(path)]
+        if protected and re.search(r"\bhost-applied\b", task.notes, re.I) is None:
+            add(
+                Finding(
+                    level="warning",
+                    code="host-protected-target",
+                    tasks=[tid],
+                    message=(
+                        f"{tid} declares host-applied agent configuration ({', '.join(protected)}): no coder seat may "
+                        "write it and finalize refuses a commit that changes it; apply that edit from the host, or say "
+                        "host-applied in parallelism_notes and close the task from the host with parrot sdd task close"
+                    ),
+                )
+            )
     try:
         test_command = load_sdd_config(root).test_command
     except SddConfigError as exc:

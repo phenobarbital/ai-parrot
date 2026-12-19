@@ -501,3 +501,33 @@ def test_directory_contract_operand_is_malformed(tmp_path):
     assert len(malformed) == 1
     assert malformed[0].level == "error"
     assert "tests/flows" in malformed[0].message
+
+
+def test_host_protected_target_is_warned(tmp_path):
+    """issue:2dbafd651d08: a task declaring host-applied agent configuration is flagged at decomposition."""
+    index = _repo(tmp_path, [{"id": "TASK-1", "files": {".claude/commands/x.md": "MODIFY", "src/a.py": "MODIFY"}}])
+    report = check_graph(index, tmp_path)
+    found = [f for f in report.findings if f.code == "host-protected-target"]
+    assert len(found) == 1
+    assert found[0].level == "warning"
+    assert found[0].tasks == ["TASK-1"]
+    assert ".claude/commands/x.md" in found[0].message
+    assert "src/a.py" not in found[0].message
+    assert report.errors == []
+
+
+def test_host_protected_target_silenced_by_host_applied_note(tmp_path):
+    """A host-applied note acknowledges the target; .claude/rules/ is not agent configuration."""
+    index = _repo(
+        tmp_path,
+        [
+            {
+                "id": "TASK-1",
+                "files": {".claude/commands/x.md": "MODIFY"},
+                "notes": "host-applied: the host applies .claude/commands/x.md",
+            },
+            {"id": "TASK-2", "files": {".claude/rules/x.md": "CREATE"}},
+        ],
+    )
+    report = check_graph(index, tmp_path)
+    assert [f for f in report.findings if f.code == "host-protected-target"] == []
