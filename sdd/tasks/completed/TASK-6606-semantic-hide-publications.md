@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6605
@@ -120,4 +120,16 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6606
+- Feature: semantic-data-access-integration
+- Implementation SHA: e1c3358dd865107f3d417cebac2d9d425d06aa4e
+- Closed at (UTC): 2026-12-19T02:25:38+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review | No corrections. |
+| seat_summary | Seats: mistral (mistral.devstral-2-123b, held: undeclared scratch file, salvaged) then glm (nova, zai.glm-4.7-flash) · Attempts: 2 · Duration: 238.77s · Tokens: 1229308/4929 |
