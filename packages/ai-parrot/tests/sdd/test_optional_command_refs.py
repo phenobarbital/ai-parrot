@@ -141,6 +141,10 @@ def _bash_block(text: str, marker: str) -> str:
     return text[start : text.index("```", start)]
 
 
+#: every project a Jira write targets in /sdd-tojira: the resolved project, never a site key.
+_PROJECT_REF = re.compile(r'project_key="([^"]*)"|"project": \{"key": "([^"]*)"\}|project = (\\"[^\\]*\\"|\S+)')
+
+
 @pytest.mark.parametrize("source", sorted(_JIRA_ASSETS))
 def test_portable_jira_commands(source: str) -> None:
     """Jira commands ship no site default, keep their duplicate and confirmation gates, and match their source."""
@@ -150,24 +154,38 @@ def test_portable_jira_commands(source: str) -> None:
     kind = ("skill " if source.endswith("SKILL.md") else "") + ("tojira" if "tojira" in source else "fromjira")
     missing = [phrase for phrase in _JIRA_REQUIRED[kind] if phrase not in text]
     assert not missing, f"{source}: missing {missing}"
+    if kind == "tojira":
+        preview = text[text.index("#### 1d. Announce mode") : text.index("### 2. Extract Spec Content")]
+        assert "Proceed? (y/N)" in preview, "the preview no longer asks before writing to Jira"
+        projects = {next(group for group in match.groups() if group) for match in _PROJECT_REF.finditer(text)}
+        assert projects == {"<PROJECT>", '\\"<PROJECT>\\"'}, f"{source}: Jira writes target {projects}"
     assert text == (_REPO / _JIRA_ASSETS[source]).read_text(encoding="utf-8"), f"{source}: differs from its source"
 
 
 @pytest.mark.parametrize(
-    ("explicit", "configured", "expected"),
-    [("MINE", "CONFIGURED", "MINE"), ("", "CONFIGURED", "CONFIGURED"), ("", None, None), ("MINE", None, "MINE")],
+    ("ticket", "explicit", "configured", "expected"),
+    [
+        ("", "MINE", "CONFIGURED", "MINE"),
+        ("", "", "CONFIGURED", "CONFIGURED"),
+        ("", "", None, None),
+        ("", "MINE", None, "MINE"),
+        ("", "   ", "CONFIGURED", "CONFIGURED"),
+        ("", "", "   ", None),
+        ("XYZ-123", "", None, "XYZ"),
+        ("XYZ-123", "MINE", "CONFIGURED", "XYZ"),
+    ],
 )
 @pytest.mark.parametrize("source", _TOJIRA)
 def test_tojira_resolves_project_or_stops(
-    source: str, explicit: str, configured: str | None, expected: str | None, tmp_path: Path
+    source: str, ticket: str, explicit: str, configured: str | None, expected: str | None, tmp_path: Path
 ) -> None:
-    """`--project` wins over `jira.project`; with neither, the command stops before any Jira call."""
+    """A known ticket keeps its project; else `--project` wins over `jira.project`; with neither, it stops."""
     _require_jq()
     snippet = _bash_block((_ASSETS / source).read_text(encoding="utf-8"), "# Resolve the target project")
     config = {"base_branch": "dev"} if configured is None else {"base_branch": "dev", "jira": {"project": configured}}
     (tmp_path / "sdd").mkdir()
     (tmp_path / "sdd/config.json").write_text(json.dumps(config), encoding="utf-8")
-    script = f'PROJECT_ARG="{explicit}"\n{snippet}\necho "PROJECT=$PROJECT"\n'
+    script = f'set -u\nPROJECT_ARG="{explicit}"\nTICKET_KEY="{ticket}"\n{snippet}\necho "PROJECT=$PROJECT"\n'
 
     result = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True)
 
@@ -178,24 +196,41 @@ def test_tojira_resolves_project_or_stops(
     else:
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines()[-1] == f"PROJECT={expected}"
+        assert ("differs from XYZ-123" in result.stderr) == (ticket != "" and explicit != "")
 
 
-@pytest.mark.parametrize(("ac_fields", "expected"), [("", "1. first\n2. second"), ("customfield_1", "from field")])
+_HTML_DESCRIPTION = (
+    "<p>Intro, see the acceptance criteria below.</p><h2>Acceptance Criteria</h2>"
+    "<ol><li>first</li><li>second</li></ol><h2>Notes</h2><p>out of scope</p>"
+)
+
+
+@pytest.mark.parametrize(
+    ("ac_fields", "description", "expected"),
+    [
+        (None, _HTML_DESCRIPTION, "first\nsecond"),
+        (None, "Acceptance Criteria:\n1. first\n2. second", "1. first\n2. second"),
+        ("customfield_1", _HTML_DESCRIPTION, "from field"),
+    ],
+)
 @pytest.mark.parametrize("source", _FROMJIRA)
-def test_fromjira_reads_mapped_ac_field_or_description(source: str, ac_fields: str, expected: str) -> None:
-    """Acceptance criteria come from an explicit `--ac-field` only, else from the description text."""
+def test_fromjira_reads_mapped_ac_field_or_description(
+    source: str, ac_fields: str | None, description: str, expected: str
+) -> None:
+    """Acceptance criteria come from an explicit `--ac-field` only, else from the description's AC section."""
     if ac_fields:
         _require_jq()
-    snippet = _bash_block((_ASSETS / source).read_text(encoding="utf-8"), 'AC=""')
+    text = (_ASSETS / source).read_text(encoding="utf-8")
+    rendering = _bash_block(text, "DESCRIPTION_TEXT=$(")
+    extraction = _bash_block(text, 'AC=""')
     response = {"fields": {"customfield_1": "from field", "customfield_10021": "another site's field"}}
-    env = {
-        **os.environ,
-        "AC_FIELDS": ac_fields,
-        "JIRA_RESPONSE": json.dumps(response),
-        "DESCRIPTION_TEXT": "Intro\nAcceptance Criteria\n1. first\n2. second",
-    }
+    env = {k: v for k, v in os.environ.items() if k != "AC_FIELDS"}
+    env.update({"JIRA_RESPONSE": json.dumps(response), "RENDERED_DESC": description})
+    if ac_fields is not None:
+        env["AC_FIELDS"] = ac_fields
+    script = f'set -u\n{rendering}\n{extraction}\nprintf "%s" "$AC"'
 
-    result = subprocess.run(["bash", "-c", f'{snippet}\nprintf "%s" "$AC"'], env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == expected

@@ -46,6 +46,8 @@ Use **mcp-atlassian** if available, falling back to **curl** if not.
 ```
 jira_get_issue(issue_key="PROJ-123")
 ```
+With `--ac-field`, request those field IDs too (the `fields` argument of mcp-atlassian's
+`jira_get_issue`); if the tool cannot return them, use the curl path for this ticket.
 
 ### curl fallback
 ```bash
@@ -95,21 +97,30 @@ Convert the raw Jira data into structured context:
 **Description rendering**: Jira Cloud v3 returns ADF (Atlassian Document Format).
 Use `renderedFields.description` which returns HTML, then strip tags:
 ```bash
-# Basic HTML → text conversion
-echo "$RENDERED_DESC" | sed 's/<[^>]*>//g' | sed '/^$/d'
+# Basic HTML → text: one line per block element, headings marked "## ", blank lines dropped.
+# RENDERED_DESC: the ticket's renderedFields.description (HTML).
+DESCRIPTION_TEXT=$(printf '%s\n' "${RENDERED_DESC:-}" | awk '{
+    gsub(/<\/(p|h[1-6]|li|div|tr)>|<br[^>]*>/, "&\n")
+    gsub(/<h[1-6][^>]*>/, "## ")
+    gsub(/<[^>]*>/, "")
+    print
+}' | awk 'NF')
 ```
 
 **Acceptance criteria extraction**: read only the custom fields named with `--ac-field`. With
 none (or all empty), take the "Acceptance Criteria" section of the description text:
 ```bash
 AC=""
-for FIELD in ${AC_FIELDS//,/ }; do
-    AC=$(echo "$JIRA_RESPONSE" | jq -r --arg f "$FIELD" '.fields[$f] // empty')
+for FIELD in $(printf '%s' "${AC_FIELDS:-}" | tr ',' ' '); do
+    AC=$(printf '%s' "$JIRA_RESPONSE" | jq -r --arg f "$FIELD" '.fields[$f] // empty')
     if [[ -n "$AC" ]]; then break; fi
 done
 if [[ -z "$AC" ]]; then
-    # DESCRIPTION_TEXT: the plain-text description from the rendering step above.
-    AC=$(printf '%s\n' "$DESCRIPTION_TEXT" | sed -n '/[Aa]cceptance [Cc]riteria/,$p' | tail -n +2)
+    # The lines under an "Acceptance Criteria" heading of DESCRIPTION_TEXT, up to the next heading.
+    AC=$(printf '%s\n' "${DESCRIPTION_TEXT:-}" | awk '
+        /^(## )?[ \t]*[Aa]cceptance [Cc]riteria:?[ \t]*$/ { on = 1; next }
+        on && /^## / { exit }
+        on { print }')
 fi
 ```
 

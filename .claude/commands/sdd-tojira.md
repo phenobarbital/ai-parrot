@@ -36,8 +36,11 @@ or existing Jira ticket. Optionally creates subtasks from decomposed SDD tasks.
 ## Guardrails
 - The input must be a valid path to an existing `.spec.md` file, or a Feature ID.
 - Do NOT create duplicate tickets — resolve existing ones first.
-- Target project: `--project`, else `jira.project` in `sdd/config.json`. With neither, STOP
-  before searching or creating anything (Step 1b). Issue type: `Story`.
+- Target project: the project of a ticket named by `--ticket` or the spec, else `--project`,
+  else `jira.project` in `sdd/config.json`. With none, STOP before searching or creating
+  anything (Step 1b). Issue type: `Story`.
+- Confirm before writing: show the Step 1d preview and wait for the user's yes before any
+  create, update or subtask. SKIP mode writes nothing to Jira.
 - No site defaults: send components only from `--component`, and write acceptance criteria to a
   custom field only for an explicit `--ac-field`. Never guess a project key or a custom field ID.
 - **Always commit the spec update** (with Jira key) so worktrees can see it.
@@ -94,13 +97,22 @@ Read the spec file and extract all fields (see table in Step 2).
 #### 1b. Resolve the target project
 
 Every run resolves the project first. It is the target of the Feature-ID search (Step 1c),
-the preview (Step 1d), the Story and every subtask created. `PROJECT_ARG` is the `--project`
-value (empty when it was not passed):
+the preview (Step 1d), the Story and every subtask. `TICKET_KEY` is the `--ticket` value, else
+the spec's Jira key (`jira:` frontmatter or `**Jira**:` line), else empty. `PROJECT_ARG` is the
+`--project` value (empty when it was not passed). A known ticket keeps its own project: Jira
+requires a subtask to share its parent's project.
 ```bash
-# Resolve the target project: --project wins, then jira.project in sdd/config.json.
-PROJECT="${PROJECT_ARG:-}"
-if [[ -z "$PROJECT" && -f sdd/config.json ]]; then
-    PROJECT=$(jq -r '.jira.project // empty' sdd/config.json)
+# Resolve the target project: a known ticket's own project, else --project, else jira.project.
+if [[ -n "${TICKET_KEY:-}" ]]; then
+    PROJECT="${TICKET_KEY%%-*}"
+    if [[ -n "${PROJECT_ARG:-}" && "$PROJECT_ARG" != "$PROJECT" ]]; then
+        echo "⚠️  --project $PROJECT_ARG differs from $TICKET_KEY; using its project $PROJECT." >&2
+    fi
+else
+    PROJECT=$(printf '%s' "${PROJECT_ARG:-}" | tr -d '[:space:]')
+    if [[ -z "$PROJECT" && -f sdd/config.json ]]; then
+        PROJECT=$(jq -r '.jira.project // empty' sdd/config.json | tr -d '[:space:]')
+    fi
 fi
 if [[ -z "$PROJECT" ]]; then
     echo "❌ No Jira project: pass --project <KEY> or set jira.project in sdd/config.json." >&2
@@ -126,7 +138,7 @@ Priority 2: Spec metadata
    → MODE = UPDATE, JIRA_KEY = PROJ-123
 
 Priority 3: Search by Feature ID
-   jira_search(jql="project = <PROJECT> AND summary ~ \"FEAT-071\"")
+   jira_search(jql="project = \"<PROJECT>\" AND summary ~ \"FEAT-071\"")
    → If found:
        ⚠️  Existing ticket found: PROJ-123 — "[FEAT-071] jira-oauth"
            Status: In Progress | Assignee: jleon
@@ -150,9 +162,15 @@ Priority 4: No match
 
    Spec: sdd/specs/jira-oauth.spec.md
    Mode: UPDATE existing PROJ-123  |  CREATE new ticket
-   Project: <PROJECT>   (from --project | sdd/config.json jira.project)
+   Project: <PROJECT>   (from the ticket | --project | sdd/config.json jira.project)
    Components: <--component values | none>   AC field: <--ac-field | description only>
+
+   Proceed? (y/N)
 ```
+
+Wait for the user's answer. Anything but yes stops the run before any Jira write: no Story is
+created or updated and no subtask is created. In SKIP mode nothing is written to Jira either:
+skip Steps 3–5 and only link the spec (Step 6).
 
 ### 2. Extract Spec Content
 
@@ -457,7 +475,9 @@ The `jira:` metadata in the spec enables:
 - **No AC in spec**: Create ticket without AC. Warn.
 - **mcp-atlassian not configured**: Fall back to curl. If env vars missing, error with setup instructions.
 - **No project configured**: Step 1b stops with the setup message. Nothing is searched or created.
-- **--ticket points to wrong project**: Warn that it differs from the resolved project. Proceed but note it.
+  A run that updates a ticket named by `--ticket` or the spec uses that ticket's project instead.
+- **--ticket and --project disagree**: Step 1b warns and keeps the ticket's project; the update and
+  any subtasks stay there.
 - **Subtask type not available**: Fall back to linked Tasks:
   ```
   jira_create_issue(issue_type="Task", ...)

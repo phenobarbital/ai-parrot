@@ -137,10 +137,14 @@ def test_portable_autopilot_qa(source: str) -> None:
         qa_stage = packaged[packaged.index("# Stage 3: QA") : packaged.index("# Stage 4:")]
         assert "ruff check + mypy" not in qa_stage
         assert qa_stage.count(_SKIPPED_LINT) == 2, "the first QA run and its retry both need the configured-only rule"
+        assert "makes the verdict FAIL" in qa_stage, "a configured lint failure must still fail QA"
+        assert set(re.findall(r'curl -s -u "([^"]+)"', packaged)) == {"$JIRA_USERNAME:$JIRA_API_TOKEN"}
+        assert re.search(r"customfield_\d+", packaged) is None, "the autopilot must not name a site's custom field"
         assert "/.autopilot/" in packaged, "consumers are not told to ignore the local reports"
     else:
-        assert "both ruff and mypy returned 0" not in packaged
+        assert "both ruff and mypy returned 0" not in packaged and "by default" not in packaged
         assert "``lint_command``" in packaged and _SKIPPED_LINT in packaged
+        assert "sets ``lint_passed`` to ``False``" in packaged, "a configured lint failure must still fail QA"
 
 
 @pytest.mark.parametrize("output", ["worker-output.log", "qa-report.md", "review-report.md", "state.json"])

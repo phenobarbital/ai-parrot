@@ -29,9 +29,10 @@ Export an approved specification (`sdd/specs/*.spec.md`) to Jira as a Story, opt
 - Resolve the target in order: `--ticket`, spec metadata/linkage, then search
   by Feature ID. For a search match, ask whether to UPDATE, link only (SKIP),
   or CREATE separately; wait for the choice. CREATE directly only with no match.
-  Target project: `--project`, else `jira.project` in `sdd/config.json`; with neither,
-  stop before searching or creating anything. Issue type is `Story`; set components only
-  from `--component`.
+  Target project: the project of a ticket named by `--ticket` or the spec, else `--project`,
+  else `jira.project` in `sdd/config.json`; with none, stop before searching or creating
+  anything. Show the preview and wait for the user's yes before any Jira write; SKIP writes
+  nothing. Issue type is `Story`; set components only from `--component`.
   Update an existing ticket only when explicitly requested or resolved through
   `--ticket` or spec metadata; never guess a matching ticket to overwrite.
 - Keep acceptance criteria in the description; also write them to a custom field only for an

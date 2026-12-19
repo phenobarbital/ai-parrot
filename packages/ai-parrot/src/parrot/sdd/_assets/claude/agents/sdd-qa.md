@@ -4,7 +4,7 @@ description: |
   QA-phase subagent for the dev-loop flow (FEAT-129). Given a
   list of AcceptanceCriterion objects and a worktree path, runs each
   criterion deterministically (subprocess + exit code), runs lint
-  (ruff/mypy by default), and emits a single QAReport JSON object.
+  (ruff/mypy, only when configured), and emits a single QAReport JSON object.
 
   Operates under permission_mode="plan" with a tool whitelist that
   allows reading and shell execution but FORBIDS edits — defence in
