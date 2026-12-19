@@ -271,87 +271,55 @@ one-off answer, or when the result must be retained as a handle for
 
 ## Usage Examples
 
-**Approved agent example.** An agent with a valid permission context fetches a semantic dataset:
+**Approved agent example.** The host binds the toolkit and connections (above); the request supplies the
+permission context. `manager` is the session's own `DatasetManager`:
 
 ```python
-from parrot.auth import PermissionContext, UserSession
-from parrot.tools.dataset_manager import DatasetManager
+from parrot.auth.context import _pctx_var
+from parrot.semantic.context import bind_semantic_context
 
-# Build the context (normally supplied by the host/request)
-context = PermissionContext(
-    session=UserSession(
-        user_id="analyst-1",
-        tenant_id="acme",
-        roles={"analyst"},
-        metadata={"programs": ["eu"]}
-    )
-)
-
-# Fetch governed rows (this example uses the direct toolkit path)
-response = await dm.fetch_dataset(
-    "regional_sales",
-    conditions={
-        "metrics": ["revenue"],
-        "dimensions": ["region"],
-        "filters": {"op": "and", "items": [{"member": "region", "op": "equals", "values": ["EU"]}]},
-        "limit": 100
-    }
-)
-# Response includes: semantic.model, semantic.audit_id, semantic.truncated, semantic.row_count
+token = _pctx_var.set(permission_context)  # normally done by the host for each request
+try:
+    async with bind_semantic_context(permission_context):
+        response = await manager.fetch_dataset(
+            "regional_sales",
+            conditions={"metrics": ["revenue"], "dimensions": ["region"], "limit": 100},
+        )
+finally:
+    _pctx_var.reset(token)
+# response["semantic"] holds model, audit_id, truncated and row_count
 ```
 
-**SQL shape limits.** The governed path accepts only shapes supported by the catalog's safe template
-check. Aggregation, projections, and joins are allowed when accepted by both the semantic policy and
-the catalog guard. Shared tables requiring catalog predicates accept only shapes that can be filtered
-at the source; aggregation, nesting, and joins requiring post-result filtering are denied.
+The deterministic scenarios `test_semantic_catalog_access` and `test_semantic_catalog_revocation` in
+`packages/ai-parrot-semantic/tests/test_e2e_dataset_source.py` exercise this end to end.
 
-**Replacement defaults.** When `conditions` is empty or omitted, the `default_query` from the
-requirement is used. Explicit conditions replace defaults entirely; they cannot remove mandatory
-restrictions:
+**Replacement defaults.** With no `conditions`, the requirement's `default_query` applies. Explicit conditions
+replace it entirely and never remove a mandatory restriction. `model` and raw `sql` are rejected.
 
-```python
-# Uses default_query from the requirement
-response = await dm.fetch_dataset("regional_sales")
-
-# Explicit conditions replace defaults
-response = await dm.fetch_dataset(
-    "regional_sales",
-    conditions={"metrics": ["orders"], "dimensions": ["ordered_at"]}
-)
-```
+**SQL shape limits.** The final SQL must pass both the semantic policy and the catalog guard. A table entry
+with a `tenant_key` accepts only plain `SELECT *`, so a semantic query over it is always denied.
 
 ## Discovery and revocation
 
-**Visible discovery fields.** The `describe_semantic_dataset` tool returns only authorized metadata:
-`name`, `metrics`, `dimensions`, `time_dimensions`, and `saved_queries`. All member names are sorted
-and filtered by the current subject's roles. Inaccessible aliases are suppressed from listings;
-unknown or denied direct calls return `{"success": false, "error": "dataset_unavailable"}` without
-revealing hidden names.
+**Visible discovery fields.** `describe_semantic_dataset(name)` returns `name`, `metrics`, `dimensions`,
+`time_dimensions` and `saved_queries`, limited to what the current subject may see. Unknown and denied aliases
+give the same `dataset_unavailable` answer.
 
-**Audit behavior.** Every fetch writes exactly one audit entry, signed and recorded with:
-- Structured query, subject digest, model/policy digests
-- Native engine, compiled and governed SQL
-- Exact member provenance (including dependencies)
-- Dialect, row count, duration, PBAC decision, and outcome
+**Audit behavior.** Semantic queries are recorded and signed by the audit ledger described under
+[Tools and audit](#tools-and-audit); `response["semantic"]["audit_id"]` identifies the record.
 
-Audit entries are written to the configured sink; a missing or failed required sink fails the
-operation. The audit ID from the response matches the ledger entry for traceability.
+**Safe error codes.** None of them names a hidden table, member or connection:
 
-**Safe error codes.** The semantic layer returns standardized error codes that do not leak internal
-structure:
+| Code | Where | Meaning |
+|------|-------|---------|
+| `dataset_unavailable` | tool response | The alias is unknown, unbound, denied or revoked, or a dependency is missing. |
+| `invalid_semantic_query` | tool response | `conditions` are not a valid semantic query (includes `model` or `sql`). |
+| `semantic_unavailable` | tool response | A declared alias needs `ai-parrot-semantic`, which is not installed. |
+| `invalid_semantic_requirement` | `ValueError` at configuration | A malformed, duplicate or conflicting requirement. |
 
-| Error | Meaning |
-|-------|---------|
-| `dataset_unavailable` | The alias is not bound, access was denied, or a dependency is missing. |
-| `context_required` | No permission context available (bridged or host-bound). |
-| `invalid_params` | Query contains unknown keys or `model` was passed. |
-| `invalid_query` | Query structure rejected by the semantic model. |
-| `semantic_unavailable` | The ai-parrot-semantic distribution is not installed. |
-| `invalid_semantic_requirement` | Requirement validation failed (malformed name, duplicate, etc.). |
-
-**Revocation.** Access is revalidated on every turn. If a subject's grant is revoked, their alias
-and frame are evicted immediately. The worker is reset if necessary. Cross-subject eviction is
-prevented: one subject's revocation does not affect another's loaded frame.
+**Revocation.** Access is checked again before rows are published or read. A revoked grant or publication
+evicts that subject's alias and frame and resets the session's Python worker, without touching other
+subjects' sessions.
 
 ## MCP-local configuration
 

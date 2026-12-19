@@ -76,23 +76,21 @@ tables:
   analytics.customers: "2a9c4e1b-8f3d-4e5a-9b1c-3d6e8f9a0b2c"
 ```
 
-**Physical grants.** Every table in the model graph must have a visible catalog entry. The resolved view
-includes only the mapped tables, preserving hidden guard keys from outside the visible subset. Duplicate
-SQL identities, unrepresentable column restrictions, or permanent filters without enforced equivalents are
-rejected. The publication is valid only when every dependency is active, visible, and accessible to the
-caller's current scope.
+**Physical grants.** Every table in the model graph needs a visible catalog entry of payload kind `table`.
+The resolved view holds only the mapped entries. The alias is not bound when a dependency is inactive, not
+visible to the caller, or not a table entry. A curated `query_slug` entry cannot stand in for a table.
 
-**Exact table mapping.** The `tables` dictionary maps exact physical names (as declared in the model
-schema) to catalog entry IDs. The host validates this mapping at publication time and repeats validation
-at every binding to cover imports or stale records. Missing, extra, or ambiguous physical names raise
-`ValueError`.
+**Exact table mapping.** The keys of `tables` are the exact physical names declared in the loaded model graph,
+including related tables. Saving an entry does **not** validate the mapping: it is checked each time a session
+binds the alias, and a missing, extra or ambiguous name leaves the alias unbound.
 
-**Tenant scope.** A tenant-specific publication shadows a global one with the same name for that tenant.
-Multi-tenant callers see tenant-bound entries as `<tenant>.<name>`. An active tenant or compatible fixed
-grant is required when multiple tenants are available; a conflicting pin denies access.
+**Tenant scope.** A tenant publication shadows a global one with the same name for that tenant. A caller with
+several tenants must have a grant that pins one (`CatalogGrant(tenant=...)`); otherwise the alias is not bound.
+For semantic RLS, each of the subject's programs counts as a tenant.
 
-**Slug separation.** A curated `query_slug` entry cannot stand in for a physical table dependency. The
-alias is not bound if any dependency is a slug rather than a table entry.
+**Shared tables.** `tenant_key` is allowed only on global entries. A table entry with a `tenant_key` cannot
+currently back a semantic alias: the catalog guard accepts only plain `SELECT *` reads of it, so every
+governed query is denied before the driver is called.
 
 ### Shared public snapshots (opt-in)
 
@@ -187,26 +185,26 @@ curl -X POST http://<host>/api/v1/datacatalog/<entry_id>/refresh
 Publish a semantic model with physical table dependencies:
 
 ```bash
-# First create the table entries
+# First create the table entries (confidentiality is numeric: 0 public, 1 internal, 2 confidential, 3 restricted)
 curl -X POST http://<host>/api/v1/datacatalog \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "orders-table",
+    "name": "orders_table",
     "tenant": "acme",
     "category": "finance",
-    "confidentiality": "internal",
-    "payload": {"kind": "table", "name": "orders-table", "table": "analytics.orders", "driver": "duckdb"},
+    "confidentiality": 1,
+    "payload": {"kind": "table", "name": "orders_table", "table": "analytics.orders", "driver": "duckdb"},
     "connection_env": "WAREHOUSE_DSN"
   }'
 
-# Then create the semantic publication (tables map to entry IDs)
+# Then create the publication (tables map to entry ids; the name is what agents reference as catalog_ref)
 curl -X POST http://<host>/api/v1/datacatalog \
   -H "Content-Type: application/json" \
   -d '{
-    "name": "sales-analytics",
+    "name": "sales_analytics",
     "tenant": "acme",
     "category": "finance",
-    "confidentiality": "internal",
+    "confidentiality": 1,
     "payload": {
       "kind": "semantic_model",
       "model": "orders",
@@ -239,41 +237,36 @@ widen it.
 
 ## Deployment and rollback
 
-**Reader-first deployment.** Deploy catalog entries before enabling agent grants that reference them.
-Older readers can reject a new publication kind if the semantic layer integration is not yet deployed.
-The recommended order is:
+**Readers first.** An older reader can reject the `semantic_model` payload, so deploy in this order:
 
-1. Create physical table entries with `connection_env` pointing to the warehouse.
-2. Create the semantic publication entry with the `tables` mapping.
-3. Configure the agent with a `data_catalog` grant that can see the publication.
-4. Declare the semantic requirement in the agent's dataset configuration.
+1. Deploy readers that understand the new payload everywhere.
+2. In one isolated tenant, create the table entries, then one publication.
+3. Add the agent's reference to it, and compare the results (and restricted audit records) with the direct host
+   path before widening.
 
-**Removal and rollback.** Deleting a semantic publication entry immediately revokes access for all
-subjects. Sessions revalidate on every turn; revoked entries are dropped and their frames evicted.
-To roll back without deleting:
+**Rollback**, in this order:
 
-- Set `is_active: false` on the publication entry to disable discovery while preserving the mapping.
-- Remove the agent's semantic requirement to stop binding the alias.
-- Remove the `data_catalog` grant to fall back to ungoverned dataset loading.
+1. Remove the semantic requirement from the agent configuration.
+2. Deactivate the publication (`is_active: false`), then delete it, before downgrading any reader.
+3. Drain in-flight calls and evict private session state.
 
-**Denied dependency example.** If a subject lacks access to any table in the model graph, the alias
-is not bound and `fetch_dataset` returns `dataset_unavailable`. The error does not reveal which
-table was denied or its physical name:
+Never replace a denied alias with an ungoverned registration of the same data. Resetting a session's Python
+worker can discard unrelated derived variables; that is the cost of removing revoked rows.
+
+**Denied dependency.** When the subject lacks access to any table in the graph, the alias is not bound and the
+response names neither the table nor the reason:
 
 ```python
-# Subject with access to only some tables
 response = await session.fetch_dataset("regional_sales", conditions={"metrics": ["revenue"]})
-# Returns: {"success": false, "error": "dataset_unavailable"}
+# response["success"] is False and response["error_code"] == "dataset_unavailable"
 ```
 
-**Curated slug workflow without credentials.** For datasets that do not need semantic governance,
-use the existing `query_slug` payload kind. This requires no semantic toolkit or connection mapping:
+**Curated slug datasets** need no semantic toolkit or connection mapping and keep working as before:
 
 ```yaml
-payload:
-  kind: query_slug
-  name: sales-summary
-  slug: sales_summary
+kind: query_slug
+name: sales-summary
+slug: sales_summary
 ```
 
 ## Gotchas
