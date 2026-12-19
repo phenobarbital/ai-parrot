@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1053 — skills mixin tech debt (encoder leases, store setup, agent identity, routing trust boundary)
 **Spec**: `sdd/specs/skills-mixin-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6653
@@ -329,10 +329,15 @@ In `test_skill_tenant_store.py` (names from spec §4, Module 2), reusing `FakeEn
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6654
+- Feature: skills-mixin-tech-debt
+- Implementation SHA: a51d5cdd1d298872f366236854e4c6bd16a6e2bc
+- Closed at (UTC): 2026-12-19T10:45:04+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 240s · Tokens: 2179907/14426 |

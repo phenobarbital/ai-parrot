@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1053 — skills mixin tech debt (encoder leases, store setup, agent identity, routing trust boundary)
 **Spec**: `sdd/specs/skills-mixin-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6653, TASK-6654, TASK-6656, TASK-6657
@@ -169,10 +169,14 @@ No new tests. Check every documented name against the merged code (`git grep` ea
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: sdd-worker (execution ad7fa890-3462-4d46-bbc6-91403cf5530d)
+**Date**: 2026-12-19
+**Notes**: Four wiki pages updated and merged in 9a8efbcd1b. Merge-tier validation passed (run shared with TASK-6658)
+and `parrot sdd techwiki check --spec` reported ok. Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b ·
+Attempts: 1 · Duration: 169s · Tokens: 1443456/6237. Review record: coder-review:a6135bb80ff8900d8aef3839.
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+Closed with `close_task.sh`, not `parrot sdd task finalize`: this delivery was merged before TASK-6658 and reviewed
+after both merges, so no commit satisfied both the review-ancestor check and the file-fidelity check.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
+

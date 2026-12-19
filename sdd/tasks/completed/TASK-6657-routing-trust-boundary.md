@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1053 — skills mixin tech debt (encoder leases, store setup, agent identity, routing trust boundary)
 **Spec**: `sdd/specs/skills-mixin-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6656
@@ -338,10 +338,15 @@ Add to `test_routing.py` (names from spec §4, Module 5), reusing `RecordingRegi
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6657
+- Feature: skills-mixin-tech-debt
+- Implementation SHA: c1990f1e0141f5b28cd0bd7e81c73f4788183306
+- Closed at (UTC): 2026-12-19T21:49:51+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 2061 · Tokens: 5869199/23989 |
