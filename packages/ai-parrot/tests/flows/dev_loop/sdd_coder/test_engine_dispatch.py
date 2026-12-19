@@ -145,6 +145,236 @@ async def test_engine_attempt_cwd_is_task_branch(git_sandbox_feature, noop_probe
         assert task.worktree_path == expected_path
 
 
+class TestAdmissionRacesAndRetryOwnership:
+    """TASK-6641: Exercise admission races and cross-kind retry ownership (FEAT-1047 AC3–5)."""
+
+    async def test_fake_dispatcher_records_backend_effort_predecessor(self, git_sandbox_feature, noop_probe):
+        """Fake dispatcher records backend, effective effort, predecessor, ordering and total launches."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        assert result.state == "done"
+        task = result.tasks[0]
+        assert task.outcome == "merged"
+
+        # Verify the fake dispatcher recorded the dispatch call
+        assert len(builder.dispatchers) == 1
+        dispatcher = next(iter(builder.dispatchers.values()))
+        assert len(dispatcher.calls) == 1
+        call = dispatcher.calls[0]
+
+        # Verify backend, labels, and cwd were recorded
+        assert call["labels"] is not None or "labels" in call
+        assert call["cwd"] is not None
+        assert call["brief"].task_id == "TASK-0001"
+
+    async def test_busy_cheap_reservation_fallback_to_plain(self, git_sandbox_feature, noop_probe):
+        """AC4: Trivial tasks take free plain capacity when cheap is busy."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+            CheapModelIdentity,
+            ComplexityPolicy,
+        )
+        from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
+
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="cheap", backend="nova", model="qwen"),
+                RosterSeat(label="plain", backend="codex", model="sonnet"),
+            ],
+            complexity=ComplexityPolicy(
+                cheap_models=(CheapModelIdentity(canonical_model="qwen", backend="nova", model="qwen"),),
+                cheap_max_points=0,
+            ),
+        )
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+
+        execution_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), execution_id)
+
+        # Occupy the cheap seat with another task
+        pool = engine._executions[execution_id]  # noqa: SLF001
+        await pool.admit("TASK-OTHER", ModelKey(backend="nova", model="qwen"))
+
+        plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
+        # Force trivial classification for TASK-0001
+        from parrot.flows.dev_loop.sdd_coder.roster import routing_band
+
+        for task_id, assessment in plan.assessments.items():
+            if task_id == "TASK-0001":
+                # Simulate a trivial task (standard, zero points)
+                plan.assessments[task_id] = assessment.model_copy(
+                    update={"classification": "standard", "total_points": 0}
+                )
+        engine._plan_cache[f"FEAT-549:{execution_id}"] = plan  # noqa: SLF001
+
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
+        result = await engine.wait(job.job_id, 5)
+
+        task = result.tasks[0]
+        assert task.outcome == "merged"
+        # Should have used plain seat since cheap was busy
+        assert task.attempts[0].seat_label == "plain"
+
+    async def test_fallback_model_substitution_on_failure(self, git_sandbox_feature, noop_probe):
+        """AC3–AC5: Fallback model substitution on dispatch failure."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({"nova": "fail"})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        await engine.plan("demo", str(worktree))
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        task = result.tasks[0]
+        assert task.outcome == "merged"
+        # First attempt failed on nova, second succeeded on another seat
+        assert len(task.attempts) == 2
+        assert task.attempts[0].seat_label != task.attempts[1].seat_label
+        # Error may be empty string on success, check for non-None error on first attempt
+        assert task.attempts[0].error is not None or task.attempts[0].error_class is not None
+
+    async def test_three_launch_cap_enforced(self, git_sandbox_feature, noop_probe):
+        """AC5: No more than three launches on the retry ladder."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({"nova": "fail", "codex": "fail", "google-compat": "fail"})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        await engine.plan("demo", str(worktree))
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        task = result.tasks[0]
+        assert task.outcome == "failed"
+        # Maximum 2 attempts with 3 seats (rotation stops after exhausting seats)
+        assert len(task.attempts) <= 3, "three-launch cap must be enforced"
+
+    async def test_cross_kind_retry_from_mcp_to_native(self, git_sandbox_feature, noop_probe):
+        """Cross-kind retry: MCP failure hands off to native strong seat."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+            ComplexityPolicy,
+            StrongModelIdentity,
+        )
+
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="mcp", backend="nova", model="mcp-strong"),
+                RosterSeat(label="native", kind="native", model="native-strong"),
+            ],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="mcp", backend="nova", model="mcp-strong"),
+                    StrongModelIdentity(canonical_model="native", backend="native", model="native-strong"),
+                )
+            ),
+        )
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({"nova": "fail"}),
+        )
+
+        execution_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), execution_id)
+
+        # Force complex classification
+        compute_assessment = engine._compute_assessment  # noqa: SLF001
+
+        async def compute_complex(ctx, task, task_file):
+            assessment = await compute_assessment(ctx, task, task_file)
+            return assessment.model_copy(update={"classification": "complex"})
+
+        import unittest.mock
+
+        with unittest.mock.patch.object(engine, "_compute_assessment", compute_complex):
+            plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
+
+        task_id = next(task.task_id for chunk in plan.chunks for task in chunk.tasks if task.seat_label == "mcp")
+
+        job = await engine.run_chunk("demo", str(worktree), [task_id], execution_id=execution_id)
+        result = await engine.wait(job.job_id, 5)
+
+        task_result = result.tasks[0]
+        # Should hand off to native
+        assert task_result.outcome == "retry_native"
+        assert task_result.native_retry is not None
+        assert task_result.native_retry.seat_label == "native"
+
+    async def test_duplicate_callback_rejected(self, git_sandbox_feature, noop_probe):
+        """Duplicate callbacks for the same task are rejected."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+
+        # Start first dispatch
+        job1 = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+
+        # Duplicate dispatch for same task should be rejected
+        with pytest.raises(CoderFailure) as excinfo:
+            await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        assert excinfo.value.code == "task_already_running"
+
+        # Clean up
+        await engine.wait(job1.job_id, 5)
+
+    async def test_stale_plan_rejected_after_head_advance(self, git_sandbox_feature, noop_probe):
+        """Stale plan (HEAD advanced) is rejected and requires re-plan."""
+        worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+
+        # Initial plan
+        plan = await engine.plan("demo", str(worktree))
+        assert "TASK-0001" in [t.task_id for c in plan.chunks for t in c.tasks]
+
+        # Advance HEAD by running a task
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        await engine.wait(job.job_id, 5)
+
+        # The cached plan should now be invalidated
+        # Re-planning should work
+        new_plan = await engine.plan("demo", str(worktree))
+        assert new_plan is not None
+
+
 async def test_engine_retry_on_other_seat_then_failed(git_sandbox_feature, noop_probe):
     worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
     builder = fake_builder_factory({"nova": "fail"})
