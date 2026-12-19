@@ -1328,9 +1328,13 @@ class TestTurnScopeDirect:
         assert len(events) == 1
         event = events[0]
         assert event.agent_name == "agent" and event.source_type == "agent"
-        assert event.performance["status"] == "success"
+        assert event.performance.status == "success"
+        # The serialized wire contract stays a mapping with the same keys (FEAT-1057).
+        payload = event.to_dict()
+        assert payload["performance"]["status"] == "success"
+        assert payload["performance"]["boundary"] == "direct"
         # The summary carries no identity fields (AC2).
-        assert not {"user_id", "session_id", "tenant", "question"} & set(event.performance)
+        assert not {"user_id", "session_id", "tenant", "question"} & set(payload["performance"])
 
 
 class _TurnTalkBot(_Bot):
@@ -1378,6 +1382,8 @@ class TestAgentTalkTurnSummary:
         assert len(bot.summaries) == 1
         assert bot.summaries[0].boundary == "agent_talk" and bot.summaries[0].status == "success"
         assert bot.summaries[0].scoped_setup_ms is not None
+        # A non-streaming response never marks a first chunk (FEAT-1057).
+        assert bot.summaries[0].first_chunk_ms is None
 
     @pytest.mark.asyncio
     async def test_disabled_has_no_header_and_no_emission(self):
@@ -1436,3 +1442,130 @@ class TestAgentTalkTurnSummary:
         with pytest.raises(asyncio.CancelledError):
             await talk._run_agent_request(bot, runner=_runner)
         assert len(bot.summaries) == 1 and bot.summaries[0].status == "cancelled"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sse", [False, True], ids=["plain", "sse"])
+    async def test_stream_records_first_chunk_once(self, monkeypatch, sse):
+        """FEAT-1057: one first-chunk sample across many content chunks, plain and SSE."""
+        import types
+
+        import parrot.handlers.agent as agent_module
+        from parrot.observability.turn import capture_turn_performance
+
+        class _StreamBot:
+            name = "agent"
+            finish_turn_on_disconnect = False
+
+            async def ask_stream(self, **kwargs):
+                yield "first"
+                yield "second"
+                yield ""
+                yield AIMessage(
+                    input="q", output="ok", response="ok", model="stub", provider="p", usage=CompletionUsage()
+                )
+
+        created = []
+
+        class _StreamResponse:
+            def __init__(self, **kwargs):
+                self.headers = kwargs["headers"]
+                self.writes = []
+                created.append(self)
+
+            async def prepare(self, request):
+                return None
+
+            async def write(self, data):
+                self.writes.append(data)
+
+            async def drain(self):
+                return None
+
+            async def write_eof(self):
+                return None
+
+        monkeypatch.setattr(agent_module.web, "StreamResponse", _StreamResponse)
+        talk = _talk()
+        talk._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+        talk._cancel_suggestions_task = agent_module.AgentTalk._cancel_suggestions_task
+        for name in ("_write_auth_required_trailer", "_turn_auth_requirement", "_retry_safe"):
+            setattr(talk, name, types.MethodType(getattr(agent_module.AgentTalk, name), talk))
+
+        with capture_turn_performance(boundary="agent_talk", streaming=True) as recorder:
+            response = await agent_module.AgentTalk._handle_stream_response(
+                talk,
+                bot=_StreamBot(),
+                query="q",
+                session_id="s1",
+                user_id="u1",
+                search_type="similarity",
+                return_sources=True,
+                use_vector_context=False,
+                use_conversation_history=False,
+                output_mode=agent_module.OutputMode.DEFAULT,
+                format_kwargs={},
+                llm=None,
+                sse=sse,
+            )
+            assert response is created[0]
+            assert recorder.summary is None  # the handler marks; the owning scope finishes
+        summary = recorder.summary
+        assert summary is not None
+        assert summary.first_chunk_ms is not None and summary.first_chunk_ms >= 0
+
+    @pytest.mark.asyncio
+    async def test_empty_stream_has_no_first_chunk(self, monkeypatch):
+        """FEAT-1057: a stream with no content chunk never records first_chunk_ms."""
+        import types
+
+        import parrot.handlers.agent as agent_module
+        from parrot.observability.turn import capture_turn_performance
+
+        class _EmptyBot:
+            name = "agent"
+
+            async def ask_stream(self, **kwargs):
+                yield AIMessage(
+                    input="q", output="", response="", model="stub", provider="p", usage=CompletionUsage()
+                )
+
+        class _StreamResponse:
+            def __init__(self, **kwargs):
+                self.headers = kwargs["headers"]
+
+            async def prepare(self, request):
+                return None
+
+            async def write(self, data):
+                return None
+
+            async def drain(self):
+                return None
+
+            async def write_eof(self):
+                return None
+
+        monkeypatch.setattr(agent_module.web, "StreamResponse", _StreamResponse)
+        talk = _talk()
+        talk._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+        talk._cancel_suggestions_task = agent_module.AgentTalk._cancel_suggestions_task
+        for name in ("_write_auth_required_trailer", "_turn_auth_requirement", "_retry_safe"):
+            setattr(talk, name, types.MethodType(getattr(agent_module.AgentTalk, name), talk))
+
+        with capture_turn_performance(boundary="agent_talk", streaming=True) as recorder:
+            await agent_module.AgentTalk._handle_stream_response(
+                talk,
+                bot=_EmptyBot(),
+                query="q",
+                session_id="s1",
+                user_id="u1",
+                search_type="similarity",
+                return_sources=True,
+                use_vector_context=False,
+                use_conversation_history=False,
+                output_mode=agent_module.OutputMode.DEFAULT,
+                format_kwargs={},
+                llm=None,
+                sse=False,
+            )
+        assert recorder.summary.first_chunk_ms is None
