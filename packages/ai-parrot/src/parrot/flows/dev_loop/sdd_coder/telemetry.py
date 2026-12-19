@@ -85,7 +85,7 @@ class AttemptUsageRow(BaseModel):
     component_points: dict[str, Annotated[int, Field(ge=0, le=2)]] | None = None
     seat_tier: Literal["cheap", "plain", "strong"] | None = None
     dispatch_ordinal: int | None = Field(default=None, ge=1)
-    escalated_from: str = ""
+    escalated_from: str = Field("", max_length=32)
 
 
 class OutcomeRow(BaseModel):
