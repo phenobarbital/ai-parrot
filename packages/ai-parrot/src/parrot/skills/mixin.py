@@ -420,16 +420,89 @@ class SkillRegistryMixin:
             return None
         return Path(AGENTS_DIR)
 
-    def _resolve_agent_root(self) -> Optional[Path]:
-        """Resolve the per-agent root directory (``self.assets_dir`` or ``agents_dir / agent_id``)."""
+    def _skill_agent_id(self) -> str:
+        """Non-blank agent_id, else non-blank name, else "default"."""
+        for value in (getattr(self, "agent_id", None), getattr(self, "name", None)):
+            if isinstance(value, str) and value.strip():
+                return value
+        return "default"
+
+    def _legacy_skill_root(self) -> Optional[Path]:
+        """agents_dir / name while only the legacy name-based skill tree exists (one deprecation WARNING); else None."""
         agents_dir = self._resolve_agents_dir()
         if agents_dir is None:
             return None
+
+        name = getattr(self, "name", None)
+        if not isinstance(name, str) or not name.strip():
+            return None
+
+        # Condition 1: name is different from _skill_agent_id()
+        if name == self._skill_agent_id():
+            return None
+
+        # Condition 2: no explicit _assets_dir or _skills_dir override
+        if getattr(self, "_assets_dir", None) is not None or getattr(self, "_skills_dir", None) is not None:
+            return None
+
+        # Compute id-based root WITHOUT creating it
+        id_root = agents_dir / self._skill_agent_id()
+        legacy_root = agents_dir / name
+
+        # Condition 3: id-based root has neither a skills/ nor tenants/ directory
+        id_skills = id_root / "skills"
+        id_tenants = id_root / "tenants"
+        id_has_content = False
+        if id_skills.exists():
+            # Check if skills/ has at least one entry other than an empty learned/
+            entries = list(id_skills.iterdir())
+            non_learned = [e for e in entries if e.name != "learned"]
+            if non_learned:
+                id_has_content = True
+        if id_tenants.exists() and any(id_tenants.iterdir()):
+            id_has_content = True
+
+        if id_has_content:
+            return None
+
+        # Condition 4: legacy root has a skills/ or tenants/ directory
+        legacy_skills = legacy_root / "skills"
+        legacy_tenants = legacy_root / "tenants"
+        legacy_has_content = (legacy_skills.exists() and any(legacy_skills.iterdir())) or (
+            legacy_tenants.exists() and any(legacy_tenants.iterdir())
+        )
+
+        if not legacy_has_content:
+            return None
+
+        # Log one deprecation WARNING per instance
+        warned = self.__dict__.setdefault("_warned_flags", set())
+        if "skill_legacy_root" not in warned:
+            warned.add("skill_legacy_root")
+            self._skill_logger().warning(
+                "loading skills from the legacy name-based directory %s; move them to %s",
+                legacy_root,
+                id_root,
+            )
+
+        return legacy_root
+
+    def _skill_identity(self) -> str:
+        """name while the legacy root is in use, else _skill_agent_id(); the key of namespaces and owner ids."""
+        return str(self.name) if self._legacy_skill_root() is not None else self._skill_agent_id()
+
+    def _resolve_agent_root(self) -> Optional[Path]:
+        """Resolve the per-agent root: the legacy name tree when in use, else assets_dir, else agents_dir / agent id."""
+        agents_dir = self._resolve_agents_dir()
+        if agents_dir is None:
+            return None
+        legacy = self._legacy_skill_root()
+        if legacy is not None:
+            return legacy
         assets = getattr(self, "assets_dir", None)
         if assets is not None:
             return Path(assets)
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
-        return agents_dir / agent_id
+        return agents_dir / self._skill_agent_id()
 
     def _resolve_skills_dir(self) -> Optional[Path]:
         """Resolve the agent's ``skills/`` directory, reusing ``AbstractBot.skills_dir`` when available."""
@@ -438,6 +511,9 @@ class SkillRegistryMixin:
             return Path(explicit)
         if self._resolve_agents_dir() is None:
             return None
+        legacy = self._legacy_skill_root()
+        if legacy is not None:
+            return legacy / "skills"
         bot_skills_dir = getattr(self, "skills_dir", None)
         if bot_skills_dir is not None:
             return Path(bot_skills_dir)
@@ -492,22 +568,33 @@ class SkillRegistryMixin:
         if not isinstance(share_embedding_model, bool):
             raise ValueError(f"share_embedding_model must be a bool, got {share_embedding_model!r}")
 
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
+        agent_id = self._skill_identity()
         org_id = getattr(self, "org_id", "default")
         namespace = f"{org_id}/{agent_id}"
 
         # Determine persistence path
         persistence_path = self._resolve_skills_dir()
 
+        # Handle string skill_embedding_model as a trusted model name
+        model_setting = self.skill_embedding_model
+        registry_kwargs: Dict[str, Any] = {}
+        injected = model_setting
+        if isinstance(model_setting, str):
+            if not model_setting.strip():
+                raise ValueError("skill_embedding_model must be a non-empty model name or an embedding object")
+            registry_kwargs["embedding_model"] = model_setting
+            injected = None
+
         self._skill_registry = create_skill_registry(
             namespace=namespace,
             persistence_path=persistence_path,
             extraction_llm=getattr(self, "_llm", None),
+            **registry_kwargs,
         )
 
         try:
             await self._skill_registry.configure(
-                embedding_model=self.skill_embedding_model,
+                embedding_model=injected,
                 share_embedding_model=share_embedding_model,
             )
 
@@ -538,7 +625,7 @@ class SkillRegistryMixin:
         if agent_root is None:
             return
 
-        agent_id = getattr(self, "name", None) or getattr(self, "agent_id", "default")
+        agent_id = self._skill_identity()
         org_id = getattr(self, "org_id", "default")
         embedding_model = getattr(self._skill_registry, "_embedding_model", None)
 
@@ -885,7 +972,7 @@ category: {category}
         if not self._skill_registry:
             return
 
-        agent_id = getattr(self, "name", "agent")
+        agent_id = self._skill_identity()
         tools = create_skill_tools(
             registry=self._skill_registry,
             agent_id=agent_id,
@@ -951,7 +1038,7 @@ category: {category}
         if not self._skill_registry:
             return None
 
-        agent_id = getattr(self, "name", "agent")
+        agent_id = self._skill_identity()
         registry = self._current_store_registry(tenant)
         if registry is None:
             return None
@@ -979,7 +1066,7 @@ category: {category}
         if not self._skill_registry or not self.skill_registry_auto_extract:
             return None
 
-        agent_id = getattr(self, "name", "agent")
+        agent_id = self._skill_identity()
         result = await self._skill_registry.extract_skill_from_conversation(
             conversation=conversation,
             agent_id=agent_id,
