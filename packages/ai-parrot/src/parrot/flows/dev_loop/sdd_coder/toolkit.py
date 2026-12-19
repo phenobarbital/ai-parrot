@@ -8,7 +8,7 @@ import inspect
 import time
 from typing import Any, Awaitable, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from parrot.tools.toolkit import AbstractToolkit  # verified: parrot/tools/toolkit.py:206
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
@@ -81,20 +81,12 @@ def _summarize_errors(exc: ValidationError, limit: int = 5) -> str:
 EXCLUSIVE_WAIT_S: float = 300.0
 
 
-def _check_nonblank(v: str) -> str:
-    """Reject an empty or whitespace-only attempt identity (TASK-6637)."""
-    if not v.strip():
-        raise ValueError("attempt_uid must be nonblank")
-    return v
-
-
 class _RetryNativeArgs(CoderPrepareNativeArgs):
     """Require the identity issued by native preparation."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     attempt_uid: str = Field(min_length=1)
-    _uid = field_validator("attempt_uid")(_check_nonblank)
 
 
 class SddCoderToolkit(AbstractToolkit):
@@ -373,7 +365,11 @@ class SddCoderToolkit(AbstractToolkit):
     async def coder_retry_native(
         self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
     ) -> CoderResult:
-        """Resume once after verified native failure. Reject foreign, live or stale UIDs before mutation."""
+        """Resume once after verified native failure. Reject foreign, live or stale UIDs before mutation.
+
+        Returns a `retry_native` preparation to dispatch, `retry_dispatched` with the `job_id` to
+        `coder_wait` on, or a terminal `failed` result.
+        """
         return await self._run(
             "coder_retry_native",
             self._engine._retry_native(feature, worktree, task_id, execution_id, attempt_uid),

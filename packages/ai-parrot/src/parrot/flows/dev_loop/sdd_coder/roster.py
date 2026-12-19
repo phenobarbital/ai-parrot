@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
 from parrot.flows.dev_loop.task_scheduler import TaskRef  # verified: task_scheduler.py:25
 from parrot.flows.dev_loop.sdd_coder.models import PlanChunk, PlannedTask, RosterConfig, RosterSeat, SeatProbeResult
-from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment, ComplexityPolicy
+from parrot.flows.dev_loop.sdd_coder.complexity_models import CheapModelIdentity, ComplexityAssessment, ComplexityPolicy
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
 
 SmokeFn = Callable[[RosterSeat, str], Awaitable[bool]]
@@ -288,8 +288,18 @@ def is_cheap_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     Returns:
         True when the seat is a cheap seat.
     """
+    return _cheap_identity(seat, policy) is not None
+
+
+def _cheap_identity(seat: RosterSeat, policy: ComplexityPolicy) -> Optional[CheapModelIdentity]:
+    """The `policy.cheap_models` entry matching *seat*'s exact `(backend, model)` pair, if any."""
     backend = "native" if seat.kind == "native" else (seat.backend or "")
-    return any((cm.backend, cm.model) == (backend, seat.model or "") for cm in policy.cheap_models)
+    return next((cm for cm in policy.cheap_models if (cm.backend, cm.model) == (backend, seat.model or "")), None)
+
+
+def _ceiling(identity: CheapModelIdentity, policy: ComplexityPolicy) -> int:
+    """*identity*'s own `max_points` (explicit zero included), else the policy-wide ceiling."""
+    return identity.max_points if identity.max_points is not None else policy.cheap_max_points
 
 
 def routing_band(
@@ -372,12 +382,8 @@ def routing_band(
     # Check if at least one cheap identity admits (under its ceiling)
     # A cheap identity admits if its max_points ceiling (policy or per-identity) is >= total_points
     # and there's no two-point veto
-    for cm in policy.cheap_models:
-        # Determine the effective ceiling for this cheap identity
-        effective_ceiling = cm.max_points if cm.max_points is not None else policy.cheap_max_points
-        if effective_ceiling is not None and effective_ceiling >= assessment.total_points:
-            # This cheap identity admits this task
-            return "cheap_eligible"
+    if any(_ceiling(cm, policy) >= assessment.total_points for cm in policy.cheap_models):
+        return "cheap_eligible"
 
     # No cheap identity admits, or all have zero ceiling but total_points > 0
     return "plain_only"
@@ -434,14 +440,9 @@ def eligible_seats(
         for seat in seats:
             if is_strong_seat(seat, policy):
                 continue
-            backend = "native" if seat.kind == "native" else (seat.backend or "")
-            identity = next(
-                (cm for cm in policy.cheap_models if (cm.backend, cm.model) == (backend, seat.model or "")),
-                None,
-            )
+            identity = _cheap_identity(seat, policy)
             if identity is not None:
-                ceiling = identity.max_points if identity.max_points is not None else policy.cheap_max_points
-                if band not in ("trivial", "cheap_eligible") or ceiling is None or assessment.total_points > ceiling:
+                if band not in ("trivial", "cheap_eligible") or assessment.total_points > _ceiling(identity, policy):
                     continue
             out.append(seat)
         return out

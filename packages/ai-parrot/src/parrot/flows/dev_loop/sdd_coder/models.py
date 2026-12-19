@@ -39,6 +39,7 @@ TaskOutcome = Literal[
     "failed",
     "fidelity_violation",
     "retry_native",
+    "retry_dispatched",
     "not_dispatched",
     "validation_failed",
 ]
@@ -629,6 +630,8 @@ class TaskResult(BaseModel):
     lint: Optional[LintReport] = None
     native_retry: Optional["NativePrep"] = None
     """FEAT-588: native attempt-2 reservation for `retry_native` outcomes only."""
+    job_id: str = ""
+    """FEAT-1047: job running the MCP continuation, for `retry_dispatched` outcomes only."""
     validation: Optional[ValidationVerdictModel] = None
     """FEAT-709: engine task-tier validation verdict, when the gate ran."""
     recovery_state: Optional[RecoveryState] = None

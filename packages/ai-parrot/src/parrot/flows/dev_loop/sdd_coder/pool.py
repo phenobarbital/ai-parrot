@@ -539,6 +539,11 @@ class ExecutionPool:
             self._status = "exhausted"
             self._condition.notify_all()
 
+    def is_busy(self, seat: RosterSeat) -> bool:
+        """Whether *seat*'s model is currently reserved by an admitted attempt."""
+        key = effective_key(seat)
+        return key is not None and key in self._busy_seats
+
     async def select_free_seat(
         self,
         *,

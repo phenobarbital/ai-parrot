@@ -164,6 +164,9 @@ def _compact_task_result(task: Dict[str, Any]) -> Dict[str, Any]:
         "attempts": [_compact_attempt(a) for a in task.get("attempts", [])],
         "lint": _compact_lint(task.get("lint")),
     }
+    if task.get("job_id"):
+        # `retry_dispatched` cannot be waited on without it.
+        compact["job_id"] = task["job_id"]
     native_retry = task.get("native_retry")
     if native_retry:
         # The attempt-2 reservation: without it `retry_native` cannot be acted on. Copied because

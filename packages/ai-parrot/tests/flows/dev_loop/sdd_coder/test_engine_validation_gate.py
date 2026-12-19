@@ -375,8 +375,8 @@ async def test_second_red_requires_review_before_retry(git_sandbox_feature, monk
     assert "validation_failed" in task.attempts[1].error
 
 
-async def test_red_after_same_seat_repair_escalates(git_sandbox_feature):
-    """FEAT-1040: a standard task red after the same-seat repair escalates to the strong seat (plain, plain, strong)."""
+async def test_red_after_same_seat_repair_is_held(git_sandbox_feature):
+    """FEAT-1039: red after the same-seat repair keeps the work for review; no seat replaces it."""
     from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
 
     worktree, _fb, base_path, _ix = git_sandbox_feature
@@ -393,12 +393,10 @@ async def test_red_after_same_seat_repair_escalates(git_sandbox_feature):
     engine = _engine(base_path, fake_builder_factory({}), FakeSupervisor(["failed", "failed", "passed"]), roster=roster)
     task = await _run_one(engine, worktree)
 
-    assert task.outcome == "merged", task.diagnostics
-    assert [a.attempt for a in task.attempts] == [1, 2, 3]
+    assert task.outcome == "validation_failed", task.diagnostics
+    assert task.recovery_state == "captured"
+    assert [a.attempt for a in task.attempts] == [1, 2]
     assert task.attempts[0].seat_label == task.attempts[1].seat_label
-    assert task.attempts[2].seat_label == "strong"
-    assert task.attempts[2].escalated_from == task.attempts[0].seat_label
-    assert task.attempts[1].escalated_from == ""
 
 
 async def test_no_supervisor_fails_closed(git_sandbox_feature, caplog):

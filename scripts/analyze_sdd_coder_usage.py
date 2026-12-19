@@ -199,13 +199,13 @@ def success_by_score(df: pd.DataFrame) -> pd.DataFrame:
     summary["legacy"] = int(ordinal.isna().sum())
 
     escalated = _column(df, "escalated_from").fillna("") != ""
-    task_keys = list(zip(_column(df, "execution_id"), _column(df, "feature_id"), _column(df, "task_id")))
-    escalated_tasks = {key for key, flag in zip(task_keys, escalated) if flag}
+    task_keys = list(zip(_column(df, "execution_id"), _column(df, "feature_id"), _column(df, "task_id"), strict=True))
+    escalated_tasks = {key for key, flag in zip(task_keys, escalated, strict=True) if flag}
 
     first = df[ordinal == 1].copy()
     if first.empty:
         return _result([])
-    first["_escalated"] = [key in escalated_tasks for key, keep in zip(task_keys, ordinal == 1) if keep]
+    first["_escalated"] = [key in escalated_tasks for key, keep in zip(task_keys, ordinal == 1, strict=True) if keep]
     resolved = _column(first, "resolved_model").fillna("")
     first["model"] = resolved.where(resolved != "", _column(first, "configured_model"))
     first["_settled"] = _column(first, "outcome").notna()

@@ -1372,8 +1372,8 @@ class TestComplexityDispatchAdmission:
         assert len(warnings) == 1
         assert "TASK-0001" in warnings[0] and first in warnings[0] and "strong" in warnings[0]
 
-    async def test_fidelity_violation_escalates_standard_task(self, git_sandbox_feature, noop_probe, monkeypatch):
-        """FEAT-1040: a plain seat's fidelity violation escalates without suspending; no strong seat -> unchanged."""
+    async def test_fidelity_violation_holds_standard_task(self, git_sandbox_feature, noop_probe, monkeypatch):
+        """FEAT-1039: captured work from a fidelity violation is held, strong seat or not; no suspension."""
         worktree, _fb, base_path, _ix = git_sandbox_feature
         with_strong = SddCoderEngine(
             roster=self._escalation_roster(),
@@ -1397,10 +1397,10 @@ class TestComplexityDispatchAdmission:
 
         monkeypatch.setattr(with_strong, "_consolidate", fidelity_consolidate)
         result = await with_strong._run_task_attempts(ctx, task, plain, job_id="job-1")  # noqa: SLF001
-        assert len(result.attempts) == 2
-        assert result.attempts[1].seat_label == "strong"
-        assert result.attempts[1].escalated_from == plain.label
-        assert "fidelity_violation" in result.attempts[0].error
+        # FEAT-1039: the rejected work is held for review, so no other seat replaces it.
+        assert result.outcome == "fidelity_violation"
+        assert result.recovery_state == "captured"
+        assert [a.seat_label for a in result.attempts] == [plain.label]
         assert classify_calls == []
 
         # No strong MCP seat: the original fidelity result is returned unchanged.
