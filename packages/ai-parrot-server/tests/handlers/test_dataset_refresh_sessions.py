@@ -542,7 +542,9 @@ class TestCatalogSessionSnapshotAdoption:
 
         # 4. Missing owner: adoption is a no-op and the session manager stays lazy.
         borrower = object.__new__(PandasAgent)
-        borrower.__dict__["_agent_dataset_manager"] = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+        borrower.__dict__["_agent_dataset_manager"] = DatasetManager(
+            generate_guide=False, data_catalog=DataCatalog(store)
+        )
         borrower.__dict__["_catalog_snapshot_cache"] = cache
         borrower.__dict__["_catalog_snapshot_owner"] = None
         session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, policy))

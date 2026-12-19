@@ -696,7 +696,11 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     #    never lingers in the provenance mapping.
     stale = DatasetManager(generate_guide=False)
     stale.dataset_cache_policy = DatasetCachePolicy(enabled=True)
-    stale._snapshot_seeds["ghost"] = ("not-a-fingerprint", weakref.ref(DatasetEntry(name="ghost")), weakref.ref(_SALES_FRAME))
+    stale._snapshot_seeds["ghost"] = (
+        "not-a-fingerprint",
+        weakref.ref(DatasetEntry(name="ghost")),
+        weakref.ref(_SALES_FRAME),
+    )
     assert await stale.seed_public_snapshot(cache) == ()
     assert "ghost" not in stale._snapshot_seeds
 
@@ -786,7 +790,9 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     counted_cache, counted_store, _counted_fetches = await _published_cache(monkeypatch)
     publication_scans = scans  # exactly one scan per published version
     assert publication_scans == 2
-    counted_key = next(key for key in counted_cache.snapshot_keys() if counted_cache.snapshot(key).frame.shape == (3, 3))
+    counted_key = next(
+        key for key in counted_cache.snapshot_keys() if counted_cache.snapshot(key).frame.shape == (3, 3)
+    )
     assert counted_cache.snapshot(counted_key).frame_safe is True
     counted_session = _lazy_session_manager(counted_store)
     assert await counted_session.seed_public_snapshot(counted_cache) == ("sales",)
