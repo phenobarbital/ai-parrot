@@ -200,8 +200,6 @@ class SemanticDataSource(DataSource):
 
         A bound source fails closed until the governed pipeline accepts the binding.
         """
-        if self._binding is not None:
-            raise SemanticAccessError("binding_unsupported", "Governed catalog execution is not available")
         params.pop("force_refresh", None)
         context, bridged = self._resolve_context()
         if "model" in params or set(params) - QUERY_FIELDS:
@@ -215,7 +213,11 @@ class SemanticDataSource(DataSource):
             raise SemanticValidationError("invalid_query", "Invalid semantic query") from exc
         scope = bind_semantic_context(context) if bridged else contextlib.nullcontext()
         async with scope:
-            result = await self.toolkit.query_metrics(query)
+            # Route bound fetches through _run_governed with the binding
+            if self._binding is not None:
+                result = await self.toolkit._run_governed(query, execute=True, binding=self._binding)
+            else:
+                result = await self.toolkit.query_metrics(query)
         frame = pd.DataFrame(result.rows, columns=result.columns)
         frame.attrs["semantic"] = {"model": self.model, "audit_id": result.audit_id,
                                    "truncated": result.truncated, "row_count": result.row_count}
