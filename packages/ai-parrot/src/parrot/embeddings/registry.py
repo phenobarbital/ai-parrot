@@ -750,7 +750,7 @@ class EmbeddingRegistry:
         while new acquisitions of a retiring key are rejected with
         ``RuntimeError("skill_encoder_busy")``.
         """
-        for key, model in list(self._cache.items()):
+        for _key, model in list(self._cache.items()):
             try:
                 model.free()
             except Exception:  # pragma: no cover

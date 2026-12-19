@@ -659,7 +659,7 @@ async def test_retry_and_retire() -> None:
         os.close(wfd)
         assert os.read(rfd, 1) == b"1"
         os.close(rfd)
-        os.waitpid(pid, 0)
+        os.waitpid(pid, 0)  # noqa: ASYNC222 - child exits at once
     # The parent is unaffected by the child reset.
     assert len(parent._skill_entries) == 1
     await parent_lease.release()
