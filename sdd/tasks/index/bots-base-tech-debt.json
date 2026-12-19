@@ -38,7 +38,7 @@
       "feature_id": "FEAT-1056",
       "feature": "bots-base-tech-debt",
       "spec": "sdd/specs/bots-base-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -46,8 +46,9 @@
       "parallelism_notes": "Owns the first edit to base.py in BaseBot.ask.",
       "assigned_to": null,
       "started_at": "2026-12-19T21:15:21+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6665-ask-router-lifecycle.md"
+      "completed_at": "2026-12-19T21:19:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6665-ask-router-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6666",

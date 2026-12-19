@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1056 — Router clarification history and invoke event pairing
 **Spec**: `sdd/specs/bots-base-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -107,3 +107,17 @@ Keep status changes, cleanup and raises outside this guard. Never move BeforeInv
 
 Use the in-memory bot and async mocks. Cover a direct response, early stream close, opt-outs, router failure,
 cancellation and a failure after the start event. Never use live clients.
+
+## Completion Note
+
+- Task: TASK-6665
+- Feature: bots-base-tech-debt
+- Implementation SHA: d137185c71fc4c6b63baec2020ea22582e57ae34
+- Closed at (UTC): 2026-12-19T21:19:36+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 123.59s · Tokens: 2043116 in / 7444 out |
