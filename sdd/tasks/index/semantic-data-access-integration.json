@@ -293,7 +293,7 @@
       "feature_id": "FEAT-1049",
       "feature": "semantic-data-access-integration",
       "spec": "sdd/specs/semantic-data-access-integration.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -303,8 +303,9 @@
       "parallelism_notes": "Consumes generation-aware _finish_fetch from TASK-6614 (tool.py).",
       "assigned_to": null,
       "started_at": "2026-12-19T01:35:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6615-semantic-fetch-boundary.md"
+      "completed_at": "2026-12-19T04:11:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6615-semantic-fetch-boundary.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6616",
