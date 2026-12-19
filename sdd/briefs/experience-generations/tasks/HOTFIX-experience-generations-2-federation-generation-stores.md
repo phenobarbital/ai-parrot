@@ -2,7 +2,7 @@
 
 **Feature**: experience-generations — The experience plane is unreadable through wiki federation and has stopped publishing
 **Spec**: `sdd/briefs/experience-generations.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: HOTFIX-experience-generations-1
@@ -169,10 +169,14 @@ class TestGenerationPublishedStore:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
-
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
+**Completed by**: kimi (nova:moonshotai.kimi-k2.5), reviewed by sdd-worker
+**Date**: 2026-12-19
 **Notes**:
+- Seat: kimi · Attempts: 1 · Duration: 256 s · Tokens: 1184357 in / 8651 out.
+- Commits: df9b0b85ee, engine lint 478f4f44ca, merge a60969e765, review fix 956fc3a426 (missing AC-2 traversal test).
+- test_federation.py: 47 passed. Feedback: coder-feedback:ec45b8ef8e7c1b910c9a8b86.
+- Merge-tier: the engine run aborted one group on a duplicate basename (`inbox/test_end_to_end.py`); the group was
+  run by hand and compared with an origin/dev baseline on the failing files. New failures: the task 1 quarantine
+  test, and a sandbox PermissionError on `flows/dev_loop/codex_review.py` (placeholder, not from this branch).
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none
