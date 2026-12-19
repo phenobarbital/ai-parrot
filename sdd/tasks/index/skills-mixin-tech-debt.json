@@ -162,7 +162,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -172,8 +172,9 @@
       "parallelism_notes": "needs TASK-6657 done first: both modify skills/mixin.py (skill_load_report); models.py, file_registry.py, the Studio handlers and their tests are touched by no other task",
       "assigned_to": null,
       "started_at": "2026-12-19T10:28:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6658-load-report-studio-agent-limit.md"
+      "completed_at": "2026-12-19T21:58:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6658-load-report-studio-agent-limit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6659",
