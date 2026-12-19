@@ -451,7 +451,7 @@ class ReplPoolRegistry:
                 assignment.pool._mark_close(assignment.token, "retired")
                 await assignment.pool.retire_session(assignment.token)
             else:
-                assignment.pool._mark_close(assignment.token, "uncertain")
+                assignment.pool._mark_close(assignment.token, "killed")
                 await assignment.pool.destroy(assignment.token)
         except Exception:  # noqa: BLE001 - cleanup must not mask the turn's outcome
             logger.warning("ReplPoolRegistry: worker retirement failed", exc_info=True)
