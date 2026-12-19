@@ -998,7 +998,9 @@ class DatasetManager(AbstractToolkit):
         # the pending worker reset (cleared only by the worker owner after a successful reset).
         self._semantic_frame_generations: Dict[str, int] = {}
         self._semantic_fingerprints: Dict[Tuple[str, str], str] = {}
-        self._semantic_worker_dirty: bool = False
+        # Dirty while the epochs differ: a drop during a worker reset must not be overwritten by that reset.
+        self._semantic_dirty_epoch: int = 0
+        self._semantic_clean_epoch: int = 0
         # Alias -> private bound source on a per-session manager. Never populated here.
         self._semantic_bindings: Dict[str, Any] = {}
         # FEAT-949: state of a session catalog built by the server from an agent's manager.
@@ -2333,6 +2335,22 @@ class DatasetManager(AbstractToolkit):
         for alias in list(self._semantic_bindings):
             self._drop_semantic_alias(alias)
 
+    @property
+    def _semantic_worker_dirty(self) -> bool:
+        """Whether a worker may still hold rows that were dropped after its last reset."""
+        return self._semantic_dirty_epoch != self._semantic_clean_epoch
+
+    @_semantic_worker_dirty.setter
+    def _semantic_worker_dirty(self, dirty: bool) -> None:
+        if dirty:
+            self._semantic_dirty_epoch += 1
+        else:
+            self._semantic_clean_epoch = self._semantic_dirty_epoch
+
+    def _semantic_worker_cleaned(self, epoch: int) -> None:
+        """Record a reset that covers every drop up to ``epoch``, taken before that reset started."""
+        self._semantic_clean_epoch = epoch
+
     async def _semantic_authority(self, alias: str, source: Any) -> str:
         """Digest the live authority behind one bound alias, rechecking access.
 
@@ -2395,6 +2413,8 @@ class DatasetManager(AbstractToolkit):
             previous = self._semantic_fingerprints.get((alias, owner))
             if previous is not None and previous != authority:
                 self._invalidate_semantic_frames({alias})
+                # An evicted frame has no slot left to pop, but a worker can still hold its rows.
+                self._semantic_worker_dirty = True
             self._semantic_fingerprints[(alias, owner)] = authority
             if scope is not None and scope.active:
                 scope.entries.add(id(entry))
@@ -5796,10 +5816,6 @@ class DatasetManager(AbstractToolkit):
                 if source is None:
                     return unavailable
                 scope = _semantic_scope.get()
-                # Allocate the alias generation before dispatch; _finish_fetch compares it
-                # after every await and refuses a superseded or revoked result.
-                generation = self._semantic_frame_generations.get(resolved, 0) + 1
-                self._semantic_frame_generations[resolved] = scope.generations[resolved] = generation
                 try:
                     if conditions:
                         payload = dict(conditions)
@@ -5822,6 +5838,10 @@ class DatasetManager(AbstractToolkit):
                         params = dict(default_query)
                 except Exception:  # noqa: BLE001 - malformed authorized input stays generic
                     return invalid
+                # Allocate the alias generation for a validated query only, before dispatch; _finish_fetch
+                # compares it after every await and refuses a superseded or revoked result.
+                generation = self._semantic_frame_generations.get(resolved, 0) + 1
+                self._semantic_frame_generations[resolved] = scope.generations[resolved] = generation
                 try:
                     df = await self.materialize(resolved, force_refresh=True, **params)
                     semantic_meta = dict(df.attrs.get("semantic") or {})

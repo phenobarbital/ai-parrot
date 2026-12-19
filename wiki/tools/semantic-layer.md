@@ -324,6 +324,10 @@ discovery path around the catalog.
 evicts that subject's alias and frame and resets the session's Python worker, without touching other
 subjects' sessions.
 
+Any failed check removes the alias, including a temporary catalog store error. Server sessions and direct
+calls bind it again on the next request. A host that binds a manager once must call binding again, and until
+then a fetch reports the alias as not found.
+
 ## MCP-local configuration
 
 Operator configuration is intentionally local. Copy this section into the

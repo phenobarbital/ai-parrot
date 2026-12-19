@@ -15,7 +15,7 @@ import pytest
 from parrot.auth import PermissionContext, UserSession
 from parrot.auth.context import _pctx_var
 from parrot.auth.exceptions import AuthorizationRequired
-from parrot.datacatalog.caller import current_caller
+from parrot.datacatalog.caller import current_caller, request_caller
 from parrot.datacatalog.catalog import DataCatalog
 from parrot.datacatalog.models import CatalogEntry, CatalogGrant
 from parrot.datacatalog.store import InMemoryCatalogStore
@@ -289,8 +289,10 @@ async def _acting_as(context: PermissionContext):
     """Bind one subject on both the core and the semantic context, as a request does."""
     token = _pctx_var.set(context)
     try:
-        async with bind_semantic_context(context):
-            yield
+        # request_caller also discards a caller another test module left bound.
+        with request_caller(context):
+            async with bind_semantic_context(context):
+                yield
     finally:
         _pctx_var.reset(token)
 
@@ -715,3 +717,72 @@ def test_semantic_requirement_rejects_timezone_default() -> None:
         SemanticRequirement(
             kind="semantic", name="alias", catalog_ref="ref", default_query={"metrics": ["x"], "timezone": "UTC"}
         )
+
+
+@pytest.mark.asyncio
+async def test_semantic_drop_during_worker_reset_stays_dirty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A drop that lands while the worker is being reset is not cleared by that reset."""
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    repl, manager = PythonPandasTool(), DatasetManager()
+    repl._dataset_manager = manager
+    manager._semantic_worker_dirty = True
+
+    async def reset_with_drop() -> bool:
+        manager._semantic_worker_dirty = True  # a dataset tool drops an alias mid-reset
+        return True
+
+    async def fake(self, code: str, debug: bool = False, **kwargs) -> str:
+        return code
+
+    monkeypatch.setattr(repl, "_reset_semantic_worker", reset_with_drop)
+    monkeypatch.setattr(PythonPandasTool.__mro__[1], "_execute", fake)
+    await repl._execute_semantic("a", False)
+    assert manager._semantic_worker_dirty
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_evicted_rows_leave_worker_on_retarget(
+    models_dir: Path, duckdb_warehouse: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Evicted rows still held by the worker disappear once the connection value changes."""
+    from parrot.bots.data import PandasAgent
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    repl = PythonPandasTool()
+    toolkit = _toolkit(models_dir, duckdb_warehouse, monkeypatch)
+    monkeypatch.setenv("SEMANTIC_E2E_DSN", str(duckdb_warehouse))
+    store, _publication = await _declared_catalog(toolkit)
+    shared = _agent_manager(store, toolkit, _declarations("inline", tmp_path / "assets"))
+    async with _acting_as(_context("first", "eu")):
+        session = await PandasAgent._build_direct_mirror(None, shared)
+        repl._dataset_manager = session
+        assert (await session.fetch_dataset("alias", conditions=_Q)).get("error") is None
+        assert "12.500" in str(await repl._execute("print(alias.to_dict('records'))"))
+        await session.evict_dataset("alias")
+        monkeypatch.setenv("SEMANTIC_E2E_DSN", str(tmp_path / "other.duckdb"))
+        await repl._execute("print(1)")  # the call that observes the change
+        assert "12.500" not in str(await repl._execute("print(alias.to_dict('records'))"))
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_rejected_fetch_keeps_the_one_in_flight(
+    models_dir: Path, duckdb_warehouse: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An invalid query does not supersede a valid fetch that is waiting on the driver."""
+    from parrot.bots.data import PandasAgent
+
+    toolkit = _toolkit(models_dir, duckdb_warehouse, monkeypatch)
+    monkeypatch.setenv("SEMANTIC_E2E_DSN", str(duckdb_warehouse))
+    _calls, hold = _capture_driver(toolkit, monkeypatch)
+    store, _publication = await _declared_catalog(toolkit)
+    shared = _agent_manager(store, toolkit, _declarations("inline", tmp_path / "assets"))
+    async with _acting_as(_context("first", "eu")):
+        session = await PandasAgent._build_direct_mirror(None, shared)
+        hold["started"], hold["release"] = asyncio.Event(), asyncio.Event()
+        valid = asyncio.create_task(session.fetch_dataset("alias", conditions=_Q))
+        await asyncio.wait_for(hold["started"].wait(), timeout=30)
+        rejected = await session.fetch_dataset("alias", conditions={"model": "x"})
+        assert rejected.get("error_code") == "invalid_semantic_query"
+        hold.pop("release").set()
+        assert (await valid).get("error") is None

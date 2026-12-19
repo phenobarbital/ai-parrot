@@ -1044,13 +1044,14 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
                 alias: manager._semantic_frame_generations.get(alias, 0) for alias in manager._semantic_bindings
             }
             if manager._semantic_worker_dirty:
+                epoch = manager._semantic_dirty_epoch
                 if not await self._reset_semantic_worker():
                     return {
                         "status": "error",
                         "result": "ToolError: semantic worker reset failed; output discarded",
                         "error": "semantic worker reset failed",
                     }
-                manager._semantic_worker_dirty = False
+                manager._semantic_worker_cleaned(epoch)
             else:
                 self._seed_semantic_dataframes()
 
@@ -1065,8 +1066,9 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
                 alias: manager._semantic_frame_generations.get(alias, 0) for alias in manager._semantic_bindings
             }
             if dirty or current_generations != generations:
+                epoch = manager._semantic_dirty_epoch
                 if await self._reset_semantic_worker():
-                    manager._semantic_worker_dirty = False
+                    manager._semantic_worker_cleaned(epoch)
                 return {
                     "status": "error",
                     "result": "ToolError: semantic data changed during execution; output discarded",
