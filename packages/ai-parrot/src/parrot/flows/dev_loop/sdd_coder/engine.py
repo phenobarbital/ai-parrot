@@ -4548,9 +4548,7 @@ class SddCoderEngine:
         Raises:
             CoderFailure: ``recovery_review_required`` naming every pending attempt of the task.
         """
-        pending = sorted(
-            uid for uid, other_task in (await self._recovery.pending_attempts()).items() if other_task == task_id
-        )
+        pending = await self._pending_uids(task_id)
         if pending:
             raise CoderFailure(
                 "recovery_review_required",
@@ -4827,6 +4825,9 @@ class SddCoderEngine:
         Labels are limited to the kind the plan dispatches the task on (MCP or native). A repair of a standard
         task may return to the plain seat that ran it, even with strong models set; a native standard task never
         goes to a strong seat, since `prepare_native` has no escalation path. Empty means no dispatch can run it.
+        Labels are only seats the pool can admit: a busy seat counts, a suspended, excluded, probe-failed or
+        model-less one does not. A redispatch of a standard task held on a cheap or plain seat targets the next
+        rung of the automatic retry ladder.
         """
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
         assessment = plan.assessments.get(task_id)
@@ -4838,7 +4839,15 @@ class SddCoderEngine:
         if planned is None and original is None:
             return set()
         native = planned.native if planned is not None else original.backend is None
-        allowed = await self._eligible_retry_labels_for_id(ctx, task_id, execution_id=execution_id)
+        policy = self.roster.complexity
+        ladder_seat = (
+            original
+            if decision == "redispatch" and standard and original is not None and not is_strong_seat(original, policy)
+            else None
+        )
+        allowed = await self._eligible_retry_labels_for_id(
+            ctx, task_id, execution_id=execution_id, failed_seat=ladder_seat
+        )
         repair = decision == "repair"
         return {
             s.label
@@ -4847,6 +4856,7 @@ class SddCoderEngine:
             and (s.backend is None) == native
             and ((repair and standard) or allowed is None or s.label in allowed)
             and not (native and standard and is_strong_seat(s, self.roster.complexity))
+            and pool.is_dispatchable(s)
         }
 
     async def _reviewed_seat(
