@@ -4,7 +4,8 @@ A specialized agent for data analysis using pandas DataFrames.
 """
 
 from __future__ import annotations
-from typing import Any, AsyncIterator, ClassVar, Iterator, List, Dict, Literal, Sequence, Tuple, Union, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, ClassVar, Dict, Iterator, List, Literal
+from typing import Optional, Sequence, Tuple, Union
 import ast
 import asyncio
 import copy
@@ -98,6 +99,9 @@ def _get_infographic_result_class() -> Optional[type]:
 # PandasTable/Scalar live in parrot.models.tables (dependency-free) and are
 # re-exported here for backward compatibility.
 from ..models.tables import PandasTable, Scalar  # noqa: F401, E402
+
+if TYPE_CHECKING:
+    from ..tools.repl_worker.protocol import WorkerConfig
 
 logger = logging.getLogger(__name__)
 
