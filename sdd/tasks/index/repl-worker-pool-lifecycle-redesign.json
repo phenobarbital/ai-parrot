@@ -167,7 +167,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -177,8 +177,9 @@
       "parallelism_notes": "modifies pool.py and test_pool.py after TASK-6583 (same files); retiring slots are held until TASK-6583 WorkerHandle.retire confirms exit",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6584-repl-worker-budget-accounting.md"
+      "completed_at": "2026-12-19T10:34:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6584-repl-worker-budget-accounting.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6585",
