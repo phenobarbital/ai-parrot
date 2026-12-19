@@ -365,6 +365,12 @@ class WorkerHandle:
                 # job itself — the child it returns still has to be reaped.
                 self._proc = await asyncio.shield(spawn_future)
             except asyncio.CancelledError:
+                # The executor's Popen may still be using the child's pipe ends:
+                # close them only once the spawn job has finished.
+                child_fds = (to_worker_r, from_worker_w)
+                for fd in child_fds:
+                    owned.remove(fd)
+                spawn_future.add_done_callback(functools.partial(self._close_child_fds, child_fds))
                 self._late_spawn_task = loop.create_task(
                     self._reap_late_spawn(spawn_future), context=contextvars.Context()
                 )
@@ -415,6 +421,13 @@ class WorkerHandle:
         if self._config.bootstrap_stall_ms > 0:
             self._bootstrap_stall_task = loop.create_task(self._watch_bootstrap_stall(), context=contextvars.Context())
 
+    @staticmethod
+    def _close_child_fds(child_fds: tuple[int, ...], _spawn_future: asyncio.Future) -> None:
+        """Close the child-side pipe ends of a spawn that outlived its cancelled caller."""
+        for fd in child_fds:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+
     async def _reap_late_spawn(self, spawn_future: asyncio.Future) -> None:
         """Kill and reap a child whose spawn completed after its caller was cancelled.
 
@@ -426,14 +439,18 @@ class WorkerHandle:
         interrupt (deadlock note on the attribute in :meth:`__init__`).
         """
         try:
-            proc = await spawn_future
+            # Shielded: cancelling this task must not mark the spawn job done
+            # while its thread is still inside Popen.
+            proc = await asyncio.shield(spawn_future)
         except Exception:  # noqa: BLE001 - the spawn failed; nothing to reap
             return
-        if proc.poll() is not None:
-            return  # already exited on its own
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(self._lifecycle_executor, proc.kill)
-        await loop.run_in_executor(self._lifecycle_executor, proc.wait)
+        if proc.poll() is None:
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(self._lifecycle_executor, proc.kill)
+            await loop.run_in_executor(self._lifecycle_executor, proc.wait)
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
 
     async def _await_ready(self) -> None:
         """Read the worker's first frame and resolve the readiness future.
@@ -1170,10 +1187,9 @@ class WorkerHandle:
 
             def _unlink_late_block(future: asyncio.Future) -> None:
                 """Unlink a block created after the caller was cancelled, exactly once."""
-                try:
-                    result = future.result()
-                except Exception:  # noqa: BLE001 - the encode failed; no block to free
-                    return
+                if future.cancelled() or future.exception() is not None:
+                    return  # the encode never produced a block
+                result = future.result()
                 if result.shm_name is None:
                     return
                 try:
@@ -1182,7 +1198,7 @@ class WorkerHandle:
                     # refused submission would strand the block.
                     unlink_shm(result.shm_name)
                 except Exception:  # noqa: BLE001 - cleanup must never raise
-                    pass
+                    logger.warning("WorkerHandle: could not unlink late shm block", exc_info=True)
 
             encode_future.add_done_callback(_unlink_late_block)
             raise
@@ -1310,8 +1326,10 @@ class WorkerHandle:
         # children and zero owned tasks.
         late = getattr(self, "_late_spawn_task", None)
         if late is not None:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await asyncio.shield(late)
+            # wait() neither cancels the reaper nor swallows our own cancellation.
+            await asyncio.wait({late})
+            if not late.cancelled() and late.exception() is not None:
+                logger.warning("WorkerHandle: late spawn reaper failed: %s", late.exception())
             self._late_spawn_task = None
         await self._kill_process()
         # FEAT-500 (AC12): leave no readiness task and no parked reply behind.

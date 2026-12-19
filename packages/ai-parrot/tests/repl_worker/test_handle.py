@@ -733,3 +733,49 @@ class TestStartResourceOwnership:
         await asyncio.wait_for(handle.kill(), timeout=30)
         assert "proc" in spawned, "the gated spawn never ran"
         assert spawned["proc"].poll() is not None, "the late child was never reaped"
+        assert spawned["proc"].stdout.closed and spawned["proc"].stderr.closed
+
+    async def test_cancelled_start_keeps_child_fds_until_spawn_finishes(
+        self, real_worker_config, report_dir, monkeypatch
+    ):
+        """The child's pipe ends stay open while the executor's Popen may still use them."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        entered = threading.Event()
+        release = threading.Event()
+        still_open: list[bool] = []
+        real_popen = subprocess.Popen
+
+        def gated_popen(*args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=30)
+            still_open.extend(os.path.exists(f"/proc/self/fd/{fd}") for fd in kwargs["pass_fds"])
+            return real_popen(*args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", gated_popen)
+        before = self._fd_count()
+        task = asyncio.create_task(handle.start())
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, entered.wait, 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await asyncio.wait_for(handle.kill(), timeout=30)
+        assert still_open == [True, True]
+        assert self._fd_count() == before
+
+    async def test_kill_propagates_caller_cancellation(self, real_worker_config, report_dir):
+        """Cancelling kill() while it joins the reaper cancels the caller, not the reaper."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        release = asyncio.Event()
+        reaper = asyncio.create_task(release.wait())
+        handle._late_spawn_task = reaper
+        killer = asyncio.create_task(handle.kill())
+        await asyncio.sleep(0)
+        killer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await killer
+        assert not reaper.done()
+        release.set()
+        await handle.kill()
+        assert reaper.done()
