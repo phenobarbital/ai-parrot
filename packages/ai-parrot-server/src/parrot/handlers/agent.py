@@ -2753,6 +2753,9 @@ class AgentTalk(SafeUploadMixin, BaseView):
         upload_errors = None
         turn_auth = None
         turn_scope = contextlib.AsyncExitStack()
+        # The turn's failure, handed to turn_scope so a cleanup error never replaces it. The except
+        # branches that return a response swallow it, so sys.exc_info() is empty by the finally.
+        turn_error: Optional[BaseException] = None
         try:
             # --- WebSearchAgent-specific flags ---
             if isinstance(agent, WebSearchAgent):
@@ -2889,12 +2892,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         **data,
                     )
                 turn_auth = self._turn_auth_requirement(response)
-        except SessionDeletedError:
+        except SessionDeletedError as exc:
+            turn_error = exc
             return self.error(response={"message": "This conversation was deleted"}, status=410)
         except HydrationUnavailableError as exc:
+            turn_error = exc
             self.logger.error("AgentTalk: conversation history unavailable (fail closed): %s", exc)
             return self.error(response={"message": "Conversation history is temporarily unavailable"}, status=503)
         except (AuthorizationRequired, CredentialRequired) as exc:
+            turn_error = exc
             # Translate the exception into a structured envelope so the web
             # frontend can render a "Connect" pill.  HTTP 200 — the chat call
             # succeeded; the envelope IS the agent's reply.
@@ -2912,6 +2918,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             envelope = AuthRequiredEnvelope(**payload.model_dump(), retry_safe=retry_safe)
             return web.json_response(envelope.model_dump(), status=200)
         except HumanInteractionInterrupt as exc:
+            turn_error = exc
             # FEAT-204: SUSPEND path — the agent's SuspendingWebHumanTool raised
             # this interrupt instead of blocking.  Persist the tool-loop state,
             # rehydrate the interaction, and return a structured paused envelope.
@@ -3021,10 +3028,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
             return web.json_response(paused.model_dump(), status=200)
         except Exception as exc:
+            turn_error = exc
             public = self._public_error_response(exc)
             if public is None:
                 raise
             return public
+        except BaseException as exc:  # cancellation must reach turn_scope too
+            turn_error = exc
+            raise
         finally:
             # Restore agent's original tool_manager
             if user_tool_manager is not None:
@@ -3044,7 +3055,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             try:
                 reset_current_web_session(_hitl_token)
             finally:
-                await turn_scope.aclose()
+                await turn_scope.__aexit__(
+                    None if turn_error is None else type(turn_error),
+                    turn_error,
+                    None if turn_error is None else turn_error.__traceback__,
+                )
         response_time_ms = int((time.perf_counter() - start_time) * 1000)
 
         # Notify WebSocket channel if requested
