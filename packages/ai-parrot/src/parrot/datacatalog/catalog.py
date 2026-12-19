@@ -793,10 +793,18 @@ class CatalogView:
         return authorized_sql
 
     def datasources(self) -> list[BaseModel]:
-        """Copy visible descriptors, resolve env DSNs and add tenant/provenance metadata."""
+        """Return catalog entries suitable for replay by the dataset manager.
+
+        Publications (semantic_model entries) are excluded. For each remaining entry,
+        the payload is copied with the exposed name, optional DSN from the connection
+        environment, and tenant-based permanent filters applied.
+        """
         datasources: list[BaseModel] = []
         for resolved in sorted(self.entries, key=lambda item: item.exposed_name):
             entry = resolved.entry
+            # Skip semantic_model entries to exclude publications from generic datasource replay
+            if entry.payload.kind == "semantic_model":
+                continue
             payload = entry.payload.model_copy(deep=True)
             updates: dict[str, object] = {"name": resolved.exposed_name}
 
