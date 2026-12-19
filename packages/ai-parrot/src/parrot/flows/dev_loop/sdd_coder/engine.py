@@ -2220,6 +2220,8 @@ class SddCoderEngine:
         assessments: Dict[str, ComplexityAssessment] = {}
         routing_blocks: List[ComplexityBlock] = []
         eligible_labels: Dict[str, Set[str]] = {}
+        preferred_labels: Dict[str, Set[str]] = {}
+        task_bands: Dict[str, Literal["trivial", "cheap_eligible", "plain_only"] | None] = {}
         blocked_task_ids: Set[str] = set()
 
         for task_ref in wave:
@@ -2250,10 +2252,24 @@ class SddCoderEngine:
                 assessment = await self._compute_assessment(ctx, planned_task, task_ref.file)
                 assessments[task_ref.id] = assessment
 
+                # Compute routing band for this assessment (FEAT-1047)
+                band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
+                try:
+                    band = routing_band(assessment, self.roster.complexity)
+                except ValueError:
+                    band = None  # Inconsistent evidence fails closed
+                task_bands[task_ref.id] = band
+
                 # Determine eligible seats based on complexity classification
                 eligible = eligible_seats(assessment, seats, self.roster.complexity)
                 if eligible:
                     eligible_labels[task_ref.id] = {seat.label for seat in eligible}
+                    # Build preferred_labels only for trivial tasks (FEAT-1047)
+                    # Trivial tasks prefer cheap seats; preference is subset of permission
+                    if band == "trivial":
+                        cheap_labels = {seat.label for seat in eligible if is_cheap_seat(seat, self.roster.complexity)}
+                        if cheap_labels:
+                            preferred_labels[task_ref.id] = cheap_labels
                 else:
                     # No eligible seats for this task: block it, but keep other
                     # ready tasks dispatchable (spec: "Other ready tasks can
@@ -2308,8 +2324,16 @@ class SddCoderEngine:
         # never reach the assigner (see above).
         assignable_wave = [t for t in wave if t.id not in blocked_task_ids]
         chunks = assigner.assign(
-            assignable_wave, {t.id: t.file for t in assignable_wave}, eligible_labels=eligible_labels
+            assignable_wave,
+            {t.id: t.file for t in assignable_wave},
+            eligible_labels=eligible_labels,
+            preferred_labels=preferred_labels if preferred_labels else None,
         )
+
+        # Populate routing_band on each PlannedTask (FEAT-1047)
+        for chunk in chunks:
+            for task in chunk.tasks:
+                task.routing_band = task_bands.get(task.task_id)
 
         pending = sorted(t.id for t in sched.pending())
         blocked = sorted(set(pending) - {t.id for t in wave})
