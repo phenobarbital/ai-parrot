@@ -227,8 +227,7 @@ class TestStudioFiles:
             "description: A skill over the agent limit.\n"
             "triggers:\n"
             "  - /bigskill\n"
-            "---\n\n"
-            + "word " * 100
+            "---\n\n" + "word " * 100
         )
         monkeypatch.setattr("parrot.skills.parsers._count_tokens", lambda _body: 100)
 
