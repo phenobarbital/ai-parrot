@@ -187,12 +187,19 @@ The `parrot sdd spec ladder` command checks a spec's Necessity Ladder table for 
 | warning | `test-for-reused-code` | A §4 Unit Tests row targets an R2–R6 module |
 | error | `totals-mismatch` | The `Totals` line is missing or disagrees with the rows and the `Deferred:` lines |
 | warning | `manifests-unreadable` | `git ls-files` failed, so L5 was not run |
+| error | `malformed-table` | The table has a row without six cells, or no rows (status `invalid`) |
+| error | `unreadable-spec` | The spec file cannot be read (status `invalid`) |
 
 ### Sample Output
 
+Run against this feature's own spec (`<repo>` stands for the absolute checkout path):
+
 ```
-sdd/specs/demo-feature.spec.md: pass — 2 modules, 0 error(s), 0 warning(s)
-Ladder: reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · new 1 · deferred 0 · est. new LOC 80
+<repo>/sdd/specs/sdd-spec-ladder-check.spec.md: pass — 5 modules, 0 error(s), 3 warning(s)
+  WARNING new-code-without-test: M4 — M4 is R7 with no §4 Unit Tests row
+  WARNING new-code-without-test: M5 — M5 is R7 with no §4 Unit Tests row
+  WARNING test-for-reused-code: M2 — §4 Unit Tests row targets M2 which is R6
+Ladder: reuse 0 · stdlib/platform 0 · dependency 0 · single change 1 · new 4 · deferred 4 · est. new LOC 331
 ```
 
 ### Statuses
