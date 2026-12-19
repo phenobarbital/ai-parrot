@@ -12,8 +12,11 @@ import base64
 import concurrent.futures
 import importlib
 import io
+import os
 import pickle
+import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -660,3 +663,73 @@ class TestConcurrencyRegressions:
             assert handle.is_alive is False
         finally:
             await handle.kill()
+
+
+class TestStartResourceOwnership:
+    """FEAT-1046 M2/AC6: failed or cancelled ``start()`` leaks no fd and no child."""
+
+    @staticmethod
+    def _fd_count() -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    async def test_popen_failure_closes_all_pipe_fds(self, real_worker_config, report_dir, monkeypatch):
+        """A failing Popen leaves the descriptor count unchanged and re-raises the OSError."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+
+        def boom(*args, **kwargs):
+            raise OSError("spawn refused by test")
+
+        monkeypatch.setattr(subprocess, "Popen", boom)
+        before = self._fd_count()
+        with pytest.raises(OSError, match="spawn refused by test"):
+            await handle.start()
+        assert self._fd_count() == before
+        await handle.kill()
+
+    async def test_second_pipe_failure_closes_first_pair(self, real_worker_config, report_dir, monkeypatch):
+        """os.pipe() failing on its second call closes the first pair."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        real_pipe = os.pipe
+        calls = 0
+
+        def flaky_pipe():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("second pipe refused by test")
+            return real_pipe()
+
+        monkeypatch.setattr(os, "pipe", flaky_pipe)
+        before = self._fd_count()
+        with pytest.raises(OSError, match="second pipe refused by test"):
+            await handle.start()
+        assert calls == 2
+        assert self._fd_count() == before
+        await handle.kill()
+
+    async def test_cancelled_start_reaps_late_child(self, real_worker_config, report_dir, monkeypatch):
+        """Cancelling start() mid-spawn never leaves a live child after kill()."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        entered = threading.Event()
+        release = threading.Event()
+        spawned: dict = {}
+        real_popen = subprocess.Popen
+
+        def gated_popen(*args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=30)
+            proc = real_popen(*args, **kwargs)
+            spawned["proc"] = proc
+            return proc
+
+        monkeypatch.setattr(subprocess, "Popen", gated_popen)
+        task = asyncio.create_task(handle.start())
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, entered.wait, 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await asyncio.wait_for(handle.kill(), timeout=30)
+        assert "proc" in spawned, "the gated spawn never ran"
+        assert spawned["proc"].poll() is not None, "the late child was never reaped"
