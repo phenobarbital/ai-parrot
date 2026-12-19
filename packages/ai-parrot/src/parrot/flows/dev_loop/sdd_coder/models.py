@@ -504,6 +504,12 @@ class AttemptRecord(BaseModel):
     """FEAT-709: task-tier validation verdict status for this attempt; empty when no gate ran."""
     escalated_from: str = ""
     """FEAT-1040: label of the plain seat whose failure sent this standard task to a strong seat; empty otherwise."""
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
+    classification: Literal["standard", "complex", "unknown"] | None = None
+    total_points: int | None = Field(default=None, ge=0)
+    component_points: dict[str, int] | None = None
+    seat_tier: Literal["cheap", "plain", "strong"] | None = None
+    dispatch_ordinal: int | None = Field(default=None, ge=1)
 
 
 RecoveryState = Literal["empty", "captured", "capture_failed"]
