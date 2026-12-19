@@ -145,7 +145,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -155,8 +155,9 @@
       "parallelism_notes": "TASK-6626 supplies AttemptUsageRow JSONL fields",
       "assigned_to": null,
       "started_at": "2026-12-19T01:50:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6627-score-analysis.md"
+      "completed_at": "2026-12-19T02:48:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6627-score-analysis.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6628",
