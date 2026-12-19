@@ -12,6 +12,12 @@ _SECRET = {"x-secret": True}
 FILE_SUFFIXES = (".csv", ".xls", ".xlsx", ".xlsm", ".xlsb", ".parquet")
 # A dataset context name: lowercase, starts with a letter (vault dotted paths read digits as list indexes).
 CONTEXT_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
+# Catalog entry name grammar, shared by semantic aliases and catalog references.
+CATALOG_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,62}$"
+# ``SemanticQuery`` fields an agent may default; ``model`` and SQL are never accepted.
+_SEMANTIC_QUERY_KEYS = frozenset(
+    {"metrics", "dimensions", "time_dimensions", "filters", "order_by", "limit", "offset", "timezone", "saved_query"}
+)
 
 
 class _DatasourceBase(BaseModel):
@@ -124,6 +130,21 @@ class SemanticRequirement(BaseModel):
     catalog_ref: str
     default_query: dict[str, Any] | None = None
 
+    @field_validator("name", "catalog_ref")
+    @classmethod
+    def _validate_identifier(cls, value: str) -> str:
+        if re.fullmatch(CATALOG_NAME_PATTERN, value) is None:
+            raise ValueError("Semantic aliases and references must be lowercase identifiers without dots")
+        return value
+
+    @field_validator("default_query")
+    @classmethod
+    def _validate_default_keys(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        unsupported = sorted(set(value or {}) - _SEMANTIC_QUERY_KEYS)
+        if unsupported:
+            raise ValueError(f"Unsupported default_query key(s): {', '.join(unsupported)}")
+        return value
+
 
 DatasourceSpec = Annotated[
     Union[
@@ -136,7 +157,6 @@ DatasourceSpec = Annotated[
         IcebergDatasource,
         MongoDatasource,
         DeltaTableDatasource,
-        SemanticRequirement,
     ],
     Field(discriminator="kind"),
 ]
@@ -154,7 +174,10 @@ class DatasetManagerConfig(BaseModel):
     include_summary_stats: bool = False
     auto_detect_types: bool = True
     usage_rules: str | None = None
-    datasources: list[DatasourceSpec] = Field(default_factory=list)
+    # Semantic requirements are accepted here only: DatasourceSpec and ``contexts`` stay physical.
+    datasources: list[
+        Annotated[Union[DatasourceSpec, SemanticRequirement], Field(discriminator="kind")]
+    ] = Field(default_factory=list)
     # FEAT-949: named dataset contexts; each is activated per user session, never replayed at build time.
     contexts: dict[str, list[DatasourceSpec]] = Field(default_factory=dict)
     # FEAT-988: declarative catalog grant resolved per caller on the session-owned manager.
