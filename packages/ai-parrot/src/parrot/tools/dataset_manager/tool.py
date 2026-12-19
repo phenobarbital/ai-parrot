@@ -2237,10 +2237,7 @@ class DatasetManager(AbstractToolkit):
         for model_connection, connection_env in connections.items():
             if not isinstance(model_connection, str) or not model_connection.strip():
                 raise ValueError("semantic connection names must be non-empty strings")
-            if (
-                not isinstance(connection_env, str)
-                or re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", connection_env) is None
-            ):
+            if not isinstance(connection_env, str) or re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", connection_env) is None:
                 raise ValueError("semantic connection targets must be uppercase environment names")
             validated[model_connection] = connection_env
         return validated
@@ -2273,10 +2270,7 @@ class DatasetManager(AbstractToolkit):
             ValueError: If ``connections`` is not a valid non-empty mapping.
         """
         validated_connections = self._semantic_connection_map(connections)
-        changed = (
-            self._semantic_toolkit is not toolkit
-            or self._semantic_connections != validated_connections
-        )
+        changed = self._semantic_toolkit is not toolkit or self._semantic_connections != validated_connections
         self._semantic_toolkit = toolkit
         self._semantic_connections = validated_connections
         if changed:
@@ -2361,9 +2355,7 @@ class DatasetManager(AbstractToolkit):
                     continue
             location = f"datasources.{index}"
             try:
-                requirement = (
-                    self._semantic_requirement_copy(raw) if is_requirement else adapter.validate_python(raw)
-                )
+                requirement = self._semantic_requirement_copy(raw) if is_requirement else adapter.validate_python(raw)
             except Exception:
                 # Only the index is exposed; never raw values or hidden names.
                 raise ValueError(f"invalid_semantic_requirement: {location}") from None
@@ -3523,9 +3515,7 @@ class DatasetManager(AbstractToolkit):
             else:
                 semantic_aliases.update(requirement.name for requirement in reserved)
         for index, raw in enumerate(datasources):
-            if isinstance(raw, SemanticRequirement) or (
-                isinstance(raw, dict) and raw.get("kind") == "semantic"
-            ):
+            if isinstance(raw, SemanticRequirement) or (isinstance(raw, dict) and raw.get("kind") == "semantic"):
                 continue  # requirement only; no physical replay and no empty DatasetEntry
             if isinstance(raw, BaseModel):
                 raw_name = getattr(raw, "name", None)
@@ -3534,9 +3524,7 @@ class DatasetManager(AbstractToolkit):
             else:
                 raw_name = None
             if isinstance(raw_name, str) and raw_name in semantic_aliases:
-                self.logger.warning(
-                    "replay_datasources: skipped datasources.%s (semantic alias conflict)", index
-                )
+                self.logger.warning("replay_datasources: skipped datasources.%s (semantic alias conflict)", index)
                 continue
             failure_identifier = f"datasources.{index}"
             fetch_started: Optional[float] = None
