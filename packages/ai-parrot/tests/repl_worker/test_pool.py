@@ -790,12 +790,13 @@ class TestSupervisedShutdown:
                     break
                 await asyncio.sleep(0.01)
             await pool.shutdown()
+            caller_value = request_var.get()
         finally:
             request_var.reset(token)
 
+        assert caller_value is sentinel  # the caller's context did hold the value the tasks must not see
         assert seen["maintenance"] is None
         assert seen["background"] is None
-        assert sentinel is not None  # the sentinel was set in the caller's context
 
     def test_drain_timeout_must_be_positive(self):
         """The drain budget is one positive value; 0/negative are rejected."""
