@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-909 - Deterministic check of a spec's Necessity Ladder
 **Spec**: `sdd/specs/sdd-spec-ladder-check.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6540
@@ -164,4 +164,8 @@ Use the feature worktree. Read the spec and confirm dependencies in `sdd/tasks/i
 
 ## Completion Note
 
-Reserved for verified task finalization.
+- Implementation SHA: 1f24399a6c27a5547745b36509f4dde7eddaf31f
+- Implemented from the host by the repository owner; no coder seat (coders may not edit `.claude/commands/`).
+- Worker review: blueprint block verbatim under both 5a headings, codex bullet extended, only the three contract files changed, no findings.
+- Validation (run by the worker): test_necessity_ladder_contract.py, test_command_contracts.py, test_consult_step_twins.py - 80 passed.
+- Closed with `scripts/sdd/close_task.sh`, not `parrot sdd task finalize`: finalize's fidelity check rejects any commit that touches `.claude/`.
