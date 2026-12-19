@@ -2478,7 +2478,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return await continuation
 
         question = data.get("query")
-        journal = getattr(agent, "_hitl_journal", None)
+        journal = getattr(agent, "hitl_journal", None)
         if data.get("hitl_response") is not None or journal is None or not isinstance(question, str):
             return await continue_request()
 

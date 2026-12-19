@@ -274,6 +274,15 @@ class BaseBot(AbstractBot):
 
         self._hitl_journal = journal
 
+    @property
+    def hitl_journal(self) -> Optional[HitlEventJournal]:
+        """Return the bound HITL journal without exposing writable storage.
+
+        Unbound bots return ``None`` so journal-aware ingress stays a no-op.
+        """
+
+        return getattr(self, "_hitl_journal", None)
+
     def _bind_call_tenant(self, tenant: Optional[str], ctx: Any) -> Optional[Token]:
         """Bind the tenant resolved for a call, preserving an enclosing value."""
         call_tenant = _resolve_call_tenant(tenant, ctx)
