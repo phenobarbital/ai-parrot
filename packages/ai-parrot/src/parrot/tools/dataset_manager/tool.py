@@ -5476,6 +5476,11 @@ class DatasetManager(AbstractToolkit):
         if bound is not None:
             return await self._fetch_bound(name, resolved, entry, bound, sql, conditions, force_refresh)
 
+        # FEAT-1049 M5: a catalog-bound semantic fetch is dispatched only inside a freshly
+        # validated private operation scope, with the alias generation captured before dispatch.
+        if self._semantic_entry_owned(resolved, entry):
+            return await self._fetch_semantic_bound(name, resolved, entry, sql, conditions)
+
         if entry.unavailable_reason is not None:
             return _terminal_fetch_error(name, entry._unavailable_kind or "missing_table", entry.unavailable_reason)
 
@@ -5721,6 +5726,102 @@ class DatasetManager(AbstractToolkit):
             }
 
         return await self._finish_fetch(resolved, entry, df, semantic_meta, None)
+
+    async def _fetch_semantic_bound(
+        self,
+        name: str,
+        resolved: str,
+        entry: DatasetEntry,
+        sql: Optional[str],
+        conditions: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Serve ``fetch_dataset`` for a catalog-bound semantic alias inside a validated operation.
+
+        Raw SQL, model switches and unknown fields are rejected before any source dispatch. A
+        user-supplied query replaces the declared default; when absent the default is validated
+        again. The per-alias generation is captured in the private scope before dispatch and
+        released on every exit; the revision is rechecked before any result is returned.
+
+        Args:
+            name: Dataset name as supplied by the caller.
+            resolved: Resolved dataset name.
+            entry: The privately bound semantic entry.
+            sql: SQL supplied by the caller, if any (always rejected here).
+            conditions: The semantic query supplied by the caller, if any.
+
+        Returns:
+            The materialized result envelope, or a sanitized error envelope whose ``error_code``
+            is ``invalid_semantic_query`` or ``dataset_unavailable``.
+        """
+        invalid = {
+            "status": "error",
+            "success": False,
+            "result": None,
+            "error": f"invalid_semantic_query: the query for '{resolved}' is not valid.",
+            "error_code": "invalid_semantic_query",
+        }
+        unavailable = {
+            "status": "error",
+            "success": False,
+            "result": None,
+            "error": f"dataset_unavailable: the dataset '{resolved}' is not available.",
+            "error_code": "dataset_unavailable",
+        }
+        if sql is not None:
+            # A bound fetch never accepts raw SQL: the governed query is the only input.
+            return invalid
+        if conditions is not None and not isinstance(conditions, dict):
+            return invalid
+        try:
+            async with self._semantic_operation():
+                if not self._semantic_entry_owned(resolved, entry):
+                    return unavailable
+                source = self._semantic_bindings.get(resolved)
+                if source is None:
+                    return unavailable
+                scope = _semantic_scope.get()
+                if scope is not None and scope.active:
+                    # Allocate the alias generation before dispatch; _finish_fetch compares it
+                    # after every await and refuses a superseded or revoked result.
+                    scope.generations[resolved] = self._semantic_frame_generations.get(resolved, 0)
+                try:
+                    if conditions:
+                        payload = dict(conditions)
+                        if "model" in payload or "sql" in payload:
+                            return invalid
+                        from parrot.semantic.dataset_source import QUERY_FIELDS
+
+                        if set(payload) - QUERY_FIELDS:
+                            return invalid
+                        params: Dict[str, Any] = payload
+                    else:
+                        # No user query: the declared default is validated again, never combined.
+                        requirement = self._semantic_requirements.get(resolved)
+                        default_query = requirement.default_query if requirement is not None else None
+                        if not default_query:
+                            return invalid
+                        self._validate_semantic_default_query(
+                            self._semantic_toolkit, source.model, default_query, current_caller()
+                        )
+                        params = dict(default_query)
+                except Exception:  # noqa: BLE001 - malformed authorized input stays generic
+                    return invalid
+                try:
+                    df = await self.materialize(resolved, force_refresh=True, **params)
+                    semantic_meta = dict(df.attrs.get("semantic") or {})
+                except Exception as exc:  # noqa: BLE001 - no exception detail reaches the agent
+                    self.logger.warning(
+                        "fetch_dataset '%s' semantic fetch failed (%s)", name, type(exc).__name__
+                    )
+                    if type(exc).__name__ == "SemanticValidationError":
+                        return invalid
+                    return unavailable
+                return await self._finish_fetch(resolved, entry, df, semantic_meta, None)
+        finally:
+            scope = _semantic_scope.get()
+            if scope is not None:
+                # Revoke this fetch's per-alias generation on every exit path.
+                scope.generations.pop(resolved, None)
 
     async def _finish_fetch(
         self,
