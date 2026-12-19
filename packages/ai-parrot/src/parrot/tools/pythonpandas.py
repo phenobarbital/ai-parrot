@@ -1209,9 +1209,7 @@ class ReplTurn:
                 try:
                     await self._close_clone()
                 except Exception as cleanup_exc:  # noqa: BLE001 - the setup error is the one to preserve
-                    self._tool.logger.warning(
-                        "ReplTurn partial clone close failed: %s", cleanup_exc, exc_info=True
-                    )
+                    self._tool.logger.warning("ReplTurn partial clone close failed: %s", cleanup_exc, exc_info=True)
                 finally:
                     self._clone = None
             raise
@@ -1258,9 +1256,7 @@ class ReplTurn:
         if clone is None:
             return
         if self._close_task is None:
-            self._close_task = asyncio.get_running_loop().create_task(
-                clone.aclose(), context=contextvars.Context()
-            )
+            self._close_task = asyncio.get_running_loop().create_task(clone.aclose(), context=contextvars.Context())
         await asyncio.shield(self._close_task)
 
     async def __aexit__(

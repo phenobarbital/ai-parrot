@@ -1017,6 +1017,7 @@ class TestReplTurnOwnership:
 
         source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=_private_worker_config())
         try:
+
             async def run_turn():
                 manager = _manager_with_frame(pd.DataFrame({"a": [1, 2, 3]}))
                 frame = manager.get_active_dataframes()["sales"]
@@ -1046,6 +1047,7 @@ class TestReplTurnOwnership:
         try:
             with pytest.raises(LookupError, match="body failed"):
                 async with turn as clone:
+
                     async def failing_close():
                         raise RuntimeError("close failed")
 
