@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1054 — Portable Jira and QA instructions for SDD agents
 **Spec**: `sdd/specs/agents-sdd-autopilot-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -223,11 +223,39 @@ Inspect packaged instructions offline. Use the existing stubbed CLI tests for re
 
 ## Completion Note
 
-**Not implemented (2026-12-19, sdd-worker).** `coder_plan` blocked this task with `complexity_contract_invalid`
-(`invalid_task_contract`): these targets are protected paths that a coder may never change. Spec §2 requires
-host application; the check was not bypassed.
+**Completed (2026-12-19, host session — Claude Opus 5.5).** The sdd-worker's coder engine had refused this task
+(`complexity_contract_invalid`: `.claude/agents/sdd-{autopilot,qa}.md` are protected), so the host applied it as spec
+§2 requires. The protected files were edited with literal, reviewable edits; nothing bypassed the check.
 
-- `.claude/agents/sdd-autopilot.md` (packaged mirror: `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-autopilot.md`)
-- `.claude/agents/sdd-qa.md` (packaged mirror: `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-qa.md`)
+- `sdd-autopilot` (both hosts): the ticket fetch and the Jira-comment example use `JIRA_INSTANCE` / `JIRA_USERNAME` /
+  `JIRA_API_TOKEN` (was `JIRA_SERVER_URL` / `JIRA_TOKEN`), with a "never print the token" note. The fixed
+  `customfield_10021 // 10022 // 10035` lookup is replaced by an explicit `AC_FIELD` (null → description). The OAuth
+  sample spec is labelled as sample-feature content and no longer names `OAUTH_*` / `JIRA_OAUTH_*` settings.
+  Stage 3 (first run and retry) and the embedded qa-runner sketch lint only configured tools and report the rest as
+  "skipped (not configured)"; a configured check that fails or cannot run gives FAIL. The Gate System section says
+  `.autopilot/` is local output and tells other repositories to ignore it. Report fields and stage verdicts unchanged.
+- `sdd-qa` (both hosts): step 3 runs the brief's `lint_command` when present, else only configured ruff/mypy;
+  unconfigured tools are added to `lint_output` as `<tool>: skipped (not configured)`; a brief-named or configured
+  check that fails or cannot run sets `lint_passed=False`. QAReport JSON shape unchanged.
+- `.gitignore`: `/.autopilot/` added just above the `# >>> parrot sdd (managed) >>>` block. Before this only
+  `.autopilot/*.log` was ignored (by the generic `*.log` rule); `qa-report.md`, `review-report.md` and
+  `state.json` were not.
+- Packaged copies regenerated with `scripts/sdd/check_asset_sync.py --write`; only the 4 declared mirrors changed.
 
-No other file of this task was changed either.
+Prior behaviour, verified and not edited: Google dispatch (issue:51777bebaa31), per-feature spec lookup
+(issue:81de8a60912a) and failed-review reporting (issue:d52869c7724c) are covered by the existing
+`test_agy_agents.py` and `test_optional_command_refs.py` tests (Stage 5 run with two specs and a stub CLI, both exit
+codes), which pass unchanged.
+
+Tests (`test_agy_agents.py`): `test_portable_autopilot_qa` (4 agents: packaged == source, no non-standard Jira name or
+field ID, standard credentials present, the skipped-lint rule in both QA runs, `/.autopilot/` guidance) and
+`test_autopilot_reports_are_git_ignored` (`git check-ignore --no-index` for a log, two reports and `state.json`).
+Before the edits 7 of these failed; the log case already passed through `*.log`.
+
+Evidence at code commit 66d83d9: contract set + `test_check_asset_sync.py` + `test_subagent_defs.py` 204 passed;
+`parrot sdd lint check`/`apply` clean on all 10 paths.
+
+**Not covered, outside this task's files:** in the dev loop, `QANode` (`parrot/flows/dev_loop/nodes/qa.py`) always
+sends a `lint_command`, defaulting to `_DEFAULT_LINT_COMMAND = "ruff check . && mypy --no-incremental"`. sdd-qa now
+honours that explicit command, so a repository without ruff/mypy configuration still fails dev-loop QA unless the
+command is configured. Fixing it needs a change to `qa.py`'s default, which this task does not own.
