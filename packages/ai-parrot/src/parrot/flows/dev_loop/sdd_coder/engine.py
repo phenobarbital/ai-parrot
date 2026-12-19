@@ -683,6 +683,12 @@ class SddCoderEngine:
         # attempt construction) and a native continuation settle with the same
         # score identity the attempt was dispatched under.
         self._attempt_score_snapshots: Dict[str, Tuple[Any, ...]] = {}
+        # FEAT-1047: native attempt_uid -> identity and scores captured at reservation,
+        # the rows already written for them, and one lock per execution so a finished
+        # observation and a merge can never both project the same attempt.
+        self._native_identities: Dict[str, Dict[str, Any]] = {}
+        self._native_rows: Dict[str, AttemptRecord] = {}
+        self._native_row_locks: Dict[str, asyncio.Lock] = {}
 
         # FEAT-559: execution pools (begin_execution/end_execution lifecycle)
         self._executions: Dict[str, ExecutionPool] = {}  # execution_id -> pool
@@ -1900,6 +1906,15 @@ class SddCoderEngine:
         except OSError as exc:
             raise CoderFailure("evidence_persistence_failed", str(exc)) from exc
 
+        # FEAT-1047: keep the observed span for the attempt row. A failed finish writes it
+        # now; success is only ever decided by merge. No release here.
+        if obs.kind == "finished" and obs.attempt_uid in self._native_identities:
+            self._native_identities[obs.attempt_uid].update(started_at=obs.started_at, ended_at=obs.ended_at)
+            if obs.terminal == "failed":
+                record, written = await self._write_native_attempt(ctx, obs.attempt_uid, terminal="failed")
+                if written and record is not None:
+                    await self._emit_outcome(ctx, attempt_rec=record, task_id=obs.task_id, outcome="failed")
+
         # FEAT-584 M8/R8: best-effort link this observation to its registered
         # `native_agent` handle -- native_observation is the ONLY authority that
         # transitions it (host_observation authority: never an independent proof
@@ -2898,6 +2913,9 @@ class SddCoderEngine:
             branch = self._branch_for(ctx, task.task_id, attempt, execution_id)
             self._branch_attempts[branch] = (attempt_uid, execution_id or "", path, attempt)
             self._feedback_sources[attempt_uid] = (ctx.worktree, task.task_id, "native", model)
+            await self._capture_native_identity(
+                ctx, task, seat, model=model, execution_id=execution_id, attempt=attempt, attempt_uid=attempt_uid
+            )
             feedback_context = await self._feedback_for(ctx, task, "native", model)
             self._feedback_contexts[attempt_uid] = feedback_context
             experience_briefing = "\n\n".join(
@@ -3984,10 +4002,16 @@ class SddCoderEngine:
         # knows a branch/worktree, not telemetry identity) — `merge()` reads
         # `self._latest_attempt`, populated by `_run_task` for MCP-seat
         # tasks. A native task (`prepare_native`, never routed through
-        # `_run_attempt`) has no entry here, so this correctly emits nothing
-        # for it, per the spec's non-goal that native/codex seats produce no
-        # telemetry rows at all.
+        # `_run_attempt`) is projected from its reservation identity (FEAT-1047).
+        # A native branch is reconciled by its own issued UID, never by the task-keyed
+        # latest record, which may belong to an earlier MCP attempt.
+        branch_entry = self._branch_attempts.get(branch)
+        native_uid = branch_entry[0] if branch_entry and branch_entry[0] in self._native_identities else None
         last_attempt = self._latest_attempt.get(task_id)
+        if native_uid is not None:
+            last_attempt, _ = await self._write_native_attempt(
+                ctx, native_uid, terminal="completed" if result.outcome == "merged" else "failed"
+            )
         if last_attempt is not None:
             await self._emit_outcome(
                 ctx,
@@ -3998,35 +4022,6 @@ class SddCoderEngine:
                 unexpected_file_count=len(result.unexpected_files),
             )
             result = result.model_copy(update={"attempts": [last_attempt]})
-        else:
-            # FEAT-1047: For native tasks, read the attempt_uid from the
-            # native observation events in the evidence store. This ensures
-            # the outcome row is linked to the correct attempt_uid, not
-            # fabricated or inferred from the task_id alone.
-            if execution_id is not None and self._evidence_store is not None:
-                try:
-                    attempt_uid = await self._read_native_attempt_uid(execution_id, task_id, self._evidence_store)
-                    if attempt_uid is not None:
-                        # Create a synthetic attempt record from the observation
-                        # to emit the outcome row with the correct attempt_uid.
-                        # Use the observation's timestamps directly - never fabricate.
-                        await self._emit_outcome_for_native(
-                            ctx,
-                            attempt_uid=attempt_uid,
-                            task_id=task_id,
-                            outcome=result.outcome,
-                            conflict_file_count=len(result.conflict_files),
-                            unexpected_file_count=len(result.unexpected_files),
-                            execution_id=execution_id,
-                        )
-                except Exception:
-                    # Evidence store read failures must not invalidate the merge
-                    self.logger.warning(
-                        "telemetry outcome-row read failed for native %s execution_id=%s",
-                        task_id,
-                        execution_id,
-                        exc_info=True,
-                    )
 
         return result
 
@@ -5276,97 +5271,114 @@ class SddCoderEngine:
                 exc_info=True,
             )
 
-    async def _read_native_attempt_uid(
-        self, execution_id: str, task_id: str, store: ExecutionEvidenceStore
-    ) -> Optional[str]:
-        """Read the attempt_uid from native observation events for the given task.
-
-        Returns the attempt_uid if found, or None if no observation events exist.
-        Raises on evidence corruption or other read errors.
-        """
-        execution_dir = store._confined_execution_dir(execution_id)  # noqa: SLF001
-        events_path = execution_dir / "events.jsonl"
-
-        def _read() -> Optional[str]:
-            if not events_path.exists():
-                return None
-            raw = events_path.read_bytes()
-            if not raw:
-                return None
-            for raw_line in raw.split(b"\n"):
-                if not raw_line:
-                    continue
-                try:
-                    record = json.loads(raw_line.decode("utf-8"))
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                if record.get("task_id") != task_id:
-                    continue
-                if record.get("kind") != "delivery.observed":
-                    continue
-                payload = record.get("payload", {})
-                if not isinstance(payload, dict):
-                    continue
-                attempt_uid = payload.get("attempt_uid")
-                if isinstance(attempt_uid, str) and attempt_uid:
-                    return attempt_uid
-            return None
-
-        return await asyncio.to_thread(_read)
-
-    async def _emit_outcome_for_native(
+    async def _capture_native_identity(
         self,
         ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
         *,
+        model: str,
+        execution_id: Optional[str],
+        attempt: int,
         attempt_uid: str,
-        task_id: str,
-        outcome: str,
-        conflict_file_count: int,
-        unexpected_file_count: int,
-        execution_id: str,
     ) -> None:
-        """Write one `OutcomeRow` for a native task, using observation timestamps.
+        """Snapshot a native reservation's identity and scores once per attempt_uid (FEAT-1047).
 
-        The attempt_uid comes from the native observation event in the evidence
-        store. The event_seq is drawn from `self._event_seq_counters`, keyed on
-        `attempt_uid` and persisted for the engine's lifetime — NOT re-derived
-        per call — so a `merge()` re-emission for the same attempt_uid after a
-        manual conflict repair correctly gets the NEXT sequence number rather
-        than a recomputed duplicate (spec AC-19).
+        A repeated `prepare_native` reuses the uid and therefore neither re-reads the
+        assessment nor consumes another dispatch ordinal. Never fails the preparation.
         """
-        if self._sink is None:
+        if attempt_uid in self._native_identities:
             return
-        seq = self._event_seq_counters.get(attempt_uid, 0) + 1
-        self._event_seq_counters[attempt_uid] = seq
+        ordinal_key = (execution_id or "", task.task_id)
+        ordinal = self._dispatch_ordinals.get(ordinal_key, 0) + 1
+        self._dispatch_ordinals[ordinal_key] = ordinal
+        effective = seat.model_copy(update={"model": model})
+        identity: Dict[str, Any] = {
+            "task_id": task.task_id,
+            "execution_id": execution_id or "",
+            "attempt": attempt,
+            "seat_label": seat.label,
+            "model": model,
+            "reserved_at": datetime.now(timezone.utc).isoformat(),
+            "dispatch_ordinal": ordinal,
+            "seat_tier": (
+                "strong"
+                if is_strong_seat(effective, self.roster.complexity)
+                else ("cheap" if is_cheap_seat(effective, self.roster.complexity) else "plain")
+            ),
+        }
+        self._native_identities[attempt_uid] = identity
         try:
-            await self._sink.write_outcome(
-                OutcomeRow(
-                    ts=datetime.now(timezone.utc).isoformat(),
+            plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+            assessment = plan.assessments.get(task.task_id)
+            if assessment is None:
+                return
+            identity.update(
+                assessment_id=assessment.assessment_id,
+                classification=assessment.classification,
+                total_points=assessment.total_points,
+                component_points=dict(assessment.component_points),
+            )
+            identity["routing_band"] = routing_band(assessment, self.roster.complexity)
+        except Exception:  # noqa: BLE001 -- scoring telemetry must never break prepare_native
+            self.logger.warning("native score snapshot unavailable for %s", task.task_id, exc_info=True)
+
+    async def _write_native_attempt(
+        self,
+        ctx: _FeatureCtx,
+        attempt_uid: str,
+        *,
+        terminal: str,
+    ) -> Tuple[Optional[AttemptRecord], bool]:
+        """Write the single attempt row of a native attempt; returns ``(record, newly_written)``.
+
+        No usage counters are recorded. Without an observed start the reservation time is
+        used; without both observed ends the row keeps an empty `ended_at` (unknown span).
+        """
+        identity = self._native_identities.get(attempt_uid)
+        if identity is None:
+            return None, False
+        async with self._native_row_locks.setdefault(identity["execution_id"], asyncio.Lock()):
+            existing = self._native_rows.get(attempt_uid)
+            if existing is not None:
+                return existing, False
+            started_at, ended_at = identity.get("started_at"), identity.get("ended_at")
+            try:
+                record = AttemptRecord(
+                    attempt=identity["attempt"],
+                    seat_label=identity["seat_label"],
+                    backend="native",
+                    model=identity["model"],
+                    resolved_model=identity["model"],
+                    started_at=started_at.isoformat() if started_at else identity["reserved_at"],
+                    ended_at=ended_at.isoformat() if ended_at else "",
+                    duration_s=(ended_at - started_at).total_seconds() if started_at and ended_at else 0.0,
                     attempt_uid=attempt_uid,
-                    job_id="",
-                    feature_id=ctx.feature_id,
-                    task_id=task_id,
-                    attempt=1,
-                    event_seq=seq,
-                    outcome=outcome,
-                    conflict_file_count=conflict_file_count,
-                    unexpected_file_count=unexpected_file_count,
-                    execution_id=execution_id,
+                    execution_id=identity["execution_id"],
+                    terminal=terminal,
+                    assessment_id=identity.get("assessment_id", ""),
+                    routing_band=identity.get("routing_band"),
+                    classification=identity.get("classification"),
+                    total_points=identity.get("total_points"),
+                    component_points=identity.get("component_points"),
+                    seat_tier=identity["seat_tier"],
+                    dispatch_ordinal=identity["dispatch_ordinal"],
                 )
-            )
-        except Exception:
-            # Sink failure must not change the outcome (AC-11) — but it must
-            # still be visible, or a silent regression here would go
-            # unnoticed forever (matching CoderTelemetrySink._append's own
-            # self.logger.warning(...) pattern).
-            self.logger.warning(
-                "telemetry outcome-row write failed for native %s attempt_uid=%s",
-                task_id,
-                attempt_uid,
-                exc_info=True,
-            )
+                if self._sink is not None:
+                    await self._sink.write_attempt(
+                        build_attempt_row(
+                            record,
+                            feature_id=ctx.feature_id,
+                            job_id="",
+                            task_id=identity["task_id"],
+                            declared_files=None,
+                        )
+                    )
+            except Exception:  # noqa: BLE001 -- telemetry must never change a task's outcome
+                self.logger.warning("native attempt row failed for %s", identity["task_id"], exc_info=True)
+                return None, False
+            self._native_rows[attempt_uid] = record
+            return record, True
 
     def _classify_failure_reason(self, error: str, error_class: str, outcome: Optional[str] = None) -> Optional[str]:
         """Classify a failure into a suspension reason (FEAT-559).
