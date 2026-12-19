@@ -189,7 +189,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -199,8 +199,9 @@
       "parallelism_notes": "needs TASK-6596 done first: models.py (ERROR_CODES, RosterConfig) is modified by TASK-6595/6596; roster.py, the wiki page and its tests are touched by no earlier task",
       "assigned_to": null,
       "started_at": "2026-12-19T01:21:45+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6600-roster-partition-wave-tier-cleanup.md"
+      "completed_at": "2026-12-19T02:04:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6600-roster-partition-wave-tier-cleanup.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6601",
