@@ -6035,7 +6035,13 @@ class SddCoderEngine:
                 wait=not ladder or self._retry_stage_of(seat) == "plain",
             )
             # A cheap failure with plain capacity busy skips to strong rather than giving up.
-            if retry is None and ladder and pool is not None and eligible_labels and self._retry_stage_of(seat) == "cheap":
+            if (
+                retry is None
+                and ladder
+                and pool is not None
+                and eligible_labels
+                and self._retry_stage_of(seat) == "cheap"
+            ):
                 if await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels) is None:
                     retry = await self._select_retry_seat(
                         pool,
