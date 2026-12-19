@@ -220,3 +220,14 @@ def test_packaged_google_autopilot_matches_source() -> None:
 ## Test Specification
 
 Inspect packaged instructions offline. Use the existing stubbed CLI tests for review behavior. Never contact Jira.
+
+## Completion Note
+
+**Not implemented (2026-12-19, sdd-worker).** `coder_plan` blocked this task with `complexity_contract_invalid`
+(`invalid_task_contract`): these targets are protected paths that a coder may never change. Spec §2 requires
+host application; the check was not bypassed.
+
+- `.claude/agents/sdd-autopilot.md` (packaged mirror: `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-autopilot.md`)
+- `.claude/agents/sdd-qa.md` (packaged mirror: `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-qa.md`)
+
+No other file of this task was changed either.
