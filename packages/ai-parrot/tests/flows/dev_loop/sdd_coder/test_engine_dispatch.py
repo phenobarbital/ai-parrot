@@ -1655,11 +1655,7 @@ class TestComplexityDispatchAdmission:
                     else ()
                 ),
                 strong_models=(
-                    (
-                        StrongModelIdentity(
-                            canonical_model="gpt-5.6-sol", backend="google-compat", model="gpt-5.6-sol"
-                        ),
-                    )
+                    (StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="google-compat", model="gpt-5.6-sol"),)
                     if strong
                     else ()
                 ),
