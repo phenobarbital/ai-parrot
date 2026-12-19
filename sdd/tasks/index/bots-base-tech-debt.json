@@ -38,14 +38,14 @@
       "feature_id": "FEAT-1056",
       "feature": "bots-base-tech-debt",
       "spec": "sdd/specs/bots-base-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Owns the first edit to base.py in BaseBot.ask.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T21:15:21+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6665-ask-router-lifecycle.md"
     },
@@ -56,7 +56,7 @@
       "feature_id": "FEAT-1056",
       "feature": "bots-base-tech-debt",
       "spec": "sdd/specs/bots-base-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -65,7 +65,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6665 also writes base.py. Serialize the two edits.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T21:15:21+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6666-stream-router-lifecycle.md"
     },
@@ -76,7 +76,7 @@
       "feature_id": "FEAT-1056",
       "feature": "bots-base-tech-debt",
       "spec": "sdd/specs/bots-base-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -85,7 +85,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6666 supplies the corrected BaseBot.ask_stream in base.py. The new cross-entry regression cases need both corrected methods to pass.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T21:15:21+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6667-router-lifecycle-regressions.md"
     }
