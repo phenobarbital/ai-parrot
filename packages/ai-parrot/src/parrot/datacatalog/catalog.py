@@ -434,6 +434,24 @@ class DataCatalog:
             self._bound_lru(caches.rows)
         return cached_rows
 
+    async def _fresh_guard_keys(
+        self,
+    ) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
+        """Read slug identities and shared guard keys straight from the store.
+
+        Semantic checks must observe permission changes immediately, so this path never
+        reads or fills the shared caches and never joins an in-flight cache load.
+        """
+        return await self._load_slug_keys()
+
+    async def _fresh_rows(self, effective_tenants: frozenset[str]) -> tuple[CatalogEntry, ...]:
+        """Read active, grant-filtered rows straight from the store.
+
+        Like :meth:`_fresh_guard_keys`, this bypasses the shared row cache and its
+        in-flight joins so one caller's fresh read never evicts another's warm state.
+        """
+        return await self._load_rows(effective_tenants)
+
     async def _caller_clearance(self, caller: CallerScope) -> Confidentiality:
         """Resolve clearance per call, failing closed for anonymous or resolver errors."""
         if caller.anonymous:
@@ -458,6 +476,40 @@ class DataCatalog:
             return CatalogView((), catalogued_slugs, shared_tables)
 
         rows = await self._rows(effective_tenants, now)
+        return await self._select_view(caller, rows, catalogued_slugs, shared_tables, effective_tenants)
+
+    async def _resolve_fresh(self, caller: CallerScope) -> CatalogView:
+        """Resolve the same view from uncached store reads for semantic checks.
+
+        A valid cached view can outlive a permission change, so this branch reads guard
+        keys and rows straight from the store, bypassing the shared caches and their
+        in-flight joins. Tenant pinning, shadowing and per-call clearance are identical
+        to :meth:`resolve`; a failed store read raises and grants nothing. Ordinary
+        resolution is untouched: a fresh read never evicts other callers' warm state.
+        """
+        catalogued_slugs, shared_tables = await self._fresh_guard_keys()
+        grant_tenant = self.grant.tenant if self.grant is not None else None
+        active_tenant = grant_tenant if grant_tenant is not None else caller.active_tenant
+        effective_tenants = caller.effective_tenants(grant_tenant)
+        if active_tenant is not None and not effective_tenants:
+            return CatalogView((), catalogued_slugs, shared_tables)
+
+        rows = await self._fresh_rows(effective_tenants)
+        return await self._select_view(caller, rows, catalogued_slugs, shared_tables, effective_tenants)
+
+    async def _select_view(
+        self,
+        caller: CallerScope,
+        rows: tuple[CatalogEntry, ...],
+        catalogued_slugs: frozenset[tuple[str | None, str]],
+        shared_tables: frozenset[tuple[str, str | None, str, str]],
+        effective_tenants: frozenset[str],
+    ) -> CatalogView:
+        """Build the caller's view from supplied rows and guard keys.
+
+        This is the single tenant, grant, shadow and clearance selection shared by the
+        ordinary cached path and the fresh semantic path.
+        """
         candidates = tuple(
             row
             for row in rows
