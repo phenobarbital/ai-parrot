@@ -876,17 +876,9 @@ class SddCoderEngine:
             execution_id, active_tasks=self._jobs.running_task_ids(), worktree=canonical
         )
         for uid, rec in adopted.items():
-            meta = rec.get("meta") or {}
-            if uid not in self._recovery_meta and meta.get("task_file"):
-                self._recovery_meta[uid] = {
-                    "task_id": str(rec.get("task_id", "")),
-                    "task_file": meta["task_file"],
-                    "branch": str(rec.get("branch", "")),
-                    "path": str(rec.get("path", "")),
-                    "feature_worktree": meta.get("feature_worktree", canonical),
-                    "feature_branch": meta.get("feature_branch", ""),
-                    "execution_id": execution_id,
-                }
+            entry = self._recovery_meta_from_hold(uid, rec, execution_id, canonical)
+            if uid not in self._recovery_meta and entry is not None:
+                self._recovery_meta[uid] = entry
         pending = sorted(await self._recovery.pending_attempts())
         return view.model_copy(update={"recovery_pending": pending}) if pending else view
 
@@ -4011,6 +4003,10 @@ class SddCoderEngine:
         Never consults ``keep_conflicted`` or a timeout: a held attempt stays held until a verified decision
         releases it.
 
+        Returns:
+            The branches of held attempts and of unspent reviewed handoffs (FEAT-1055: a handoff that can no
+            longer dispatch returns to review and needs its source branch and snapshot until it is seeded).
+
         Args:
             execution_id: Scope being cleaned or closed.
             inventory: The inventory observed under the retention gate (read fresh when omitted).
@@ -4046,7 +4042,9 @@ class SddCoderEngine:
                 f"execution {execution_id} has unresolved recovery work {mine[:3]}; resolve it before cleanup or closing",
                 attempt_uid=mine[0],
             )
-        return {str(rec.get("branch", "")) for rec in held.values()} - {""}
+        kept = {str(rec.get("branch", "")) for rec in held.values()}
+        kept |= await asyncio.to_thread(self._recovery.unspent_handoff_branches, inventory)
+        return kept - {""}
 
     async def _hold_attempt(
         self,
@@ -4859,6 +4857,58 @@ class SddCoderEngine:
             and pool.is_dispatchable(s)
         }
 
+    @staticmethod
+    def _recovery_meta_from_hold(
+        uid: str, rec: Dict[str, Any], execution_id: str, worktree: str
+    ) -> Optional[Dict[str, str]]:
+        """The _recovery_meta entry begin_execution builds for an adopted hold; None without a task_file (FEAT-1055)."""
+        meta = rec.get("meta") or {}
+        if not meta.get("task_file"):
+            return None
+        return {
+            "task_id": str(rec.get("task_id", "")),
+            "task_file": meta["task_file"],
+            "branch": str(rec.get("branch", "")),
+            "path": str(rec.get("path", "")),
+            "feature_worktree": meta.get("feature_worktree", worktree),
+            "feature_branch": meta.get("feature_branch", ""),
+            "execution_id": execution_id,
+        }
+
+    async def _return_handoff_to_review(
+        self, ctx: _FeatureCtx, task_id: str, execution_id: str, seed: Dict[str, Any], cause: str
+    ) -> typing.NoReturn:
+        """Send a recorded handoff that can no longer dispatch back to review (FEAT-1055); always raises CoderFailure.
+
+        Raises:
+            CoderFailure: recovery_review_required (returned; review it again), or recovery_route_unavailable when the
+                store refuses the return (the only exit left is coder_end_execution, then a new execution).
+        """
+        uid = seed["uid"]
+        try:
+            record = await self._recovery.return_to_review(
+                uid, execution_id, code="recovery_route_unavailable", cause=cause
+            )
+        except RecoveryReviewError as exc:
+            raise CoderFailure(
+                "recovery_route_unavailable",
+                f"{cause}; the handoff of attempt {uid} cannot return to review ({exc.code}: {exc.message}); "
+                "end the execution with coder_end_execution and start a new one",
+                attempt_uid=uid,
+            ) from exc
+        worktree = self._executions[execution_id].worktree_path if execution_id in self._executions else ctx.worktree
+        entry = self._recovery_meta_from_hold(uid, record, execution_id, worktree)
+        if entry is not None:
+            self._recovery_meta[uid] = dict(entry, diagnostic=f"returned to review: {cause}"[:1000])
+        raise CoderFailure(
+            "recovery_review_required",
+            f"task {task_id}: the recorded {seed['decision']} of attempt {uid} held on seat {seed['seat']!r} can no "
+            f"longer dispatch -- {cause}; the handoff returned to review: read every page with "
+            "coder_recovery_report, then record a new decision with coder_resolve_recovery",
+            attempt_uid=uid,
+            attempt_uids=[uid],
+        )
+
     async def _reviewed_seat(
         self,
         ctx: _FeatureCtx,
@@ -4876,6 +4926,12 @@ class SddCoderEngine:
         labels = await self._reviewed_route_labels(
             ctx, task.task_id, seed["decision"], seed["seat"], pool, execution_id
         )
+        if not labels:
+            cause = (
+                f"no dispatchable seat for the reviewed {seed['decision']} of {task.task_id} held on "
+                f"{seed['seat']} (its route's seats are suspended, excluded, probe-failed or gone)"
+            )
+            await self._return_handoff_to_review(ctx, task.task_id, execution_id, seed, cause)
         chosen = await pool.select_free_seat(
             kind="native" if seat.backend is None else "mcp", tried_seats=set(), eligible_labels=labels
         )
