@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import contextlib
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -29,6 +30,7 @@ from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionS
 from parrot.models.datasets import ExtraQuerySlug
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.filtering.contracts import FilterDefinition
+from parrot.tools.pythonpandas import PythonPandasTool
 
 CONTEXTS = {
     "verizon": [{"kind": "query_slug", "name": "vz_sales", "slug": "vz_sales_daily"}],
@@ -1181,3 +1183,273 @@ async def test_datasets_handler_builds_uninstantiated_agent(monkeypatch: pytest.
 
     assert set(dataset_manager._datasets) == {"vz_sales"}
     get_bot.assert_awaited_once()
+
+
+# ── FEAT-1046: the HTTP turn owns and closes its REPL clone ───────────────
+
+
+def _repl_agent() -> PandasAgent:
+    """An offline pandas agent whose REPL runs in-process, so no worker is spawned."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df=pd.DataFrame({"value": [1, 2]}),
+        generate_eda=False,
+        python_repl_execution_mode="inprocess",
+    )
+
+    @asynccontextmanager
+    async def session(**_: Any) -> AsyncIterator[PandasAgent]:
+        yield agent
+
+    agent.session = session
+    agent.ask = AsyncMock(return_value=SimpleNamespace(response="done"))
+    return agent
+
+
+def _spy_clone_closes(monkeypatch: pytest.MonkeyPatch, agent: PandasAgent) -> list[tuple[PythonPandasTool, bool]]:
+    """Record every ``aclose`` call with whether the agent's HTTP request lock was held."""
+    closes: list[tuple[PythonPandasTool, bool]] = []
+    original = PythonPandasTool.aclose
+
+    async def aclose(tool: PythonPandasTool) -> None:
+        lock = getattr(agent, "_http_request_lock", None)
+        closes.append((tool, lock is not None and lock.locked()))
+        await original(tool)
+
+    monkeypatch.setattr(PythonPandasTool, "aclose", aclose)
+    return closes
+
+
+def _bound_clone(agent: PandasAgent) -> PythonPandasTool:
+    """The turn-owned clone bound to the current context."""
+    clone = agent._get_python_pandas_tool()
+    assert clone._repl_turn_owned and not clone._repl_closed
+    return clone
+
+
+def _turn_kwargs(data: dict[str, Any]) -> dict[str, Any]:
+    """Arguments of one ``_run_locked`` turn."""
+    return {
+        "data": data,
+        "attachments": {},
+        "qs": {},
+        "method_name": None,
+        "user_id": "user-1",
+        "user_session": "session-1",
+        "request_session": _Session(),
+        "is_user_bot": True,
+    }
+
+
+def _assert_closed_once(
+    closes: list[tuple[PythonPandasTool, bool]], clones: list[PythonPandasTool], agent: PandasAgent
+) -> None:
+    """Every turn clone was closed exactly once, under the lock, leaving no hooks or worker."""
+    assert [tool for tool, _ in closes] == clones
+    assert all(locked for _, locked in closes)
+    for clone in clones:
+        assert clone._repl_closed and clone._worker_pool is None
+    shared = agent._get_python_pandas_tool()
+    assert shared not in clones and not shared._repl_closed
+    assert shared.active_instance() is shared
+
+
+def _capture_session_managers(talk: AgentTalk) -> list[DatasetManager]:
+    """Record the session DatasetManager each turn is bound to."""
+    managers: list[DatasetManager] = []
+    handler = talk._user_objects_handler
+    original = handler.configure_dataset_manager
+
+    async def configure(*args: Any, **kwargs: Any) -> DatasetManager:
+        managers.append(await original(*args, **kwargs))
+        return managers[-1]
+
+    handler.configure_dataset_manager = configure
+    return managers
+
+
+@pytest.mark.asyncio
+async def test_json_turn_closes_its_clone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A JSON turn closes its clone once and unbinds the hooks it installed."""
+    agent = _repl_agent()
+    closes = _spy_clone_closes(monkeypatch, agent)
+    talk = _post_talk(monkeypatch)
+    managers = _capture_session_managers(talk)
+    clones: list[PythonPandasTool] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        clones.append(_bound_clone(agent))
+        assert managers[-1]._on_change_callback is not None
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+
+    await talk._run_locked(agent, **_turn_kwargs({"query": "total"}))
+
+    assert len(clones) == 1
+    _assert_closed_once(closes, clones, agent)
+    assert managers[0]._on_change_callback is None
+    assert managers[0]._repl_locals_getter is None
+
+
+@pytest.mark.asyncio
+async def test_older_turn_exit_keeps_newer_hooks() -> None:
+    """Closing an older turn's stack leaves the callbacks a newer turn installed."""
+    agent = _repl_agent()
+    talk = AgentTalk.__new__(AgentTalk)
+    talk.logger = MagicMock(spec=logging.Logger)
+    talk._filter_datasets_for_user = AsyncMock()
+    talk._user_objects_handler = UserObjectsHandler()
+    managers = _capture_session_managers(talk)
+    session = _Session()
+    older, newer = contextlib.AsyncExitStack(), contextlib.AsyncExitStack()
+
+    async def turn(stack: contextlib.AsyncExitStack, bound: asyncio.Event, release: asyncio.Event) -> None:
+        async with stack:
+            await talk._bind_session_datasets(agent, session, None, stack)
+            bound.set()
+            await release.wait()
+
+    events = [asyncio.Event() for _ in range(4)]
+    first = asyncio.create_task(turn(older, events[0], events[1]))
+    await events[0].wait()
+    second = asyncio.create_task(turn(newer, events[2], events[3]))
+    await events[2].wait()
+    assert managers[0] is managers[1]
+    newer_hooks = (managers[1]._on_change_callback, managers[1]._repl_locals_getter)
+
+    events[1].set()
+    await first
+
+    assert (managers[1]._on_change_callback, managers[1]._repl_locals_getter) == newer_hooks
+    events[3].set()
+    await second
+    assert managers[1]._on_change_callback is None
+
+
+@pytest.mark.asyncio
+async def test_hitl_resume_binds_and_closes_a_fresh_clone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resumed turn owns its own clone, closed when the resume returns."""
+    agent = _repl_agent()
+    closes = _spy_clone_closes(monkeypatch, agent)
+    talk = _post_talk(monkeypatch)
+    clones: list[PythonPandasTool] = []
+
+    async def turn(**_: Any) -> SimpleNamespace:
+        clones.append(_bound_clone(agent))
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=turn)
+    talk._handle_hitl_resume = AsyncMock(side_effect=turn)
+
+    await talk._run_locked(agent, **_turn_kwargs({"query": "total"}))
+    await talk._run_locked(agent, **_turn_kwargs({"hitl_response": {"turn_id": "t1", "value": "yes"}}))
+
+    assert len(clones) == 2 and clones[0] is not clones[1]
+    _assert_closed_once(closes, clones, agent)
+
+
+class _StreamRecorder:
+    """Fake ``web.StreamResponse`` whose chunk writes can fail like a gone client."""
+
+    disconnected = False
+
+    def __init__(self, **_: Any) -> None:
+        self.writes: list[bytes] = []
+
+    async def prepare(self, request: Any) -> None:
+        """Satisfy the StreamResponse interface."""
+
+    async def write(self, data: bytes) -> None:
+        if self.disconnected:
+            raise ConnectionResetError("client gone")
+        self.writes.append(data)
+
+    async def drain(self) -> None:
+        """Satisfy the StreamResponse interface."""
+
+    async def write_eof(self) -> None:
+        """Satisfy the StreamResponse interface."""
+
+
+@pytest.mark.parametrize(
+    ("disconnected", "finish_on_disconnect", "stream_format"),
+    [
+        (False, False, "sse"),
+        (True, False, "sse"),
+        (True, True, "sse"),
+        (True, False, "chunked"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sse_disconnect_and_early_close_close_the_clone(
+    monkeypatch: pytest.MonkeyPatch, disconnected: bool, finish_on_disconnect: bool, stream_format: str
+) -> None:
+    """A completed, abandoned or finished-after-disconnect stream closes the clone after the generator stops."""
+    agent = _repl_agent()
+    agent.finish_turn_on_disconnect = finish_on_disconnect
+    closes = _spy_clone_closes(monkeypatch, agent)
+    monkeypatch.setattr(agent_module.web, "StreamResponse", _StreamRecorder)
+    monkeypatch.setattr(_StreamRecorder, "disconnected", disconnected)
+    talk = _post_talk(monkeypatch)
+    talk._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+    clones: list[PythonPandasTool] = []
+    produced: list[str] = []
+
+    async def ask_stream(**_: Any) -> AsyncIterator[str]:
+        clones.append(_bound_clone(agent))
+        for chunk in ("one", "two"):
+            assert not clones[-1]._repl_closed
+            produced.append(chunk)
+            yield chunk
+
+    agent.ask_stream = ask_stream
+
+    await talk._run_locked(agent, **_turn_kwargs({"query": "total", "stream": True, "stream_format": stream_format}))
+
+    # An abandoned stream stops after the first chunk, leaving its generator unexhausted.
+    assert produced == (["one"] if disconnected and not finish_on_disconnect else ["one", "two"])
+    assert len(clones) == 1
+    _assert_closed_once(closes, clones, agent)
+
+
+@pytest.mark.asyncio
+async def test_background_ack_leaves_ownership_with_continuation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The acknowledgement returns while the continuation still holds the lock and an open clone."""
+    agent = _repl_agent()
+    closes = _spy_clone_closes(monkeypatch, agent)
+    clones: list[PythonPandasTool] = []
+    release = asyncio.Event()
+
+    async def rebuild() -> str:
+        clones.append(_bound_clone(agent))
+        await release.wait()
+        return "rebuilt"
+
+    agent.rebuild = rebuild
+    talk = _post_talk(monkeypatch)
+    talk._request = SimpleNamespace(
+        headers={},
+        app={},
+        match_info={"agent_id": agent.name, "method_name": "rebuild"},
+        session=_Session(),
+    )
+    talk.query_parameters = lambda *_: {}
+    talk._check_pbac_agent_access = AsyncMock(return_value=None)
+    talk.handle_upload = AsyncMock(return_value=({}, {"background": True}))
+    talk._get_user_session = AsyncMock(return_value=("user-1", "session-1"))
+    talk._resolve_bot = AsyncMock(return_value=(agent, True))
+    monkeypatch.setattr(agent_module, "enforce_agent_talk_rate_limit", AsyncMock())
+
+    response = await AgentTalk.post.__wrapped__.__wrapped__(talk)
+    pending = set(agent_module._BACKGROUND_AGENT_REQUESTS)
+
+    assert "background" in _response_body(response)["message"]
+    assert len(clones) == 1 and not clones[0]._repl_closed and not closes
+    assert agent._http_request_lock.locked()
+
+    release.set()
+    await asyncio.gather(*pending)
+
+    assert not agent._http_request_lock.locked()
+    _assert_closed_once(closes, clones, agent)
