@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6608, TASK-6613
@@ -133,4 +133,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6617
+- Feature: semantic-data-access-integration
+- Implementation SHA: 5a3085045bff21b3b352b5684395799dc3822635
+- Closed at (UTC): 2026-12-19T04:02:03+00:00
+- Fix commits: 5a3085045bff21b3b352b5684395799dc3822635
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:282096b664605c93d1e6b868 |
+| review | Mirror now receives toolkit, connections and aliases. Not delivered: explicit serialisation of shared-session worker use and the two-subject interrupted-call test. |
+| seat_summary | Seat: haiku · Backend: native · Attempts: 1 · Duration: 96s · Tokens: 78337 total |
