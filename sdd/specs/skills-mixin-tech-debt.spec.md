@@ -159,7 +159,7 @@ comment at `files.py:150` still names a pydantic `ValidationError` for the body 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:15cfcdb067fddaa4342fcf1c9ef37bd3ec0052ef9c9010877177d76a260d1492 evaluation_digest=sha256:c324f4d889d09739228bc5cbff19722d621236ac01624db098d17a522799b73a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:ef884ad5cd85d6b427ccc84c75c7b5b27d728e22b07490b91f842cf92bd1f48a evaluation_digest=sha256:17371ff7f85e7144630bc32abddaccc8a9119b099f08c35648edb7de22776db5 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -548,9 +548,12 @@ tests:
 - packages/ai-parrot/tests/unit/test_skill_tenant_hardening.py
 - packages/ai-parrot/tests/unit/test_skill_tenant_toolkits.py
 - packages/ai-parrot/tests/unit/test_skill_turn_wiring.py
+- packages/ai-parrot/tests/unit/test_narrative_tenant.py
+- packages/ai-parrot/tests/unit/test_skill_file_registry.py
 - packages/ai-parrot/tests/skills/test_routing.py
 - packages/ai-parrot/tests/skills/test_load_report.py
 - packages/ai-parrot/tests/skills/test_skill_paths_dedupe.py
+- packages/ai-parrot/tests/skills/test_turn_resolver.py
 - packages/ai-parrot/tests/skills/test_store_lifecycle.py
 - packages/ai-parrot/tests/skills/test_skill_agent_id.py
 - packages/ai-parrot/tests/bots/test_bot_assets_dir.py
@@ -571,8 +574,9 @@ fixtures of the two Studio test files. `test_store_lifecycle.py` and `test_skill
 ### Validation Notes
 > Run from the feature worktree with `PYTHONPATH=packages/ai-parrot/src:packages/ai-parrot-embeddings/src:packages/ai-parrot-server/src`
 > (the shared venv is editable-installed against the main checkout). Baseline on `origin/dev` @ `548a164d2d` (identical for
-> these paths to `f9e758466e`), the 18 existing contract files: **8 failed, 213 passed** (`test_skill_tenant_toolkits.py`
-> ran on its own: 7 passed).
+> these paths to `f9e758466e`), the 21 existing contract files: **8 failed, 230 passed** (run in three batches:
+> 17 files 8 failed / 206 passed, `test_skill_tenant_toolkits.py` 7 passed, and the three blast-radius files the consequence
+> gate names, `test_turn_resolver.py`, `test_narrative_tenant.py`, `test_skill_file_registry.py`, 17 passed).
 > The eight known reds are `test_skill_on_demand.py::test_load_report_lists_over_limit_skill`, `::test_agent_limit_override`,
 > `::test_routing_respects_tenant_view` and `test_skill_tenant_isolation.py::test_two_tenants_concurrent_on_singleton`,
 > `::test_trigger_isolation_concurrent`, `::test_fixed_tenant_instance`, `::test_global_only_end_to_end`,
@@ -838,7 +842,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:15cfcdb067fddaa4342fcf1c9ef37bd3ec0052ef9c9010877177d76a260d1492 evaluation_digest=sha256:c324f4d889d09739228bc5cbff19722d621236ac01624db098d17a522799b73a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:ef884ad5cd85d6b427ccc84c75c7b5b27d728e22b07490b91f842cf92bd1f48a evaluation_digest=sha256:17371ff7f85e7144630bc32abddaccc8a9119b099f08c35648edb7de22776db5 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -888,7 +892,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:c324f4d889d09739228bc5cbff19722d621236ac01624db098d17a522799b73a",
+  "evaluation_digest": "sha256:17371ff7f85e7144630bc32abddaccc8a9119b099f08c35648edb7de22776db5",
   "exit_code": 0,
   "findings": [
     {
@@ -926,7 +930,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:15cfcdb067fddaa4342fcf1c9ef37bd3ec0052ef9c9010877177d76a260d1492",
+  "input_digest": "sha256:ef884ad5cd85d6b427ccc84c75c7b5b27d728e22b07490b91f842cf92bd1f48a",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
