@@ -11,6 +11,7 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import difflib
 import functools
 import inspect
@@ -509,8 +510,9 @@ class SkillRegistry:
         loop = asyncio.get_running_loop()
         executor = _skill_embedding_executor()
         lease = self._encoder_lease if self._encoder_lease is not None else self._borrowed_encoder_lease
+        context = contextvars.copy_context()
         if lease is None:
-            return await loop.run_in_executor(executor, functools.partial(function, *args, **kwargs))
+            return await loop.run_in_executor(executor, functools.partial(context.run, function, *args, **kwargs))
         try:
             pin = lease.use()
         except RuntimeError as exc:
@@ -523,7 +525,9 @@ class SkillRegistry:
                 f"Skill store {self.namespace!r} cannot embed: its encoder lease was released by cleanup()"
             ) from exc
         try:
-            return await loop.run_in_executor(executor, self._run_pinned_sync, pin, function, args, kwargs)
+            return await loop.run_in_executor(
+                executor, context.run, self._run_pinned_sync, pin, function, args, kwargs
+            )
         except BaseException:
             # Submission failed or the awaiter was cancelled before the
             # worker claimed the pin: release the reservation here.  Once the
