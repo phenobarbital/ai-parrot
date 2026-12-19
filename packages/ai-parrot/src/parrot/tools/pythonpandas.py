@@ -1,6 +1,9 @@
 from __future__ import annotations
+import asyncio
 import contextlib
+import contextvars
 from contextvars import ContextVar
+from types import TracebackType
 from typing import Optional, Dict, Any, Iterator, List, Mapping, TYPE_CHECKING
 import pandas as pd
 from parrot._imports import lazy_import
@@ -334,9 +337,21 @@ class PythonPandasTool(PythonREPLTool):
         import uuid as _uuid
 
         clone._session_id = f"pythonrepl-{_uuid.uuid4().hex}"
-        clone._worker_config = getattr(self, "_worker_config", None)
+        from .pythonrepl import default_worker_config  # noqa: PLC0415 - lazy: mirror pythonrepl.py's cycle-safe import
+
+        effective = getattr(self, "_worker_config", None) or default_worker_config()
+        # Private turn pools hold no spares (spec §2 B); never mutate the
+        # source's config — an unscoped ``model_copy(update=...)`` would
+        # quietly share and re-size every other clone's pool instead.
+        clone._worker_config = effective.model_copy(update={"prewarm_pool_size": 0})
         clone._worker_pool = None
         clone._pending_worker_reset = False
+        # FEAT-1046 clone ownership: a clone never owns the executor it
+        # borrows from the root tool, starts open, and is not turn-owned
+        # until a ReplTurn enters it.
+        clone._repl_closed = False
+        clone._owns_repl_executor = False
+        clone._repl_turn_owned = False
         # Execution mode is a deployment/instance decision, so the clone
         # inherits it — but never the source's `InProcessHandle`, which is
         # bound to the SOURCE's namespace; the clone lazily builds its own
@@ -1149,3 +1164,152 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
                 pass
 
         return warnings
+
+
+class ReplTurn:
+    """Own only the clone created here and its exact hook references.
+
+    One instance covers one agent turn. It deliberately acquires no worker:
+    ``create_session_clone`` builds isolated state only, and the clone's
+    private pool is created lazily by the first REPL operation. If a turn
+    never touches the REPL it therefore leaves no child, task or pool
+    behind.
+    """
+
+    def __init__(self, tool: PythonPandasTool, manager: Optional["DatasetManager"]) -> None:
+        """Capture the source and authorized manager without acquiring a worker.
+
+        Args:
+            tool: The shared/root pandas tool to clone for this turn.
+            manager: The turn's authorized DatasetManager, or ``None``.
+        """
+        self._tool = tool
+        self._manager = manager
+        self._clone: Optional[PythonPandasTool] = None
+        self._hooks: Optional[tuple[Any, Any]] = None
+        self._close_task: Optional[asyncio.Task] = None
+
+    async def __aenter__(self) -> PythonPandasTool:
+        """Create an isolated clone and clean up partial setup on failure.
+
+        Returns:
+            The per-turn clone; no worker has been acquired.
+        """
+        clone: Optional[PythonPandasTool] = None
+        try:
+            clone = self._tool.create_session_clone(dataset_manager=self._manager)
+            clone._repl_turn_owned = True
+            self._clone = clone
+            return clone
+        except BaseException:
+            # ``create_session_clone`` may have built state before failing;
+            # close anything we managed to capture, then preserve the error.
+            if clone is not None:
+                self._clone = clone
+                try:
+                    await self._close_clone()
+                except Exception as cleanup_exc:  # noqa: BLE001 - the setup error is the one to preserve
+                    self._tool.logger.warning("ReplTurn partial clone close failed: %s", cleanup_exc, exc_info=True)
+                finally:
+                    self._clone = None
+            raise
+
+    def _install_hooks(self, callback: Any) -> None:
+        """Install the change callback and the clone's snapshot getter on the manager, recording both objects.
+
+        The exact bound ``snapshot`` object is stored: each attribute access
+        creates a new bound method, and ``DatasetManager._clear_repl_hooks``
+        compares slots by identity. A manager-less turn has no hooks.
+        """
+        manager = self._manager
+        clone = self._clone
+        if manager is None or clone is None:
+            return
+        getter = clone.snapshot
+        # Record before installing so a partially completed installation is
+        # still cleaned by __aexit__ (a setter may fail between the two).
+        self._hooks = (callback, getter)
+        manager.set_on_change(callback)
+        manager.set_repl_locals_getter(getter)
+
+    @staticmethod
+    def _discard_clone_state(clone: PythonPandasTool) -> None:
+        """Rebind clone-only containers to empty ones; never clear shared containers.
+
+        ``dataframes`` may point at a DatasetManager-provided mapping for
+        other callers, so it is rebound — never ``.clear()``ed. This drops
+        clone-only locals, frames and results while leaving the authorized
+        catalog cache untouched.
+        """
+        clone.locals = {}
+        clone.globals = {}
+        clone.df_locals = {}
+        clone.dataframes = {}
+        clone._dataset_manager = None
+        clone._seeded_df_names = set()
+        clone._seeded_worker_handle_id = None
+        clone._df_guide_cache = ""
+
+    async def _close_clone(self) -> None:
+        """Await the clone's one retained close task through a shield."""
+        clone = self._clone
+        if clone is None:
+            return
+        if self._close_task is None:
+            self._close_task = asyncio.get_running_loop().create_task(clone.aclose(), context=contextvars.Context())
+        await asyncio.shield(self._close_task)
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        """Detach owned hooks, await close and preserve cancellation and errors.
+
+        Cleanup failures surface only when the body succeeded; an in-flight
+        exception or cancellation is never masked. The close task is
+        retained on ``self`` so a cancelled caller can still observe it.
+        """
+        cleanup_errors: list[BaseException] = []
+        manager = self._manager
+        hooks = self._hooks
+        self._hooks = None
+        self._manager = None
+        clone = self._clone
+        self._clone = None
+
+        try:
+            if manager is not None and hooks is not None:
+                try:
+                    manager._clear_repl_hooks(*hooks)
+                except BaseException as cleanup_exc:  # noqa: BLE001 - reported after teardown
+                    cleanup_errors.append(cleanup_exc)
+            if clone is not None:
+                self._clone = clone
+                try:
+                    self._discard_clone_state(clone)
+                except BaseException as cleanup_exc:  # noqa: BLE001 - cleanup must still close
+                    cleanup_errors.append(cleanup_exc)
+                try:
+                    await self._close_clone()
+                except asyncio.CancelledError:
+                    # Cancellation (ours or a cancelled close) must always
+                    # reach the caller; the retained task is never cancelled
+                    # from here.
+                    raise
+                except BaseException as cleanup_exc:  # noqa: BLE001 - surfaced only if the body succeeded
+                    cleanup_errors.append(cleanup_exc)
+                finally:
+                    self._clone = None
+        finally:
+            self._clone = None
+
+        if cleanup_errors:
+            if exc is None:
+                raise cleanup_errors[0]
+            self._tool.logger.warning(
+                "ReplTurn cleanup failed while preserving the turn's original error: %s",
+                cleanup_errors[0],
+            )
+        return None
