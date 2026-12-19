@@ -354,6 +354,13 @@ class PythonREPLTool(AbstractTool):
         # `_get_worker_handle()` call branches on a fixed value.
         self._execution_mode = resolve_execution_mode(execution_mode)
         self._inprocess_handle = None
+        #: FEAT-1046: lifecycle of this tool's worker resources. Only the
+        #: instance built here owns its executor; session clones
+        #: (``create_session_clone``) borrow it. ``ReplTurn`` marks its
+        #: clone with ``_repl_turn_owned``.
+        self._repl_closed = False
+        self._owns_repl_executor = True
+        self._repl_turn_owned = False
         if self._execution_mode == "inprocess":
             self.logger.warning(
                 "PythonREPLTool %s: execution_mode='inprocess' — generated code runs INSIDE "
@@ -925,6 +932,27 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         return self._check_ast_security(tree)
 
+    async def aclose(self) -> None:
+        """Close an existing owned pool once or return a lease. Preserve borrowed executors and in-process behavior.
+
+        Closing never acquires anything: a tool that never used REPL has no
+        pool to shut down. Only the instance built by ``__init__`` owns (and
+        therefore closes) ``_repl_executor``; session clones borrow it and
+        leave it running for their source and sibling clones. TASK-6585
+        extends this method with lease return — keep the signature.
+        """
+        if getattr(self, "_repl_closed", False):
+            return
+        self._repl_closed = True
+        pool, self._worker_pool = self._worker_pool, None
+        self._inprocess_handle = None
+        try:
+            if pool is not None:
+                await pool.shutdown()
+        finally:
+            if getattr(self, "_owns_repl_executor", False):
+                self._repl_executor.shutdown(wait=False)
+
     async def _acquire_worker_pool(self):
         """Lazily create this tool INSTANCE's dedicated ``WorkerPool``.
 
@@ -940,7 +968,13 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         Returns:
             This instance's ``WorkerPool`` (created on first call).
+
+        Raises:
+            RuntimeError: The tool was closed; a closed owner never spawns
+                a new pool (FEAT-1046 AC1).
         """
+        if getattr(self, "_repl_closed", False):
+            raise RuntimeError("PythonREPLTool is closed; its worker pool cannot be reacquired")
         if self._worker_pool is None:
             from parrot.tools.repl_worker import WorkerPool
 
@@ -999,7 +1033,13 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         Returns:
             A live ``InProcessHandle`` sharing ``WorkerHandle``'s surface.
+
+        Raises:
+            RuntimeError: The tool was closed; a closed owner never
+                recreates an in-process handle either (FEAT-1046 AC1).
         """
+        if getattr(self, "_repl_closed", False):
+            raise RuntimeError("PythonREPLTool is closed; its worker pool cannot be reacquired")
         from parrot.tools.repl_worker.inprocess import InProcessHandle
         from parrot.tools.repl_worker.protocol import WorkerConfig
 

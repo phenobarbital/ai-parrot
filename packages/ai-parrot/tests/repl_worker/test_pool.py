@@ -12,10 +12,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
+import gc
 import importlib
 import logging
 import time
+import weakref
 
+import pandas as pd
 import pytest
 from pydantic import ValidationError
 
@@ -855,3 +858,199 @@ class TestSupervisedShutdown:
             await pool.shutdown()
 
         assert sorted(reaped) == ["bad", "good"]
+
+
+def _private_worker_config(**overrides) -> WorkerConfig:
+    """Small real-worker config for clone-ownership tests."""
+    values = {"deadline_ms": 5_000, "max_workers": 2, "idle_ttl_seconds": 30, "prewarm_pool_size": 0}
+    values.update(overrides)
+    return WorkerConfig(**values)
+
+
+def _manager_with_frame(frame: pd.DataFrame):
+    """A real DatasetManager holding exactly one synthetic frame."""
+    from parrot.tools.dataset_manager.tool import DatasetManager
+
+    manager = DatasetManager()
+    manager.add_dataframe("sales", frame)
+    return manager
+
+
+class TestReplTurnOwnership:
+    """FEAT-1046 M1: one turn owns exactly one clone and its exact hooks."""
+
+    async def test_turn_closes_private_pool_and_children(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool, ReplTurn
+
+        frame = pd.DataFrame({"a": [1, 2, 3]})
+        source = PythonPandasTool(
+            dataframes={"sales": frame}, report_dir=report_dir, worker_config=_private_worker_config()
+        )
+        manager = _manager_with_frame(frame)
+        turn = ReplTurn(source, manager)
+        try:
+            async with turn as clone:
+                assert clone._worker_pool is None, "entering a turn must not acquire a worker"
+                await clone.set_var("answer", 42)
+                pool = clone._worker_pool
+                handle = pool._sessions[clone._session_id]
+                pid = handle._proc.pid
+                assert handle.is_alive
+
+                callback = lambda: None  # noqa: E731 - exact identity is what matters
+                turn._install_hooks(callback)
+                assert manager._on_change_callback is callback
+                assert manager._repl_locals_getter.__self__ is clone
+
+            # The private pool is shut down, hooks detached, and the borrowed
+            # executor stays alive for the root tool.
+            assert clone._repl_closed is True
+            assert clone._worker_pool is None
+            assert pool._closed is True
+            assert pool._sessions == {}
+            assert handle.is_alive is False
+            assert not pool_module.psutil.pid_exists(pid), "the worker process must be gone"
+            assert manager._on_change_callback is None
+            assert manager._repl_locals_getter is None
+            assert clone._repl_executor._shutdown is False
+        finally:
+            await source.aclose()
+
+    async def test_unused_clone_spawns_nothing(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool, ReplTurn
+
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=_private_worker_config())
+        manager = _manager_with_frame(pd.DataFrame({"a": [1]}))
+        try:
+            async with ReplTurn(source, manager) as clone:
+                assert clone._worker_pool is None
+                assert clone._inprocess_handle is None
+            assert clone._worker_pool is None
+            assert clone._repl_closed is True
+            with pytest.raises(RuntimeError, match="closed"):
+                await clone._get_worker_handle()
+        finally:
+            await source.aclose()
+
+    async def test_newer_hooks_are_preserved(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool, ReplTurn
+
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=_private_worker_config())
+        manager = _manager_with_frame(pd.DataFrame({"a": [1]}))
+        first = ReplTurn(source, manager)
+        second = ReplTurn(source, manager)
+        try:
+            first_clone = await first.__aenter__()
+            first_callback = lambda: None  # noqa: E731
+            first._install_hooks(first_callback)
+
+            second_clone = await second.__aenter__()
+            second_callback = lambda: None  # noqa: E731
+            second._install_hooks(second_callback)
+            second_getter = manager._repl_locals_getter
+            assert second_getter.__self__ is second_clone
+
+            await first.__aexit__(None, None, None)
+            # The older turn cleared only its own exact objects.
+            assert manager._on_change_callback is second_callback
+            assert manager._repl_locals_getter is second_getter
+
+            await second.__aexit__(None, None, None)
+            assert manager._on_change_callback is None
+            assert manager._repl_locals_getter is None
+            assert first_clone._repl_closed is True
+            assert second_clone._repl_closed is True
+        finally:
+            await source.aclose()
+
+    async def test_partial_setup_failure_installs_nothing(self, report_dir):
+        from parrot.tools.dataset_manager.tool import DatasetManager
+        from parrot.tools.pythonpandas import PythonPandasTool, ReplTurn
+
+        class GetterRefusingManager(DatasetManager):
+            def set_repl_locals_getter(self, getter) -> None:
+                raise RuntimeError("partial hook installation")
+
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=_private_worker_config())
+        manager = GetterRefusingManager()
+        manager.add_dataframe("sales", pd.DataFrame({"a": [1]}))
+        turn = ReplTurn(source, manager)
+        clone = None
+        try:
+            with pytest.raises(RuntimeError, match="partial hook installation"):
+                async with turn as clone:
+                    turn._install_hooks(lambda: None)
+            assert clone._repl_closed is True
+            assert manager._on_change_callback is None
+            assert manager._repl_locals_getter is None
+        finally:
+            await source.aclose()
+
+    async def test_clone_config_has_zero_spares_and_source_untouched(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        explicit = _private_worker_config(max_workers=4, prewarm_pool_size=3)
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=explicit)
+        implicit = PythonPandasTool(dataframes={}, report_dir=report_dir)
+        try:
+            assert source._worker_config is explicit
+            clone = source.create_session_clone()
+            assert clone._worker_config is not explicit
+            assert clone._worker_config.prewarm_pool_size == 0
+            assert clone._worker_config.max_workers == 4
+            assert explicit.prewarm_pool_size == 3
+
+            implicit_source = implicit._worker_config
+            implicit_before = implicit_source.prewarm_pool_size
+            implicit_clone = implicit.create_session_clone()
+            assert implicit_clone._worker_config is not implicit_source
+            assert implicit_clone._worker_config.prewarm_pool_size == 0
+            assert implicit_clone._worker_config.max_workers == implicit_source.max_workers
+            assert implicit._worker_config is implicit_source
+            assert implicit_source.prewarm_pool_size == implicit_before
+        finally:
+            await source.aclose()
+            await implicit.aclose()
+
+    async def test_manager_and_frames_weakrefs_expire_after_gc(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool, ReplTurn
+
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=_private_worker_config())
+        try:
+            async def run_turn():
+                manager = _manager_with_frame(pd.DataFrame({"a": [1, 2, 3]}))
+                frame = manager.get_active_dataframes()["sales"]
+                manager_ref = weakref.ref(manager)
+                frame_ref = weakref.ref(frame)
+                turn = ReplTurn(source, manager)
+                async with turn as clone:
+                    clone.locals["turn_only"] = object()
+                    turn_ref = weakref.ref(turn)
+                    clone_ref = weakref.ref(clone)
+                return manager_ref, frame_ref, turn_ref, clone_ref
+
+            manager_ref, frame_ref, turn_ref, clone_ref = await run_turn()
+            gc.collect()
+            assert turn_ref() is None
+            assert clone_ref() is None
+            assert manager_ref() is None
+            assert frame_ref() is None
+        finally:
+            await source.aclose()
+
+    async def test_original_error_is_not_masked_by_close_failure(self, report_dir, monkeypatch):
+        from parrot.tools.pythonpandas import PythonPandasTool, ReplTurn
+
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=_private_worker_config())
+        turn = ReplTurn(source, None)
+        try:
+            with pytest.raises(LookupError, match="body failed"):
+                async with turn as clone:
+                    async def failing_close():
+                        raise RuntimeError("close failed")
+
+                    monkeypatch.setattr(clone, "aclose", failing_close)
+                    raise LookupError("body failed")
+            assert clone._repl_closed is False, "the replacement close failed before closing"
+        finally:
+            await source.aclose()
