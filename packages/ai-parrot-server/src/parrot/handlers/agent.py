@@ -2676,7 +2676,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     conversation=user_session,
                 )
             except ValidationError:
-                pass
+                # The exception text carries identity values, so it is not logged.
+                self.logger.debug("Agent %s: no valid REPL session key; the turn keeps a private REPL", agent_name)
 
         # Load user's tool_manager from session (configured via PATCH).
         # User-defined bots own their own ToolManager in the session cache
