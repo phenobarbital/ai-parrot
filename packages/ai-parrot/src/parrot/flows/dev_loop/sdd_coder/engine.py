@@ -689,6 +689,9 @@ class SddCoderEngine:
         self._native_identities: Dict[str, Dict[str, Any]] = {}
         self._native_rows: Dict[str, AttemptRecord] = {}
         self._native_row_locks: Dict[str, asyncio.Lock] = {}
+        # FEAT-1047 M2: one continuation per exact native-failure claim. Keeping
+        # the completed Task also makes a replay return the original result.
+        self._retry_native_claims: Dict[Tuple[str, str, str], asyncio.Task[TaskResult]] = {}
 
         # FEAT-559: execution pools (begin_execution/end_execution lifecycle)
         self._executions: Dict[str, ExecutionPool] = {}  # execution_id -> pool
@@ -1957,6 +1960,235 @@ class SddCoderEngine:
                 f"execution {execution_id} is bound to feature {pool.feature_id!r} / worktree "
                 f"{pool.worktree_path!r}, not {ctx.feature_id!r} / {ctx.worktree!r}",
             )
+
+    async def _retry_native(
+        self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
+    ) -> TaskResult:
+        """Claim a verified failed reservation once and resume the bounded ladder."""
+        ctx = await self._resolve_feature(feature, worktree)
+        self._require_execution_owns(ctx, execution_id)
+
+        claim_key = (execution_id, task_id, attempt_uid)
+        claim = self._retry_native_claims.get(claim_key)
+        if claim is None:
+            # There is deliberately no await between lookup and registration:
+            # asyncio task switching cannot let an identical request create a
+            # second continuation in this critical section.
+            claim = asyncio.ensure_future(self._continue_native_retry(ctx, task_id, execution_id, attempt_uid))
+            self._retry_native_claims[claim_key] = claim
+        return await asyncio.shield(claim)
+
+    async def _continue_native_retry(
+        self, ctx: _FeatureCtx, task_id: str, execution_id: str, attempt_uid: str
+    ) -> TaskResult:
+        """Validate and execute one already-claimed native retry continuation."""
+        pool = self._executions[execution_id]
+        reservation_key = (execution_id, task_id)
+        if self._native_reservations.get(reservation_key) != attempt_uid:
+            raise CoderFailure(
+                "attempt_not_found",
+                f"attempt {attempt_uid} is not an issued native reservation for {task_id} "
+                f"in execution {execution_id}",
+            )
+
+        identity = self._native_identities.get(attempt_uid)
+        if (
+            identity is None
+            or identity.get("task_id") != task_id
+            or identity.get("execution_id") != execution_id
+        ):
+            raise CoderFailure(
+                "attempt_not_found",
+                f"attempt {attempt_uid} holds no matching native identity for {task_id}",
+            )
+
+        row = self._native_rows.get(attempt_uid)
+        red = self._validation_reds.get((execution_id, task_id))
+        if (row is None or row.terminal != "failed") and red is None:
+            raise CoderFailure(
+                "attempt_not_found",
+                f"attempt {attempt_uid} of {task_id} has neither a failed native row nor an engine validation red",
+            )
+
+        attempt_no = int(identity.get("attempt", 1))
+        failed_label = str(identity.get("seat_label", ""))
+        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+        planned = next((task for chunk in plan.chunks for task in chunk.tasks if task.task_id == task_id), None)
+        if planned is None:
+            scheduler = await self._scheduler_for(ctx)
+            task_ref = next((task for task in scheduler.all_tasks() if task.id == task_id), None)
+            if task_ref is None:
+                raise CoderFailure("task_not_in_plan", f"{task_id} not found in the per-spec index")
+            planned = PlannedTask(task_id=task_id, task_file=task_ref.file, title=task_ref.title, native=True)
+        assessment = await self._assessment_for(ctx, planned, planned.task_file, execution_id=execution_id)
+
+        attempts = [row] if row is not None else []
+        branch = self._branch_for(ctx, task_id, attempt_no, execution_id)
+        path = self._path_for(ctx, task_id, attempt_no, execution_id)
+        self._native_reservations.pop(reservation_key, None)
+        self._native_inflight.discard(self._worker_id(task_id, attempt_no, execution_id))
+        await pool.release(attempt_uid)
+
+        recovery_state, snapshot_digest = await self._settle_unaccepted(
+            ctx, planned, branch=branch, path=path, attempt_uid=attempt_uid, execution_id=execution_id
+        )
+        if recovery_state != "empty":
+            return TaskResult(
+                task_id=task_id,
+                outcome="failed",
+                branch=branch,
+                worktree_path=path,
+                attempts=attempts,
+                diagnostics=(
+                    f"recovery_held: attempt {attempt_uid} left work that was retained for review "
+                    f"({recovery_state}); it was not retried"
+                ),
+                recovery_state=recovery_state,  # type: ignore[arg-type]
+                attempt_uid=attempt_uid,
+                snapshot_digest=snapshot_digest,
+            )
+
+        ladder = bool(
+            self.roster.complexity.cheap_models and assessment.classification == "standard"
+        )
+        max_launches = 3 if ladder else 2
+        if attempt_no >= max_launches:
+            return TaskResult(
+                task_id=task_id,
+                outcome="failed",
+                branch=branch,
+                worktree_path=path,
+                attempts=attempts,
+                diagnostics=f"retry budget exhausted: {max_launches} launches already spent",
+            )
+
+        failed_seat = next((seat for seat in pool.seats if seat.label == failed_label), None)
+        eligible_labels = await self._eligible_retry_labels(
+            ctx, planned, execution_id=execution_id, failed_seat=failed_seat
+        )
+        tried_seats = {failed_label} if failed_label else set()
+        retry_seat = await self._select_retry_seat(
+            pool,
+            failed_label,
+            tried_seats,
+            eligible_labels=eligible_labels,
+            wait=False,
+        )
+        if retry_seat is not None:
+            return await self._continue_native_retry_on_mcp(
+                ctx,
+                planned,
+                retry_seat,
+                previous=row,
+                attempt=attempt_no + 1,
+                execution_id=execution_id,
+                pool=pool,
+                escalated_from=failed_label,
+                assessment=assessment,
+            )
+
+        native_seat = await self._select_native_retry_seat(
+            pool, tried_seats, eligible_labels=eligible_labels
+        )
+        if native_seat is None:
+            return TaskResult(
+                task_id=task_id,
+                outcome="failed",
+                branch=branch,
+                worktree_path=path,
+                attempts=attempts,
+                diagnostics=(
+                    f"standard_seat_unavailable: no eligible retry seat for {task_id} "
+                    f"after {failed_label or 'native'} failed"
+                ),
+            )
+
+        model = native_seat.model or "haiku"
+        prep = await self._reserve_native_attempt(
+            ctx,
+            planned,
+            native_seat,
+            model=model,
+            assessment_id=assessment.assessment_id,
+            execution_id=execution_id,
+            pool=pool,
+            attempt=attempt_no + 1,
+        )
+        effort = resolve_native_effort(
+            native_seat, assessment.classification, self.roster.complexity.strong_models, logger=self.logger
+        )
+        if effort is not None:
+            prep = prep.model_copy(update={"effort": effort})
+        return TaskResult(
+            task_id=task_id,
+            outcome="retry_native",
+            branch=prep.branch,
+            worktree_path=prep.worktree_path,
+            attempts=attempts,
+            native_retry=prep,
+            diagnostics=row.error if row is not None else "",
+        )
+
+    async def _continue_native_retry_on_mcp(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        *,
+        previous: Optional[AttemptRecord],
+        attempt: int,
+        execution_id: str,
+        pool: ExecutionPool,
+        escalated_from: str,
+        assessment: ComplexityAssessment,
+    ) -> TaskResult:
+        """Run and settle the MCP seat preferred for a native continuation."""
+        attempts = [previous] if previous is not None else []
+        rec, output, error, manager, branch, path = await self._run_attempt(
+            ctx,
+            task,
+            seat,
+            attempt=attempt,
+            job_id=f"native-retry-{previous.attempt_uid if previous is not None else task.task_id}",
+            execution_id=execution_id,
+            pool=pool,
+            escalated_from=escalated_from,
+            strong_escalation=self._strong_effort_authorized(seat, assessment),
+        )
+        attempts.append(rec)
+        if not error:
+            rec, error = await self._check_delivery(ctx, task, seat, rec, branch=branch, path=path)
+            attempts[-1] = rec
+        if error:
+            await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome="failed")
+            self._latest_attempt[task.task_id] = rec
+            recovery_state, snapshot_digest = await self._settle_unaccepted(
+                ctx, task, branch=branch, path=path, attempt_uid=rec.attempt_uid, execution_id=execution_id
+            )
+            return TaskResult(
+                task_id=task.task_id,
+                outcome="failed",
+                branch=branch,
+                worktree_path=path,
+                attempts=attempts,
+                diagnostics=error,
+                development_output=output,
+                recovery_state=recovery_state,  # type: ignore[arg-type]
+                attempt_uid=rec.attempt_uid,
+                snapshot_digest=snapshot_digest,
+            )
+
+        result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
+        self._latest_attempt[task.task_id] = rec
+        await self._emit_outcome(
+            ctx,
+            attempt_rec=rec,
+            task_id=task.task_id,
+            outcome=result.outcome,
+            conflict_file_count=len(result.conflict_files),
+            unexpected_file_count=len(result.unexpected_files),
+        )
+        return result.model_copy(update={"attempts": attempts, "development_output": output})
 
     async def task_context(self, feature: str, worktree: str, task_id: str, execution_id: str) -> Dict[str, Any]:
         """Read-only snapshot of task/index/dependency/contract state (spec §3 M1b/R1b).
