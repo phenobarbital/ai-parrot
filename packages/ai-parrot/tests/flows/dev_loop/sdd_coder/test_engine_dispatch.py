@@ -1640,6 +1640,8 @@ class TestComplexityDispatchAdmission:
         """FEAT-1055 AC4: a reviewed redispatch held on a cheap or plain seat targets the ladder's next rung."""
         import uuid
 
+        from parrot.flows.dev_loop.sdd_coder.pool import _effective_key
+
         worktree, _fb, base_path, _ix = git_sandbox_feature
 
         def build(*, cheap: bool, strong: bool):
@@ -1690,6 +1692,12 @@ class TestComplexityDispatchAdmission:
         assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"plain-a"}
         assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
         assert await labels_for(engine, exec_id, "redispatch", "strong") == set()
+
+        # issue:409e8fe608b6: a next rung made only of seats that cannot be admitted is skipped, like an empty one.
+        pool = engine._executions[exec_id]  # noqa: SLF001
+        plain = next(s for s in pool.seats if s.label == "plain-a")
+        pool._local_exclusions.add(_effective_key(plain))  # noqa: SLF001
+        assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"strong"}
 
         # strong only (no cheap): a plain-held redispatch keeps the legacy strong-only rule.
         engine = build(cheap=False, strong=True)

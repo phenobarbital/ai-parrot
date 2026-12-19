@@ -356,9 +356,16 @@ COMPLEXITY_ERROR_CODES: frozenset[str] = frozenset(
         "complex_model_unavailable",
         "standard_seat_unavailable",
         "complexity_audit_failed",
+        # FEAT-1055: `plan()` also blocks a task whose seats are all busy, or whose reviewed handoff cannot be placed.
+        "seat_busy",
+        "recovery_conflict",
+        "recovery_review_required",
+        "recovery_route_unavailable",
+        "recovery_scope_mismatch",
+        "recovery_stale",
     }
 )
-"""The five complexity-specific error codes (spec §2). Mirrored into
+"""The codes a routing block may carry (complexity codes, spec §2, plus FEAT-1055 planning codes). Mirrored into
 `sdd_coder.models.ERROR_CODES` (the closed set for `CoderError.code`); kept
 local here, rather than imported back from `models.py`, because `models.py`
 imports from this module and a reverse import would create a cycle.

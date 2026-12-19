@@ -533,6 +533,11 @@ class ChunkAssigner:
             raise ValueError("ChunkAssigner needs at least one seat")
         self._seats, self._start = list(seats), 0
 
+    @property
+    def seat_labels(self) -> Set[str]:
+        """Labels of the seats this assigner can place a task on."""
+        return {seat.label for seat in self._seats}
+
     def assign(
         self,
         wave: List[TaskRef],

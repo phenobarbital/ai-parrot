@@ -16,6 +16,7 @@ import pytest
 
 from parrot.flows.dev_loop.models import DevelopmentOutput, LLMCodeDispatchProfile
 from parrot.flows.dev_loop.sdd_coder import recovery as recovery_mod
+from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import (
     ERROR_CODES,
@@ -1973,3 +1974,145 @@ async def test_cleanup_keeps_the_source_of_an_unspent_handoff(git_sandbox_featur
     report = await engine.cleanup("demo", str(worktree), execution_id=EXEC_ID)
     assert source_branch in report.removed
     assert not snapshot_dir.exists() and (attempt_dir / "audit.json").exists()
+
+
+# --------------------------------------------------------------------------- follow-up fixes (FEAT-1055 ledger)
+
+
+def _plain_strong_engine(base_path: Path, builder: _CountingBuilder, noop_probe) -> SddCoderEngine:
+    """Seat "a" is the only plain seat and "b" the only strong one, so "a" has no plain stand-in."""
+    roster = _roster().model_copy(
+        update={
+            "complexity": ComplexityPolicy(
+                strong_models=(StrongModelIdentity(canonical_model="model-b", backend="codex", model="model-b"),)
+            )
+        }
+    )
+    return SddCoderEngine(
+        roster=roster, probe=noop_probe, worktree_base_path=str(base_path), dispatcher_builder=builder
+    )
+
+
+async def _recorded_handoff(engine: SddCoderEngine, worktree: Path, decision: str, request_id: str):
+    """Fail TASK-0001 on seat "a" leaving work, then record *decision* and verify its transfer."""
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured" and task.attempt_uid, task.diagnostics
+    assert task.attempts[-1].seat_label == "a"
+    items, last = await _read_pages(engine, worktree, task)
+    extra = {"repair_unsuitable": "needs another seat"} if decision == "redispatch" else {}
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _decision(items, last, request_id, {"pkg/t1.py"}).model_copy(update={"decision": decision, **extra}),
+    )
+    assert out["transfer"]["state"] == "verified"
+    return task
+
+
+async def test_plan_returns_an_unplaceable_handoff_to_review(git_sandbox_feature, noop_probe) -> None:
+    """issue:a5ca66813c2d: the repair's seat was the only plain one -- plan() blocks and returns it, never raises."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _plain_strong_engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    task = await _recorded_handoff(engine, worktree, "repair", "req-plan-000001")
+
+    await _suspend_seat(engine, "a", task.task_id)
+    plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+
+    block = next(b for b in plan.routing_blocks if b.task_id == task.task_id)
+    assert block.code == "recovery_review_required", block.message
+    assert block.details["attempt_uids"] == [task.attempt_uid]
+    assert "coder_resolve_recovery" in block.message
+    assert task.attempt_uid in plan.recovery_pending
+    assert not any(t.task_id == task.task_id for c in plan.chunks for t in c.tasks)
+
+
+async def test_plan_places_a_reviewed_redispatch_on_its_strong_route(git_sandbox_feature, noop_probe) -> None:
+    """issue:a5ca66813c2d: a redispatch routed to a strong seat stays dispatchable with the plain seat suspended."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _plain_strong_engine(base_path, builder, noop_probe)
+    task = await _recorded_handoff(engine, worktree, "redispatch", "req-plan-000002")
+
+    await _suspend_seat(engine, "a", task.task_id)
+    plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    planned = next(t for c in plan.chunks for t in c.tasks if t.task_id == task.task_id)
+    assert planned.seat_label == "b"
+
+    builder.behaviour = {"codex": "verify_seed"}
+    job = await engine.run_chunk("demo", str(worktree), [task.task_id], execution_id=EXEC_ID)
+    retry = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert retry.outcome == "merged", retry.diagnostics
+
+
+async def test_busy_only_reviewed_route_is_seat_busy(git_sandbox_feature, noop_probe) -> None:
+    """issue:c13ccdd4548f: a route whose only seat is busy is transient -- seat_busy, the handoff is untouched."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    task = await _recorded_handoff(engine, worktree, "repair", "req-busy-000001")
+
+    await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    await engine._executions[EXEC_ID].admit("TASK-9", ModelKey(backend="nova", model="model-a"))  # noqa: SLF001
+    with pytest.raises(CoderFailure) as raised:
+        await engine.run_chunk("demo", str(worktree), [task.task_id], execution_id=EXEC_ID)
+    assert raised.value.code == "seat_busy"
+    assert engine._recovery.pending_seed(EXEC_ID, task.task_id, str(worktree)) is not None  # noqa: SLF001
+
+
+async def test_plan_blocks_a_task_whose_only_eligible_seat_is_busy(git_sandbox_feature, noop_probe) -> None:
+    """issue:a5ca66813c2d: a busy-only plain seat blocks the task as seat_busy instead of raising ValueError."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _plain_strong_engine(base_path, _CountingBuilder({}), noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    await engine._executions[EXEC_ID].admit("TASK-9", ModelKey(backend="nova", model="model-a"))  # noqa: SLF001
+
+    plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+
+    assert [b.code for b in plan.routing_blocks if b.task_id == "TASK-0001"] == ["seat_busy"]
+
+
+async def test_changed_task_contract_returns_the_handoff_to_review(git_sandbox_feature, noop_probe) -> None:
+    """A repair whose files left the task contract goes back to review instead of failing forever."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
+    task = await _recorded_handoff(engine, worktree, "repair", "req-scope-000001")
+
+    task_file = worktree / "sdd/tasks/active/TASK-0001-demo.md"
+    task_file.write_text(task_file.read_text("utf-8").replace("pkg/t1.py", "pkg/renamed.py"), "utf-8")
+    _git("commit", "-am", "narrow the contract", cwd=worktree)
+    plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    assert any(t.task_id == task.task_id for c in plan.chunks for t in c.tasks), plan.routing_blocks
+
+    with pytest.raises(CoderFailure) as raised:
+        await engine.run_chunk("demo", str(worktree), [task.task_id], execution_id=EXEC_ID)
+    assert raised.value.code == "recovery_review_required", str(raised.value)
+    assert task.attempt_uid in await engine._recovery.pending_attempts()  # noqa: SLF001
+
+
+async def test_return_to_review_survives_a_failed_receipt_void(tmp_path: Path, monkeypatch) -> None:
+    """issue:4dbfbf57fbcc: an OSError after the commit point still returns the re-held record."""
+    uid = "a" * 32
+    store, res, repo = await _released_handoff(tmp_path, uid)
+    original_write = recovery_mod._atomic_write
+
+    def _failing_write(path, data):
+        if path.name.startswith("returned-"):
+            raise OSError("disk full")
+        original_write(path, data)
+
+    monkeypatch.setattr(recovery_mod, "_atomic_write", _failing_write)
+    record = await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="seat suspended")
+    assert record["state"] == "held" and store.is_held(uid)
+    monkeypatch.undo()
+
+    # The leftover verified transfer of the old decision is never reused by a new one.
+    items, last = await _read_all_uid(store, uid)
+    fresh = _resolution(items, last, request_id="req-aaaa-again", decision="repair")
+    await store.resolve(uid, OWNER, fresh, classify=_classify)
+    transfer = await store.transfer(uid, OWNER, fresh, base_cwd=str(repo), current_ref="HEAD")
+    assert transfer["request_id"] == "req-aaaa-again"

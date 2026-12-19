@@ -494,17 +494,7 @@ class ExecutionPool:
         """
         if self._cached_assigner is not None:
             return self._cached_assigner
-        eligible = [
-            seat
-            for seat in self._seats
-            for key in (effective_key(seat),)
-            if key is not None
-            and key not in self._busy_seats
-            and (view := self._seat_views.get(key)) is not None
-            and view.available
-            and not view.suspended
-            and not view.probe_unavailable
-        ]
+        eligible = [seat for seat in self._seats if self.is_dispatchable(seat) and not self.is_busy(seat)]
         if not eligible:
             return None
         self._cached_assigner = ChunkAssigner(eligible)

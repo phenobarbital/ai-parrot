@@ -90,6 +90,18 @@ def check_fidelity(expected: List[str], changed: List[str]) -> FidelityReport:
     )
 
 
+_SYNTAX_MARK = "invalid syntax: "
+
+
+def import_gate_diagnostic(violations: List[str]) -> str:
+    """Label `check_banned_imports` findings: ``DeliverySyntaxError:`` when every one is an unparsable file.
+
+    Any real ban (or a ruff failure) keeps ``BannedImport:``, so the gate stays fail-closed either way.
+    """
+    syntax_only = bool(violations) and all(_SYNTAX_MARK in line for line in violations)
+    return ("DeliverySyntaxError: " if syntax_only else "BannedImport: ") + "; ".join(violations)
+
+
 async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = "ruff") -> List[str]:
     """Banned-import findings (ruff TID251, `ruff.toml` banned-api) for the changed `.py` files in `cwd`.
 
@@ -134,5 +146,7 @@ async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = 
         filename = os.path.relpath(item["filename"], cwd)  # noqa: ASYNC240 -- pure path arithmetic, no I/O
         row = item["location"]["row"]
         message = item["message"]
+        if item.get("code") in (None, "E999", "invalid-syntax"):
+            message = _SYNTAX_MARK + message
         results.append(f"{filename}:{row}: {message}")
     return results

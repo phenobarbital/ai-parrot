@@ -114,6 +114,27 @@ seat: the plain labels; reviewed route: `set()` / `{"strong"}`). Admission alrea
 
 ---
 
+## Post-review amendment (2026-12-19, owner request "fix all issues first")
+
+The review findings and two of the items listed as Non-Goals above are fixed on this branch. Where this section and
+§1/§2 differ, this section wins.
+
+- **M1 route ladder** (`issue:409e8fe608b6`): when no seat of the ladder's next rung can be admitted, a reviewed
+  redispatch targets the strong seats, as an empty rung does.
+- **Planning** (`issue:a5ca66813c2d`): `plan()` offers only labels its assigner holds. A reviewed repair/redispatch
+  whose ordinary seats cannot be placed is planned on its route seats, or returned to review by `plan()` itself when
+  the route has none (routing block `recovery_review_required`). A task whose eligible seats are only busy is blocked
+  as `seat_busy`. `plan()` no longer raises `ValueError` for either.
+- **Changed task contract** (was a Non-Goal): a repair/redispatch whose files left the contract returns to review with
+  `recovery_scope_mismatch`. `adopt` / `salvage` handoffs keep the old refusal.
+- **Syntax errors** (was a Non-Goal): the import gate labels an unparsable delivery `DeliverySyntaxError:`, which does
+  not suspend the model. The merge outcome stays `fidelity_violation`.
+- **Also**: a failed receipt void after `return_to_review`'s commit point is logged, not raised, and a verified
+  transfer is reused only for the same `request_id` (`issue:4dbfbf57fbcc`); the duplicated predicates and the missing
+  `seat_busy` test (`issue:c13ccdd4548f`); the `black` failure in `engine.py` (`issue:7b254aa4f589`).
+
+---
+
 ## Governing Decisions
 
 <!-- decision-audit: input_digest=sha256:980db3196827d3b62bccb62228d93b99da66de3be587f2697202d80da9577cc0 evaluation_digest=sha256:0c6672422b385f38d3f75989c97a45f806fe8c86ba9aee9c2df9143bd37094db rules_version=1 status=pass -->

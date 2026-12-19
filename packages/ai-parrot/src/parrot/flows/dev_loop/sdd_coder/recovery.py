@@ -1192,7 +1192,7 @@ class RecoveryStore:
             # Idempotent retry: a return that stopped after step 1 left decision.json carrying the returned digest;
             # finish steps 2 and 3 for it. The revision never moves twice.
             if receipt.get("payload_digest") == hold["returned_digest"]:
-                self._void_receipt_sync(directory, receipt, code, cause)
+                self._void_after_commit_sync(attempt_uid, directory, receipt, code, cause)
             return hold
         if (
             hold.get("state") != "released"
@@ -1208,8 +1208,21 @@ class RecoveryStore:
         payload_digest = str(receipt.get("payload_digest", ""))
         record = dict(hold, state="held", revision=int(hold.get("revision", 1)) + 1, returned_digest=payload_digest)
         self._write_hold_sync(attempt_uid, record)  # (1) commit point: reviewable from here on
-        self._void_receipt_sync(directory, receipt, code, cause)  # (2) + (3)
+        self._void_after_commit_sync(attempt_uid, directory, receipt, code, cause)  # (2) + (3)
         return record
+
+    def _void_after_commit_sync(
+        self, attempt_uid: str, directory: Path, receipt: Dict[str, Any], code: str, cause: str
+    ) -> None:
+        """Void the receipt of an already re-held attempt; an I/O error is logged, never raised.
+
+        The hold is the commit point: raising here would report a failed return for an attempt that is in fact
+        reviewable. A leftover ``decision.json`` is finished by the next return or resolution (``returned_digest``).
+        """
+        try:
+            self._void_receipt_sync(directory, receipt, code, cause)
+        except OSError:
+            self.logger.warning("attempt %s returned to review; voiding its receipt failed", attempt_uid, exc_info=True)
 
     @staticmethod
     def _void_receipt_sync(directory: Path, receipt: Dict[str, Any], code: str, cause: str) -> None:
@@ -1251,7 +1264,12 @@ class RecoveryStore:
         if receipt.decision == "discard" or receipt.state != "pending_transfer":
             raise RecoveryReviewError("recovery_review_required", "only a reuse decision pending transfer transfers")
         prior = self._read_json(attempt_dir / "transfer.json")
-        if prior and prior.get("state") == "verified" and prior.get("snapshot_digest") == snapshot.digest:
+        if (
+            prior
+            and prior.get("state") == "verified"
+            and prior.get("snapshot_digest") == snapshot.digest
+            and prior.get("request_id") == receipt.request_id
+        ):
             return snapshot, directory, prior
         return snapshot, directory, None
 
@@ -1457,9 +1475,16 @@ class RecoveryStore:
             if hold.get("task_id") != task_id or hold.get("meta", {}).get("feature_worktree") != worktree:
                 continue
             directory = self._attempt_dir(uid)
-            receipt = self._read_json(directory / "decision.json")
-            if receipt and receipt.get("decision") != "discard" and not (directory / "seeded.json").exists():
+            receipt = self._unspent_receipt(directory)
+            if receipt:
                 yield uid, hold, directory, receipt
+
+    def _unspent_receipt(self, directory: Path) -> Optional[Dict[str, Any]]:
+        """The decision receipt of an attempt whose non-discard handoff is not seeded yet, else ``None``."""
+        receipt = self._read_json(directory / "decision.json")
+        if receipt and receipt.get("decision") != "discard" and not (directory / "seeded.json").exists():
+            return receipt
+        return None
 
     def unspent_handoff_branches(self, inventory: Dict[str, Dict[str, Any]]) -> Set[str]:
         """Branches of released holds in *inventory* whose non-discard handoff is not seeded yet (sync, disk reads).
@@ -1475,8 +1500,7 @@ class RecoveryStore:
                 directory = self._attempt_dir(uid)
             except RecoveryCaptureError:
                 continue
-            receipt = self._read_json(directory / "decision.json")
-            if receipt and receipt.get("decision") != "discard" and not (directory / "seeded.json").exists():
+            if self._unspent_receipt(directory):
                 branches.add(str(rec["branch"]))
         return branches
 
