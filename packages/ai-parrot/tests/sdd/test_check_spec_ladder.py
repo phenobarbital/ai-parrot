@@ -9,7 +9,9 @@ import pytest
 from parrot.sdd.cli import VERBS
 from parrot.sdd.scripts import check_spec_ladder
 
-LADDER_LINE = "Ladder: reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · new 1 · deferred 0 · est. new LOC 80"
+LADDER_LINE = (
+    "Ladder: reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · new 1 · deferred 0 · est. new LOC 80"
+)
 
 _BASE = """# Spec
 
