@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-19T10:24:06Z",
-  "completed_at": null,
+  "completed_at": "2026-12-19T21:58:46+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -183,7 +183,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -196,8 +196,9 @@
       "parallelism_notes": "documents CacheKey/SkillEncoderPin (TASK-6653), the bounded executor and borrow_encoder_from (TASK-6654), _skill_identity and the legacy fallback (TASK-6656) and RoutedSkill.untrusted (TASK-6657); edits only the four wiki pages, which no other task touches",
       "assigned_to": null,
       "started_at": "2026-12-19T10:28:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6659-documentation.md"
+      "completed_at": "2026-12-19T21:58:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6659-documentation.md",
+      "verification": "verified"
     }
   ]
 }
