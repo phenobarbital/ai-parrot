@@ -947,9 +947,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         """Publish public versions with the owner's own manager. Runs in a clean context, never a request's.
 
         The whole shared cold load is bounded by the policy's positive ``load_timeout_seconds``.
-        The owner is marked primed only when the load completes, whether or not any waiter is
-        still there; a timeout, failure or cancellation leaves it unprimed so the next adoption
-        retries, and sessions keep their lazy fallback.
+        The owner is marked primed when the load returns, whether or not any waiter is still
+        there. A timeout, raised error or cancellation leaves it unprimed so the next adoption
+        retries. The cache handles resolution and per-entry fetch errors itself, so those do not
+        raise here. Errors are logged here by type only, because no waiter may be left to
+        retrieve them.
         """
         manager = self.__dict__.get("_agent_dataset_manager")
         if manager is None:
@@ -960,8 +962,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             await cache.refresh(manager)
             await cache.run_due()
 
-        await asyncio.wait_for(load(), cache.policy.load_timeout_seconds)
-        self.__dict__["_catalog_snapshot_primed"] = True
+        try:
+            await asyncio.wait_for(load(), cache.policy.load_timeout_seconds)
+        except Exception as exc:  # noqa: BLE001 - a failed or timed-out load leaves the lazy path intact
+            self.logger.warning("Catalog snapshot load failed: %s", type(exc).__name__)
+        else:
+            self.__dict__["_catalog_snapshot_primed"] = True
 
     async def _publish_catalog_snapshots(self) -> None:
         """Run (or join) the owner's single load in a context free of request credentials.
@@ -992,11 +998,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         try:
             await asyncio.shield(loading)
         except asyncio.CancelledError:
-            if not loading.cancelled():
-                raise  # only this waiter was cancelled; the shielded owner task keeps running
+            if not loading.cancelled() or asyncio.current_task().cancelling():
+                raise  # this waiter was cancelled, whatever happened to the owner task
             self.logger.warning("Catalog snapshot load was cancelled; sessions stay lazy until the next retry")
-        except Exception as exc:  # noqa: BLE001 - a failed or timed-out load leaves the lazy path intact
-            self.logger.warning("Catalog snapshot load failed: %s", type(exc).__name__)
         finally:
             if wait_started_ns is not None and recorder is not None:
                 # Record only when this call actually suspended on the live owner task.
