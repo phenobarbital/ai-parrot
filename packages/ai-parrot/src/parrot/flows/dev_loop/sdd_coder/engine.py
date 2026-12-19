@@ -4868,7 +4868,9 @@ class SddCoderEngine:
                     max_concurrent=1,
                     stream_ttl_seconds=self._stream_ttl,
                 )
-                profile = profile.model_copy(update={"subagent": "sdd-coder"})  # S7 — every profile defaults to sdd-worker
+                profile = profile.model_copy(
+                    update={"subagent": "sdd-coder"}
+                )  # S7 — every profile defaults to sdd-worker
                 effort, effort_source = resolve_seat_effort_with_source(
                     seat,
                     "complex" if escalated_from else (assessment.classification if assessment is not None else None),
