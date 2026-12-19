@@ -643,6 +643,20 @@ class TestGenerationPublishedStore:
         assert skipped[0].reason == "unbuilt"
         assert "parrot sdd experience rebuild" in skipped[0].hint
 
+    async def test_traversal_marker_is_unbuilt(self, tmp_path: Path):
+        """AC-2: A marker naming a path outside the generations is never followed."""
+        store_dir = tmp_path / "exp"
+        (store_dir / "generations").mkdir(parents=True)
+        await _build_plane(store_dir / "x", [("file:x", "x", "outside")])
+        (store_dir / "index.json").write_text('{"generation": "generation-../x"}')
+
+        config = WikiProjectConfig(namespaces={"exp": WikiNamespaceConfig(store=str(store_dir))})
+        handles, skipped = await resolve_namespaces(tmp_path, config, registry_path=tmp_path / "absent.json")
+
+        assert not handles
+        assert skipped[0].reason == "unbuilt"
+        assert skipped[0].hint == "parrot sdd experience rebuild"
+
     async def test_generation_store_refuses_writes(self, tmp_path: Path):
         """AC-3: Opening a generation store with read_only=False raises ValueError."""
         store_dir = tmp_path / "exp"
