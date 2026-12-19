@@ -1308,7 +1308,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         """
         manager = self._dataset_manager
         live = manager.get_active_dataframes()
-        bound = {name for name, _entry, _binding in manager._bound_entries()}
+        bound = {name for name, _entry, _binding in manager.iter_bound_entries()}
+        # shortcut: overlapping standalone operations retain the versions the REPL already serves
+        # until the agent is idle again; revisit if per-operation REPL isolation becomes affordable.
         if not (operation.standalone and self._refresh_active_count() > 1):
             return dict(live), [name for name in live if name in bound]
         mirror = self.__dict__.get("_agent_dataframes") or {}
@@ -1409,7 +1411,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         if (
             self._current_refresh_operation() is not None
             or not isinstance(manager, DatasetManager)
-            or not manager._bound_entries()
+            or not any(manager.iter_bound_entries())
         ):
             return None
         operation = _AgentRefreshOperation(agent=self, standalone=self._bound_session_dataset_manager() is None)

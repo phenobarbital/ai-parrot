@@ -386,15 +386,7 @@ class DatasetEntry:
             return None
         service = binding.service
         try:
-            control = service._local_control(binding)
-            snapshot = self._bound_snapshot()
-            control["current_version"] = "" if snapshot is None else snapshot.version
-            control["last_success_at"] = (
-                ""
-                if snapshot is None or snapshot.last_success_at is None
-                else str(snapshot.last_success_at.timestamp())
-            )
-            return service._overlay(binding.identity, service._status(control))
+            return service.local_snapshot_status(binding, self._bound_snapshot())
         except Exception:  # noqa: BLE001 - metadata must never fail because status is unavailable
             logger.warning("Refresh status of dataset '%s' is unavailable", self.name)
             return None
@@ -1060,7 +1052,7 @@ class DatasetManager(AbstractToolkit):
         if local is None:
             return None
         try:
-            remote = await service._binding_status(binding)
+            remote = await service.binding_status(binding)
         except DatasetRefreshError as exc:
             return local.model_copy(update={"activity": "error", "error_code": exc.code, "last_error": str(exc)})
         except Exception:  # noqa: BLE001 - metadata must never fail because the store is unavailable
@@ -1111,6 +1103,15 @@ class DatasetManager(AbstractToolkit):
             if binding is not None:
                 entries.append((name, entry, binding))
         return entries
+
+    def iter_bound_entries(self) -> Iterator[Tuple[str, DatasetEntry, Any]]:
+        """Iterate the manager's currently refresh-bound entries and bindings, read-only.
+
+        This is the public consumer view (for example PandasAgent's refresh planning); it is a
+        synchronous iterator, so the toolkit never registers it as an LLM tool. Each item is a
+        fresh ``(name, entry, binding)`` tuple snapshot; mutating it never changes the catalog.
+        """
+        return iter(self._bound_entries())
 
     def _pin_new_snapshot(
         self,
