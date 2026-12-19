@@ -172,3 +172,7 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 | feedback_id | coder-feedback:b78e4dfe5a121de0f9f0bec7 |
 | review | Ownership check now unwraps the guard wrapper. datacatalog + semantic on the fix: 442 passed, 3 failures unrelated to this branch (2 also fail on origin/dev, 1 sandbox read denial). |
 | seat_summary | Seats: ergo (us.amazon.ergo-1.0) x3, rejected for scratch files and salvaged; then kimi-k3 (nova, us.moonshotai.kimi-k3) · Attempts: 4 · Duration: 196.389s (final) · Tokens: 2516680/7291 (final) |
+
+**Correction (added after finalize):** the review defect recorded above is not real. Self-governed sources are never
+wrapped by `_make_source`, so the ownership check worked as delivered. Fix 5e371638ba was dead code and is reverted;
+feedback `coder-feedback:b78e4dfe5a121de0f9f0bec7` (pattern `wrapper-identity-check`) is a false positive.

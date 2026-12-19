@@ -2431,8 +2431,6 @@ class DatasetManager(AbstractToolkit):
         if binding is None:
             return False
         source = getattr(entry, "source", None)
-        # A dataplane guard wraps the source (``_make_source``): compare what it wraps.
-        source = getattr(source, "_inner", source)
         return entry.protected and source is getattr(binding, "source", binding)
 
     def _reserve_semantic_datasets(
