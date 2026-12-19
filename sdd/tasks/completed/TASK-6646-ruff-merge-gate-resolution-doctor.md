@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1052 — finalize_task fixes (review lineage, host-applied paths, ruff for the merge gate)
 **Spec**: `sdd/specs/scripts-finalize-task-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -321,4 +321,15 @@ def test_ruff_check_reports_missing_ruff_with_fix(ready_repo, monkeypatch) -> No
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6646
+- Feature: scripts-finalize-task-fixes
+- Implementation SHA: 7765d35cb87bd293f7f962465a9da64172c6aa04
+- Closed at (UTC): 2026-12-19T10:18:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 192s · Tokens: 3115823 in / 10582 out |
