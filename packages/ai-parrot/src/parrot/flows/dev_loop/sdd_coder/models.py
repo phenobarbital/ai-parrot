@@ -7,7 +7,7 @@ import re
 import sys
 import warnings
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -507,7 +507,7 @@ class AttemptRecord(BaseModel):
     routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
     classification: Literal["standard", "complex", "unknown"] | None = None
     total_points: int | None = Field(default=None, ge=0)
-    component_points: dict[str, int] | None = None
+    component_points: dict[str, Annotated[int, Field(ge=0, le=2)]] | None = None
     seat_tier: Literal["cheap", "plain", "strong"] | None = None
     dispatch_ordinal: int | None = Field(default=None, ge=1)
 
