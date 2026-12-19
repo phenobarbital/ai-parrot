@@ -47,7 +47,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -55,8 +55,9 @@
       "parallelism_notes": "host-applied M10: edits .claude/agents and .codex/agents sdd-worker guidance plus their packaged _assets copies (check_asset_sync --write); no other task touches them, and worker seats cannot write .claude/agents",
       "assigned_to": null,
       "started_at": "2026-12-19T01:19:13Z",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6593-worker-recovery-routing-guidance.md"
+      "completed_at": "2026-12-19T01:20:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6593-worker-recovery-routing-guidance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6594",
