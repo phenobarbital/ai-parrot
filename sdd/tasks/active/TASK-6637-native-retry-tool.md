@@ -25,6 +25,7 @@ Define a private strict CoderPrepareNativeArgs derivative with required nonblank
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py` | MODIFY | Register scoped native retry on the coder toolkit |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py` | MODIFY | Added at review: `EXPECTED_TOOLS` must list the new `coder_retry_native` tool (commit 375d2b923e) |
 
 ## Codebase Contract (Anti-Hallucination)
 
