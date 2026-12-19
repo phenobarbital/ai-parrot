@@ -813,129 +813,137 @@ async def test_semantic_catalog_access(monkeypatch: pytest.MonkeyPatch) -> None:
 
     # Setup: Create a store with both physical tables and semantic publications
     store = InMemoryCatalogStore()
-    
+
     # Add physical table entry (without connection_env to avoid actual DB connection)
     await store.save(
-        CatalogEntry.model_validate({
-            "name": "orders",
-            "tenant": None,
-            "category": "finance",
-            "confidentiality": Confidentiality.INTERNAL,
-            "payload": {
-                "kind": "table",
+        CatalogEntry.model_validate(
+            {
                 "name": "orders",
-                "table": "public.orders",
-                "driver": "pg",
-            },
-        })
+                "tenant": None,
+                "category": "finance",
+                "confidentiality": Confidentiality.INTERNAL,
+                "payload": {
+                    "kind": "table",
+                    "name": "orders",
+                    "table": "public.orders",
+                    "driver": "pg",
+                },
+            }
+        )
     )
-    
+
     # Add semantic publication entry
     await store.save(
-        CatalogEntry.model_validate({
-            "name": "sales_analytics",
-            "tenant": None,
-            "category": "analytics",
-            "confidentiality": Confidentiality.INTERNAL,
-            "payload": {
-                "kind": "semantic_model",
-                "model": "orders",
-                "tables": {
-                    "public.orders": "orders-entry-id"
-                }
-            },
-        })
+        CatalogEntry.model_validate(
+            {
+                "name": "sales_analytics",
+                "tenant": None,
+                "category": "analytics",
+                "confidentiality": Confidentiality.INTERNAL,
+                "payload": {
+                    "kind": "semantic_model",
+                    "model": "orders",
+                    "tables": {"public.orders": "orders-entry-id"},
+                },
+            }
+        )
     )
-    
+
     # Add curated slug entry
     await store.save(
-        CatalogEntry.model_validate({
-            "name": "curated_sales",
-            "tenant": None,
-            "category": "finance",
-            "confidentiality": Confidentiality.INTERNAL,
-            "payload": {
-                "kind": "query_slug",
+        CatalogEntry.model_validate(
+            {
                 "name": "curated_sales",
-                "slug": "global_sales_slug",
-            },
-        })
+                "tenant": None,
+                "category": "finance",
+                "confidentiality": Confidentiality.INTERNAL,
+                "payload": {
+                    "kind": "query_slug",
+                    "name": "curated_sales",
+                    "slug": "global_sales_slug",
+                },
+            }
+        )
     )
-    
+
     # Test 1: Physical replay works independently of semantic publications
     catalog = DataCatalog(store)
     dm = DatasetManager(data_catalog=catalog)
-    
+
     # Mock the add_table_source to track calls (and avoid actual DB connection)
     add_table_calls = []
+
     async def mock_add_table_source(name: str, table: str, driver: str, **kwargs):
         add_table_calls.append((name, table, driver, kwargs))
         return "ok"
-    
+
     monkeypatch.setattr(dm, "add_table_source", mock_add_table_source)
-    
+
     # Mock add_dataset to track calls
     add_dataset_calls = []
+
     async def mock_add_dataset(name: str, **kwargs):
         add_dataset_calls.append((name, kwargs))
         return "ok"
-    
+
     monkeypatch.setattr(dm, "add_dataset", mock_add_dataset)
-    
+
     # Load catalog - should register physical tables but not semantic publications
     caller = CallerScope(user_id="test-user", tenants=frozenset({"test"}))
     registered = await dm.load_catalog(caller)
-    
+
     # Physical table should be registered
     assert "orders" in registered
     assert any(call[0] == "orders" for call in add_table_calls)
-    
+
     # Test 2: Curated slugs work independently
     # Clear and reload
     dm2 = DatasetManager(data_catalog=catalog)
     monkeypatch.setattr(dm2, "add_table_source", mock_add_table_source)
     monkeypatch.setattr(dm2, "add_dataset", mock_add_dataset)
-    
+
     add_table_calls.clear()
     add_dataset_calls.clear()
-    
+
     registered2 = await dm2.load_catalog(caller)
-    
+
     # Curated slug should be registered
     assert "curated_sales" in registered2
     assert any(call[0] == "curated_sales" for call in add_dataset_calls)
-    
+
     # Test 3: Semantic publications are NOT registered through ordinary replay
     # (they require explicit binding via resolve_semantic_binding)
     assert "sales_analytics" not in registered2
     assert not any(call[0] == "sales_analytics" for call in add_dataset_calls)
-    
+
     # Test 4: Forced tenant filters remain for physical dependencies
     # Add a tenant-specific entry (also without connection_env)
     await store.save(
-        CatalogEntry.model_validate({
-            "name": "tenant_orders",
-            "tenant": "epson",
-            "category": "finance",
-            "confidentiality": Confidentiality.INTERNAL,
-            "payload": {
-                "kind": "table",
+        CatalogEntry.model_validate(
+            {
                 "name": "tenant_orders",
-                "table": "epson.orders",
-                "driver": "pg",
-            },
-        })
+                "tenant": "epson",
+                "category": "finance",
+                "confidentiality": Confidentiality.INTERNAL,
+                "payload": {
+                    "kind": "table",
+                    "name": "tenant_orders",
+                    "table": "epson.orders",
+                    "driver": "pg",
+                },
+            }
+        )
     )
-    
+
     # Test with epson tenant
     epson_caller = CallerScope(user_id="epson-user", tenants=frozenset({"epson"}))
     dm3 = DatasetManager(data_catalog=catalog)
-    
+
     add_table_calls.clear()
     monkeypatch.setattr(dm3, "add_table_source", mock_add_table_source)
-    
+
     registered3 = await dm3.load_catalog(epson_caller)
-    
+
     # Tenant-specific table should be registered with tenant filter
     assert "tenant_orders" in registered3
     tenant_call = next((call for call in add_table_calls if call[0] == "tenant_orders"), None)
@@ -952,82 +960,86 @@ async def test_semantic_catalog_revocation(monkeypatch: pytest.MonkeyPatch) -> N
 
     # Setup: Create a store with mixed entry types
     store = InMemoryCatalogStore()
-    
+
     # Add a physical table (without connection_env to avoid actual DB connection)
     await store.save(
-        CatalogEntry.model_validate({
-            "name": "physical_table",
-            "tenant": None,
-            "category": "reference",
-            "confidentiality": Confidentiality.PUBLIC,
-            "payload": {
-                "kind": "table",
+        CatalogEntry.model_validate(
+            {
                 "name": "physical_table",
-                "table": "public.physical_table",
-                "driver": "pg",
-            },
-        })
+                "tenant": None,
+                "category": "reference",
+                "confidentiality": Confidentiality.PUBLIC,
+                "payload": {
+                    "kind": "table",
+                    "name": "physical_table",
+                    "table": "public.physical_table",
+                    "driver": "pg",
+                },
+            }
+        )
     )
-    
+
     # Add a curated slug
     await store.save(
-        CatalogEntry.model_validate({
-            "name": "curated_slug",
-            "tenant": None,
-            "category": "finance",
-            "confidentiality": Confidentiality.INTERNAL,
-            "payload": {
-                "kind": "query_slug",
+        CatalogEntry.model_validate(
+            {
                 "name": "curated_slug",
-                "slug": "test_slug",
-            },
-        })
+                "tenant": None,
+                "category": "finance",
+                "confidentiality": Confidentiality.INTERNAL,
+                "payload": {
+                    "kind": "query_slug",
+                    "name": "curated_slug",
+                    "slug": "test_slug",
+                },
+            }
+        )
     )
-    
+
     catalog = DataCatalog(store)
     dm = DatasetManager(data_catalog=catalog)
-    
+
     # Mock registration methods
     add_table_calls = []
     add_dataset_calls = []
-    
+
     async def mock_add_table_source(name: str, table: str, driver: str, **kwargs):
         add_table_calls.append((name, table, driver, kwargs))
         return "ok"
-    
+
     async def mock_add_dataset(name: str, **kwargs):
         add_dataset_calls.append((name, kwargs))
         return "ok"
-    
+
     monkeypatch.setattr(dm, "add_table_source", mock_add_table_source)
     monkeypatch.setattr(dm, "add_dataset", mock_add_dataset)
-    
+
     # Load catalog
     caller = CallerScope(user_id="test-user", tenants=frozenset({"test"}))
     registered = await dm.load_catalog(caller)
-    
+
     # Both should be registered independently
     assert "physical_table" in registered
     assert "curated_slug" in registered
-    
+
     # Verify they use different registration paths
     assert any(call[0] == "physical_table" for call in add_table_calls)
     assert any(call[0] == "curated_slug" for call in add_dataset_calls)
-    
+
     # Test revocation: delete physical table
     physical_entry = next(entry for entry in store._entries.values() if entry.name == "physical_table")
     await store.delete(physical_entry.entry_id)
-    
+
     # Reload - physical table should not be registered
     dm2 = DatasetManager(data_catalog=DataCatalog(store))
     monkeypatch.setattr(dm2, "add_table_source", mock_add_table_source)
     monkeypatch.setattr(dm2, "add_dataset", mock_add_dataset)
-    
+
     add_table_calls.clear()
     add_dataset_calls.clear()
-    
+
     registered2 = await dm2.load_catalog(caller)
-    
+
     assert "physical_table" not in registered2
     assert "curated_slug" in registered2  # slug should still work
     assert not any(call[0] == "physical_table" for call in add_table_calls)
