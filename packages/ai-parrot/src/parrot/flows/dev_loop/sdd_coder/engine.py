@@ -2534,16 +2534,28 @@ class SddCoderEngine:
         execution_id: Optional[str],
         pool: Optional["ExecutionPool"],
     ) -> str:
-        """Original seat label if a reviewed redispatch moves a standard task to a strong seat, else "" (FEAT-1050)."""
+        """Held seat's label if a reviewed handoff puts a standard task on a strong seat, else "" (FEAT-1050).
+
+        Covers a `redispatch` from a plain seat, and a `repair` or `redispatch` of an attempt held on a strong
+        seat (already an escalation): without the latter the accepted decision could never be dispatched.
+        """
         policy = self.roster.complexity
         if not policy.strong_models or not is_strong_seat(seat, policy):
             return ""
         seed = await self._reviewed_seed(ctx, task, execution_id)
-        if not seed or seed["decision"] != "redispatch" or not seed["seat"] or seed["seat"] == seat.label:
+        if not seed or seed["decision"] not in ("repair", "redispatch") or not seed["seat"]:
             return ""
         seats = pool.seats if pool is not None else self.seats
         original = next((s for s in seats if s.label == seed["seat"]), None)
-        if original is None or not await self._escalates(ctx, task, original, execution_id=execution_id):
+        if original is None:
+            return ""
+        if is_strong_seat(original, policy):
+            plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+            assessment = plan.assessments.get(task.task_id)
+            return seed["seat"] if assessment is not None and assessment.classification == "standard" else ""
+        if seed["decision"] != "redispatch" or not await self._escalates(
+            ctx, task, original, execution_id=execution_id
+        ):
             return ""
         return seed["seat"]
 

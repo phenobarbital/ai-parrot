@@ -1213,6 +1213,78 @@ class TestComplexityDispatchAdmission:
         assert "recovery_held" in held.diagnostics
         assert classify_calls == []
 
+    @pytest.mark.parametrize("decision", ["repair", "redispatch"])
+    async def test_reviewed_handoff_of_held_strong_attempt_dispatches(
+        self, git_sandbox_feature, noop_probe, monkeypatch, decision
+    ):
+        """FEAT-1050: a standard task held on its escalated strong seat can still run the reviewed decision."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.models import RecoveryPathDisposition, RecoveryResolution
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        roster = self._escalation_roster()
+        roster.seats.append(RosterSeat(label="strong-b", backend="codex", model="gpt-5.6-sol"))
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({"nova": "fail", "google-compat": "fail"}),
+        )
+        real_consolidate = engine._consolidate_inner  # noqa: SLF001
+        violated: list = []
+
+        async def fidelity_once(ctx_, manager, task_, **kwargs):
+            if not violated:
+                violated.append(task_.task_id)
+                return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+            return await real_consolidate(ctx_, manager, task_, **kwargs)
+
+        monkeypatch.setattr(engine, "_consolidate_inner", fidelity_once)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        held = (await engine.wait(job.job_id, 10)).tasks[0]
+        held_seat = held.attempts[-1].seat_label
+        assert held_seat.startswith("strong"), held.diagnostics
+        assert held.recovery_state == "captured"
+
+        items, cursor = [], None
+        while True:
+            last = await engine.recovery_report("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, cursor)
+            items += last["items"]
+            cursor = last["cursor"]
+            if cursor is None:
+                break
+        resolution = RecoveryResolution(
+            report_ref=last["report_ref"],
+            snapshot_digest=last["snapshot_digest"],
+            revision=last["revision"],
+            request_id="req-strong-held-0001",
+            decision=decision,
+            repair_unsuitable="the held seat went outside the task scope",
+            reason="keep the declared deliverable",
+            review_evidence="read every page",
+            paths=[
+                RecoveryPathDisposition(
+                    path=i["path"],
+                    layer=i["layer"],
+                    action="reuse" if i["path"] == "pkg/t1.py" else "exclude",
+                    reason="reviewed",
+                )
+                for i in items
+            ],
+        )
+        await engine.resolve_recovery("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, resolution)
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        replacement = (await engine.wait(job.job_id, 10)).tasks[0]
+
+        assert replacement.outcome == "merged", replacement.diagnostics
+        seat = replacement.attempts[0].seat_label
+        assert seat.startswith("strong")
+        assert (seat == held_seat) == (decision == "repair")
+
     async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""
         worktree, _fb, base_path, _ix = git_sandbox_feature
