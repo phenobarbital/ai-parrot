@@ -1992,11 +1992,7 @@ class SddCoderEngine:
             )
 
         identity = self._native_identities.get(attempt_uid)
-        if (
-            identity is None
-            or identity.get("task_id") != task_id
-            or identity.get("execution_id") != execution_id
-        ):
+        if identity is None or identity.get("task_id") != task_id or identity.get("execution_id") != execution_id:
             raise CoderFailure(
                 "attempt_not_found",
                 f"attempt {attempt_uid} holds no matching native identity for {task_id}",
@@ -2048,9 +2044,7 @@ class SddCoderEngine:
                 snapshot_digest=snapshot_digest,
             )
 
-        ladder = bool(
-            self.roster.complexity.cheap_models and assessment.classification == "standard"
-        )
+        ladder = bool(self.roster.complexity.cheap_models and assessment.classification == "standard")
         max_launches = 3 if ladder else 2
         if attempt_no >= max_launches:
             return TaskResult(
@@ -2087,9 +2081,7 @@ class SddCoderEngine:
                 assessment=assessment,
             )
 
-        native_seat = await self._select_native_retry_seat(
-            pool, tried_seats, eligible_labels=eligible_labels
-        )
+        native_seat = await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels)
         if native_seat is None:
             return TaskResult(
                 task_id=task_id,
