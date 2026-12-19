@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6603
@@ -125,4 +125,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6607
+- Feature: semantic-data-access-integration
+- Implementation SHA: 08ee8737b7048422b9a4134d0a680ac959207ab5
+- Closed at (UTC): 2026-12-19T02:04:42+00:00
+- Fix commits: 08ee8737b7048422b9a4134d0a680ac959207ab5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:849a1f41c4a9a11b1920f58c |
+| review | Removed or privatised out-of-scope public methods. _semantic_unavailable has no caller yet; TASK-6612 must use it. |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 (salvaged) · Duration: 911.498s · Tokens: 12502182/207304 |
