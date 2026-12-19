@@ -572,21 +572,21 @@ class ToolInterface:
             dataset_manager.contexts = dict(contexts)  # FEAT-949: activated per user session, not replayed here
         if semantic_requests:
             # Requirements transfer through manager-owned state on both construction and
-            # reuse. Activation needs an effective catalog; without one the aliases stay
-            # reserved and the requirement is reported with a safe location. No data is
-            # fetched at setup: binding happens per caller on the private session manager.
+            # reuse. Aliases are reserved even without a catalog, so no later registration
+            # can take them; activation needs one, and binding happens per caller on the
+            # private session manager. No data is fetched at setup.
+            physical_names = {name for _identifier, name in self._requested_datasources(physical_datasources) if name}
+            try:
+                dataset_manager._reserve_semantic_datasets(
+                    [requirement for _location, requirement in semantic_requests], configured_names=physical_names
+                )
+            except ValueError as exc:
+                self._record_tooling_failure(spec.slug, str(exc))
             if dataset_manager.data_catalog is None:
                 for location, _requirement in semantic_requests:
                     self._record_tooling_failure(
                         f"dataset_manager:{location}", "invalid_semantic_requirement: missing effective data catalog"
                     )
-            else:
-                try:
-                    dataset_manager._reserve_semantic_datasets(
-                        [requirement for _location, requirement in semantic_requests]
-                    )
-                except ValueError as exc:
-                    self._record_tooling_failure(spec.slug, str(exc))
         replayed = await dataset_manager.replay_datasources(physical_datasources)
         replayed_names = set(replayed)
         for identifier, name in self._requested_datasources(physical_datasources):
