@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from enum import IntEnum
-from typing import Any, Final
+from typing import Any, Final, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -70,6 +70,14 @@ def _holds_secret(value: Any) -> bool:
     return isinstance(value, str) and _URL_PASSWORD_RE.search(value) is not None
 
 
+class SemanticPublication(BaseModel):
+    """Trusted payload. Validate a nonempty exact table-to-entry mapping or raise ValueError."""
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["semantic_model"]
+    model: str
+    tables: dict[str, str]
+
+
 class CatalogEntry(BaseModel):
     """A curated descriptor without persisted credentials."""
 
@@ -83,7 +91,7 @@ class CatalogEntry(BaseModel):
     product: str | None = None
     confidentiality: Confidentiality = Confidentiality.INTERNAL
     description: str | None = None
-    payload: DatasourceSpec
+    payload: Union[DatasourceSpec, SemanticPublication]
     connection_env: str | None = None
     tenant_key: str | None = None
     source_tenant: str | None = None
