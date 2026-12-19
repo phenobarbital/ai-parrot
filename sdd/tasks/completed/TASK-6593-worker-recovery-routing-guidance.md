@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1050 — sdd-coder engine tech debt 2
 **Spec**: `sdd/specs/sdd-coder-engine-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -208,8 +208,8 @@ When you pick up this task:
 
 *(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+**Completed by**: host session /sdd-fix (agent:sdd-fix:0ec84918)
+**Date**: 2026-12-19
+**Notes**: Host-applied (worker seats cannot write `.claude/agents/`). Added step 5 "One handoff per task (FEAT-1050)" to the FEAT-1039 recovery block of `.claude/agents/sdd-worker.md` and `.codex/agents/sdd-worker.toml` (same text in both): review every attempt listed in `details.attempt_uids` / `recovery_held`, one non-discard decision per task, discard on a sibling `recovery_conflict`, `repair_unsuitable` / `remaining_work`, `recovery_route_unavailable`, `recovery_budget_exhausted`, a reviewed redispatch to a strong seat runs as the FEAT-1040 escalation, the `coder_end_execution` escape for pre-FEAT-1050 deadlocks, `recovery_metrics` and `feedback_ineligible`. In the `.md` routing block, the `standard_seat_unavailable: no eligible retry seat` paragraph now names `strong_seat_unavailable: no strong MCP seat left to escalate <task>`, and the `retry_native` note says a standard task ends `failed` when its strong escalation seats run out. `check_asset_sync.py --write` regenerated the two packaged copies (`manifest.json` unchanged: no entry added); `--check` exits 0. Validation: the 3 commands pass (5 tests), plus `tests/sdd_scripts/test_check_asset_sync.py` (34 passed). Code commit `4f611b6940`.
 
-**Deviations from spec**: none | describe if any
+**Deviations from spec**: none. `manifest.json` is listed as MODIFY but did not change (it holds entries, not hashes).

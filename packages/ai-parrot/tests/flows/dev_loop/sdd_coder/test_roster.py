@@ -1,12 +1,15 @@
+import asyncio
 import itertools
 from importlib.resources import files
 
+import aiohttp
 import yaml
 import pytest
 
+from parrot import conf
 from parrot.flows.dev_loop.task_scheduler import TaskRef
 from parrot.flows.dev_loop.sdd_coder import ChunkAssigner, RosterConfig, RosterProbe, RosterSeat, available_seats
-from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats, eligible_seats_for_tier, is_strong_seat
+from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats, is_strong_seat, default_smoke
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
     ComplexityContract,
@@ -128,6 +131,39 @@ def test_assign_exclusive_tasks_run_alone_and_first():
     assert [[t.task_id for t in c.tasks] for c in chunks] == [["TASK-0002"], ["TASK-0000", "TASK-0001", "TASK-0003"]]
 
 
+def test_assign_uses_partition_wave(monkeypatch):
+    """assign() takes its batches from task_scheduler.partition_wave (FEAT-560 AC-3); output is unchanged."""
+    from parrot.flows.dev_loop.sdd_coder import roster as roster_mod
+
+    calls, real = [], roster_mod.partition_wave
+
+    def spy(wave):
+        calls.append(sorted(t.id for t in wave))
+        return real(wave)
+
+    monkeypatch.setattr(roster_mod, "partition_wave", spy)
+    wave = _wave(5)
+    wave[1] = TaskRef(id="TASK-0001", status="pending", parallel=False)
+    wave[3] = TaskRef(id="TASK-0003", status="pending", parallel=False)
+    chunks = ChunkAssigner(_roster(2).seats).assign(list(reversed(wave)), {})
+    assert calls == [[t.id for t in wave]]
+    expected = [["TASK-0001"], ["TASK-0003"], ["TASK-0000", "TASK-0002"], ["TASK-0004"]]
+    assert [[t.task_id for t in c.tasks] for c in chunks] == expected
+    assert ChunkAssigner(_roster(2).seats).assign([], {}) == []
+    only_exclusive = [TaskRef(id=f"TASK-000{i}", status="pending", parallel=False) for i in (2, 1)]
+    chunks = ChunkAssigner(_roster(3).seats).assign(only_exclusive, {})
+    assert [[t.task_id for t in c.tasks] for c in chunks] == [["TASK-0001"], ["TASK-0002"]]
+
+
+def test_roster_config_ignores_legacy_expert_tier_seats():
+    """A roster that still carries expert_tier_seats validates; the key is ignored (AC-3)."""
+    cfg = RosterConfig.model_validate(
+        {"seats": [{"label": "q", "backend": "nova"}], "expert_tier_seats": {"judgment": "complex"}}
+    )
+    assert [s.label for s in cfg.seats] == ["q"]
+    assert "expert_tier_seats" not in cfg.model_dump()
+
+
 def _assessment(classification: str) -> ComplexityAssessment:
     evidence = ComplexityEvidence(
         task_id="TASK-0001",
@@ -212,36 +248,6 @@ def test_eligible_seats_partition():
 
     assert standard_labels.isdisjoint(complex_labels)
     assert standard_labels | complex_labels == {seat.label for seat in seats}
-
-
-def test_eligible_seats_for_tier_plain_only():
-    """FEAT-987 AC4: standard and cheap hints return plain seats; complex returns strong seats."""
-    policy = ComplexityPolicy(
-        strong_models=(
-            StrongModelIdentity(canonical_model="codex-strong", backend="codex", model="gpt-strong"),
-            StrongModelIdentity(canonical_model="native-strong", backend="native", model="opus"),
-        )
-    )
-    seats = [
-        RosterSeat(label="strong-a", backend="codex", model="gpt-strong"),
-        RosterSeat(label="plain-a", backend="nova", model="qwen"),
-        RosterSeat(label="strong-b", kind="native", model="opus"),
-        RosterSeat(label="plain-b", kind="native", model="haiku"),
-    ]
-    config = RosterConfig(seats=seats)
-
-    assert [seat.label for seat in eligible_seats_for_tier("balanced", seats, policy, config)] == [
-        "plain-a",
-        "plain-b",
-    ]
-    assert [seat.label for seat in eligible_seats_for_tier("templated", seats, policy, config)] == [
-        "plain-a",
-        "plain-b",
-    ]
-    assert [seat.label for seat in eligible_seats_for_tier("judgment", seats, policy, config)] == [
-        "strong-a",
-        "strong-b",
-    ]
 
 
 def test_eligible_seats_complex_restricts_to_strong_models():
@@ -394,6 +400,152 @@ def test_retry_seat_with_eligible_labels():
     res = assigner.retry_seat("q", {"q"}, eligible_labels={"c"})
     assert res is not None
     assert res.label == "c"
+
+
+# === FEAT-1050 M8: default_smoke tests ===
+
+_NOVA_MODEL = "qwen.qwen3-coder-next"
+
+
+class _FakeHttp:  # in-process stand-in for aiohttp.ClientSession and its response: no socket is ever opened
+    def __init__(self, status: int, body: str, exc, posts: list) -> None:
+        self.status, self._body, self._exc, self._posts = status, body, exc, posts
+
+    async def __aenter__(self) -> "_FakeHttp":
+        return self
+
+    async def __aexit__(self, *exc_info) -> bool:
+        return False
+
+    def post(self, url, json=None, headers=None) -> "_FakeHttp":
+        self._posts.append({"url": url, "json": json, "headers": headers})
+        if self._exc is not None:
+            raise self._exc
+        return self
+
+    async def text(self, encoding=None, errors="strict") -> str:
+        return self._body
+
+
+def _stub_http(monkeypatch, *, status: int = 200, body: str = "{}", exc=None) -> list:
+    """Replace aiohttp.ClientSession with _FakeHttp; return the recorded posts."""
+    posts: list = []
+    monkeypatch.setattr(aiohttp, "ClientSession", lambda *args, **kwargs: _FakeHttp(status, body, exc, posts))
+    return posts
+
+
+@pytest.fixture
+def nova_conf(monkeypatch):
+    monkeypatch.setattr(conf, "AWS_NOVA_API_KEY", "test-key")
+    monkeypatch.setattr(conf, "DEV_LOOP_NOVA_MANTLE_BASE_URL", "https://mantle.test/v1")
+
+
+def _nova_seat() -> RosterSeat:
+    return RosterSeat(label="q", backend="nova", model=_NOVA_MODEL)
+
+
+@pytest.mark.parametrize(
+    "status,body,expected",
+    [
+        (200, "{}", True),
+        (404, '{"message": "model does not exist"}', False),
+        (400, f"model '{_NOVA_MODEL}' isn't supported on this route", False),
+        (400, "'max_tokens' is not supported", True),
+        (401, "", False),
+        (403, "", False),
+        (429, "", True),
+        (503, "", True),
+    ],
+)
+async def test_default_smoke_status_mapping(monkeypatch, nova_conf, status, body, expected):
+    """Each HTTP status maps to the spec §2 M8 verdict, with exactly one POST."""
+    posts = _stub_http(monkeypatch, status=status, body=body)
+    seat = _nova_seat()
+    result = await default_smoke(seat, _NOVA_MODEL)
+    assert result == expected
+    assert len(posts) == 1
+
+
+async def test_default_smoke_request_matches_nova_dispatcher(monkeypatch, nova_conf):
+    """URL is https://mantle.test/v1/chat/completions, header Bearer test-key, body model + max_tokens 1."""
+    posts = _stub_http(monkeypatch, status=200, body="{}")
+    seat = _nova_seat()
+    await default_smoke(seat, _NOVA_MODEL)
+    assert len(posts) == 1
+    post = posts[0]
+    assert post["url"] == "https://mantle.test/v1/chat/completions"
+    assert post["headers"]["Authorization"] == "Bearer test-key"
+    assert post["json"]["model"] == _NOVA_MODEL
+    assert post["json"]["max_tokens"] == 1
+
+
+@pytest.mark.parametrize("exc", [aiohttp.ClientConnectionError("refused"), asyncio.TimeoutError()])
+async def test_default_smoke_transport_error_keeps_seat(monkeypatch, nova_conf, exc):
+    """A connection error or a timeout is transient: True."""
+    posts = _stub_http(monkeypatch, exc=exc)
+    seat = _nova_seat()
+    result = await default_smoke(seat, _NOVA_MODEL)
+    assert result is True
+    assert len(posts) == 1
+
+
+async def test_default_smoke_non_nova_backend_makes_no_request(monkeypatch):
+    """A codex seat returns True and records no POST."""
+    posts = _stub_http(monkeypatch, status=200, body="{}")
+    seat = RosterSeat(label="c", backend="codex", model="claude-3-5-sonnet")
+    result = await default_smoke(seat, "claude-3-5-sonnet")
+    assert result is True
+    assert len(posts) == 0
+
+
+async def test_default_smoke_missing_key_is_unavailable(monkeypatch, nova_conf):
+    """conf.AWS_NOVA_API_KEY = None -> False and no POST."""
+    monkeypatch.setattr(conf, "AWS_NOVA_API_KEY", None)
+    posts = _stub_http(monkeypatch, status=200, body="{}")
+    seat = _nova_seat()
+    result = await default_smoke(seat, _NOVA_MODEL)
+    assert result is False
+    assert len(posts) == 0
+
+
+async def test_default_smoke_unserved_model_is_unavailable_with_reason(monkeypatch, nova_conf):
+    """RosterProbe(config_getter=lambda k, fallback=None: "x", which=lambda b: None, smoke=default_smoke), 404 stub:
+    the nova seat is unavailable and its reason names the model."""
+    posts = _stub_http(monkeypatch, status=404, body='{"message": "model does not exist"}')
+    probe = RosterProbe(
+        config_getter=lambda k, fallback=None: "x",
+        which=lambda b: None,
+        smoke=default_smoke,
+    )
+    seat = _nova_seat()
+    result = (await probe.probe(RosterConfig(seats=[seat])))[0]
+    assert result.available is False
+    assert _NOVA_MODEL in result.reason
+
+
+def test_engine_default_probe_has_smoke(tmp_path):
+    """SddCoderEngine(roster=RosterConfig(seats=[native seat], smoke_timeout_s=30), worktree_base_path=tmp/wt,
+    telemetry_dir=tmp/t): _probe._smoke is default_smoke, _probe._smoke_timeout_s == 30; an explicit probe= wins."""
+    from parrot.flows.dev_loop.sdd_coder.engine import SddCoderEngine
+
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], smoke_timeout_s=30)
+    engine = SddCoderEngine(
+        roster=roster,
+        worktree_base_path=str(tmp_path / "wt"),
+        telemetry_dir=str(tmp_path / "t"),
+    )
+    assert engine._probe._smoke is default_smoke
+    assert engine._probe._smoke_timeout_s == 30
+
+    # Explicit probe wins
+    explicit_probe = RosterProbe(smoke_timeout_s=20)
+    engine2 = SddCoderEngine(
+        roster=roster,
+        probe=explicit_probe,
+        worktree_base_path=str(tmp_path / "wt"),
+        telemetry_dir=str(tmp_path / "t"),
+    )
+    assert engine2._probe is explicit_probe
 
 
 def test_retry_seat_with_eligible_labels_none_match_returns_none():

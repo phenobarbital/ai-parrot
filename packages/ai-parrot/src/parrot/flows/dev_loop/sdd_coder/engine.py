@@ -141,6 +141,7 @@ from parrot.flows.dev_loop.sdd_coder.roster import (
     ChunkAssigner,
     RosterProbe,
     available_seats,
+    default_smoke,
     eligible_seats,
     is_strong_seat,
 )
@@ -196,6 +197,8 @@ _GATE_WAIT_MARGIN_S = 5
 
 #: Error text of an attempt cancelled during dispatch (issue:41f79fb1ad56); also the TaskResult diagnostic.
 _CANCELLED_ATTEMPT_ERROR = "CancelledError: attempt cancelled during dispatch"
+#: Bound (seconds) on an attempt settlement's telemetry-row build + write (FEAT-1050 M5); read at call time.
+_SETTLE_SINK_TIMEOUT_S = 10.0
 
 #: Highest sub-worktree attempt number `_free_attempt` hands out for one task+execution.
 _MAX_ATTEMPT_NUMBER = 20
@@ -606,7 +609,9 @@ class SddCoderEngine:
         telemetry_dir: Optional[str] = None,
     ) -> None:
         self.logger = logging.getLogger(__name__)
-        self.roster, self._probe = roster, probe or RosterProbe(smoke_timeout_s=roster.smoke_timeout_s)
+        self.roster, self._probe = roster, probe or RosterProbe(
+            smoke=default_smoke, smoke_timeout_s=roster.smoke_timeout_s
+        )
         self._redis_url = redis_url if redis_url is not None else conf.REDIS_URL
         self._base_path = os.path.realpath(worktree_base_path or conf.WORKTREE_BASE_PATH)
         self._dispatcher_builder, self._stream_ttl = dispatcher_builder, stream_ttl_seconds
@@ -636,6 +641,10 @@ class SddCoderEngine:
         # spec's non-goal: no telemetry rows for the native/codex seats), so
         # `merge()` on a native task correctly emits nothing.
         self._latest_attempt: Dict[str, AttemptRecord] = {}
+        # FEAT-1050 M6: (job_id, task_id) -> every attempt of a task whose _run_task was cancelled.
+        # Written by _run_task, popped by run_chunk's runner() once the job's gather settles.
+        self._cancelled_attempts: Dict[Tuple[str, str], List[AttemptRecord]] = {}
+        self._settlements: Set[asyncio.Task[None]] = set()  # FEAT-1050 M5: strong refs to shielded settlements
         # Manager keys (f"{task_id}.a{attempt}") handed out by `prepare_native` whose
         # background `Agent` has not been consolidated through `merge()` yet. The engine
         # never sees a native attempt run (no job row, so `_jobs.running_task_ids()` is
@@ -737,7 +746,7 @@ class SddCoderEngine:
         self._recovery = RecoveryStore(durable_root)
         # attempt_uid -> what `capture_attempt` needs to inspect that attempt later.
         self._recovery_meta: Dict[str, Dict[str, str]] = {}
-        self._resolution_locks: Dict[str, asyncio.Lock] = {}
+        self._resolution_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
         if durable_root is not None:
             self._evidence_store = ExecutionEvidenceStore(durable_root)
             self._recovery = RecoveryStore(durable_root, self._evidence_store)
@@ -1997,6 +2006,8 @@ class SddCoderEngine:
         Returns:
             A bounded snapshot dict (spec AC4/AC5: "16KiB"); see
             `inspection.delivery_report` for its exact shape.
+            Also carries ``recovery_metrics`` (``RecoveryStore.metrics()``), or ``{"status": "unknown"}`` when they
+            cannot be read.
 
         Raises:
             CoderFailure with codes:
@@ -2015,7 +2026,7 @@ class SddCoderEngine:
         from parrot.flows.dev_loop.sdd_coder import inspection  # local: avoid a module-level import cycle
 
         try:
-            return await inspection.delivery_report(
+            report: Dict[str, Any] = await inspection.delivery_report(
                 feature=_index_slug(ctx.index_path),
                 worktree=Path(ctx.worktree),
                 task_id=task_id,
@@ -2028,6 +2039,13 @@ class SddCoderEngine:
             raise CoderFailure("branch_not_found", str(exc)) from exc
         except ValueError as exc:
             raise CoderFailure("internal_error", str(exc)) from exc
+        try:
+            recovery_metrics: Dict[str, Any] = await self._recovery.metrics()
+        except Exception:  # advisory: a metrics read failure never fails the delivery report
+            self.logger.warning("recovery metrics unavailable for execution %s", execution_id, exc_info=True)
+            recovery_metrics = {"status": "unknown"}
+        report["recovery_metrics"] = recovery_metrics
+        return report
 
     async def _resolve_feature(self, feature: str, worktree: str) -> _FeatureCtx:
         """Match per-spec and brief index headers in the sdd-worker.md §1 order.
@@ -2472,8 +2490,14 @@ class SddCoderEngine:
         looks the seats up from that execution's own pool (not the legacy
         global `self.seats`), same rationale as `_assessment_for`.
         """
+        return await self._eligible_retry_labels_for_id(ctx, task.task_id, execution_id=execution_id)
+
+    async def _eligible_retry_labels_for_id(
+        self, ctx: _FeatureCtx, task_id: str, *, execution_id: Optional[str] = None
+    ) -> Optional[Set[str]]:
+        """`_eligible_retry_labels` for a caller that has only the task id (FEAT-1050); same rule, same fail-closed."""
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
-        assessment = plan.assessments.get(task.task_id)
+        assessment = plan.assessments.get(task_id)
         if assessment is None:
             # A task reaching retry was, by definition, just dispatched under SOME
             # cached plan/assessment (`_run_attempt`'s own admission check just used
@@ -2500,6 +2524,40 @@ class SddCoderEngine:
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
         assessment = plan.assessments.get(task.task_id)
         return assessment is not None and assessment.classification == "standard"
+
+    async def _reviewed_escalation(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        *,
+        execution_id: Optional[str],
+        pool: Optional["ExecutionPool"],
+    ) -> str:
+        """Held seat's label if a reviewed handoff puts a standard task on a strong seat, else "" (FEAT-1050).
+
+        Covers a `redispatch` from a plain seat, and a `repair` or `redispatch` of an attempt held on a strong
+        seat (already an escalation): without the latter the accepted decision could never be dispatched.
+        """
+        policy = self.roster.complexity
+        if not policy.strong_models or not is_strong_seat(seat, policy):
+            return ""
+        seed = await self._reviewed_seed(ctx, task, execution_id)
+        if not seed or seed["decision"] not in ("repair", "redispatch") or not seed["seat"]:
+            return ""
+        seats = pool.seats if pool is not None else self.seats
+        original = next((s for s in seats if s.label == seed["seat"]), None)
+        if original is None:
+            return ""
+        if is_strong_seat(original, policy):
+            plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+            assessment = plan.assessments.get(task.task_id)
+            return seed["seat"] if assessment is not None and assessment.classification == "standard" else ""
+        if seed["decision"] != "redispatch" or not await self._escalates(
+            ctx, task, original, execution_id=execution_id
+        ):
+            return ""
+        return seed["seat"]
 
     @staticmethod
     def _worker_id(task_id: str, attempt: int, execution_id: Optional[str]) -> str:
@@ -2547,6 +2605,22 @@ class SddCoderEngine:
         Returns:
             The attempt number to use.
         """
+        if requested > _MAX_ATTEMPT_NUMBER:
+            return requested
+        used = await self._taken_attempt_numbers(ctx, task_id, execution_id)
+        if requested not in used:
+            return requested
+        free = max(used) + 1
+        if free <= _MAX_ATTEMPT_NUMBER:
+            self.logger.info(
+                "attempt %d of %s is still held by a kept sub-worktree; using attempt %d", requested, task_id, free
+            )
+            return free
+        self.logger.warning("no free attempt slot up to %d for %s", _MAX_ATTEMPT_NUMBER, task_id)
+        return requested
+
+    async def _taken_attempt_numbers(self, ctx: _FeatureCtx, task_id: str, execution_id: Optional[str]) -> Set[int]:
+        """Attempt numbers 1.._MAX_ATTEMPT_NUMBER held by a live branch or sub-worktree (the _free_attempt rule)."""
         prefix = f"{ctx.feature_branch}--{task_id}-a"
         rc, out, _err = await _git("branch", "--list", f"{prefix}*", "--format=%(refname:short)", cwd=ctx.worktree)
         # Only what would make `git worktree add -b` fail counts: a live branch or directory.
@@ -2559,18 +2633,7 @@ class SddCoderEngine:
                 return True
             return await asyncio.to_thread(os.path.isdir, self._path_for(ctx, task_id, n, execution_id))
 
-        if requested > _MAX_ATTEMPT_NUMBER or not await taken(requested):
-            return requested
-        # `requested` is taken, so `used` is never empty.
-        used = [n for n in range(1, _MAX_ATTEMPT_NUMBER + 1) if await taken(n)]
-        free = max(used) + 1
-        if free <= _MAX_ATTEMPT_NUMBER:
-            self.logger.info(
-                "attempt %d of %s is still held by a kept sub-worktree; using attempt %d", requested, task_id, free
-            )
-            return free
-        self.logger.warning("no free attempt slot up to %d for %s", _MAX_ATTEMPT_NUMBER, task_id)
-        return requested
+        return {n for n in range(1, _MAX_ATTEMPT_NUMBER + 1) if await taken(n)}
 
     async def _merged_attempt_branch(
         self, ctx: _FeatureCtx, task_id: str, execution_id: Optional[str]
@@ -3033,12 +3096,24 @@ class SddCoderEngine:
 
         FEAT-559: when `execution_id` is given, it is attached to `feedback` (rejecting
         a caller-supplied `feedback.execution_id` that conflicts with it) before recording.
+
+        FEAT-1050: refused with ``feedback_ineligible`` when the attempt's recovery hold carries a cause other than
+        ``implementation_defect``; an attempt without a hold or a cause is recorded as before.
         """
         ctx = await self._resolve_feature(feature, worktree)
         expected = (ctx.worktree, feedback.task_id, feedback.backend, feedback.model)
         if self._feedback_sources.get(feedback.attempt_uid) != expected:
             raise CoderFailure(
                 "invalid_arguments", "feedback must match a known attempt's task, backend and actual model"
+            )
+        cause = await asyncio.to_thread(self._recovery.hold_cause, feedback.attempt_uid)
+        if cause is not None and cause != "implementation_defect":
+            raise CoderFailure(
+                "feedback_ineligible",
+                f"attempt {feedback.attempt_uid} was held for recovery with cause {cause!r}; only an "
+                "implementation_defect may drive model feedback",
+                attempt_uid=feedback.attempt_uid,
+                cause=cause,
             )
         if execution_id is not None:
             if feedback.execution_id and feedback.execution_id != execution_id:
@@ -4052,20 +4127,28 @@ class SddCoderEngine:
                 example=_CONTRACT_EXAMPLE,
             )
 
+    async def _pending_uids(self, task_id: str) -> List[str]:
+        """Attempts of *task_id* still awaiting review or transfer, sorted."""
+        return sorted(u for u, t in (await self._recovery.pending_attempts()).items() if t == task_id)
+
     async def _require_no_pending_recovery(self, task_id: str) -> None:
         """Block a replacement attempt while an earlier attempt of *task_id* awaits review or transfer.
 
         Raises:
-            CoderFailure: ``recovery_review_required`` naming the pending attempt.
+            CoderFailure: ``recovery_review_required`` naming every pending attempt of the task.
         """
-        for other, other_task in sorted((await self._recovery.pending_attempts()).items()):
-            if other_task == task_id:
-                raise CoderFailure(
-                    "recovery_review_required",
-                    f"{task_id} has unreviewed recovery work in attempt {other}; resolve it with "
-                    "coder_recovery_report / coder_resolve_recovery before replacing it",
-                    attempt_uid=other,
-                )
+        pending = sorted(
+            uid for uid, other_task in (await self._recovery.pending_attempts()).items() if other_task == task_id
+        )
+        if pending:
+            raise CoderFailure(
+                "recovery_review_required",
+                f"{task_id} has unreviewed recovery work in attempt(s) {', '.join(pending)}; review every one with "
+                "coder_recovery_report / coder_resolve_recovery before replacing them -- at most one may hand off "
+                "work, discard the others",
+                attempt_uid=pending[0],
+                attempt_uids=pending,
+            )
 
     async def _recovery_target(
         self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
@@ -4143,7 +4226,7 @@ class SddCoderEngine:
         """
         ctx = await self._resolve_feature(feature, worktree)
         self._require_execution_owns(ctx, execution_id)
-        async with self._resolution_locks.setdefault(attempt_uid, asyncio.Lock()):
+        async with self._resolution_locks.setdefault((execution_id, task_id), asyncio.Lock()):
             return await self._resolve_owned(ctx, task_id, execution_id, attempt_uid, resolution)
 
     async def _resolve_owned(
@@ -4159,6 +4242,32 @@ class SddCoderEngine:
             _ctx, classify, _context = await self._recovery_target(
                 ctx.feature, ctx.worktree, task_id, execution_id, attempt_uid
             )
+            recorded = await asyncio.to_thread(self._recovery.is_recorded, attempt_uid, resolution)
+            if resolution.decision != "discard" and not recorded:
+                # FEAT-1050 AC5: refuse a decision whose route cannot run BEFORE any receipt exists.
+                if len(await self._taken_attempt_numbers(ctx, task_id, execution_id)) >= _MAX_ATTEMPT_NUMBER:
+                    raise CoderFailure(
+                        "recovery_budget_exhausted",
+                        f"task {task_id} has no free attempt number left for a {resolution.decision}",
+                        attempt_uid=attempt_uid,
+                    )
+                if resolution.decision in ("repair", "redispatch"):
+                    pool = self._executions.get(execution_id)
+                    held = await asyncio.to_thread(self._recovery.hold_record, attempt_uid)
+                    original_seat = (held or {}).get("meta", {}).get("seat_label", "")
+                    labels = (
+                        await self._reviewed_route_labels(
+                            ctx, task_id, resolution.decision, original_seat, pool, execution_id
+                        )
+                        if pool is not None
+                        else set()
+                    )
+                    if not labels:
+                        raise CoderFailure(
+                            "recovery_route_unavailable",
+                            f"no eligible seat can run this {resolution.decision} decision",
+                            attempt_uid=attempt_uid,
+                        )
             receipt, is_new = await self._recovery.resolve(attempt_uid, execution_id, resolution, classify=classify)
         except RecoveryReviewError as exc:
             raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
@@ -4189,6 +4298,42 @@ class SddCoderEngine:
                 raise CoderFailure("recovery_scope_mismatch", "candidate no longer matches the task contract")
         return seed
 
+    async def _reviewed_route_labels(
+        self,
+        ctx: _FeatureCtx,
+        task_id: str,
+        decision: str,
+        original_seat: str,
+        pool: "ExecutionPool",
+        execution_id: Optional[str],
+    ) -> Set[str]:
+        """Seat labels that can actually dispatch a reviewed repair (original seat) or redispatch (any other).
+
+        Labels are limited to the kind the plan dispatches the task on (MCP or native). A repair of a standard
+        task may return to the plain seat that ran it, even with strong models set; a native standard task never
+        goes to a strong seat, since `prepare_native` has no escalation path. Empty means no dispatch can run it.
+        """
+        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+        assessment = plan.assessments.get(task_id)
+        if assessment is None:
+            return set()
+        standard = assessment.classification == "standard"
+        planned = next((t for c in plan.chunks for t in c.tasks if t.task_id == task_id), None)
+        original = next((s for s in pool.seats if s.label == original_seat), None)
+        if planned is None and original is None:
+            return set()
+        native = planned.native if planned is not None else original.backend is None
+        allowed = await self._eligible_retry_labels_for_id(ctx, task_id, execution_id=execution_id)
+        repair = decision == "repair"
+        return {
+            s.label
+            for s in pool.seats
+            if (s.label == original_seat) == repair
+            and (s.backend is None) == native
+            and ((repair and standard) or allowed is None or s.label in allowed)
+            and not (native and standard and is_strong_seat(s, self.roster.complexity))
+        }
+
     async def _reviewed_seat(
         self,
         ctx: _FeatureCtx,
@@ -4203,12 +4348,9 @@ class SddCoderEngine:
             return seat
         if not pool or not seed["seat"]:
             raise CoderFailure("recovery_scope_mismatch", "cannot establish original seat")
-        allowed = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
-        labels = {
-            s.label
-            for s in pool.seats
-            if (s.label == seed["seat"]) == (seed["decision"] == "repair") and (allowed is None or s.label in allowed)
-        }
+        labels = await self._reviewed_route_labels(
+            ctx, task.task_id, seed["decision"], seed["seat"], pool, execution_id
+        )
         chosen = await pool.select_free_seat(
             kind="native" if seat.backend is None else "mcp", tried_seats=set(), eligible_labels=labels
         )
@@ -4602,6 +4744,7 @@ class SddCoderEngine:
         repair_from: Optional[str] = None,
         verdict: Optional[str] = None,
         escalated_from: str = "",
+        attempts_log: Optional[List[AttemptRecord]] = None,
     ) -> Tuple[AttemptRecord, Optional[DevelopmentOutput], str, SubWorktreeManager, str, str]:
         """ONE dispatch in ONE fresh sub-worktree. Returns (record, output|None, error, manager, branch, path).
 
@@ -4616,6 +4759,11 @@ class SddCoderEngine:
         FEAT-559: When execution_id/pool are provided, performs admission gating
         before dispatch. If the seat is no longer eligible (suspended, busy),
         returns immediately with a not_dispatched error without creating a worktree.
+
+        FEAT-1050 M5: an admitted attempt's record is registered in ``self._latest_attempt`` (and appended
+        to ``attempts_log``, when given) before any await that follows its construction, so a cancellation
+        anywhere after admission releases the reservation once and leaves a record behind. The
+        pre-admission early returns hold no reservation and are not registered.
         """
         assert seat.backend is not None, "_run_attempt is only called for mcp seats; native tasks use prepare_native"
         attempt = await self._free_attempt(ctx, task.task_id, attempt, execution_id)
@@ -4693,320 +4841,321 @@ class SddCoderEngine:
         collector = AttemptTelemetryCollector(
             attempt=attempt, seat=seat, attempt_uid=attempt_uid, job_id=job_id, execution_id=execution_id
         )
-        # Read `task.task_file` and count `parse_task_files(...)` NOW,
-        # while the worktree still exists — set declared_files /
-        # declared_files_known on the collector. An unreadable file means
-        # known=False, never 0.
-        try:
-            task_md_path = await asyncio.to_thread(lambda: Path(ctx.worktree, task.task_file).resolve())
-            worktree_root = await asyncio.to_thread(lambda: Path(ctx.worktree).resolve())
-            if task_md_path == worktree_root or str(task_md_path).startswith(str(worktree_root) + os.sep):
-                task_md = await asyncio.to_thread(task_md_path.read_text, "utf-8")
-                collector.declared_files = len(parse_task_files(task_md))
-                collector.declared_files_known = True
-        except Exception:
-            # File unreadable or parsing failed - set known=False
-            collector.declared_files_known = False
         output: Optional[DevelopmentOutput] = None
         error = ""
         assessment: Optional[ComplexityAssessment] = None
-        try:
-            # FEAT-1039: ownership hold first, so an interrupted run stays identifiable.
-            await self._hold_attempt(
-                ctx,
-                task,
-                attempt_uid=attempt_uid,
-                branch=branch,
-                path=path,
-                execution_id=execution_id,
-                seat_label=seat.label,
-            )
-            # Admission (spec: "check the constructed dispatch profile's model
-            # before dispatcher.dispatch: a missing or changed effective model
-            # is ineligible on restricted tasks"). `seat` is the roster's
-            # already-probed entry (`available_seats` substitutes any smoke-test
-            # fallback model before `plan()`/`eligible_seats` ever saw it), so
-            # this defends against a plan/seat mismatch, not against re-probing.
-            # `execution_id` (FEAT-559) MUST be threaded through here: the plan
-            # was cached under the qualified `f"{feature_id}:{execution_id}"`
-            # key, and omitting it would silently miss that cache entry and
-            # recompute an unscoped legacy plan on every dispatch attempt.
-            plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
-            assessment = plan.assessments.get(task.task_id)
-            if assessment is not None and assessment.classification in ("complex", "unknown"):
-                strong_keys = {(sm.backend, sm.model) for sm in self.roster.complexity.strong_models}
-                if (seat.backend, seat.model or "") not in strong_keys:
-                    raise CoderFailure(
-                        "complex_model_unavailable",
-                        f"seat {seat.label!r} (backend={seat.backend!r}, model={seat.model!r}) is not "
-                        f"eligible for {assessment.classification} task {task.task_id}",
-                        task_id=task.task_id,
-                    )
-            if (
-                assessment is not None
-                and assessment.classification == "standard"
-                and not escalated_from
-                and is_strong_seat(seat, self.roster.complexity)
-            ):
-                raise CoderFailure(
-                    "standard_seat_unavailable",
-                    f"seat {seat.label!r} (backend={seat.backend!r}, model={seat.model!r}) is a strong seat "
-                    f"and cannot serve standard task {task.task_id}",
-                    task_id=task.task_id,
-                )
-
-            # Code-review fix (FEAT-549, IMPORTANT): sub-worktree creation and dispatcher
-            # construction used to happen BEFORE this try block — a `git worktree add`
-            # failure or a `build_dispatcher` error would propagate raw out of
-            # `_run_attempt`/`_run_task`, landing in `run_chunk`'s outer
-            # `asyncio.gather(..., return_exceptions=True)` as a bare "failed" TaskResult
-            # with an EMPTY `attempts` list, bypassing the attempt-2-on-a-different-seat
-            # retry ladder entirely. Moved inside so every failure mode becomes a proper
-            # attempt error the ladder can act on.
-            worker_id = self._worker_id(task.task_id, attempt, execution_id)
-            if repair_from:
-                await manager.create(worker_id, base=repair_from)
-            else:
-                await manager.create(worker_id)
-            await self._write_attempt_scope(path, task.task_id, task.task_file, ctx.feature_branch)
-            if not repair_from:
-                seed = await self._reviewed_seed(ctx, task, execution_id)
-                if seed:
-                    verdict = await self._recovery.seed_attempt(seed, path, attempt_uid)
-            dispatcher, profile = self._dispatcher_builder(
-                DevAgentSpec(agent=seat.backend, model=seat.model),
-                redis_url=self._redis_url,
-                max_concurrent=1,
-                stream_ttl_seconds=self._stream_ttl,
-            )
-            profile = profile.model_copy(update={"subagent": "sdd-coder"})  # S7 — every profile defaults to sdd-worker
-            effort, effort_source = resolve_seat_effort_with_source(
-                seat,
-                "complex" if escalated_from else (assessment.classification if assessment is not None else None),
-                self.roster.complexity.strong_models,
-            )
-            profile = apply_effort_to_profile(
-                profile, seat.backend or "", effort, seat_label=seat.label, logger=self.logger
-            )
-            if effort is not None:
-                self.logger.info(
-                    "seat %r backend %r effort=%r source=%s", seat.label, seat.backend, effort, effort_source
-                )
-            profile = self._profile_with_runner_binaries(profile, path, ref=ctx.feature_branch)
-            profile = self._profile_with_scaled_turns(
-                profile, collector.declared_files if collector.declared_files_known else None
-            )
-            feedback_context = await self._feedback_for(ctx, task, seat.backend, seat.model)
-            self._feedback_contexts[attempt_uid] = feedback_context
-            experience_briefing = "\n\n".join(
-                block
-                for block in (
-                    await self._experience_briefing_for(ctx, task),
-                    await self._procedure_briefing_for(ctx, task),
-                )
-                if block
-            )
-            capability = self._validation_capability(
-                ctx, task, path=path, attempt_uid=attempt_uid, execution_id=execution_id or ""
-            )
-            binder = getattr(dispatcher, "set_validation_runner", None)
-            if callable(binder):
-                binder(capability)
-            resolver_setter = getattr(dispatcher, "set_event_registry_resolver", None)
-            if callable(resolver_setter):
-                try:
-                    if self._ensure_usage_sink():
-                        usage_registry = self._usage_registry
-                        resolver_setter(lambda _run_id: usage_registry)
-                except Exception:  # noqa: BLE001 - telemetry wiring is fail-open
-                    self.logger.warning("usage resolver wiring failed", exc_info=True)
+        record: Optional[AttemptRecord] = None
+        settling = False  # FEAT-1050 M5: True once a settlement owns the release and the telemetry row
+        try:  # FEAT-1050 M5 (issue:61dfc273a2c6): every await after admission is cancel-guarded
+            # Read `task.task_file` and count `parse_task_files(...)` NOW,
+            # while the worktree still exists — set declared_files /
+            # declared_files_known on the collector. An unreadable file means
+            # known=False, never 0.
             try:
-                with usage_attribution(
-                    job_id,
-                    seat=f"development.sdd-coder-{seat.label}",
-                    attribution=self._usage_attribution_for(
-                        ctx, task, seat, attempt_uid=attempt_uid, execution_id=execution_id or ""
-                    ),
-                ):
-                    output = await dispatcher.dispatch(
-                        brief=TaskScopedBrief(
-                            research=self._research_for(ctx, worktree_path=path),
+                task_md_path = await asyncio.to_thread(lambda: Path(ctx.worktree, task.task_file).resolve())
+                worktree_root = await asyncio.to_thread(lambda: Path(ctx.worktree).resolve())
+                if task_md_path == worktree_root or str(task_md_path).startswith(str(worktree_root) + os.sep):
+                    task_md = await asyncio.to_thread(task_md_path.read_text, "utf-8")
+                    collector.declared_files = len(parse_task_files(task_md))
+                    collector.declared_files_known = True
+            except Exception:
+                # File unreadable or parsing failed - set known=False
+                collector.declared_files_known = False
+            try:
+                # FEAT-1039: ownership hold first, so an interrupted run stays identifiable.
+                await self._hold_attempt(
+                    ctx,
+                    task,
+                    attempt_uid=attempt_uid,
+                    branch=branch,
+                    path=path,
+                    execution_id=execution_id,
+                    seat_label=seat.label,
+                )
+                # Admission (spec: "check the constructed dispatch profile's model
+                # before dispatcher.dispatch: a missing or changed effective model
+                # is ineligible on restricted tasks"). `seat` is the roster's
+                # already-probed entry (`available_seats` substitutes any smoke-test
+                # fallback model before `plan()`/`eligible_seats` ever saw it), so
+                # this defends against a plan/seat mismatch, not against re-probing.
+                # `execution_id` (FEAT-559) MUST be threaded through here: the plan
+                # was cached under the qualified `f"{feature_id}:{execution_id}"`
+                # key, and omitting it would silently miss that cache entry and
+                # recompute an unscoped legacy plan on every dispatch attempt.
+                plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+                assessment = plan.assessments.get(task.task_id)
+                if assessment is not None and assessment.classification in ("complex", "unknown"):
+                    strong_keys = {(sm.backend, sm.model) for sm in self.roster.complexity.strong_models}
+                    if (seat.backend, seat.model or "") not in strong_keys:
+                        raise CoderFailure(
+                            "complex_model_unavailable",
+                            f"seat {seat.label!r} (backend={seat.backend!r}, model={seat.model!r}) is not "
+                            f"eligible for {assessment.classification} task {task.task_id}",
                             task_id=task.task_id,
-                            task_file=task.task_file,
-                            coder_feedback=feedback_context,
-                            validation_verdict=verdict or "",
-                            experience_briefing=experience_briefing,
-                        ),
-                        profile=profile,
-                        output_model=DevelopmentOutput,
-                        run_id=job_id,
-                        # NOT f"sdd-coder.{seat.label}" (spec's literal wording): `_publish_event` rolls
-                        # `node_id` up via `_owning_node_id` (splits on the first '.') and hands it to
-                        # `action_from_dispatch_event`, which constructs a `DevLoopAction` typed with the
-                        # CLOSED `NodeId` Literal (session_state.py:140-158) — "sdd-coder" is not a member,
-                        # so that construction would raise and `_apply_to_session_host` silently swallows
-                        # it (by design — "the shim must never break a dispatch"), meaning
-                        # `AttemptTelemetryCollector.apply()` would NEVER fire and AC-10's usage capture
-                        # would silently no-op for every real dispatch. "development" IS a valid NodeId
-                        # (the same one the interactive DevAgentPool dispatches under) and is not touched
-                        # by this feature; per-seat identity for downstream consumers still flows through
-                        # `labels.seat` ("sdd-coder.<label>"), which `action_from_dispatch_event` reads
-                        # from `payload["seat"]` (stamped by `DispatchLabels.as_payload()`) in preference to
-                        # `node_id` — verified: dispatchers/_shared.py:92-117, session_state.py:1457-1489.
-                        node_id=f"development.sdd-coder-{seat.label}",
-                        cwd=path,
-                        session_host=collector,
-                        labels=self._labels_for(task, seat, attempt),
-                    )
-            finally:
-                if callable(binder):
-                    binder(None)
-            # FEAT-553: a banned import is an attempt error (not a fidelity outcome) so the
-            # retry ladder below gives a different seat a shot at the same task.
-            _rc, diff, _err = await _git("diff", "--name-only", f"{ctx.feature_branch}...HEAD", cwd=path)
-            violations = await check_banned_imports(path, [p for p in diff.splitlines() if p.strip()])
-            if violations:
-                error = "BannedImport: " + "; ".join(violations)
-                collector.error = error
-                output = None
-        except asyncio.CancelledError:
-            # issue:41f79fb1ad56: CancelledError is a BaseException, so `except Exception` below never sees it.
-            # Record the attempt (usage collected so far included), release its pool reservation and write its
-            # telemetry row -- shielded from the cancellation in progress -- then let the cancellation propagate.
-            collector.error = _CANCELLED_ATTEMPT_ERROR
-            collector.error_class = "CancelledError"
-            self.logger.warning("attempt %d of %s on %s cancelled during dispatch", attempt, task.task_id, seat.label)
-            try:
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(
-                        self._settle_cancelled_attempt(
-                            ctx,
-                            task,
-                            collector,
-                            assessment=assessment,
-                            attempt=attempt,
-                            attempt_uid=attempt_uid,
-                            job_id=job_id,
-                            pool=pool,
                         )
+                if not escalated_from and not repair_from:
+                    # FEAT-1050: must run before the seed install below (seeded.json hides the seed).
+                    escalated_from = await self._reviewed_escalation(
+                        ctx, task, seat, execution_id=execution_id, pool=pool
                     )
-            except Exception:  # noqa: BLE001 -- settlement must never replace the cancellation
-                self.logger.warning("settling cancelled attempt %d of %s failed", attempt, task.task_id, exc_info=True)
-            raise
-        except CoderFailure as exc:
-            error = f"{exc.code}: {exc.message}"
-            collector.error = error
-            collector.error_class = exc.code
-            self.logger.warning("attempt %d of %s on %s failed: %s", attempt, task.task_id, seat.label, error)
-        except Exception as exc:  # noqa: BLE001 — DispatchExecutionError/DispatchOutputValidationError/
-            # asyncio.TimeoutError all subclass Exception; every failure becomes an attempt error, the
-            # ladder (attempt 2 on a different seat, then "failed") decides what happens next.
-            error = f"{type(exc).__name__}: {exc}"
-            collector.error = error
-            collector.error_class = type(exc).__name__
-            self.logger.warning("attempt %d of %s on %s failed: %s", attempt, task.task_id, seat.label, error)
-
-        record = collector.record().model_copy(update={"development_output": output})
-        if record.resolved_model and record.resolved_model != seat.model:
-            self._feedback_unknown_exposure.add(attempt_uid)
-
-        # Spec: "A provider-reported resolved_model outside the allowlist is a
-        # model mismatch: record it and refuse consolidation as successful
-        # delivery; it must not be relabeled as an allowed model." A same-provider
-        # probe fallback (or any other post-dispatch model substitution) that
-        # lands outside the strong-model allowlist turns an otherwise-clean
-        # attempt into an error, so `_run_task` never consolidates it.
-        if not error and assessment is not None and assessment.classification in ("complex", "unknown"):
-            reported_model = record.resolved_model or seat.model or ""
-            strong_keys = {(sm.backend, sm.model) for sm in self.roster.complexity.strong_models}
-            if (seat.backend, reported_model) not in strong_keys:
-                error = (
-                    f"complex_model_unavailable: reported model {reported_model!r} is not an allowed "
-                    f"strong-model identity for {assessment.classification} task {task.task_id}"
-                )
-                collector.error = error
-                record = record.model_copy(update={"error": error, "error_class": "complex_model_unavailable"})
-
-        # Attach the assessment this attempt was dispatched under (spec: "attempt
-        # records refer to the assessment ID").
-        assessment_id = assessment.assessment_id if assessment is not None else ""
-        record = record.model_copy(update={"assessment_id": assessment_id, "escalated_from": escalated_from})
-
-        self._feedback_sources[attempt_uid] = (
-            ctx.worktree,
-            task.task_id,
-            seat.backend,
-            record.resolved_model or record.model,
-        )
-
-        # FEAT-559: Release the pool reservation after attempt settles
-        if pool is not None:
-            try:
-                await pool.release(attempt_uid)
-            except Exception:
-                self.logger.warning("failed to release pool reservation for attempt_uid=%s", attempt_uid, exc_info=True)
-
-        # Write the measurement BEFORE consolidation: if the server dies between
-        # here and the outcome, the attempt row still survives and the analysis
-        # reports an incomplete pair rather than losing the sample (spec §2).
-        # `self._sink is not None`, NOT `hasattr(self, "_sink")` — the attribute
-        # is always set in __init__ (to None or an instance), so `hasattr`
-        # alone is always True and calling `None.write_attempt(...)` here
-        # would raise AttributeError on every attempt when telemetry is off,
-        # silently swallowed below with no log line (contradicting AC-11's
-        # "logs and drops").
-        if self._sink is not None:
-            try:
-                await self._sink.write_attempt(
-                    build_attempt_row(
-                        record,
-                        feature_id=ctx.feature_id,
-                        job_id=job_id,
+                if (
+                    assessment is not None
+                    and assessment.classification == "standard"
+                    and not escalated_from
+                    and is_strong_seat(seat, self.roster.complexity)
+                ):
+                    raise CoderFailure(
+                        "standard_seat_unavailable",
+                        f"seat {seat.label!r} (backend={seat.backend!r}, model={seat.model!r}) is a strong seat "
+                        f"and cannot serve standard task {task.task_id}",
                         task_id=task.task_id,
-                        declared_files=record.declared_files,
-                        spec_rows=await self._spec_rows_for(ctx.feature_id),
                     )
-                )
-            except Exception:
-                # Sink failure must not change the outcome (AC-11) — but it
-                # must still be visible, or a silent build_attempt_row/write
-                # regression (e.g. a ValidationError) would go unnoticed forever.
-                self.logger.warning(
-                    "telemetry attempt-row write failed for %s attempt %d", task.task_id, attempt, exc_info=True
-                )
-        if output is not None and not error:
-            await self._record_lessons(ctx, task, output, session=attempt_uid, seat=seat.label)
-        return record, output, error, manager, branch, path
 
-    async def _settle_cancelled_attempt(
+                # Code-review fix (FEAT-549, IMPORTANT): sub-worktree creation and dispatcher
+                # construction used to happen BEFORE this try block — a `git worktree add`
+                # failure or a `build_dispatcher` error would propagate raw out of
+                # `_run_attempt`/`_run_task`, landing in `run_chunk`'s outer
+                # `asyncio.gather(..., return_exceptions=True)` as a bare "failed" TaskResult
+                # with an EMPTY `attempts` list, bypassing the attempt-2-on-a-different-seat
+                # retry ladder entirely. Moved inside so every failure mode becomes a proper
+                # attempt error the ladder can act on.
+                worker_id = self._worker_id(task.task_id, attempt, execution_id)
+                if repair_from:
+                    await manager.create(worker_id, base=repair_from)
+                else:
+                    await manager.create(worker_id)
+                await self._write_attempt_scope(path, task.task_id, task.task_file, ctx.feature_branch)
+                if not repair_from:
+                    seed = await self._reviewed_seed(ctx, task, execution_id)
+                    if seed:
+                        verdict = await self._recovery.seed_attempt(seed, path, attempt_uid)
+                dispatcher, profile = self._dispatcher_builder(
+                    DevAgentSpec(agent=seat.backend, model=seat.model),
+                    redis_url=self._redis_url,
+                    max_concurrent=1,
+                    stream_ttl_seconds=self._stream_ttl,
+                )
+                profile = profile.model_copy(
+                    update={"subagent": "sdd-coder"}
+                )  # S7 — every profile defaults to sdd-worker
+                effort, effort_source = resolve_seat_effort_with_source(
+                    seat,
+                    "complex" if escalated_from else (assessment.classification if assessment is not None else None),
+                    self.roster.complexity.strong_models,
+                )
+                profile = apply_effort_to_profile(
+                    profile, seat.backend or "", effort, seat_label=seat.label, logger=self.logger
+                )
+                if effort is not None:
+                    self.logger.info(
+                        "seat %r backend %r effort=%r source=%s", seat.label, seat.backend, effort, effort_source
+                    )
+                profile = self._profile_with_runner_binaries(profile, path, ref=ctx.feature_branch)
+                profile = self._profile_with_scaled_turns(
+                    profile, collector.declared_files if collector.declared_files_known else None
+                )
+                feedback_context = await self._feedback_for(ctx, task, seat.backend, seat.model)
+                self._feedback_contexts[attempt_uid] = feedback_context
+                experience_briefing = "\n\n".join(
+                    block
+                    for block in (
+                        await self._experience_briefing_for(ctx, task),
+                        await self._procedure_briefing_for(ctx, task),
+                    )
+                    if block
+                )
+                capability = self._validation_capability(
+                    ctx, task, path=path, attempt_uid=attempt_uid, execution_id=execution_id or ""
+                )
+                binder = getattr(dispatcher, "set_validation_runner", None)
+                if callable(binder):
+                    binder(capability)
+                resolver_setter = getattr(dispatcher, "set_event_registry_resolver", None)
+                if callable(resolver_setter):
+                    try:
+                        if self._ensure_usage_sink():
+                            usage_registry = self._usage_registry
+                            resolver_setter(lambda _run_id: usage_registry)
+                    except Exception:  # noqa: BLE001 - telemetry wiring is fail-open
+                        self.logger.warning("usage resolver wiring failed", exc_info=True)
+                try:
+                    with usage_attribution(
+                        job_id,
+                        seat=f"development.sdd-coder-{seat.label}",
+                        attribution=self._usage_attribution_for(
+                            ctx, task, seat, attempt_uid=attempt_uid, execution_id=execution_id or ""
+                        ),
+                    ):
+                        output = await dispatcher.dispatch(
+                            brief=TaskScopedBrief(
+                                research=self._research_for(ctx, worktree_path=path),
+                                task_id=task.task_id,
+                                task_file=task.task_file,
+                                coder_feedback=feedback_context,
+                                validation_verdict=verdict or "",
+                                experience_briefing=experience_briefing,
+                            ),
+                            profile=profile,
+                            output_model=DevelopmentOutput,
+                            run_id=job_id,
+                            # NOT f"sdd-coder.{seat.label}" (spec's literal wording): `_publish_event` rolls
+                            # `node_id` up via `_owning_node_id` (splits on the first '.') and hands it to
+                            # `action_from_dispatch_event`, which constructs a `DevLoopAction` typed with the
+                            # CLOSED `NodeId` Literal (session_state.py:140-158) — "sdd-coder" is not a member,
+                            # so that construction would raise and `_apply_to_session_host` silently swallows
+                            # it (by design — "the shim must never break a dispatch"), meaning
+                            # `AttemptTelemetryCollector.apply()` would NEVER fire and AC-10's usage capture
+                            # would silently no-op for every real dispatch. "development" IS a valid NodeId
+                            # (the same one the interactive DevAgentPool dispatches under) and is not touched
+                            # by this feature; per-seat identity for downstream consumers still flows through
+                            # `labels.seat` ("sdd-coder.<label>"), which `action_from_dispatch_event` reads
+                            # from `payload["seat"]` (stamped by `DispatchLabels.as_payload()`) in preference to
+                            # `node_id` — verified: dispatchers/_shared.py:92-117, session_state.py:1457-1489.
+                            node_id=f"development.sdd-coder-{seat.label}",
+                            cwd=path,
+                            session_host=collector,
+                            labels=self._labels_for(task, seat, attempt),
+                        )
+                finally:
+                    if callable(binder):
+                        binder(None)
+                # FEAT-553: a banned import is an attempt error (not a fidelity outcome) so the
+                # retry ladder below gives a different seat a shot at the same task.
+                _rc, diff, _err = await _git("diff", "--name-only", f"{ctx.feature_branch}...HEAD", cwd=path)
+                violations = await check_banned_imports(path, [p for p in diff.splitlines() if p.strip()])
+                if violations:
+                    error = "BannedImport: " + "; ".join(violations)
+                    collector.error = error
+                    output = None
+            except CoderFailure as exc:
+                error = f"{exc.code}: {exc.message}"
+                collector.error = error
+                collector.error_class = exc.code
+                self.logger.warning("attempt %d of %s on %s failed: %s", attempt, task.task_id, seat.label, error)
+            except Exception as exc:  # noqa: BLE001 — DispatchExecutionError/DispatchOutputValidationError/
+                # asyncio.TimeoutError all subclass Exception; every failure becomes an attempt error, the
+                # ladder (attempt 2 on a different seat, then "failed") decides what happens next.
+                error = f"{type(exc).__name__}: {exc}"
+                collector.error = error
+                collector.error_class = type(exc).__name__
+                self.logger.warning("attempt %d of %s on %s failed: %s", attempt, task.task_id, seat.label, error)
+
+            record = collector.record().model_copy(update={"development_output": output})
+            if record.resolved_model and record.resolved_model != seat.model:
+                self._feedback_unknown_exposure.add(attempt_uid)
+
+            # Spec: "A provider-reported resolved_model outside the allowlist is a
+            # model mismatch: record it and refuse consolidation as successful
+            # delivery; it must not be relabeled as an allowed model." A same-provider
+            # probe fallback (or any other post-dispatch model substitution) that
+            # lands outside the strong-model allowlist turns an otherwise-clean
+            # attempt into an error, so `_run_task` never consolidates it.
+            if not error and assessment is not None and assessment.classification in ("complex", "unknown"):
+                reported_model = record.resolved_model or seat.model or ""
+                strong_keys = {(sm.backend, sm.model) for sm in self.roster.complexity.strong_models}
+                if (seat.backend, reported_model) not in strong_keys:
+                    error = (
+                        f"complex_model_unavailable: reported model {reported_model!r} is not an allowed "
+                        f"strong-model identity for {assessment.classification} task {task.task_id}"
+                    )
+                    collector.error = error
+                    record = record.model_copy(update={"error": error, "error_class": "complex_model_unavailable"})
+
+            # Attach the assessment this attempt was dispatched under (spec: "attempt
+            # records refer to the assessment ID").
+            assessment_id = assessment.assessment_id if assessment is not None else ""
+            record = record.model_copy(update={"assessment_id": assessment_id, "escalated_from": escalated_from})
+
+            self._feedback_sources[attempt_uid] = (
+                ctx.worktree,
+                task.task_id,
+                seat.backend,
+                record.resolved_model or record.model,
+            )
+
+            # FEAT-1050 M5 (issue:b202be190a8b): register BEFORE any await; a cancel from here on keeps this record.
+            self._latest_attempt[task.task_id] = record
+            if attempts_log is not None:
+                attempts_log.append(record)
+            settling = True
+            await self._shielded(
+                self._settle_attempt(
+                    ctx, task, record, attempt=attempt, attempt_uid=attempt_uid, job_id=job_id, pool=pool
+                )
+            )
+            if output is not None and not error:
+                await self._record_lessons(ctx, task, output, session=attempt_uid, seat=seat.label)
+            return record, output, error, manager, branch, path
+        except asyncio.CancelledError:
+            # issue:41f79fb1ad56: a BaseException, so no handler above sees it. With no record yet, build the
+            # cancelled one; otherwise keep the real one.
+            if record is None:
+                collector.error = _CANCELLED_ATTEMPT_ERROR
+                collector.error_class = "CancelledError"
+                self.logger.warning(
+                    "attempt %d of %s on %s cancelled during dispatch", attempt, task.task_id, seat.label
+                )
+                # "completed" telemetry may have arrived before the cancel and record() prefers it: force the outcome.
+                record = collector.record().model_copy(
+                    update={
+                        "error_class": "CancelledError",
+                        "terminal": "failed",
+                        "development_output": None,
+                        "assessment_id": assessment.assessment_id if assessment is not None else "",
+                        "escalated_from": escalated_from,
+                    }
+                )
+                self._latest_attempt[task.task_id] = record
+                if attempts_log is not None:
+                    attempts_log.append(record)
+            if not settling:
+                try:
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await self._shielded(
+                            self._settle_attempt(
+                                ctx, task, record, attempt=attempt, attempt_uid=attempt_uid, job_id=job_id, pool=pool
+                            )
+                        )
+                except Exception:  # noqa: BLE001 -- settlement must never replace the cancellation
+                    self.logger.warning(
+                        "settling cancelled attempt %d of %s failed", attempt, task.task_id, exc_info=True
+                    )
+            raise
+
+    async def _shielded(self, coro: "typing.Coroutine[Any, Any, None]") -> None:
+        """Run *coro* as a task kept in ``self._settlements`` and await it under ``asyncio.shield`` (FEAT-1050 M5).
+
+        Args:
+            coro: The settlement coroutine; it keeps running if the awaiting attempt is cancelled.
+        """
+        settlement = asyncio.ensure_future(coro)
+        self._settlements.add(settlement)
+        settlement.add_done_callback(self._settlements.discard)
+        await asyncio.shield(settlement)
+
+    async def _settle_attempt(
         self,
         ctx: _FeatureCtx,
         task: PlannedTask,
-        collector: AttemptTelemetryCollector,
+        record: AttemptRecord,
         *,
-        assessment: Optional[ComplexityAssessment],
         attempt: int,
         attempt_uid: str,
         job_id: str,
         pool: Optional["ExecutionPool"],
-    ) -> AttemptRecord:
-        """Record a cancelled attempt: pool release, ``AttemptRecord``, telemetry row (issue:41f79fb1ad56).
+    ) -> None:
+        """Release the attempt's reservation, then write its telemetry row (FEAT-1050 M5).
 
-        Mirrors the success path of `_run_attempt` (record, pool release, sink row) without lessons or the
-        model-mismatch check. Runs under ``asyncio.shield``; a failing step is logged, never raised.
+        A failing step is logged, never raised; the row build and write are bounded by ``_SETTLE_SINK_TIMEOUT_S``.
 
         Args:
             ctx: The feature context of the attempt.
             task: The task the attempt dispatched.
-            collector: The attempt's collector, its ``error``/``error_class`` already set.
-            assessment: The complexity assessment the attempt ran under, if any.
+            record: The attempt's final record.
             attempt: The attempt number (for logs).
             attempt_uid: The attempt's reservation / telemetry id.
             job_id: The job that owns the attempt.
             pool: The execution pool holding the attempt's reservation, if any.
-
-        Returns:
-            The cancelled attempt's record, also stored in ``self._latest_attempt[task.task_id]``.
         """
         if pool is not None:
             try:
@@ -5014,34 +5163,32 @@ class SddCoderEngine:
             except Exception:  # noqa: BLE001 -- settlement must never raise
                 self.logger.warning("failed to release pool reservation for attempt_uid=%s", attempt_uid, exc_info=True)
 
-        # The dispatcher may have delivered "completed" telemetry before the cancel landed (post-dispatch
-        # awaits are inside the same try), and `record()` prefers telemetry -- force the cancelled outcome.
-        record = collector.record().model_copy(
-            update={
-                "error_class": "CancelledError",
-                "terminal": "failed",
-                "development_output": None,
-                "assessment_id": assessment.assessment_id if assessment is not None else "",
-            }
-        )
-        self._latest_attempt[task.task_id] = record
-        if self._sink is not None:
-            try:
-                await self._sink.write_attempt(
-                    build_attempt_row(
-                        record,
-                        feature_id=ctx.feature_id,
-                        job_id=job_id,
-                        task_id=task.task_id,
-                        declared_files=record.declared_files,
-                        spec_rows=await self._spec_rows_for(ctx.feature_id),
-                    )
+        # Write the measurement BEFORE consolidation: if the server dies between here and the outcome, the
+        # attempt row still survives and the analysis reports an incomplete pair rather than losing the
+        # sample (spec section 2). `is None`, never `hasattr`: __init__ always sets `_sink`.
+        sink = self._sink
+        if sink is None:
+            return
+
+        async def _write_row() -> None:
+            spec_rows = await self._spec_rows_for(ctx.feature_id)
+            await sink.write_attempt(
+                build_attempt_row(
+                    record,
+                    feature_id=ctx.feature_id,
+                    job_id=job_id,
+                    task_id=task.task_id,
+                    declared_files=record.declared_files,
+                    spec_rows=spec_rows,
                 )
-            except Exception:  # noqa: BLE001 -- settlement must never raise
-                self.logger.warning(
-                    "telemetry attempt-row write failed for %s attempt %d", task.task_id, attempt, exc_info=True
-                )
-        return record
+            )
+
+        try:
+            await asyncio.wait_for(_write_row(), _SETTLE_SINK_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 -- TimeoutError included; a sink failure never changes the outcome (AC-11)
+            self.logger.warning(
+                "telemetry attempt-row write failed for %s attempt %d", task.task_id, attempt, exc_info=True
+            )
 
     async def _experience_briefing_for(self, ctx: _FeatureCtx, task: PlannedTask) -> str:
         """Return task-scoped known pitfalls, or empty text on disabled/error paths."""
@@ -5366,6 +5513,10 @@ class SddCoderEngine:
         timeout. A busy native seat is treated as unavailable and the caller
         emits the explicit `complex_model_unavailable` block instead.
 
+        Only complex/unknown tasks reach this selector: a standard task never gets a native
+        handoff (FEAT-987). With ``strong_models`` set, a failed standard task escalates to a
+        strong MCP seat only (FEAT-1040) and gets ``strong_seat_unavailable`` when none is left.
+
         Args:
             pool: The execution pool; None (legacy path) always yields None.
             tried_seats: Seat labels already attempted for this task.
@@ -5396,8 +5547,9 @@ class SddCoderEngine:
 
         `eligible_labels` (FEAT-561), when given, additionally restricts the
         candidate to that set -- spec: "a failed strong-model attempt cannot
-        retry through a weak seat." `None` means unrestricted (standard
-        classification).
+        retry through a weak seat." With ``complexity.strong_models`` set it is the strong seats for every
+        classification (FEAT-1040: a failed standard task escalates to a strong seat, never to a second
+        plain one). `None` means unrestricted: a standard task with no strong models configured.
 
         Args:
             pool: The execution pool (or None for legacy behavior).
@@ -5441,6 +5593,7 @@ class SddCoderEngine:
         job_id: str,
         execution_id: Optional[str],
         pool: Optional["ExecutionPool"],
+        attempts_log: Optional[List[AttemptRecord]] = None,
     ) -> Tuple[AttemptRecord, Optional[DevelopmentOutput], str, SubWorktreeManager, str, str, Optional[TaskResult]]:
         """Run the FEAT-709 repair attempt on *seat* from the red branch and consolidate it.
 
@@ -5460,9 +5613,11 @@ class SddCoderEngine:
             pool=pool,
             repair_from=red.branch,
             verdict=rendered,
+            attempts_log=attempts_log,
         )
         if not err:
             rec, err = await self._check_delivery(ctx, task, seat, rec, branch=branch, path=path)
+            self._log_attempt(attempts_log, rec)
         if err:
             return rec, out, err, manager, branch, path, None
         result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
@@ -5472,6 +5627,16 @@ class SddCoderEngine:
             err = f"validation_failed after same-seat repair: {result.diagnostics}"
             rec = rec.model_copy(update={"error": f"{rec.error}\n{err}" if rec.error else err})
         return rec, out, err, manager, branch, path, result
+
+    @staticmethod
+    def _log_attempt(attempts: Optional[List[AttemptRecord]], rec: AttemptRecord) -> None:
+        """Make *rec* the newest entry of *attempts*: replace a re-stamped attempt, append one never registered."""
+        if attempts is None:
+            return
+        if attempts and attempts[-1].attempt_uid == rec.attempt_uid:
+            attempts[-1] = rec
+        else:
+            attempts.append(rec)
 
     async def _run_task(
         self,
@@ -5489,8 +5654,14 @@ class SddCoderEngine:
         and any exception -- prunes the task's `_branch_attempts` / `_validation_reds` entries
         exactly once (issue:3edabb9b953e).
         """
+        attempts: List[AttemptRecord] = []  # FEAT-1050 M6: owned here, so a cancel cannot lose an attempt
         try:
-            return await self._run_task_attempts(ctx, task, seat, job_id=job_id, execution_id=execution_id, pool=pool)
+            return await self._run_task_attempts(
+                ctx, task, seat, job_id=job_id, execution_id=execution_id, pool=pool, attempts_log=attempts
+            )
+        except asyncio.CancelledError:
+            self._cancelled_attempts[(job_id, task.task_id)] = list(attempts)
+            raise
         finally:
             self._forget_task_state(task.task_id, execution_id)
 
@@ -5503,6 +5674,7 @@ class SddCoderEngine:
         job_id: str,
         execution_id: Optional[str] = None,
         pool: Optional["ExecutionPool"] = None,
+        attempts_log: Optional[List[AttemptRecord]] = None,
     ) -> TaskResult:
         """Run up to two attempts, retrying DISPATCH failures on another MCP seat.
 
@@ -5521,16 +5693,24 @@ class SddCoderEngine:
         FEAT-559: When execution_id/pool are provided, uses pool-based admission
         gating, failure classification, and healthy-model retry selection.
         """
-        attempts: List[AttemptRecord] = []
+        # FEAT-1050 M6: the caller's list; _run_attempt registers each admitted attempt in it.
+        attempts: List[AttemptRecord] = attempts_log if attempts_log is not None else []
         tried_seats: set[str] = {seat.label}  # Track seats we've already tried
         validation_red = False  # FEAT-709: the pending `err` is a repaired attempt's red gate
         last_red_validation = None  # verdict of the repaired attempt's red gate, kept for the final outcome
         fidelity_result: Optional[TaskResult] = None  # FEAT-1040: a plain seat's fidelity violation being escalated
 
         rec, out, err, manager, branch, path = await self._run_attempt(
-            ctx, task, seat, attempt=1, job_id=job_id, execution_id=execution_id, pool=pool
+            ctx,
+            task,
+            seat,
+            attempt=1,
+            job_id=job_id,
+            execution_id=execution_id,
+            pool=pool,
+            attempts_log=attempts,
         )
-        attempts.append(rec)
+        self._log_attempt(attempts, rec)
 
         if not err:
             # FEAT-597 AC2: a seat that changed nothing has not delivered -- fail the attempt
@@ -5553,9 +5733,17 @@ class SddCoderEngine:
                 attempts[-1] = rec
                 await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=result.outcome)
                 rec, out, err, manager, branch, path, result = await self._repair_on_same_seat(
-                    ctx, task, seat, red=result, attempt=2, job_id=job_id, execution_id=execution_id, pool=pool
+                    ctx,
+                    task,
+                    seat,
+                    red=result,
+                    attempt=2,
+                    job_id=job_id,
+                    execution_id=execution_id,
+                    pool=pool,
+                    attempts_log=attempts,
                 )
-                attempts.append(rec)
+                self._log_attempt(attempts, rec)
                 validation_red = result is not None and result.outcome == "validation_failed"
                 if validation_red:
                     last_red_validation = result.validation
@@ -5612,15 +5800,23 @@ class SddCoderEngine:
                 outcome_label = "validation_failed" if validation_red else "failed"
                 await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=outcome_label)
                 self._latest_attempt[task.task_id] = rec
+                siblings = [u for u in await self._pending_uids(task.task_id) if u != rec.attempt_uid]
+                held_note = (
+                    f"\nrecovery_held: attempt {rec.attempt_uid} left work that was retained for review "
+                    f"({recovery_state}); it was not retried"
+                )
+                if siblings:
+                    held_note += (
+                        f"; also pending review for {task.task_id}: {', '.join(siblings)}"
+                        " -- review all, at most one may hand off work"
+                    )
                 return TaskResult(
                     task_id=task.task_id,
                     outcome=outcome_label,
                     branch=branch,
                     worktree_path=path,
                     attempts=attempts,
-                    diagnostics="\n".join(a.error for a in attempts if a.error)
-                    + f"\nrecovery_held: attempt {rec.attempt_uid} left work that was retained for review "
-                    f"({recovery_state}); it was not retried",
+                    diagnostics="\n".join(a.error for a in attempts if a.error) + held_note,
                     development_output=out,
                     validation=last_red_validation if validation_red else None,
                     recovery_state=recovery_state,  # type: ignore[arg-type]
@@ -5628,8 +5824,8 @@ class SddCoderEngine:
                     snapshot_digest=snapshot_digest,
                 )
 
-            # FEAT-561/FEAT-987: a retry stays within attempt 1's eligible set --
-            # strong seats for complex/unknown, plain seats for standard. `None`
+            # FEAT-561/FEAT-1040: with strong models set, a retry goes to a strong seat for every
+            # classification (a standard task escalates, never to a second plain seat). `None`
             # means unrestricted (standard task with no strong models configured).
             eligible_labels = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
 
@@ -5702,11 +5898,14 @@ class SddCoderEngine:
                 remaining_seats = (
                     [candidate for candidate in pool.seats if candidate.label in remaining] if pool is not None else []
                 )
-                no_retry_code = "standard_seat_unavailable" if is_standard else "complex_model_unavailable"
-                if remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
-                    no_retry_error = f"{no_retry_code}: MCP-only retry ladder has no eligible seat for {task.task_id}"
+                if is_standard:  # FEAT-1050: strong set spent (FEAT-987 standard_seat_unavailable = no plain seat)
+                    no_retry_error = f"strong_seat_unavailable: no strong MCP seat left to escalate {task.task_id}"
+                elif remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
+                    no_retry_error = (
+                        f"complex_model_unavailable: MCP-only retry ladder has no eligible seat for {task.task_id}"
+                    )
                 else:
-                    no_retry_error = f"{no_retry_code}: no eligible retry seat for {task.task_id}"
+                    no_retry_error = f"complex_model_unavailable: no eligible retry seat for {task.task_id}"
                 rec = rec.model_copy(
                     update={"error": f"{rec.error}\n{no_retry_error}" if rec.error else no_retry_error}
                 )
@@ -5766,8 +5965,9 @@ class SddCoderEngine:
                     execution_id=execution_id,
                     pool=pool,
                     escalated_from=seat.label if escalating else "",
+                    attempts_log=attempts,
                 )
-                attempts.append(rec)
+                self._log_attempt(attempts, rec)
                 if not err:
                     rec, err = await self._check_delivery(ctx, task, retry, rec, branch=branch, path=path)
                     attempts[-1] = rec
@@ -5926,41 +6126,37 @@ class SddCoderEngine:
         handle_registered = asyncio.Event()
 
         async def runner() -> List[TaskResult]:
-            raw_results = await asyncio.gather(
-                *(
-                    self._run_task(
-                        ctx,
-                        first[tid],
-                        assigned[tid],
-                        job_id=job.job_id,
-                        execution_id=execution_id,
-                        pool=pool,
-                    )
-                    for tid in task_ids
-                ),
-                return_exceptions=True,
-            )
+            try:
+                raw_results = await asyncio.gather(
+                    *(
+                        self._run_task(
+                            ctx,
+                            first[tid],
+                            assigned[tid],
+                            job_id=job.job_id,
+                            execution_id=execution_id,
+                            pool=pool,
+                        )
+                        for tid in task_ids
+                    ),
+                    return_exceptions=True,
+                )
+            finally:
+                # FEAT-1050 M6: every key of this job leaves the dict, also on a whole-job cancel.
+                attempt_logs = {tid: self._cancelled_attempts.pop((job.job_id, tid), None) for tid in task_ids}
             results: List[TaskResult] = []
             for tid, raw in zip(task_ids, raw_results, strict=True):
                 if isinstance(raw, TaskResult):
                     results.append(raw)
                 elif isinstance(raw, asyncio.CancelledError):
-                    cancelled = self._latest_attempt.get(tid)
-                    if (
-                        cancelled is not None
-                        and cancelled.error_class == "CancelledError"
-                        and cancelled.job_id == job.job_id
-                    ):
-                        results.append(
-                            TaskResult(
-                                task_id=tid,
-                                outcome="failed",
-                                diagnostics=_CANCELLED_ATTEMPT_ERROR,
-                                attempts=[cancelled],
-                            )
-                        )
+                    logged = list(attempt_logs.get(tid) or [])
+                    if not logged:
+                        diagnostics = type(raw).__name__
+                    elif logged[-1].error_class == "CancelledError":
+                        diagnostics = logged[-1].error or _CANCELLED_ATTEMPT_ERROR
                     else:
-                        results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=type(raw).__name__))
+                        diagnostics = f"task cancelled after attempt {logged[-1].attempt}"
+                    results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=diagnostics, attempts=logged))
                 elif isinstance(raw, BaseException):
                     results.append(
                         TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw) or type(raw).__name__)

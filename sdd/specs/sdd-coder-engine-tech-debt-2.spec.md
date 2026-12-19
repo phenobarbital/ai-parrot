@@ -163,7 +163,8 @@ means "no plain seat" (FEAT-987). `test_fidelity_violation_escalates_standard_ta
   - **route** (`repair` / `redispatch` only): compute the reviewed route labels with the same rule `_reviewed_seat`
     uses (extract it into one helper used by both; `_eligible_retry_labels` reads only `task.task_id`, so give it an
     id-based twin that the PlannedTask form delegates to): `repair` → the hold's original `seat_label`; `redispatch` → every other pool seat; both filtered by
-    `_eligible_retry_labels`. An empty set (or no execution pool) → `CoderFailure("recovery_route_unavailable", ...)`.
+    `_eligible_retry_labels`, except that a `repair` of a `standard` task may return to its plain seat (review
+    amendment), and limited to the kind (MCP or native) the plan dispatches the task on. An empty set (or no execution pool) → `CoderFailure("recovery_route_unavailable", ...)`.
     A busy seat is NOT a refusal (only eligibility counts).
   - **budget** (every non-discard decision, since each seeds a new attempt): when every attempt number
     `1.._MAX_ATTEMPT_NUMBER` is taken for the task and execution → `CoderFailure("recovery_budget_exhausted", ...)`.

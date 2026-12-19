@@ -731,3 +731,26 @@ def test_preserve_foreign_staging(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert after.get(f"sdd/tasks/active/{task_md_path.name}") == "D "
     assert after.get(completed_relpath) == "A "
     assert after.get(index_relpath) == "M "
+
+
+def test_merge_commit_changed_files_use_first_parent(tmp_path: Path) -> None:
+    """FEAT-1050: a merge commit's files are the ones its branch brought in, never an empty list."""
+    from parrot.sdd.scripts.finalize_task import _collect_changed_files
+
+    _init_git_repo(tmp_path)
+
+    def commit(name: str) -> None:
+        (tmp_path / name).write_text(name, encoding="utf-8")
+        _git(["add", name], cwd=tmp_path)
+        _git(["commit", "-q", "-m", name], cwd=tmp_path)
+
+    commit("base.txt")
+    main = _git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=tmp_path).stdout.strip()
+    _git(["checkout", "-q", "-b", "side"], cwd=tmp_path)
+    commit("delivered.txt")
+    _git(["checkout", "-q", main], cwd=tmp_path)
+    commit("unrelated.txt")
+    _git(["merge", "-q", "--no-ff", "-m", "merge side", "side"], cwd=tmp_path)
+    head = _git(["rev-parse", "HEAD"], cwd=tmp_path).stdout.strip()
+
+    assert _collect_changed_files(tmp_path, head, []) == ["delivered.txt"]
