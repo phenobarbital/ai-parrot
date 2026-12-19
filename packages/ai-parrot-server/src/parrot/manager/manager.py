@@ -2165,13 +2165,21 @@ class BotManager:
                 session = await get_session(request)
             except RuntimeError as exc:
                 self.logger.debug("BotManager: unable to capture logout session identity: %s", exc)
-        tenant = await resolve_request_tenant(request.app, request)
+        try:
+            tenant = await resolve_request_tenant(request.app, request)
+        except web.HTTPException as exc:
+            # A tenant denial must never stop the user from logging out.
+            self.logger.warning("BotManager: no tenant for the logout session (%s); idle TTL applies", exc.status)
+            tenant = None
         principal = resolve_user_id(request, session)
         login = getattr(session, "session_id", None)
 
         response = await handler(request)
         if 200 <= response.status < 300 and tenant and principal and login:
-            await self.invalidate_repl_session(tenant=str(tenant), principal=str(principal), login=str(login))
+            try:
+                await self.invalidate_repl_session(tenant=str(tenant), principal=str(principal), login=str(login))
+            except Exception:  # noqa: BLE001 - the logout already succeeded; its response stands
+                self.logger.error("BotManager: REPL session invalidation failed at logout", exc_info=True)
         return response
 
     async def _cleanup_all_bots(self, app: web.Application) -> None:

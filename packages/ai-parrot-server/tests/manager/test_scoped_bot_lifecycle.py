@@ -935,6 +935,31 @@ async def test_logout_success_invalidates_failure_does_not(stub_bot_factory, mon
     manager.invalidate_repl_session.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["tenant_denied", "invalidation_error"])
+async def test_logout_succeeds_when_session_capture_or_invalidation_fails(
+    stub_bot_factory, monkeypatch: pytest.MonkeyPatch, failure: str
+):
+    manager = stub_bot_factory()
+    manager.invalidate_repl_session = AsyncMock(side_effect=RuntimeError("reap failed"))
+    resolver = AsyncMock(return_value="trusted-tenant")
+    if failure == "tenant_denied":
+        resolver.side_effect = web.HTTPForbidden(reason="tenant denied")
+    monkeypatch.setattr(manager_module, "resolve_request_tenant", resolver)
+    request = MagicMock()
+    request.app = web.Application()
+    request.match_info.route.name = "api_logout"
+    request.user = SimpleNamespace(id="trusted-principal")
+    request.session = SimpleNamespace(session_id="trusted-login")
+    handler = AsyncMock(return_value=web.Response(status=202))
+
+    response = await manager._repl_session_end(request, handler)
+
+    assert response.status == 202
+    handler.assert_awaited_once_with(request)
+    assert manager.invalidate_repl_session.await_count == (0 if failure == "tenant_denied" else 1)
+
+
 # ---------------------------------------------------------------------------
 # Review fixes (round 1)
 # ---------------------------------------------------------------------------
