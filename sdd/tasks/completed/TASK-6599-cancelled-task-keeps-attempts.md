@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1050 — sdd-coder engine tech debt 2
 **Spec**: `sdd/specs/sdd-coder-engine-tech-debt-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6598
@@ -321,10 +321,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6599
+- Feature: sdd-coder-engine-tech-debt-2
+- Implementation SHA: 57366b5062a443d939e61215325e5a8ba30919d6
+- Closed at (UTC): 2026-12-19T02:21:09+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 544s · Tokens: 2644895 in / 25148 out |

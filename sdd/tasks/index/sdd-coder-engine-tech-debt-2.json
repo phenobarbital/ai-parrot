@@ -169,7 +169,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -179,8 +179,9 @@
       "parallelism_notes": "needs the _run_attempt attempts_log parameter that TASK-6598 adds (engine.py); both modify test_engine_dispatch.py",
       "assigned_to": null,
       "started_at": "2026-12-19T01:21:45+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6599-cancelled-task-keeps-attempts.md"
+      "completed_at": "2026-12-19T02:21:09+00:00",
+      "file": "sdd/tasks/completed/TASK-6599-cancelled-task-keeps-attempts.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6600",
