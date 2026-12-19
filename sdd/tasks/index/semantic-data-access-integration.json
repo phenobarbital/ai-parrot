@@ -356,7 +356,7 @@
       "feature_id": "FEAT-1049",
       "feature": "semantic-data-access-integration",
       "spec": "sdd/specs/semantic-data-access-integration.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -366,8 +366,9 @@
       "parallelism_notes": "Consumes frame validation and invalidation helpers from TASK-6613 (tool.py).",
       "assigned_to": null,
       "started_at": "2026-12-19T01:35:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6618-semantic-worker-revocation.md"
+      "completed_at": "2026-12-19T04:02:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6618-semantic-worker-revocation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6619",

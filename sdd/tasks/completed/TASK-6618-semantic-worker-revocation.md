@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6613
@@ -131,4 +131,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6618
+- Feature: semantic-data-access-integration
+- Implementation SHA: 19d6a98992d87bae353a238028421706c37bf1cb
+- Closed at (UTC): 2026-12-19T04:02:05+00:00
+- Fix commits: 19d6a98992d87bae353a238028421706c37bf1cb
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:950558a2b8df02d9c82dc568 |
+| review | Guarded path now also runs while a worker reset is pending. Semantic and REPL tests: 291 passed, 1 skipped. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 325.301s · Tokens: n/a |
