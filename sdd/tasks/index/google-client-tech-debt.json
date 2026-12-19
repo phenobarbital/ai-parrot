@@ -1,0 +1,158 @@
+{
+  "feature": "google-client-tech-debt",
+  "feature_id": "FEAT-1051",
+  "spec": "sdd/specs/google-client-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-19T10:23:20Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/test_human_node.py",
+          "packages/ai-parrot/tests/test_human_manager.py",
+          "packages/ai-parrot-client-openai/tests/unit/test_openai_multiround_usage.py",
+          "packages/ai-parrot/tests/clients/test_tool_loop_guard.py",
+          "packages/ai-parrot/tests/bots/test_pandasagent_dataset_router_stream.py",
+          "packages/ai-parrot-client-google/tests/unit/test_google_tool_loop_guard.py",
+          "packages/ai-parrot-client-google/tests/unit/test_client_lifecycle_contract.py",
+          "tests/clients/test_google_fallback.py",
+          "packages/ai-parrot/tests/clients/test_openai_base_max_iterations.py",
+          "packages/ai-parrot-client-amazon/tests/unit/test_token_budget_mantle.py",
+          "packages/ai-parrot/tests/knowledge/ontology/test_guarded_tools.py",
+          "packages/ai-parrot/tests/bots/test_ontology_turn_tools.py",
+          "packages/ai-parrot/tests/bots/test_ontology_agent.py",
+          "packages/ai-parrot/tests/bots/test_ontology_company_agent.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d10514df01b9b6f827ceae5441583dd75c3a06ab3daf14cfbe81c00e6c9ffbaf"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6647",
+      "slug": "stale-hitl-and-openai-tests",
+      "title": "Stale HITL timeout and OpenAI Responses-routing tests",
+      "feature_id": "FEAT-1051",
+      "feature": "google-client-tech-debt",
+      "spec": "sdd/specs/google-client-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "test-only: test_human_node.py and the openai multiround-usage test; no other task touches either file",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6647-stale-hitl-and-openai-tests.md"
+    },
+    {
+      "id": "TASK-6648",
+      "slug": "tool-efficiency-public-surface",
+      "title": "Public tool-efficiency surface on ToolLoopGuard, disabled-guard warning, Google round-close helper",
+      "feature_id": "FEAT-1051",
+      "feature": "google-client-tech-debt",
+      "spec": "sdd/specs/google-client-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "owns tool_loop_guard.py, clients/base.py, bots/abstract.py, bots/data.py, tools/manager.py and their three tests; first writer of google client.py (TASK-6649 follows)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6648-tool-efficiency-public-surface.md"
+    },
+    {
+      "id": "TASK-6649",
+      "slug": "google-invoke-client-and-retry-delay",
+      "title": "Google invoke tool loop ensures its client; policy retry delay keeps fractions and jitter",
+      "feature_id": "FEAT-1051",
+      "feature": "google-client-tech-debt",
+      "spec": "sdd/specs/google-client-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6648"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs TASK-6648 first: both edit packages/ai-parrot-client-google/src/parrot/clients/google/client.py (TASK-6648 adds _close_efficiency_round_and_stop)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6649-google-invoke-client-and-retry-delay.md"
+    },
+    {
+      "id": "TASK-6650",
+      "slug": "round-limit-single-final-instruction",
+      "title": "Round-limit request denied by the budget finalizes with one final-answer instruction",
+      "feature_id": "FEAT-1051",
+      "feature": "google-client-tech-debt",
+      "spec": "sdd/specs/google-client-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "owns clients/openai_base.py and test_openai_base_max_iterations.py; no other task touches either file",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6650-round-limit-single-final-instruction.md"
+    },
+    {
+      "id": "TASK-6651",
+      "slug": "ontology-result-guards",
+      "title": "Result guards for ontology-guarded tools (NamedGuard / ResultGuard hook)",
+      "feature_id": "FEAT-1051",
+      "feature": "google-client-tech-debt",
+      "spec": "sdd/specs/google-client-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "owns knowledge/ontology/guarded_tools.py, test_guarded_tools.py and wiki/knowledge/ontology-governed-operations.md",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6651-ontology-result-guards.md"
+    },
+    {
+      "id": "TASK-6652",
+      "slug": "company-finance-workforce-result-guards",
+      "title": "Company example: finance SQL function allowlist and result guards for finance and workforce",
+      "feature_id": "FEAT-1051",
+      "feature": "google-client-tech-debt",
+      "spec": "sdd/specs/google-client-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6651"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs NamedGuard and PolicyGuardedTool result_guards from TASK-6651 (packages/ai-parrot/src/parrot/knowledge/ontology/guarded_tools.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6652-company-finance-workforce-result-guards.md"
+    }
+  ]
+}
