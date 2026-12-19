@@ -1683,11 +1683,14 @@ class BaseBot(AbstractBot):
                     _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
                 if _intent_routed.trace is not None:
                     _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                # Same order as a provider turn: deletion guard (or history load, which guards),
+                # OUTPUT guardrails, then persist. Memory drops a turn for a session with no history.
+                if use_conversation_history and self.conversation_memory:
+                    await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
+                else:
+                    await self._guard_session(user_id, session_id)
+                _hitl_reply = await self._run_output_pipeline(_hitl_reply, method="ask")
                 if persist_turn:
-                    # Memory drops a turn for a session with no history yet, and this branch
-                    # returns before the normal turn creates it.
-                    if use_conversation_history and self.conversation_memory:
-                        await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
                     await self._persist_finalized_turn(
                         _hitl_reply,
                         question=question,
@@ -1695,7 +1698,7 @@ class BaseBot(AbstractBot):
                         session_id=session_id,
                         turn_id=turn_id,
                         use_history=bool(use_conversation_history),
-                        assistant_text=_intent_routed.direct_reply,
+                        assistant_text=await self._stored_turn_text(_hitl_reply, _intent_routed.direct_reply),
                     )
                 return _hitl_reply
 
@@ -2649,11 +2652,14 @@ class BaseBot(AbstractBot):
                     _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
                 if _intent_routed.trace is not None:
                     _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                # Same order as a provider turn: deletion guard (or history load, which guards),
+                # OUTPUT guardrails, then persist. Memory drops a turn for a session with no history.
+                if use_conversation_history and self.conversation_memory:
+                    await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
+                else:
+                    await self._guard_session(user_id, session_id)
+                _hitl_reply = await self._run_output_pipeline(_hitl_reply, method="ask_stream")
                 if persist_turn:
-                    # Memory drops a turn for a session with no history yet, and this branch
-                    # returns before the normal turn creates it.
-                    if use_conversation_history and self.conversation_memory:
-                        await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
                     await self._persist_finalized_turn(
                         _hitl_reply,
                         question=question,
@@ -2661,9 +2667,9 @@ class BaseBot(AbstractBot):
                         session_id=session_id,
                         turn_id=_turn_id,
                         use_history=bool(use_conversation_history),
-                        assistant_text=_intent_routed.direct_reply,
+                        assistant_text=await self._stored_turn_text(_hitl_reply, _intent_routed.direct_reply),
                     )
-                yield _intent_routed.direct_reply
+                yield _hitl_reply.output
                 yield _hitl_reply
                 return
 

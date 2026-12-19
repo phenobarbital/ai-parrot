@@ -11,11 +11,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from parrot.bots.base import BaseBot
+from parrot.bots.guardrails.base import GuardrailStage
+from parrot.bots.guardrails.builtin.secrets import SecretsGuardrail
 from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.clients.base import AbstractClient
 from parrot.core.events.lifecycle.events import AfterInvokeEvent, BeforeInvokeEvent, InvokeFailedEvent
 from parrot.human.events import HitlLifecycleEvent
 from parrot.human.journal import HitlEventJournal
+from parrot.memory.hydration import SessionDeletedError
 from parrot.models import AIMessage
 from parrot.models.responses import CompletionUsage
 from parrot.registry.capabilities.models import (
@@ -295,6 +298,41 @@ async def test_router_failure_after_start(stream: bool, error: BaseException) ->
         await _run_turn(bot, stream, **_KWARGS)
 
     assert [type(event) for event in events] == [BeforeInvokeEvent, InvokeFailedEvent]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_is_redacted(stream: bool) -> None:
+    """OUTPUT guardrails apply to the clarification that is delivered and stored."""
+    bot, _client = _bot()
+    bot._guardrail_pipelines[GuardrailStage.OUTPUT].add(SecretsGuardrail())
+    secret = "sk-1234abcdefghij1234abcdefghij"
+    bot._resolve_routed_context = AsyncMock(return_value=_routed(direct_reply=f"Which API_KEY={secret}?"))
+
+    items = await _run_turn(bot, stream, user_id="u", session_id="s", use_conversation_history=True, use_tools=False)
+
+    (turn,) = await _turns(bot)
+    delivered = [str(item) for item in items[:-1]] + [items[-1].to_text, turn.assistant_response]
+    assert all(secret not in text for text in delivered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_history", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_deleted_session(stream: bool, use_history: bool) -> None:
+    """A deleted session neither answers nor persists a clarification."""
+    bot, _client, save = _clarifying_bot()
+    events = _record(bot)
+    bot.hydration_source = AsyncMock()
+    bot.hydration_source.is_deleted.return_value = True
+
+    with pytest.raises(SessionDeletedError):
+        await _run_turn(
+            bot, stream, user_id="u", session_id="s", use_conversation_history=use_history, use_tools=False
+        )
+
+    save.assert_not_awaited()
+    assert events == []
 
 
 @pytest.mark.asyncio
