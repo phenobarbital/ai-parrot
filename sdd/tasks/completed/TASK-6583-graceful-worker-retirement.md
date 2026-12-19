@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1046 — REPL worker pool lifecycle and session isolation
 **Spec**: `sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6578, TASK-6579, TASK-6580
@@ -318,10 +318,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6583
+- Feature: repl-worker-pool-lifecycle-redesign
+- Implementation SHA: 79d55428e36a32d82cb0dc04d579ace19e0a4f16
+- Closed at (UTC): 2026-12-19T10:06:28+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 1363s · Tokens: 215995 total |

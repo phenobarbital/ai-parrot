@@ -106,8 +106,10 @@ async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = 
     """Banned-import findings (ruff TID251, `ruff.toml` banned-api) for the changed `.py` files in `cwd`.
 
     Returns one ``"<path>:<row>: <message>"`` line per finding; ``[]`` when clean or when
-    ``changed`` holds no ``.py`` file (ruff is not spawned then). Fails closed: a missing ruff
-    or an exit code >= 2 yields a single ``"ruff: <reason>"`` line. Never raises.
+    ``changed`` holds no ``.py`` file (ruff is neither resolved nor spawned then). ``ruff_bin`` is resolved with
+    ``lint.resolve_bin`` (PATH, then the interpreter's bin directory), the lookup the lint gate uses. Fails closed: an
+    unresolvable ruff yields one ``"ruff: not installed ..."`` line naming the install, a spawn failure or an exit
+    code >= 2 one ``"ruff: <reason>"`` line (issue:e6118efc7c50). Never raises.
 
     ``--ignore-noqa`` is deliberate (spec G5: "a deterministic backstop that does not depend
     on any model reading anything"): without it, a bare ``# noqa: TID251`` comment silently
@@ -117,9 +119,17 @@ async def check_banned_imports(cwd: str, changed: List[str], *, ruff_bin: str = 
     py_files = [p for p in changed if p.endswith(".py")]
     if not py_files:
         return []
+    from parrot.flows.dev_loop.sdd_coder.lint import resolve_bin  # lazy: keeps the module-level imports unchanged
+
+    resolved = resolve_bin(ruff_bin)
+    if resolved is None:
+        return [
+            "ruff: not installed (not on PATH nor next to the Python interpreter); the merge gate needs it for the "
+            "TID251 banned-import check: uv pip install 'ruff>=0.4' into the environment that runs parrot-sdd-coder"
+        ]
     rc, out, err = await run_bounded(
         [
-            ruff_bin,
+            resolved,
             "check",
             "--select",
             "TID251",

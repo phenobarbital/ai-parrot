@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-19T00:00:47Z",
-  "completed_at": null,
+  "completed_at": "2026-12-19T12:22:37+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,16 +43,17 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies; owns WorkerHandle spawn/IPC handoff in handle.py and its tests (test_handle.py, test_transport.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6578-worker-handle-spawn-ipc-ownership.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T09:28:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6578-worker-handle-spawn-ipc-ownership.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6579",
@@ -61,16 +62,17 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependencies; owns WorkerConfig.drain_timeout_seconds (protocol.py) and the supervised WorkerPool._shutdown_once (pool.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6579-worker-pool-supervised-shutdown.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T02:49:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6579-worker-pool-supervised-shutdown.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6580",
@@ -79,7 +81,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -88,9 +90,10 @@
       "parallel": true,
       "parallelism_notes": "needs the bounded WorkerPool.shutdown and drain_timeout_seconds from TASK-6579 (pool.py, protocol.py) for PythonREPLTool.aclose; both modify test_pool.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6580-repl-turn-clone-ownership.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T03:36:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6580-repl-turn-clone-ownership.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6581",
@@ -99,7 +102,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -108,9 +111,10 @@
       "parallel": true,
       "parallelism_notes": "imports ReplTurn from TASK-6580 (pythonpandas.py) for the direct-call owner in bots/data.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6581-pandasagent-direct-turn-owner.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T03:59:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6581-pandasagent-direct-turn-owner.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6582",
@@ -119,7 +123,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -128,9 +132,10 @@
       "parallel": true,
       "parallelism_notes": "imports ReplTurn from TASK-6580 (pythonpandas.py) for the AgentTalk binder in handlers/agent.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6582-agenttalk-turn-owner.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T09:14:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6582-agenttalk-turn-owner.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6583",
@@ -139,7 +144,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -150,9 +155,10 @@
       "parallel": true,
       "parallelism_notes": "extends TASK-6578 supervised IPC in handle.py, TASK-6579 _shutdown_once and drain budget in pool.py, and TASK-6580 aclose/_repl_turn_owned in pythonrepl.py and pythonpandas.py (same files)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6583-graceful-worker-retirement.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T10:06:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6583-graceful-worker-retirement.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6584",
@@ -161,7 +167,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -170,9 +176,10 @@
       "parallel": true,
       "parallelism_notes": "modifies pool.py and test_pool.py after TASK-6583 (same files); retiring slots are held until TASK-6583 WorkerHandle.retire confirms exit",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6584-repl-worker-budget-accounting.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T10:34:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6584-repl-worker-budget-accounting.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6585",
@@ -181,7 +188,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -190,9 +197,10 @@
       "parallel": true,
       "parallelism_notes": "imports ReplWorkerBudget and ReplSessionKey from TASK-6584 (repl_worker/registry.py, same file)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6585-repl-pool-registry-lease.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T11:00:46+00:00",
+      "file": "sdd/tasks/completed/TASK-6585-repl-pool-registry-lease.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6586",
@@ -201,7 +209,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -210,9 +218,10 @@
       "parallel": true,
       "parallelism_notes": "modifies bots/data.py after TASK-6581 (same file; settings resolve before super().__init__ next to the direct owner)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6586-pandasagent-repl-pool-settings.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T04:11:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6586-pandasagent-repl-pool-settings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6587",
@@ -221,7 +230,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -231,9 +240,10 @@
       "parallel": true,
       "parallelism_notes": "imports ReplPoolRegistry from TASK-6585 (repl_worker/registry.py) and reads PandasAgent._repl_pool_scope/_repl_worker_config from TASK-6586 (bots/data.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6587-botmanager-repl-registry-lifecycle.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T11:21:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6587-botmanager-repl-registry-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6588",
@@ -242,7 +252,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -252,9 +262,10 @@
       "parallel": true,
       "parallelism_notes": "modifies handlers/agent.py and test_dataset_context_profiles.py after TASK-6582 (same files, ReplTurn binder); reads app[\"repl_pool_registry\"] bound by TASK-6587 (manager.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6588-agenttalk-repl-session-keys.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T12:00:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6588-agenttalk-repl-session-keys.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6589",
@@ -263,7 +274,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -272,9 +283,10 @@
       "parallel": true,
       "parallelism_notes": "instruments ReplPoolRegistry from TASK-6585 (repl_worker/registry.py, same file) and pool.py/test_pool.py after it",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6589-repl-pool-telemetry.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T11:30:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6589-repl-pool-telemetry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6590",
@@ -283,7 +295,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -292,9 +304,10 @@
       "parallel": true,
       "parallelism_notes": "modifies registry.py, pythonrepl.py and test_pool.py after TASK-6589 (same files) and records outcomes through its pool.py _telemetry",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6590-lease-aware-retirement.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T11:58:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6590-lease-aware-retirement.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6591",
@@ -303,7 +316,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -314,9 +327,10 @@
       "parallel": true,
       "parallelism_notes": "reads _enable_repl_retirement_tool from TASK-6586 (bots/data.py, same file); calls lease-aware end_session from TASK-6590 (pythonrepl.py); modifies test_dataset_context_profiles.py after TASK-6588",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6591-end-repl-session-tool.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T12:16:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6591-end-repl-session-tool.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6592",
@@ -325,7 +339,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -344,9 +358,10 @@
       "parallel": true,
       "parallelism_notes": "documents drain_timeout_seconds (TASK-6579), ReplTurn (TASK-6580), retire/end_session (TASK-6583), ReplWorkerBudget (TASK-6584), ReplPoolRegistry (TASK-6585), PandasAgent repl_* settings (TASK-6586), invalidate_repl_session (TASK-6587), ReplSessionKey binding (TASK-6588), telemetry (TASK-6589), lease retirement (TASK-6590), EndReplSessionTool (TASK-6591)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6592-documentation.md"
+      "started_at": "2026-12-19T00:18:36+00:00",
+      "completed_at": "2026-12-19T12:22:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6592-documentation.md",
+      "verification": "verified"
     }
   ]
 }

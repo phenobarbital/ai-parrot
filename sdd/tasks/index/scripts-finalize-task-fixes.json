@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-19T10:07:17Z",
-  "completed_at": null,
+  "completed_at": "2026-12-19T10:26:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -40,16 +40,17 @@
       "feature_id": "FEAT-1052",
       "feature": "scripts-finalize-task-fixes",
       "spec": "sdd/specs/scripts-finalize-task-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: owns finalize_task.py and test_finalize_task.py; it imports check_fidelity from fidelity.py, which TASK-6646 edits only in check_banned_imports",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6644-finalize-review-lineage-host-protected.md"
+      "started_at": "2026-12-19T10:10:41+00:00",
+      "completed_at": "2026-12-19T10:26:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6644-finalize-review-lineage-host-protected.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6645",
@@ -58,16 +59,17 @@
       "feature_id": "FEAT-1052",
       "feature": "scripts-finalize-task-fixes",
       "spec": "sdd/specs/scripts-finalize-task-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependencies: owns check_task_graph.py and tests/sdd_scripts/test_check_task_graph.py; reads protected_paths.py, which no task changes",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6645-graph-host-protected-target-warning.md"
+      "started_at": "2026-12-19T10:10:41+00:00",
+      "completed_at": "2026-12-19T10:26:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6645-graph-host-protected-target-warning.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6646",
@@ -76,16 +78,17 @@
       "feature_id": "FEAT-1052",
       "feature": "scripts-finalize-task-fixes",
       "spec": "sdd/specs/scripts-finalize-task-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Exclusive: edits the workspace dependency manifest (root pyproject.toml) and uv.lock, shared by every package; no dependency, it shares no file with TASK-6644 or TASK-6645",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6646-ruff-merge-gate-resolution-doctor.md"
+      "started_at": "2026-12-19T10:10:41+00:00",
+      "completed_at": "2026-12-19T10:18:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6646-ruff-merge-gate-resolution-doctor.md",
+      "verification": "verified"
     }
   ]
 }

@@ -1,31 +1,41 @@
 """Shared fixtures for the repl_worker test suite."""
-import shutil
-import uuid
+
+import importlib
 from pathlib import Path
-from typing import Iterator
 
 import pytest
 
-from parrot.conf import STATIC_DIR
+abstract_module = importlib.import_module("parrot.tools.abstract")
 
 
 @pytest.fixture
-def repl_output_dir() -> Iterator[Path]:
-    """Yield a fresh, per-test output directory under ``STATIC_DIR``.
+def repl_output_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Return a fresh, writable per-test output directory that passes the ``STATIC_DIR`` guards.
 
-    Two path-traversal guards reject pytest's ``tmp_path`` (under ``/tmp``):
+    Two path-traversal guards confine tool output to ``STATIC_DIR``:
     ``AbstractTool.__init__`` accepts only ``STATIC_DIR`` or ``OUTPUT_DIR``, and
-    ``PythonREPL._setup_environment`` accepts only ``STATIC_DIR``. With
-    ``tmp_path`` the worker namespace raises and real worker subprocesses die at
-    bootstrap. The worker subprocess resolves the same ``STATIC_DIR``, so a
-    directory created here passes both guards on both sides.
+    ``PythonREPL._setup_environment`` accepts only ``self.static_dir`` (which
+    defaults to ``STATIC_DIR``). The configured ``STATIC_DIR`` resolves to the
+    primary checkout's ``static/``, which is read-only inside the SDD sandbox
+    (issue:43b5b164f696), so the fixture points ``STATIC_DIR`` at the test's own
+    ``tmp_path`` instead. Both halves are needed, as in the ``report_dir``
+    fixtures of ``test_pool.py`` and ``test_interrupt.py``:
 
-    Yields:
-        Path: an existing, empty directory, removed after the test.
+    * ``abstract_module.STATIC_DIR`` is patched for this (pytest) process;
+    * the ``STATIC_DIR`` env var is set for spawned worker subprocesses, which
+      inherit the environment and re-import ``parrot.conf`` fresh (navconfig
+      reads ``os.environ`` before falling back to ``BASE_DIR/static``).
+
+    Args:
+        tmp_path: pytest's per-test temporary directory, used as ``STATIC_DIR``.
+        monkeypatch: pytest's monkeypatch fixture; undoes both patches after the test.
+
+    Returns:
+        Path: an existing, empty directory under the patched ``STATIC_DIR``.
     """
-    path = Path(STATIC_DIR).resolve() / ".pytest-repl-worker" / uuid.uuid4().hex
-    path.mkdir(parents=True)
-    try:
-        yield path
-    finally:
-        shutil.rmtree(path, ignore_errors=True)
+    static_dir = tmp_path.resolve()
+    monkeypatch.setattr(abstract_module, "STATIC_DIR", static_dir)
+    monkeypatch.setenv("STATIC_DIR", str(static_dir))
+    output_dir = static_dir / "repl_output"
+    output_dir.mkdir()
+    return output_dir

@@ -2595,6 +2595,7 @@ dev = [
     { name = "pytest-mock" },
     { name = "pytest-timeout" },
     { name = "pytest-xdist" },
+    { name = "ruff" },
 ]
 
 [package.metadata]
@@ -2642,6 +2643,7 @@ dev = [
     { name = "pytest-mock", specifier = "==3.17.0" },
     { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pytest-xdist", specifier = "==3.3.1" },
+    { name = "ruff", specifier = ">=0.4" },
 ]
 
 [[package]]

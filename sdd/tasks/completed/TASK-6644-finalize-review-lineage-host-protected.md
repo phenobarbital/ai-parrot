@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1052 — finalize_task fixes (review lineage, host-applied paths, ruff for the merge gate)
 **Spec**: `sdd/specs/scripts-finalize-task-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -351,4 +351,15 @@ def test_fidelity_failure_names_host_protected(tmp_path, monkeypatch) -> None:
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6644
+- Feature: scripts-finalize-task-fixes
+- Implementation SHA: 6d0a1f2f1700d118c5d22d796c3cf22c2464b59f
+- Closed at (UTC): 2026-12-19T10:26:07+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 242s · Tokens: 1443494 in / 7158 out |

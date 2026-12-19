@@ -4,7 +4,8 @@ A specialized agent for data analysis using pandas DataFrames.
 """
 
 from __future__ import annotations
-from typing import Any, AsyncIterator, ClassVar, Iterator, List, Dict, Sequence, Tuple, Union, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, ClassVar, Dict, Iterator, List, Literal
+from typing import Optional, Sequence, Tuple, Union
 import ast
 import asyncio
 import copy
@@ -30,8 +31,8 @@ from ..tools.dataset_manager import DatasetManager
 from ..tools.dataset_manager.tool import _RefreshSnapshotHolder, _refresh_snapshot_holder
 from ..tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
 from ..datacatalog.catalog import DataCatalog
-from ..tools.pythonpandas import PythonPandasTool
-from ..tools.pythonrepl import resolve_execution_mode
+from ..tools.pythonpandas import PythonPandasTool, ReplTurn
+from ..tools.pythonrepl import default_worker_config, resolve_execution_mode
 from ..tools.json_tool import ToJsonTool
 from ..human.ingress import current_hitl_message, hitl_message_scope
 from .agent import BasicAgent
@@ -98,6 +99,9 @@ def _get_infographic_result_class() -> Optional[type]:
 # PandasTable/Scalar live in parrot.models.tables (dependency-free) and are
 # re-exported here for backward compatibility.
 from ..models.tables import PandasTable, Scalar  # noqa: F401, E402
+
+if TYPE_CHECKING:
+    from ..tools.repl_worker.protocol import WorkerConfig
 
 logger = logging.getLogger(__name__)
 
@@ -519,6 +523,36 @@ class DataRouteDecision(BaseModel):
     reason: str = Field(default="", description="Short 1-sentence rationale for logging.")
 
 
+class _EndReplSessionArgs(BaseModel):
+    """No arguments: the tool acts only on this request's REPL session."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class EndReplSessionTool(AbstractTool):
+    """End this REPL session after pending results are read. Temporary variables will be lost."""
+
+    name: str = "end_repl_session"
+    description: str = "End this REPL session after pending results are read. Temporary variables will be lost."
+    args_schema = _EndReplSessionArgs
+
+    def __init__(self, clone_var: ContextVar[Optional[PythonPandasTool]], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._clone_var = clone_var
+
+    async def _execute(self, **kwargs: Any) -> dict[str, str]:
+        """Reject caller arguments and unauthorized contexts. Schedule only the live clone's worker."""
+        if kwargs:
+            raise ValueError("REPL session is unavailable")
+        clone = self._clone_var.get()
+        if clone is None or getattr(clone, "_repl_closed", False) or clone.execution_mode != "worker":
+            raise ValueError("REPL session is unavailable")
+        status = await clone.end_session()
+        if status == "no_worker":
+            return {"status": "no_worker"}
+        return {"status": "scheduled"}
+
+
 class PandasAgent(IntentRouterMixin, BasicAgent):
     """
     A specialized agent for data analysis using pandas DataFrames.
@@ -543,6 +577,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
     dataset_router: bool = False
     dataset_router_model: Optional[str] = None
     dataset_router_timeout: float = 3.0
+    # FEAT-1046: REPL pool settings; kwargs override these, which override parrot.conf (by presence).
+    repl_pool_scope: Optional[Literal["turn", "agent"]] = None
+    repl_max_workers: Optional[int] = None
+    repl_idle_ttl_seconds: Optional[int] = None
+    repl_prewarm_workers: Optional[int] = None
+    enable_repl_retirement_tool: bool = False
     # Output modes that always need the data tools (no classifier call).
     _ROUTER_DATA_MODES: ClassVar[frozenset] = frozenset(
         {
@@ -559,6 +599,72 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
     # $role, $goal) into the builder.  A shared class-level object would
     # only configure for the first instance; every later one silently
     # inherits that identity.
+
+    @classmethod
+    def _resolve_repl_settings(cls, kwargs: Dict[str, Any]) -> Tuple[str, "WorkerConfig", Dict[str, str], bool]:
+        """Pop and resolve REPL settings from kwargs, class attributes, and global configuration.
+
+        Args:
+            kwargs: Mutable constructor keyword arguments. REPL-specific keys are removed in place.
+
+        Returns:
+            The pool scope, effective worker configuration, per-setting provenance, and retirement-tool flag.
+
+        Raises:
+            ValueError: The scope, worker counts, or idle TTL are invalid.
+        """
+        from parrot import conf  # noqa: PLC0415
+
+        values: Dict[str, Any] = {}
+        sources: Dict[str, str] = {}
+        global_values = {
+            "repl_pool_scope": conf.PYTHON_REPL_POOL_SCOPE,
+            "repl_max_workers": conf.PYTHON_REPL_MAX_WORKERS,
+            "repl_idle_ttl_seconds": conf.PYTHON_REPL_IDLE_TTL_SECONDS,
+            "repl_prewarm_workers": conf.PYTHON_REPL_PREWARM_WORKERS,
+        }
+        for setting_name, global_value in global_values.items():
+            kwarg_value = kwargs.pop(setting_name, None)
+            class_value = getattr(cls, setting_name)
+            if kwarg_value is not None:
+                values[setting_name] = kwarg_value
+                sources[setting_name] = "kwarg"
+            elif class_value is not None:
+                values[setting_name] = class_value
+                sources[setting_name] = "class"
+            else:
+                values[setting_name] = global_value
+                sources[setting_name] = "global"
+
+        scope = values["repl_pool_scope"]
+        if scope not in {"turn", "agent"}:
+            raise ValueError("repl_pool_scope must be 'turn' or 'agent'")
+        for setting_name in ("repl_max_workers", "repl_prewarm_workers"):
+            if values[setting_name] < 0:
+                raise ValueError(f"{setting_name} must be 0 or greater")
+        if values["repl_idle_ttl_seconds"] <= 0:
+            raise ValueError("repl_idle_ttl_seconds must be positive")
+
+        worker_updates = {}
+        worker_fields = {
+            "repl_max_workers": "max_workers",
+            "repl_idle_ttl_seconds": "idle_ttl_seconds",
+            "repl_prewarm_workers": "prewarm_pool_size",
+        }
+        for setting_name, worker_field in worker_fields.items():
+            if sources[setting_name] != "global":
+                worker_updates[worker_field] = values[setting_name]
+        worker_config = default_worker_config().model_copy(update=worker_updates)
+
+        retirement_kwarg = kwargs.pop("enable_repl_retirement_tool", None)
+        if retirement_kwarg is not None:
+            retirement_enabled = bool(retirement_kwarg)
+            sources["enable_repl_retirement_tool"] = "kwarg"
+        else:
+            retirement_enabled = bool(cls.enable_repl_retirement_tool)
+            sources["enable_repl_retirement_tool"] = "class"
+
+        return scope, worker_config, sources, retirement_enabled
 
     def __init__(
         self,
@@ -654,6 +760,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         self._output_routing_config = output_routing_config
         self._python_repl_execution_mode = python_repl_execution_mode
         self._python_repl_executor_max_workers = python_repl_executor_max_workers
+        (
+            self._repl_pool_scope,
+            self._repl_worker_config,
+            self._repl_settings_source,
+            self._enable_repl_retirement_tool,
+        ) = type(self)._resolve_repl_settings(kwargs)
         self._queries = query or self.queries
         self._capabilities = capabilities
         self._generate_eda = generate_eda
@@ -682,6 +794,20 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         self.logger = logging.getLogger(__name__)
         self.logger.info("PandasAgent initialized with DataFrames: %s", list(self.dataframes.keys()))
+        self.logger.info(
+            "PandasAgent REPL settings: scope=%s (%s), max_workers=%s (%s), idle_ttl_seconds=%s (%s), "
+            "prewarm_workers=%s (%s), retirement_tool=%s (%s)",
+            self._repl_pool_scope,
+            self._repl_settings_source["repl_pool_scope"],
+            self._repl_worker_config.max_workers,
+            self._repl_settings_source["repl_max_workers"],
+            self._repl_worker_config.idle_ttl_seconds,
+            self._repl_settings_source["repl_idle_ttl_seconds"],
+            self._repl_worker_config.prewarm_pool_size,
+            self._repl_settings_source["repl_prewarm_workers"],
+            self._enable_repl_retirement_tool,
+            self._repl_settings_source["enable_repl_retirement_tool"],
+        )
         # Initialize base agent (AbstractBot will set chatbot_id).
         # prompt_builder is created per-instance to avoid the mutable
         # class-attribute pitfall (see note above).
@@ -872,7 +998,28 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         try:
             await self._close_catalog_snapshots()
         finally:
-            await super().cleanup()
+            try:
+                # Close each root pandas tool once (router agents hold theirs in _deferred_data_tools).
+                # Session clones belong to their turn; a failed close must not skip the inherited cleanup.
+                root_tools = set()
+                for tool in self.tool_manager.get_tools():
+                    if isinstance(tool, PythonPandasTool):
+                        root_tools.add(tool)
+                for tool in self._deferred_data_tools:
+                    if isinstance(tool, PythonPandasTool):
+                        root_tools.add(tool)
+                for tool in root_tools:
+                    try:
+                        await tool.aclose()
+                    except Exception as exc:
+                        self.logger.warning(
+                            "Failed to close root PythonPandasTool '%s' during cleanup: %s",
+                            tool.name,
+                            exc,
+                            exc_info=True,
+                        )
+            finally:
+                await super().cleanup()
 
     async def _adopt_catalog_snapshots(self, manager: DatasetManager) -> None:
         """Adopt exact public versions into a private manager, then synchronize its REPL.
@@ -947,9 +1094,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             yield
             return
         session_dm = self._bound_session_dataset_manager()
-        with contextlib.ExitStack() as scope:
+        async with contextlib.AsyncExitStack() as scope:
             if session_dm is not None:
-                manager = session_dm
+                manager = session_dm  # borrowed outer binding: no clone created or closed here
             else:
                 if not isinstance(own, DatasetManager) or self._own_data_catalog() is None:
                     yield
@@ -958,12 +1105,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 scope.enter_context(self.session_dataset_manager_scope(manager))
                 shared_tool = self._get_python_pandas_tool()
                 if shared_tool is not None:
-                    clone = shared_tool.create_session_clone(dataset_manager=manager)
+                    turn = ReplTurn(shared_tool, manager)
+                    clone = await scope.enter_async_context(turn)
                     scope.enter_context(self.session_data_tool_scope(clone))
                     if not self._dataset_router_enabled:
                         scope.enter_context(shared_tool.redirect_to(clone))
-                    manager.set_on_change(self._sync_dataframes_from_dm)
-                    manager.set_repl_locals_getter(clone.snapshot)
+                    turn._install_hooks(self._sync_dataframes_from_dm)
             self._pin_snapshots(manager)
             try:
                 await self._adopt_catalog_snapshots(manager)
@@ -1322,6 +1469,7 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             # PandasAgent.__init__ changes behaviour.
             execution_mode=self._python_repl_execution_mode,
             executor_max_workers=self._python_repl_executor_max_workers,
+            worker_config=self._repl_worker_config,
         )
 
         # Prophet forecasting tool: one shared instance that resolves each call's frames through _prophet_context.
@@ -1335,6 +1483,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             "Specify the dataframe, date column, value column, forecast horizon, and frequency."
         )
         core_tools: List[AbstractTool] = [pandas_tool, prophet_tool, ToJsonTool()]
+        if getattr(self, "_enable_repl_retirement_tool", False) and pandas_tool.execution_mode == "worker":
+            core_tools.append(EndReplSessionTool(clone_var=self._session_pandas_tool_var))
         if self._dataset_router_enabled:
             # FEAT-931: held out of the persistent ToolManager; injected per request on DATA_ANALYSIS only.
             self._deferred_data_tools = core_tools
