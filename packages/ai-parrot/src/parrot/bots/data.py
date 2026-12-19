@@ -13,6 +13,7 @@ import functools
 import inspect
 import json
 import re
+import time
 import uuid
 import contextlib
 from pathlib import Path
@@ -967,16 +968,27 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         Waiters are shielded: cancelling one waiter never cancels the shared owner task.
         A cancelled, failed or timed-out owner load is logged and leaves waiters on the lazy path.
+        Only joining an existing live owner task records ``snapshot_wait_ms`` on the active turn
+        recorder, as monotonic elapsed milliseconds; starting the load records nothing.
         """
         owner = self.__dict__.get("_catalog_snapshot_owner")
         cache = self.__dict__.get("_catalog_snapshot_cache")
         if owner is None or cache is None:
             return  # a missing owner leaves the lazy fallback intact
         loading = owner.__dict__.get("_catalog_snapshot_loading")
-        if loading is None or loading.done():
+        joined = loading is not None and not loading.done()
+        if not joined:
             loading = asyncio.get_running_loop().create_task(owner._owner_load(cache), context=Context())
             owner.__dict__["_catalog_snapshot_loading"] = loading
             owner._track_snapshot_job(loading)
+        wait_started_ns: Optional[int] = None
+        recorder = None
+        if joined:
+            from parrot.observability.turn import current_turn_recorder
+
+            recorder = current_turn_recorder()
+            if recorder is not None:
+                wait_started_ns = time.perf_counter_ns()
         try:
             await asyncio.shield(loading)
         except asyncio.CancelledError:
@@ -985,6 +997,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             self.logger.warning("Catalog snapshot load was cancelled; sessions stay lazy until the next retry")
         except Exception as exc:  # noqa: BLE001 - a failed or timed-out load leaves the lazy path intact
             self.logger.warning("Catalog snapshot load failed: %s", type(exc).__name__)
+        finally:
+            if wait_started_ns is not None and recorder is not None:
+                # Record only when this call actually suspended on the live owner task.
+                recorder.add("snapshot_wait_ms", (time.perf_counter_ns() - wait_started_ns) / 1_000_000)
 
     def _kick_catalog_due_check(self, policy: DatasetCachePolicy) -> None:
         """Start at most one owner ``run_due`` in a clean context when no scheduler polls. Zero disables it."""
