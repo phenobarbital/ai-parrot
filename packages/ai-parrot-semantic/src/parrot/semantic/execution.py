@@ -158,7 +158,9 @@ class Executor:
                 raise SemanticAccessError("invalid_target", "Bound DuckDB target requires a database file path")
             if database_path == ":memory:" or database_path == "":
                 self.logger.warning("bound DuckDB target is in-memory")
-                raise SemanticAccessError("invalid_target", "In-memory DuckDB targets are not allowed for bound execution")
+                raise SemanticAccessError(
+                    "invalid_target", "In-memory DuckDB targets are not allowed for bound execution"
+                )
             # Enforce read-only mode for governed queries.
             creds["read_only"] = True
         else:
@@ -169,7 +171,9 @@ class Executor:
                 raise SemanticAccessError("conflicting_target", "Bound target has conflicting connection parameters")
 
         # Record actual driver arguments without logging secrets.
-        self.logger.debug("resolved bound credentials for driver=%s env=%s keys=%s", driver, env_name, list(creds.keys()))
+        self.logger.debug(
+            "resolved bound credentials for driver=%s env=%s keys=%s", driver, env_name, list(creds.keys())
+        )
         return creds
 
     async def run(self, governed: GovernedQuery, *, connection: str) -> tuple[list[dict], int, bool, int]:
