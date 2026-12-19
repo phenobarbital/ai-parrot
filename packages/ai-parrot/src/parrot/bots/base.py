@@ -516,6 +516,30 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage: The response from the LLM
         """
+        async def run_in_scope() -> AIMessage:
+            return await self._conversation_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                return_context=return_context,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                mode=mode,
+                ctx=ctx,
+                output_mode=output_mode,
+                format_kwargs=format_kwargs,
+                system_prompt=system_prompt,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
             async with hitl_message_scope(
@@ -525,30 +549,33 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             ):
-                return await BaseBot.conversation(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    return_context=return_context,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    mode=mode,
-                    ctx=ctx,
-                    output_mode=output_mode,
-                    format_kwargs=format_kwargs,
-                    system_prompt=system_prompt,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    **kwargs,
-                )
+                return await run_in_scope()
+        return await run_in_scope()
 
+    async def _conversation_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        return_context: bool = False,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        mode: str = "adaptive",
+        ctx: Optional[RequestContext] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        format_kwargs: dict = None,
+        system_prompt: Optional[str] = None,
+        use_tools: Optional[bool] = None,
+        trace_context=None,
+        **kwargs,
+    ) -> AIMessage:
+        """Run one conversation turn after public ingress has resolved its HITL scope."""
         # FEAT-525: default the ids HERE, before binding, so
         # current_user_id/current_session_id/current_memory_key_id never
         # observe a call that hasn't been scoped yet (binding-order hazard,
