@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6623, TASK-6629, TASK-6631
@@ -121,4 +121,15 @@ Compare empty-policy plans and reruns. A blocked task must leave peers runnable,
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6633
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 98c7a74fefd4f990677c5477d0f6f428344fc3f6
+- Closed at (UTC): 2026-12-19T04:00:49+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 376 · Tokens: 940942 in / 3455 out |
