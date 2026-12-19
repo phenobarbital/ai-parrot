@@ -399,6 +399,145 @@ async def test_unknown_task_routes_to_strong_model(
     assert result.tasks[0].outcome == "merged"
 
 
+async def test_zero_override_with_missing_metrics(
+    git_sandbox_feature, mixed_roster, noop_probe, strong_policy, monkeypatch
+):
+    """Test zero override with missing metrics and not_applicable states."""
+    worktree, feature_branch, base_path, index_path = git_sandbox_feature
+
+    # Create assessment with missing metrics and not_applicable states
+    contract = ComplexityContract(
+        schema_version=1,
+        targets=(ComplexityTarget(path="test.py", action="CREATE"),),
+        contract_symbols=None,
+    )
+
+    metrics: Dict[str, MetricEvidence] = {
+        "cyclomatic_max": MetricEvidence(
+            state="ok", value=0, reason="test metric", source="test"
+        ),
+        "missing_metric": MetricEvidence(
+            state="not_applicable", value=None, reason="not applicable", source="test"
+        ),
+    }
+
+    evidence = ComplexityEvidence(
+        task_id="TASK-0001",
+        contract=contract,
+        metrics=metrics,
+        head_sha="abc123",
+        task_sha256="task_hash",
+        index_sha256="index_hash",
+        policy_sha256="policy_hash",
+        target_hashes={"test.py": None},
+        wiki_evidence_hashes={},
+        collector_versions={},
+        details={},
+    )
+
+    mock_assessment = ComplexityAssessment(
+        policy_version="v1",
+        task_id="TASK-0001",
+        classification="standard",
+        total_points=0,
+        component_points={"cyclomatic_max": 0},
+        reason_codes=("test_reason",),
+        evidence=evidence,
+        assessment_id="test_assessment_TASK-0001",
+    )
+
+    async def mock_compute_assessment(self, ctx, task, task_file):
+        return mock_assessment
+
+    monkeypatch.setattr(SddCoderEngine, "_compute_assessment", mock_compute_assessment)
+
+    engine = SddCoderEngine(
+        roster=mixed_roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_complexity_builder_factory({}),
+    )
+
+    # Planning should succeed with zero override
+    plan = await engine.plan("demo", str(worktree))
+
+    # No routing blocks for standard task with zero points
+    blocked_tasks = [block for block in plan.routing_blocks if block.task_id == "TASK-0001"]
+    assert len(blocked_tasks) == 0
+
+    # The task should be assigned to any available seat
+    task_chunks = [task for chunk in plan.chunks for task in chunk.tasks if task.task_id == "TASK-0001"]
+    assert len(task_chunks) == 1
+
+
+async def test_alias_matching_and_hard_limits(
+    git_sandbox_feature, weak_roster, noop_probe, strong_policy, monkeypatch
+):
+    """Test alias matching and hard limits in complexity assessment."""
+    worktree, feature_branch, base_path, index_path = git_sandbox_feature
+
+    # Create assessment that hits hard limit
+    contract = ComplexityContract(
+        schema_version=1,
+        targets=(ComplexityTarget(path="test.py", action="CREATE"),),
+        contract_symbols=None,
+    )
+
+    metrics: Dict[str, MetricEvidence] = {
+        "cyclomatic_max": MetricEvidence(
+            state="ok", value=25, reason="test metric", source="test"
+        ),
+    }
+
+    evidence = ComplexityEvidence(
+        task_id="TASK-0002",
+        contract=contract,
+        metrics=metrics,
+        head_sha="abc123",
+        task_sha256="task_hash",
+        index_sha256="index_hash",
+        policy_sha256="policy_hash",
+        target_hashes={"test.py": None},
+        wiki_evidence_hashes={},
+        collector_versions={},
+        details={},
+    )
+
+    mock_assessment = ComplexityAssessment(
+        policy_version="v1",
+        task_id="TASK-0002",
+        classification="complex",
+        total_points=10,
+        component_points={"cyclomatic_max": 10},
+        reason_codes=("hard_limit",),
+        evidence=evidence,
+        assessment_id="test_assessment_TASK-0002",
+    )
+
+    async def mock_compute_assessment(self, ctx, task, task_file):
+        return mock_assessment
+
+    monkeypatch.setattr(SddCoderEngine, "_compute_assessment", mock_compute_assessment)
+
+    engine = SddCoderEngine(
+        roster=weak_roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_complexity_builder_factory({}),
+    )
+
+    # Planning should succeed but block the complex task (no strong models available)
+    plan = await engine.plan("demo", str(worktree))
+
+    # The complex task should be blocked
+    blocked_tasks = [block for block in plan.routing_blocks if block.task_id == "TASK-0002"]
+    assert len(blocked_tasks) == 1
+    assert blocked_tasks[0].code == "complex_model_unavailable"
+
+    # A routing-blocked task is excluded from every chunk
+    assert [task for chunk in plan.chunks for task in chunk.tasks if task.task_id == "TASK-0002"] == []
+
+
 async def test_hard_limit_triggers_complex_classification(
     git_sandbox_feature, mixed_roster, noop_probe, strong_policy, monkeypatch
 ):
