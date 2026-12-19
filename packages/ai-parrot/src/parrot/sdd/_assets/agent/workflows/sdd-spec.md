@@ -681,6 +681,16 @@ and never blocks closeout.
 
 ### 5a. Lean Review (checks the Necessity Ladder — never asks)
 
+Run the mechanical checks first:
+```bash
+parrot sdd spec ladder sdd/specs/<feature-name>.spec.md
+```
+
+Exit codes: `0` pass or skipped · `1` findings · `2` invalid table. It covers L1–L5 and L9 and
+verifies the `Totals` line; fix every `ERROR` in the spec and re-run. **Refuse
+`**Status**: approved` on a non-zero exit.** Copy the `Ladder:` line it prints into the §7
+output. L6, L7, L8 and L10 are still checked by hand, below.
+
 Run over the scaffolded spec before §5b. Every check is mechanical. A failing
 check is fixed in the spec and the review re-run; anything that needs a human
 becomes a `[ ]` item in §8. **Do not set `**Status**: approved` while a check
