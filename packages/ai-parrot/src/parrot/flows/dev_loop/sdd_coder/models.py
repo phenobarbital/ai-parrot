@@ -116,6 +116,10 @@ ERROR_CODES: frozenset[str] = frozenset(
         "recovery_scope_mismatch",
         "recovery_review_required",
         "recovery_pending",
+        "recovery_route_unavailable",
+        "recovery_budget_exhausted",
+        # FEAT-1050 M3: coder_record_feedback for an attempt held with a recovery cause other than implementation_defect.
+        "feedback_ineligible",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -361,10 +365,6 @@ class RosterConfig(BaseModel):
     suspension_policy: SuspensionPolicy = Field(default_factory=SuspensionPolicy)
     runners: RunnerConfig = Field(default_factory=RunnerConfig)
     """FEAT-559: cooldown/summary-budget policy shared by every execution pool for this roster."""
-    expert_tier_seats: Dict[str, Literal["complex", "standard", "cheap"]] = Field(
-        default_factory=lambda: {"judgment": "complex", "balanced": "standard", "templated": "cheap"}
-    )
-    """FEAT-890: expert tier name -> seat hint class consumed by `eligible_seats_for_tier`."""
 
 
 class SeatProbeResult(BaseModel):
@@ -594,6 +594,10 @@ class RecoveryResolution(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
     review_evidence: str = Field(..., min_length=3, max_length=4000)
     paths: List[RecoveryPathDisposition] = Field(..., min_length=1, max_length=2000)
+    repair_unsuitable: str = Field("", max_length=2000)
+    """FEAT-1050: why a repair on the original seat cannot fix this; required for `redispatch`."""
+    remaining_work: str = Field("", max_length=4000)
+    """FEAT-1050: what the salvaged subset leaves undone; required for `salvage` and the legacy `reuse`."""
 
 
 class RecoveryReceipt(BaseModel):

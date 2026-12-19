@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
-from parrot.flows.dev_loop.task_scheduler import TaskRef  # verified: task_scheduler.py:25
+from parrot.flows.dev_loop.task_scheduler import TaskRef, is_exclusive_batch, partition_wave
 from parrot.flows.dev_loop.sdd_coder.models import PlanChunk, PlannedTask, RosterConfig, RosterSeat, SeatProbeResult
 from parrot.flows.dev_loop.sdd_coder.complexity_models import CheapModelIdentity, ComplexityAssessment, ComplexityPolicy
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
@@ -24,6 +24,65 @@ _KEY_RULES: Dict[str, tuple[str, ...]] = {
     "google_antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 _CLI_RULES: Dict[str, str] = {"codex": "codex", "google_coding": "agy"}
+_LOGGER = logging.getLogger(__name__)
+_SMOKE_HTTP_TIMEOUT_S = 4.0
+"""Bound of the nova smoke POST (FEAT-1050 M8); below RosterConfig.smoke_timeout_s's minimum (5 s)."""
+_UNKNOWN_MODEL_MARKERS: tuple[str, ...] = (
+    "isn't supported",
+    "not supported",
+    "unsupported",
+    "does not exist",
+    "not found",
+    "unknown model",
+    "invalid model",
+)
+
+
+async def default_smoke(seat: RosterSeat, model: str) -> bool:
+    """Engine default ``SmokeFn`` (FEAT-1050 M8): does the seat's endpoint serve *model*?
+
+    Args:
+        seat: The roster seat to smoke-check.
+        model: The model ID to verify.
+
+    Returns:
+        True when the endpoint is reachable and serves the model (2xx, transient errors).
+        False when the model is unknown/unsupported (404, 401, 403, 400 with model name in body).
+        False when the API key or base URL cannot be resolved.
+    """
+    if (seat.backend or "") != "nova":
+        return True
+    import aiohttp  # noqa: PLC0415 — lazy, like the dev_loop HTTP nodes
+
+    from parrot.flows.dev_loop.dispatchers.nova import NovaCodeDispatcher  # noqa: PLC0415 — like agy in _probe_one
+    from parrot.flows.dev_loop.models.nova import bare_model_id  # noqa: PLC0415
+
+    try:
+        api_key = NovaCodeDispatcher._resolve_bedrock_api_key()
+        base_url = NovaCodeDispatcher._resolve_base_url(model)
+    except Exception as exc:  # noqa: BLE001 — an unresolvable key or endpoint makes the seat unusable
+        _LOGGER.warning("nova smoke: cannot resolve the endpoint for %r: %s", model, exc)
+        return False
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_SMOKE_HTTP_TIMEOUT_S)) as session:
+            async with session.post(url, json=payload, headers=headers) as resp:
+                status = resp.status
+                body = (await resp.text(errors="replace"))[:4000] if status == 400 else ""
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        _LOGGER.warning("nova smoke: %s for %r failed (%s); transient, seat kept", url, model, type(exc).__name__)
+        return True
+    if 200 <= status < 300:
+        return True
+    text = body.lower()
+    names_model = model.lower() in text or bare_model_id(model).lower() in text
+    if status in (401, 403, 404) or (status == 400 and names_model and any(m in text for m in _UNKNOWN_MODEL_MARKERS)):
+        _LOGGER.warning("nova smoke: %s answered HTTP %s for %r; seat unavailable", url, status, model)
+        return False
+    _LOGGER.warning("nova smoke: %s answered HTTP %s for %r; transient, seat kept", url, status, model)
+    return True
 
 
 class RosterProbe:
@@ -406,14 +465,13 @@ def eligible_seats(
     unmeasured task may well be a complex one, so it is routed conservatively
     rather than defaulting to the full roster.
 
-    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
-    dispatch-time admission check, which rejects BOTH classifications on a
-    non-strong seat. While this function was the looser of the two, `plan()`
-    handed every `unknown` task to a standard MCP seat that dispatch then
-    refused with `complex_model_unavailable`, and `_eligible_retry_labels` --
-    which derives its restricted retry set from right here -- resolved to the
-    full roster, so the retry ladder rotated through the same ineligible seats
-    and never reached a strong one. Such tasks were permanently undispatchable.
+    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s admission check: complex/unknown on a
+    non-strong seat is refused (`complex_model_unavailable`), and so is a standard task on a strong seat
+    (`standard_seat_unavailable`, FEAT-987) unless the attempt is a FEAT-1040 escalation (`escalated_from`). While this
+    function was the looser of the two, every `unknown` task was planned onto a seat that dispatch refused.
+
+    Retries use this filter only when `policy.strong_models` is empty. Otherwise `_eligible_retry_labels` returns the
+    strong seats for every classification (FEAT-1040), so a failed standard task escalates to a strong seat.
 
     Never matches a seat nickname or an inferred alias, and never overrides
     seat availability or suspension: `seats` is expected to already be the
@@ -456,29 +514,6 @@ def eligible_seats(
     return out
 
 
-def eligible_seats_for_tier(
-    tier: str, seats: List[RosterSeat], policy: ComplexityPolicy, config: RosterConfig
-) -> List[RosterSeat]:
-    """Seat hint for an expert tier (FEAT-890 AC11); unknown tier -> standard.
-
-    The tier is mapped through ``config.expert_tier_seats``:
-
-    * ``complex``: reuse :func:`eligible_seats` with a synthetic complex assessment
-      (only strong-model seats).
-    * ``standard``: plain seats only, in roster order.
-    * ``cheap``: plain seats only, in roster order. Seats carry no cost data, so
-      there is no further ordering among the plain seats.
-
-    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
-    dispatch-time admission check.
-    """
-    hint = config.expert_tier_seats.get(tier, "standard")
-    if hint == "complex":
-        synthetic = ComplexityAssessment.model_construct(classification="complex")
-        return eligible_seats(synthetic, seats, policy)
-    return [seat for seat in seats if not is_strong_seat(seat, policy)]
-
-
 def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> List[RosterSeat]:
     """Seats with available=True, roster order, `model` replaced by `model_used`."""
     by_label = {r.label: r for r in results}
@@ -506,7 +541,8 @@ class ChunkAssigner:
         eligible_labels: Optional[Dict[str, Set[str]]] = None,
         preferred_labels: Optional[Dict[str, Set[str]]] = None,
     ) -> List[PlanChunk]:
-        """Sort by id; each exclusive task alone first, then shared chunk k = shared[k*n:(k+1)*n];
+        """Batches come from `partition_wave` (id order, each exclusive task alone first);
+        the parallel batch is re-chunked as shared[k*n:(k+1)*n];
         task j ↦ seats[(start+j) % n]; start
         advances by one for each chunk produced, so consecutive chunks begin on a
         different seat even when every chunk is a full `n`-sized batch (a `+= len(chunk)`
@@ -537,14 +573,17 @@ class ChunkAssigner:
                     raise ValueError(f"task {task.id!r} has no eligible seat labels")
 
         n = len(self._seats)
-        ordered = sorted(wave, key=lambda t: t.id)  # design research S3
         # Exclusive tasks (`parallel: false` under the index's exclusive semantics) get a
         # chunk of their own and come first: the orchestrator dispatches only chunks[0]
         # per round, so an exclusive task queued behind shared batches could starve while
-        # new shared tasks keep unblocking.
-        exclusive = [t for t in ordered if not t.parallel]
-        shared = [t for t in ordered if t.parallel]
-        batches = [[t] for t in exclusive] + [shared[k : k + n] for k in range(0, len(shared), n)]
+        # new shared tasks keep unblocking. `partition_wave` owns that split (FEAT-560 AC-3);
+        # only its parallel batch is re-chunked by seat count here.
+        batches: List[List[TaskRef]] = []
+        for group in partition_wave(wave):
+            if is_exclusive_batch(group):
+                batches.append(group)
+            else:
+                batches.extend(group[k : k + n] for k in range(0, len(group), n))
         chunks: List[PlanChunk] = []
         for batch in batches:
             planned_tasks: List[PlannedTask] = []

@@ -461,6 +461,7 @@ SCENARIOS: dict[str, Scenario] = {
         expect_exit=(0, 1, 2, 3),
         placeholders={"<feature-name>": SLUG, "<spec-path>": f"sdd/specs/{SLUG}.spec.md"},
     ),
+    "check_spec_ladder": Scenario(prepare=_seed_feature, placeholders={"<feature-name>": SLUG}),
     "check_task_graph": Scenario(
         prepare=lambda c: (_seed_feature(c), _seed_brief_index(c)),
         placeholders={"<wt>": "<repo>/wt", "<slug>": "demo"},  # the brief index is `<wt>/sdd/briefs/demo.index.json`

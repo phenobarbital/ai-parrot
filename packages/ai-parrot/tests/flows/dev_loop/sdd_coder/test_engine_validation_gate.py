@@ -375,9 +375,13 @@ async def test_second_red_requires_review_before_retry(git_sandbox_feature, monk
     assert "validation_failed" in task.attempts[1].error
 
 
-async def test_red_after_same_seat_repair_is_held(git_sandbox_feature):
-    """FEAT-1039: red after the same-seat repair keeps the work for review; no seat replaces it."""
+async def test_red_after_same_seat_repair_escalates(git_sandbox_feature):
+    """FEAT-1050: red after the same-seat repair is held; a reviewed redispatch escalates it to the strong seat."""
+    import uuid
+
     from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
+
+    from parrot.flows.dev_loop.sdd_coder.models import RecoveryPathDisposition, RecoveryResolution
 
     worktree, _fb, base_path, _ix = git_sandbox_feature
     roster = RosterConfig(
@@ -391,12 +395,55 @@ async def test_red_after_same_seat_repair_is_held(git_sandbox_feature):
         ),
     )
     engine = _engine(base_path, fake_builder_factory({}), FakeSupervisor(["failed", "failed", "passed"]), roster=roster)
-    task = await _run_one(engine, worktree)
+    exec_id = str(uuid.uuid4())
+    await engine.begin_execution("demo", str(worktree), exec_id)
+    await engine.plan("demo", str(worktree), execution_id=exec_id)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+    held = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert held.outcome == "validation_failed", held.diagnostics
+    assert held.recovery_state == "captured"
+    assert [a.attempt for a in held.attempts] == [1, 2]
+    plain = held.attempts[0].seat_label
 
-    assert task.outcome == "validation_failed", task.diagnostics
-    assert task.recovery_state == "captured"
-    assert [a.attempt for a in task.attempts] == [1, 2]
-    assert task.attempts[0].seat_label == task.attempts[1].seat_label
+    # Two captured holds: discard the first attempt, hand the repaired one to another seat.
+    for index, attempt in enumerate(held.attempts):
+        items, cursor = [], None
+        while True:
+            last = await engine.recovery_report(
+                "demo", str(worktree), "TASK-0001", exec_id, attempt.attempt_uid, cursor
+            )
+            items += last["items"]
+            cursor = last["cursor"]
+            if cursor is None:
+                break
+        keep = index == 1
+        resolution = RecoveryResolution(
+            report_ref=last["report_ref"],
+            snapshot_digest=last["snapshot_digest"],
+            revision=last["revision"],
+            request_id=f"req-gate-000{index}",
+            decision="redispatch" if keep else "discard",
+            repair_unsuitable="the same seat already failed its repair" if keep else "",
+            reason="reviewed the red attempt",
+            review_evidence="read every page",
+            paths=[
+                RecoveryPathDisposition(
+                    path=i["path"],
+                    layer=i["layer"],
+                    action="reuse" if keep and i["path"] == "pkg/t1.py" else "exclude",
+                    reason="reviewed",
+                )
+                for i in items
+            ],
+        )
+        await engine.resolve_recovery("demo", str(worktree), "TASK-0001", exec_id, attempt.attempt_uid, resolution)
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+
+    assert task.outcome == "merged", task.diagnostics
+    assert [a.seat_label for a in task.attempts] == ["strong"]
+    assert task.attempts[0].escalated_from == plain
 
 
 async def test_no_supervisor_fails_closed(git_sandbox_feature, caplog):
