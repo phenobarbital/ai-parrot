@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1058 — AgentTalk outcomes, session identity and journal ingress
 **Spec**: `sdd/specs/handlers-agent-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6675
@@ -91,3 +91,17 @@ Keep the public signature and decorators. Extract the existing turn body into a 
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6676
+- Feature: handlers-agent-tech-debt
+- Implementation SHA: f04fd5c07263707faffb5ea2da49b9450b7f1115
+- Closed at (UTC): 2026-12-19T23:22:38+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 448s · Tokens: 3786754 in / 74860 out. Note: delivery adds ask.__wrapped__ = _ask_in_scope for source-inspecting tests. |
