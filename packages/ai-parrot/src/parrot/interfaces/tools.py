@@ -19,7 +19,7 @@ from parrot.tools.dataset_manager.agent_file import (
     load_agent_datasets_file,
     merge_agent_datasets,
 )
-from parrot.tools.dataset_manager.config import DatasourceSpec
+from parrot.tools.dataset_manager.config import DatasourceSpec, SemanticRequirement
 from parrot.tools.dataset_manager.tool import DatasetManager
 from parrot.tools.manager import get_toolkit_owner
 from parrot.tools.resolver import get_toolkit_resolver
@@ -533,6 +533,20 @@ class ToolInterface:
         is_file_spec = file_state is not None and file_state["effective_spec"] is spec
         existing = file_state["live_manager"] if is_file_spec else getattr(self, "_dataset_manager", None)
         reused = isinstance(existing, DatasetManager)
+        # FEAT-1049: partition semantic requirements from physical descriptors before any
+        # manager state changes. The physical adapter cannot validate a semantic alias, so
+        # the full projected list (file merge already applied) is validated once here —
+        # duplicate aliases and incompatible contexts never reach replay or the manager.
+        try:
+            semantic_requests, physical_datasources = self._partition_semantic_datasources(datasources)
+        except ValueError as exc:
+            self._record_tooling_failure(spec.slug, str(exc))
+            return registered
+        if semantic_requests and has_contexts:
+            self._record_tooling_failure(
+                spec.slug, "invalid_semantic_requirement: contexts cannot be combined with semantic datasources"
+            )
+            return registered
         if reused:
             dataset_manager = existing
             if is_file_spec:
@@ -556,12 +570,69 @@ class ToolInterface:
             registered.extend(tool.name for tool in tools)
         if has_contexts and (not is_file_spec or not reused):
             dataset_manager.contexts = dict(contexts)  # FEAT-949: activated per user session, not replayed here
-        replayed = await dataset_manager.replay_datasources(datasources)
+        if semantic_requests:
+            # Requirements transfer through manager-owned state on both construction and
+            # reuse. Activation needs an effective catalog; without one the aliases stay
+            # reserved and the requirement is reported with a safe location. No data is
+            # fetched at setup: binding happens per caller on the private session manager.
+            if dataset_manager.data_catalog is None:
+                for location, _requirement in semantic_requests:
+                    self._record_tooling_failure(
+                        f"dataset_manager:{location}", "invalid_semantic_requirement: missing effective data catalog"
+                    )
+            else:
+                try:
+                    dataset_manager._reserve_semantic_datasets(
+                        [requirement for _location, requirement in semantic_requests]
+                    )
+                except ValueError as exc:
+                    self._record_tooling_failure(spec.slug, str(exc))
+        replayed = await dataset_manager.replay_datasources(physical_datasources)
         replayed_names = set(replayed)
-        for identifier, name in self._requested_datasources(datasources):
+        for identifier, name in self._requested_datasources(physical_datasources):
             if name not in replayed_names:
                 self._record_tooling_failure(f"dataset_manager:{identifier}", "datasource not registered")
         return registered
+
+    @staticmethod
+    def _partition_semantic_datasources(
+        datasources: list[Any],
+    ) -> tuple[list[tuple[str, SemanticRequirement]], list[Any]]:
+        """Split validated semantic requirements from ordinary physical descriptors.
+
+        Only a ``SemanticRequirement`` model or a dict with ``kind == "semantic"`` is a
+        requirement; everything else keeps the established physical replay path. The
+        partition is order-independent: file and inline inputs are validated together
+        before any of them reaches the physical adapter.
+
+        Args:
+            datasources: Merged file/inline datasource descriptors.
+
+        Returns:
+            ``(semantic, physical)`` where ``semantic`` holds ``(safe location,
+            requirement)`` pairs and ``physical`` holds the remaining descriptors.
+        """
+        semantic: list[tuple[str, SemanticRequirement]] = []
+        physical: list[Any] = []
+        adapter = TypeAdapter(SemanticRequirement)
+        for index, raw in enumerate(datasources):
+            is_requirement = isinstance(raw, SemanticRequirement)
+            if not is_requirement and (not isinstance(raw, dict) or raw.get("kind") != "semantic"):
+                physical.append(raw)
+                continue
+            location = f"datasources.{index}"
+            try:
+                requirement = raw if is_requirement else adapter.validate_python(raw)
+            except ValidationError:
+                # Only the index is exposed; never raw values or hidden names.
+                raise ValueError(f"invalid_semantic_requirement: {location}") from None
+            semantic.append((location, requirement))
+        seen: dict[str, str] = {}
+        for location, requirement in semantic:
+            first = seen.setdefault(requirement.name, location)
+            if first != location:
+                raise ValueError(f"invalid_semantic_requirement: {location} duplicates a semantic alias")
+        return semantic, physical
 
     def _validate_reused_dataset_manager(
         self,
@@ -619,10 +690,17 @@ class ToolInterface:
 
     @classmethod
     def _requested_datasources(cls, datasources: list[Any]) -> list[tuple[str, str | None]]:
-        """Return safe failure identifiers and validated names for replay comparison."""
+        """Return safe failure identifiers and validated names for replay comparison.
+
+        Semantic requirements are partitioned before physical replay, so they never
+        appear here; any that slip through are skipped rather than reported as a
+        spurious physical replay failure.
+        """
         adapter = TypeAdapter(DatasourceSpec)
         requested: list[tuple[str, str | None]] = []
         for index, raw in enumerate(datasources):
+            if isinstance(raw, SemanticRequirement) or (isinstance(raw, dict) and raw.get("kind") == "semantic"):
+                continue
             try:
                 descriptor = adapter.validate_python(raw)
             except ValidationError:
