@@ -340,6 +340,7 @@ class TestJoin:
         assert len(df) == 2
         # First row has no outcome (pandas represents as NaN)
         import pandas as pd
+
         assert pd.isna(df.iloc[0]["outcome"])
         # Second row is merged
         assert df.iloc[1]["outcome"] == "merged"
