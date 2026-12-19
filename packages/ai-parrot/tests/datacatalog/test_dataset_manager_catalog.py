@@ -17,6 +17,7 @@ from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope, _caller, bind_caller
 from parrot.datacatalog.catalog import DataCatalog, CatalogView
 from parrot.datacatalog.models import (
+    CatalogAccessDenied,
     CatalogEntry,
     CatalogGrant,
     Confidentiality,
@@ -25,7 +26,7 @@ from parrot.datacatalog.models import (
 )
 from parrot.datacatalog.store import InMemoryCatalogStore
 from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
-from parrot.tools.dataset_manager.config import DatasetManagerConfig
+from parrot.tools.dataset_manager.config import DatasetManagerConfig, SemanticRequirement
 from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
 from parrot.tools.dataset_manager.tool import DatasetEntry, DatasetManager
 
@@ -150,7 +151,7 @@ def _recording_manager(
 
 @pytest.mark.asyncio
 async def test_load_catalog_registers_view(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Core-only deployments must retain their current contract even without semantic execution."""
+    """Exercise no-catalog, anonymous public-only, single-tenant, and multi-tenant replay."""
     monkeypatch.setenv("TEST_CATALOG_PG_DSN", "postgresql://readonly@db.local/ref")
     monkeypatch.setenv("TEST_CATALOG_FIN_DSN", "postgresql://readonly@db.local/fin")
 
@@ -335,7 +336,7 @@ def test_dataset_manager_catalog_normalization_and_admin_tool_guards() -> None:
 
 
 def test_dataset_manager_config_catalog_grant_and_validators() -> None:
-    """Core-only deployments must retain their current contract even without semantic execution."""
+    """DatasetManagerConfig accepts CatalogGrant, rejects TRUSTED_INTERNAL, and keeps validators."""
     default_cfg = DatasetManagerConfig()
     assert default_cfg.data_catalog is None
 
@@ -432,7 +433,7 @@ def test_dataset_manager_config_catalog_grant_and_validators() -> None:
     ],
 )
 def test_bidirectional_fresh_process_imports_and_schemas(import_script: str) -> None:
-    """Core-only deployments must retain their current contract even without semantic execution."""
+    """Importing config/models and catalog/tool in either order avoids cycles and builds full schemas."""
     src_root = str(Path(__file__).resolve().parents[2] / "src")
     env = os.environ.copy()
     existing_pythonpath = env.get("PYTHONPATH", "")
@@ -450,7 +451,7 @@ def test_bidirectional_fresh_process_imports_and_schemas(import_script: str) -> 
 
 @pytest.mark.asyncio
 async def test_replay_reads_the_slug_of_the_source_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Core-only deployments must retain their current contract even without semantic execution."""
+    """A catalog entry's ``source_tenant`` selects the QuerySource schema that owns the slug."""
     import pandas as pd
 
     from parrot.datacatalog.catalog import CatalogView
@@ -803,244 +804,101 @@ async def test_session_provenance_keyed_only_store(monkeypatch: pytest.MonkeyPat
     assert "sales" not in session._snapshot_seeds
 
 
+def _semantic_caller(user_id: str = "analyst-1") -> CallerScope:
+    """Build an authenticated caller whose permission context belongs to the same subject."""
+    session = UserSession(user_id=user_id, tenant_id="acme", roles=frozenset({"analyst"}))
+    return CallerScope(user_id=user_id, tenants=frozenset({"acme"}), permission_context=PermissionContext(session=session))
+
+
+async def _semantic_store() -> tuple[InMemoryCatalogStore, dict[str, str]]:
+    """Store one physical table, one curated slug and two publications (one mapped to the slug)."""
+    store = InMemoryCatalogStore()
+    ids: dict[str, str] = {}
+
+    async def _save(name: str, payload: dict[str, object], **extra: object) -> None:
+        entry = {"name": name, "category": "finance", "confidentiality": Confidentiality.INTERNAL, "payload": payload}
+        ids[name] = (await store.save(CatalogEntry.model_validate({**entry, **extra}))).entry_id
+
+    table = {"kind": "table", "name": "orders", "table": "public.orders", "driver": "pg"}
+    await _save("orders", table, connection_env="TEST_CATALOG_PG_DSN")
+    await _save("curated", {"kind": "query_slug", "name": "curated", "slug": "curated_slug"})
+    await _save("sales_model", {"kind": "semantic_model", "model": "orders", "tables": {"orders": ids["orders"]}})
+    await _save("slug_model", {"kind": "semantic_model", "model": "orders", "tables": {"orders": ids["curated"]}})
+    return store, ids
+
+
 @pytest.mark.asyncio
 async def test_semantic_catalog_access(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Exercise actual physical replay beside a declared model and a curated slug."""
-    import pandas as pd
-    from parrot.datacatalog.models import CatalogEntry, ResolvedEntry, SemanticPublication
-    from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
-    from parrot.tools.dataset_manager.tool import DatasetManager
-
-    # Setup: Create a store with both physical tables and semantic publications
-    store = InMemoryCatalogStore()
-
-    # Add physical table entry (without connection_env to avoid actual DB connection)
-    await store.save(
-        CatalogEntry.model_validate(
-            {
-                "name": "orders",
-                "tenant": None,
-                "category": "finance",
-                "confidentiality": Confidentiality.INTERNAL,
-                "payload": {
-                    "kind": "table",
-                    "name": "orders",
-                    "table": "public.orders",
-                    "driver": "pg",
-                },
-            }
-        )
-    )
-
-    # Add semantic publication entry
-    await store.save(
-        CatalogEntry.model_validate(
-            {
-                "name": "sales_analytics",
-                "tenant": None,
-                "category": "analytics",
-                "confidentiality": Confidentiality.INTERNAL,
-                "payload": {
-                    "kind": "semantic_model",
-                    "model": "orders",
-                    "tables": {"public.orders": "orders-entry-id"},
-                },
-            }
-        )
-    )
-
-    # Add curated slug entry
-    await store.save(
-        CatalogEntry.model_validate(
-            {
-                "name": "curated_sales",
-                "tenant": None,
-                "category": "finance",
-                "confidentiality": Confidentiality.INTERNAL,
-                "payload": {
-                    "kind": "query_slug",
-                    "name": "curated_sales",
-                    "slug": "global_sales_slug",
-                },
-            }
-        )
-    )
-
-    # Test 1: Physical replay works independently of semantic publications
+    """Declarations bind only a complete physical graph; publications and slugs never leak into it."""
+    monkeypatch.setenv("TEST_CATALOG_PG_DSN", "postgresql://readonly@db.local/ref")
+    store, ids = await _semantic_store()
     catalog = DataCatalog(store)
-    dm = DatasetManager(data_catalog=catalog)
+    caller = _semantic_caller()
 
-    # Mock the add_table_source to track calls (and avoid actual DB connection)
-    add_table_calls = []
+    # Ordinary replay registers the table and the slug, never a publication.
+    manager, calls = _recording_manager(monkeypatch, data_catalog=catalog)
+    assert sorted(await manager.load_catalog(caller)) == ["curated", "orders"]
+    assert len(calls) == 2
 
-    async def mock_add_table_source(name: str, table: str, driver: str, **kwargs):
-        add_table_calls.append((name, table, driver, kwargs))
-        return "ok"
+    publication, view = await catalog.resolve_semantic_binding(caller, "sales_model")
+    assert publication.entry.entry_id == ids["sales_model"]
+    assert [resolved.entry.entry_id for resolved in view.entries] == [ids["orders"]]
 
-    monkeypatch.setattr(dm, "add_table_source", mock_add_table_source)
+    # A curated slug cannot satisfy a physical dependency.
+    with pytest.raises(CatalogAccessDenied):
+        await catalog.resolve_semantic_binding(caller, "slug_model")
+    # A grant that hides the table denies the publication, without naming the table.
+    pinned = DataCatalog(store, grant=CatalogGrant(names=["sales_model"]))
+    with pytest.raises(CatalogAccessDenied) as denied:
+        await pinned.resolve_semantic_binding(caller, "sales_model")
+    assert "orders" not in str(denied.value)
+    with pytest.raises(CatalogAccessDenied):
+        await catalog.resolve_semantic_binding(CallerScope(user_id=None, tenants=frozenset()), "sales_model")
 
-    # Mock add_dataset to track calls
-    add_dataset_calls = []
-
-    async def mock_add_dataset(name: str, **kwargs):
-        add_dataset_calls.append((name, kwargs))
-        return "ok"
-
-    monkeypatch.setattr(dm, "add_dataset", mock_add_dataset)
-
-    # Load catalog - should register physical tables but not semantic publications
-    caller = CallerScope(user_id="test-user", tenants=frozenset({"test"}))
-    registered = await dm.load_catalog(caller)
-
-    # Physical table should be registered
-    assert "orders" in registered
-    assert any(call[0] == "orders" for call in add_table_calls)
-
-    # Test 2: Curated slugs work independently
-    # Clear and reload
-    dm2 = DatasetManager(data_catalog=catalog)
-    monkeypatch.setattr(dm2, "add_table_source", mock_add_table_source)
-    monkeypatch.setattr(dm2, "add_dataset", mock_add_dataset)
-
-    add_table_calls.clear()
-    add_dataset_calls.clear()
-
-    registered2 = await dm2.load_catalog(caller)
-
-    # Curated slug should be registered
-    assert "curated_sales" in registered2
-    assert any(call[0] == "curated_sales" for call in add_dataset_calls)
-
-    # Test 3: Semantic publications are NOT registered through ordinary replay
-    # (they require explicit binding via resolve_semantic_binding)
-    assert "sales_analytics" not in registered2
-    assert not any(call[0] == "sales_analytics" for call in add_dataset_calls)
-
-    # Test 4: Forced tenant filters remain for physical dependencies
-    # Add a tenant-specific entry (also without connection_env)
-    await store.save(
-        CatalogEntry.model_validate(
-            {
-                "name": "tenant_orders",
-                "tenant": "epson",
-                "category": "finance",
-                "confidentiality": Confidentiality.INTERNAL,
-                "payload": {
-                    "kind": "table",
-                    "name": "tenant_orders",
-                    "table": "epson.orders",
-                    "driver": "pg",
-                },
-            }
-        )
-    )
-
-    # Test with epson tenant
-    epson_caller = CallerScope(user_id="epson-user", tenants=frozenset({"epson"}))
-    dm3 = DatasetManager(data_catalog=catalog)
-
-    add_table_calls.clear()
-    monkeypatch.setattr(dm3, "add_table_source", mock_add_table_source)
-
-    registered3 = await dm3.load_catalog(epson_caller)
-
-    # Tenant-specific table should be registered with tenant filter
-    assert "tenant_orders" in registered3
-    tenant_call = next((call for call in add_table_calls if call[0] == "tenant_orders"), None)
-    assert tenant_call is not None
-    # The metadata should contain tenant information
-    assert "epson" in str(tenant_call[3].get("metadata", {}))
+    # Strict declarations, and a protected name is never taken over by an alias.
+    with pytest.raises(ValidationError):
+        SemanticRequirement(kind="semantic", name="alias", catalog_ref="sales_model", sql="select 1")
+    declaration = {"kind": "semantic", "name": "orders", "catalog_ref": "sales_model"}
+    occupied = DatasetManager(data_catalog=catalog)
+    occupied._datasets["orders"] = DatasetEntry(name="orders", df=pd.DataFrame({"a": [1]}))
+    with pytest.raises(ValueError, match="invalid_semantic_requirement"):
+        occupied._reserve_semantic_datasets([declaration])
+    assert not occupied._semantic_aliases
 
 
 @pytest.mark.asyncio
 async def test_semantic_catalog_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test that slug references cannot satisfy physical dependencies."""
-    from parrot.datacatalog.models import CatalogEntry
-    from parrot.tools.dataset_manager.tool import DatasetManager
+    """Grants are read fresh, store failures grant nothing and a missing satellite isolates the alias."""
+    monkeypatch.setenv("TEST_CATALOG_PG_DSN", "postgresql://readonly@db.local/ref")
+    store, ids = await _semantic_store()
+    catalog = DataCatalog(store, ttl=3600)
+    caller = _semantic_caller()
+    declaration = {"kind": "semantic", "name": "alias", "catalog_ref": "sales_model"}
 
-    # Setup: Create a store with mixed entry types
-    store = InMemoryCatalogStore()
+    def _unavailable(*args: object, **kwargs: object) -> None:
+        raise ImportError("ai-parrot-semantic")
 
-    # Add a physical table (without connection_env to avoid actual DB connection)
-    await store.save(
-        CatalogEntry.model_validate(
-            {
-                "name": "physical_table",
-                "tenant": None,
-                "category": "reference",
-                "confidentiality": Confidentiality.PUBLIC,
-                "payload": {
-                    "kind": "table",
-                    "name": "physical_table",
-                    "table": "public.physical_table",
-                    "driver": "pg",
-                },
-            }
-        )
-    )
+    # Without the satellite the alias is reserved but never bound; physical data still loads.
+    monkeypatch.setattr("parrot.tools.dataset_manager.tool.lazy_import", _unavailable)
+    manager, _ = _recording_manager(monkeypatch, data_catalog=catalog)
+    manager._reserve_semantic_datasets([declaration])
+    manager.set_semantic_toolkit(object(), connections={"warehouse": "TEST_CATALOG_PG_DSN"})
+    assert sorted(await manager.load_catalog(caller)) == ["curated", "orders"]
+    assert manager._semantic_unavailable() == "semantic_unavailable"
+    assert not manager._semantic_bindings and "alias" not in manager._datasets
+    # A fresh manager carries no reservation over.
+    assert not DatasetManager(data_catalog=catalog)._semantic_aliases
 
-    # Add a curated slug
-    await store.save(
-        CatalogEntry.model_validate(
-            {
-                "name": "curated_slug",
-                "tenant": None,
-                "category": "finance",
-                "confidentiality": Confidentiality.INTERNAL,
-                "payload": {
-                    "kind": "query_slug",
-                    "name": "curated_slug",
-                    "slug": "test_slug",
-                },
-            }
-        )
-    )
+    # The cached ordinary view is warm, yet a deleted table is denied immediately.
+    await catalog.resolve(caller)
+    await catalog.resolve_semantic_binding(caller, "sales_model")
+    await store.delete(ids["orders"])
+    with pytest.raises(CatalogAccessDenied):
+        await catalog.resolve_semantic_binding(caller, "sales_model")
 
-    catalog = DataCatalog(store)
-    dm = DatasetManager(data_catalog=catalog)
+    async def _broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("store down")
 
-    # Mock registration methods
-    add_table_calls = []
-    add_dataset_calls = []
-
-    async def mock_add_table_source(name: str, table: str, driver: str, **kwargs):
-        add_table_calls.append((name, table, driver, kwargs))
-        return "ok"
-
-    async def mock_add_dataset(name: str, **kwargs):
-        add_dataset_calls.append((name, kwargs))
-        return "ok"
-
-    monkeypatch.setattr(dm, "add_table_source", mock_add_table_source)
-    monkeypatch.setattr(dm, "add_dataset", mock_add_dataset)
-
-    # Load catalog
-    caller = CallerScope(user_id="test-user", tenants=frozenset({"test"}))
-    registered = await dm.load_catalog(caller)
-
-    # Both should be registered independently
-    assert "physical_table" in registered
-    assert "curated_slug" in registered
-
-    # Verify they use different registration paths
-    assert any(call[0] == "physical_table" for call in add_table_calls)
-    assert any(call[0] == "curated_slug" for call in add_dataset_calls)
-
-    # Test revocation: delete physical table
-    physical_entry = next(entry for entry in store._entries.values() if entry.name == "physical_table")
-    await store.delete(physical_entry.entry_id)
-
-    # Reload - physical table should not be registered
-    dm2 = DatasetManager(data_catalog=DataCatalog(store))
-    monkeypatch.setattr(dm2, "add_table_source", mock_add_table_source)
-    monkeypatch.setattr(dm2, "add_dataset", mock_add_dataset)
-
-    add_table_calls.clear()
-    add_dataset_calls.clear()
-
-    registered2 = await dm2.load_catalog(caller)
-
-    assert "physical_table" not in registered2
-    assert "curated_slug" in registered2  # slug should still work
-    assert not any(call[0] == "physical_table" for call in add_table_calls)
-    assert any(call[0] == "curated_slug" for call in add_dataset_calls)
+    monkeypatch.setattr(store, "list", _broken)
+    with pytest.raises(RuntimeError, match="store down"):
+        await catalog.resolve_semantic_binding(caller, "sales_model")
