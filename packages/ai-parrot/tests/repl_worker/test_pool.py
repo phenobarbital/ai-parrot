@@ -1737,6 +1737,188 @@ class TestReplPoolRegistry:
             await registry.shutdown()
 
 
+class TestLeaseRetirement:
+    """FEAT-1046 M5b: leased session retirement stays scoped and graceful."""
+
+    async def test_end_session_on_unused_leased_clone_creates_nothing(self, report_dir):
+        """An unused lease provider is not entered by an end-session request."""
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        registry = await _registry()
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir)
+        entered: list[bool] = []
+
+        def provider():
+            entered.append(True)
+            return registry.lease(_session_key(), "r1")
+
+        try:
+            clone = source.create_session_clone()
+            clone._repl_lease_provider = provider
+            assert await clone.end_session() == "no_worker"
+            assert entered == [] and clone._worker_pool is None
+            await clone.aclose()
+        finally:
+            await source.aclose()
+            await registry.shutdown()
+
+    async def test_scheduled_retirement_runs_after_materialization(self, report_dir):
+        """Final host reads remain available until the leased clone closes."""
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        registry = await _registry()
+        source = PythonPandasTool(dataframes={"sales": pd.DataFrame({"a": [1, 2]})}, report_dir=report_dir)
+
+        def provider():
+            return registry.lease(_session_key(), "r1")
+
+        try:
+            clone = source.create_session_clone()
+            clone._repl_lease_provider = provider
+            assert (await clone.get_var("sales"))["a"].sum() == 3
+            handle = await clone._get_worker_handle()
+            assert await clone.end_session() == "scheduled"
+            assert await clone.end_session() == "scheduled"
+            assert (await clone.get_var("sales"))["a"].sum() == 3
+            assert (await clone._execute("answer = 42"))["status"] == "error"
+            await clone.aclose()
+            assert not handle.is_alive
+        finally:
+            await source.aclose()
+            await registry.shutdown()
+
+    async def test_retirement_keeps_agent_pool_and_other_sessions(self, report_dir):
+        """Retiring one leased assignment leaves its sibling assignment alive."""
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        registry = await _registry()
+        source = PythonPandasTool(dataframes={"sales": pd.DataFrame({"a": [1]})}, report_dir=report_dir)
+        first_key, second_key = _session_key(), _session_key(principal="other")
+
+        def first_provider():
+            return registry.lease(first_key, "r1")
+
+        def second_provider():
+            return registry.lease(second_key, "r1")
+
+        try:
+            first = source.create_session_clone()
+            first._repl_lease_provider = first_provider
+            second = source.create_session_clone()
+            second._repl_lease_provider = second_provider
+            await first.get_var("sales")
+            await second.get_var("sales")
+            other_handle = await second._get_worker_handle()
+            assert await first.end_session() == "scheduled"
+            await first.aclose()
+            assert registry._is_registered("analyst") and other_handle.is_alive
+            assert (await second.get_var("sales"))["a"].sum() == 1
+            await second.aclose()
+        finally:
+            await source.aclose()
+            await registry.shutdown()
+
+    async def test_next_turn_gets_fresh_namespace(self, report_dir):
+        """The next turn for a retired lease obtains a new worker generation."""
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        registry = await _registry()
+        source = PythonPandasTool(dataframes={"sales": pd.DataFrame({"a": [1]})}, report_dir=report_dir)
+        key = _session_key()
+
+        def provider():
+            return registry.lease(key, "r1")
+
+        try:
+            first = source.create_session_clone()
+            first._repl_lease_provider = provider
+            await first.get_var("sales")
+            original = await first._get_worker_handle()
+            assert await first.end_session() == "scheduled"
+            await first.aclose()
+
+            second = source.create_session_clone()
+            second._repl_lease_provider = provider
+            await second.get_var("sales")
+            replacement = await second._get_worker_handle()
+            assert replacement is not original and replacement.generation != original.generation
+            await second.aclose()
+        finally:
+            await source.aclose()
+            await registry.shutdown()
+
+    async def test_retire_racing_ttl_shutdown_and_cancel_reaps_once(self, report_dir, process_budget):
+        """Cancellation, an idle sweep, and shutdown retain one cleanup and release one slot."""
+        registry = await _registry(idle_ttl_seconds=1, drain_timeout_seconds=1)
+        pool = registry._pools["analyst"]
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def turn() -> None:
+            async with registry.lease(_session_key(), "r1"):
+                entered.set()
+                await finish.wait()
+
+        owner = asyncio.create_task(turn())
+        try:
+            await asyncio.wait_for(entered.wait(), 20)
+            retiring = asyncio.create_task(registry.retire("analyst"))
+            await pool._evict_idle()
+            retiring.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await retiring
+            finish.set()
+            await owner
+            await registry.shutdown()
+            assert process_budget.in_use == 0
+        finally:
+            finish.set()
+            if not owner.done():
+                await owner
+            await registry.shutdown()
+
+    async def test_delayed_cleanup_never_detaches_replacement(self, report_dir):
+        """A stale generation cannot remove an assignment refreshed by a later turn."""
+        registry = await _registry()
+        key = _session_key()
+        try:
+            async with registry.lease(key, "r1"):
+                pass
+            assignment = registry._assignments[key]
+            generation = assignment.generation
+            assignment.generation = "replacement"
+            await registry._discard(key, assignment, generation)
+            assert registry._assignments[key] is assignment and assignment.pool.holds(assignment.token)
+            assignment.generation = generation
+        finally:
+            await registry.shutdown()
+
+    async def test_invalidate_still_kills_immediately(self, report_dir):
+        """Revocation remains the forced-kill path, never a graceful lease exit."""
+        registry = await _registry()
+        key = _session_key()
+        entered, finish = asyncio.Event(), asyncio.Event()
+        held = []
+
+        async def turn() -> None:
+            async with registry.lease(key, "r1") as handle:
+                held.append(handle)
+                entered.set()
+                await finish.wait()
+
+        owner = asyncio.create_task(turn())
+        try:
+            await asyncio.wait_for(entered.wait(), 20)
+            await registry.invalidate(key.tenant, key.principal, key.login)
+            assert not held[0].is_alive and held[0]._retirement_outcome is None
+            finish.set()
+            await owner
+        finally:
+            finish.set()
+            if not owner.done():
+                await owner
+            await registry.shutdown()
+
+
 class TestReplPoolTelemetry:
     """FEAT-1046 M4: bounded telemetry, redacted logs, OTel-optional fallback."""
 
