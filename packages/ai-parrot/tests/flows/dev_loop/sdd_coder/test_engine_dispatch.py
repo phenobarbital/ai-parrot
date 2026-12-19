@@ -148,9 +148,7 @@ async def test_engine_attempt_cwd_is_task_branch(git_sandbox_feature, noop_probe
 class TestAdmissionRacesAndRetryOwnership:
     """TASK-6641: Exercise admission races and cross-kind retry ownership (FEAT-1047 AC3–5)."""
 
-    async def test_fake_dispatcher_records_backend_effort_predecessor(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_fake_dispatcher_records_backend_effort_predecessor(self, git_sandbox_feature, noop_probe):
         """Fake dispatcher records backend, effective effort, predecessor, ordering and total launches."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
         builder = fake_builder_factory({})
@@ -178,9 +176,7 @@ class TestAdmissionRacesAndRetryOwnership:
         assert call["cwd"] is not None
         assert call["brief"].task_id == "TASK-0001"
 
-    async def test_busy_cheap_reservation_fallback_to_plain(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_busy_cheap_reservation_fallback_to_plain(self, git_sandbox_feature, noop_probe):
         """AC4: Trivial tasks take free plain capacity when cheap is busy."""
         import uuid
 
@@ -197,9 +193,7 @@ class TestAdmissionRacesAndRetryOwnership:
                 RosterSeat(label="plain", backend="codex", model="sonnet"),
             ],
             complexity=ComplexityPolicy(
-                cheap_models=(
-                    CheapModelIdentity(canonical_model="qwen", backend="nova", model="qwen"),
-                ),
+                cheap_models=(CheapModelIdentity(canonical_model="qwen", backend="nova", model="qwen"),),
                 cheap_max_points=0,
             ),
         )
@@ -230,9 +224,7 @@ class TestAdmissionRacesAndRetryOwnership:
                 )
         engine._plan_cache[f"FEAT-549:{execution_id}"] = plan  # noqa: SLF001
 
-        job = await engine.run_chunk(
-            "demo", str(worktree), ["TASK-0001"], execution_id=execution_id
-        )
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
         result = await engine.wait(job.job_id, 5)
 
         task = result.tasks[0]
@@ -240,9 +232,7 @@ class TestAdmissionRacesAndRetryOwnership:
         # Should have used plain seat since cheap was busy
         assert task.attempts[0].seat_label == "plain"
 
-    async def test_fallback_model_substitution_on_failure(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_fallback_model_substitution_on_failure(self, git_sandbox_feature, noop_probe):
         """AC3–AC5: Fallback model substitution on dispatch failure."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
         builder = fake_builder_factory({"nova": "fail"})
@@ -283,9 +273,7 @@ class TestAdmissionRacesAndRetryOwnership:
         # Maximum 2 attempts with 3 seats (rotation stops after exhausting seats)
         assert len(task.attempts) <= 3, "three-launch cap must be enforced"
 
-    async def test_cross_kind_retry_from_mcp_to_native(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_cross_kind_retry_from_mcp_to_native(self, git_sandbox_feature, noop_probe):
         """Cross-kind retry: MCP failure hands off to native strong seat."""
         import uuid
 
@@ -302,12 +290,8 @@ class TestAdmissionRacesAndRetryOwnership:
             ],
             complexity=ComplexityPolicy(
                 strong_models=(
-                    StrongModelIdentity(
-                        canonical_model="mcp", backend="nova", model="mcp-strong"
-                    ),
-                    StrongModelIdentity(
-                        canonical_model="native", backend="native", model="native-strong"
-                    ),
+                    StrongModelIdentity(canonical_model="mcp", backend="nova", model="mcp-strong"),
+                    StrongModelIdentity(canonical_model="native", backend="native", model="native-strong"),
                 )
             ),
         )
@@ -329,16 +313,13 @@ class TestAdmissionRacesAndRetryOwnership:
             return assessment.model_copy(update={"classification": "complex"})
 
         import unittest.mock
+
         with unittest.mock.patch.object(engine, "_compute_assessment", compute_complex):
             plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
 
-        task_id = next(
-            task.task_id for chunk in plan.chunks for task in chunk.tasks if task.seat_label == "mcp"
-        )
+        task_id = next(task.task_id for chunk in plan.chunks for task in chunk.tasks if task.seat_label == "mcp")
 
-        job = await engine.run_chunk(
-            "demo", str(worktree), [task_id], execution_id=execution_id
-        )
+        job = await engine.run_chunk("demo", str(worktree), [task_id], execution_id=execution_id)
         result = await engine.wait(job.job_id, 5)
 
         task_result = result.tasks[0]
@@ -369,9 +350,7 @@ class TestAdmissionRacesAndRetryOwnership:
         # Clean up
         await engine.wait(job1.job_id, 5)
 
-    async def test_stale_plan_rejected_after_head_advance(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_stale_plan_rejected_after_head_advance(self, git_sandbox_feature, noop_probe):
         """Stale plan (HEAD advanced) is rejected and requires re-plan."""
         worktree, feature_branch, base_path, _index_path = git_sandbox_feature
         builder = fake_builder_factory({})

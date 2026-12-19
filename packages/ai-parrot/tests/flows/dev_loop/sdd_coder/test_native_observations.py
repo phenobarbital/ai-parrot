@@ -103,9 +103,7 @@ class TestDispatchedFinishedEvidence:
             ended_at=datetime(2026, 9, 21, 12, 0, 1, tzinfo=timezone.utc).isoformat(),
             terminal=None,
         )
-        ref1 = await engine.record_native_observation(
-            "demo", str(worktree), execution_id, dispatched_obs
-        )
+        ref1 = await engine.record_native_observation("demo", str(worktree), execution_id, dispatched_obs)
         assert ref1.artifact_id == "evt-dispatched-1"
 
         # Record finished evidence
@@ -117,9 +115,7 @@ class TestDispatchedFinishedEvidence:
             ended_at=datetime(2026, 9, 21, 12, 3, 0, tzinfo=timezone.utc).isoformat(),
             terminal="completed",
         )
-        ref2 = await engine.record_native_observation(
-            "demo", str(worktree), execution_id, finished_obs
-        )
+        ref2 = await engine.record_native_observation("demo", str(worktree), execution_id, finished_obs)
         assert ref2.artifact_id == "evt-finished-1"
 
         # Verify exactly one row per event in the events file
@@ -161,9 +157,7 @@ class TestDispatchedFinishedEvidence:
             terminal="failed",
         )
         with pytest.raises(CoderFailure) as excinfo:
-            await engine.record_native_observation(
-                "demo", str(worktree), execution_id, conflicting_obs
-            )
+            await engine.record_native_observation("demo", str(worktree), execution_id, conflicting_obs)
         assert excinfo.value.code == "observation_conflict"
 
         # Original event preserved
@@ -173,9 +167,7 @@ class TestDispatchedFinishedEvidence:
         recorded = json.loads(lines[0])
         assert recorded["payload"]["terminal"] == "completed"
 
-    async def test_one_row_per_event_no_early_release(
-        self, tmp_path: Path, git_sandbox_feature, noop_probe
-    ) -> None:
+    async def test_one_row_per_event_no_early_release(self, tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
         """Multiple observations create one row each, no early release of reservation."""
         worktree, _branch, base_path, _index_path = git_sandbox_feature
         roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
@@ -203,9 +195,7 @@ class TestDispatchedFinishedEvidence:
         pool = engine._executions[execution_id]
         assert prep.attempt_uid in pool._admitted  # noqa: SLF001
 
-    async def test_foreign_uid_rejected(
-        self, tmp_path: Path, git_sandbox_feature, noop_probe
-    ) -> None:
+    async def test_foreign_uid_rejected(self, tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
         """Foreign execution and unknown attempt UIDs are rejected."""
         worktree, _branch, base_path, _index_path = git_sandbox_feature
         roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
@@ -231,9 +221,7 @@ class TestDispatchedFinishedEvidence:
 
         # Unknown attempt
         with pytest.raises(CoderFailure) as excinfo:
-            await engine.record_native_observation(
-                "demo", str(worktree), execution_id, _observation(uuid.uuid4().hex)
-            )
+            await engine.record_native_observation("demo", str(worktree), execution_id, _observation(uuid.uuid4().hex))
         assert excinfo.value.code == "attempt_not_found"
 
     async def test_reservation_not_released_on_observation(
@@ -253,9 +241,7 @@ class TestDispatchedFinishedEvidence:
         prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
 
         # Record observation
-        await engine.record_native_observation(
-            "demo", str(worktree), execution_id, _observation(prep.attempt_uid)
-        )
+        await engine.record_native_observation("demo", str(worktree), execution_id, _observation(prep.attempt_uid))
 
         # Reservation still alive
         pool = engine._executions[execution_id]

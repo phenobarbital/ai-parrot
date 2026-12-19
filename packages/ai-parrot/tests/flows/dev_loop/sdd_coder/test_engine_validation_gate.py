@@ -124,9 +124,7 @@ async def test_gate_runs_after_lint_and_banned_imports_before_merge_lock(git_san
 class TestValidationFailureAndSameSeatRepair:
     """TASK-6641: Simulate validation failure and same-seat repair enabled. Compare new and legacy launch budgets."""
 
-    async def test_validation_failure_triggers_same_seat_repair(
-        self, git_sandbox_feature
-    ):
+    async def test_validation_failure_triggers_same_seat_repair(self, git_sandbox_feature):
         """Validation failure with same-seat repair enabled triggers repair on same seat."""
         worktree, feature_branch, base_path, _ix = git_sandbox_feature
         builder = _recording_builder()
@@ -147,17 +145,13 @@ class TestValidationFailureAndSameSeatRepair:
         # Second call has the failure info
         assert "test_y" in calls[1]["brief"].validation_verdict
 
-    async def test_launch_budget_same_seat_repair_vs_legacy(
-        self, git_sandbox_feature
-    ):
+    async def test_launch_budget_same_seat_repair_vs_legacy(self, git_sandbox_feature):
         """Same-seat repair uses same launch budget as legacy retry-on-other-seat."""
         worktree, _fb, base_path, _ix = git_sandbox_feature
 
         # With same-seat repair enabled
         builder_repair = _recording_builder()
-        engine_repair = _engine(
-            base_path, builder_repair, FakeSupervisor(["failed", "passed"]), repair=True
-        )
+        engine_repair = _engine(base_path, builder_repair, FakeSupervisor(["failed", "passed"]), repair=True)
         task_repair = await _run_one(engine_repair, worktree)
 
         # Should have 2 attempts (1 initial + 1 repair)
@@ -167,9 +161,7 @@ class TestValidationFailureAndSameSeatRepair:
         # Verify same-seat repair behavior: both attempts on same seat
         assert task_repair.attempts[0].seat_label == task_repair.attempts[1].seat_label
 
-    async def test_second_validation_failure_requires_review(
-        self, git_sandbox_feature
-    ):
+    async def test_second_validation_failure_requires_review(self, git_sandbox_feature):
         """Second validation failure on same seat requires review before retry."""
         worktree, _fb, base_path, _ix = git_sandbox_feature
         builder = fake_builder_factory({})
@@ -198,9 +190,7 @@ class TestValidationFailureAndSameSeatRepair:
         assert task.attempts[0].seat_label == task.attempts[1].seat_label
         assert "validation_failed" in task.attempts[1].error
 
-    async def test_validation_red_then_escalation_to_strong(
-        self, git_sandbox_feature
-    ):
+    async def test_validation_red_then_escalation_to_strong(self, git_sandbox_feature):
         """FEAT-1040: validation red after same-seat repair escalates to strong seat."""
         from parrot.flows.dev_loop.sdd_coder.complexity_models import (
             ComplexityPolicy,
@@ -216,9 +206,7 @@ class TestValidationFailureAndSameSeatRepair:
             ],
             complexity=ComplexityPolicy(
                 strong_models=(
-                    StrongModelIdentity(
-                        canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"
-                    ),
+                    StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="codex", model="gpt-5.6-sol"),
                 )
             ),
         )
@@ -234,9 +222,7 @@ class TestValidationFailureAndSameSeatRepair:
         # Both attempts on same seat (same-seat repair)
         assert task.attempts[0].seat_label == task.attempts[1].seat_label
 
-    async def test_three_launch_cap_with_validation_failures(
-        self, git_sandbox_feature
-    ):
+    async def test_three_launch_cap_with_validation_failures(self, git_sandbox_feature):
         """AC5: Three-launch cap is enforced even with validation failures."""
         worktree, _fb, base_path, _ix = git_sandbox_feature
         roster = RosterConfig(
@@ -258,9 +244,7 @@ class TestValidationFailureAndSameSeatRepair:
         # Maximum 3 attempts (initial + 2 retries)
         assert len(task.attempts) <= 3, "three-launch cap must be enforced"
 
-    async def test_same_seat_repair_seeded_from_failed_branch(
-        self, git_sandbox_feature
-    ):
+    async def test_same_seat_repair_seeded_from_failed_branch(self, git_sandbox_feature):
         """Same-seat repair is seeded from the failed branch."""
         worktree, feature_branch, base_path, _ix = git_sandbox_feature
         builder = _recording_builder()
@@ -281,9 +265,7 @@ class TestValidationFailureAndSameSeatRepair:
         )
         assert rc == 0
 
-    async def test_empty_policy_preserves_legacy_validation_behavior(
-        self, git_sandbox_feature
-    ):
+    async def test_empty_policy_preserves_legacy_validation_behavior(self, git_sandbox_feature):
         """Empty ComplexityPolicy preserves legacy validation behavior."""
         from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy
 

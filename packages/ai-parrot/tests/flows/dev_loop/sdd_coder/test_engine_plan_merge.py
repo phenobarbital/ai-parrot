@@ -53,14 +53,10 @@ async def test_engine_plan_from_real_index(git_sandbox_feature, explicit_model_r
 class TestPlanMergeAndOwnership:
     """TASK-6641: Compare full and compact plan models and engine ownership before/after branch reuse."""
 
-    async def test_full_and_compact_plan_models_match(
-        self, git_sandbox_feature, explicit_model_roster, noop_probe
-    ):
+    async def test_full_and_compact_plan_models_match(self, git_sandbox_feature, explicit_model_roster, noop_probe):
         """Full and compact plan projections contain consistent task metadata."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
-        engine = SddCoderEngine(
-            roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path)
-        )
+        engine = SddCoderEngine(roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path))
 
         plan = await engine.plan("demo", str(worktree))
 
@@ -74,9 +70,7 @@ class TestPlanMergeAndOwnership:
             assert task.seat_label is not None
             assert task.native is not None or task.backend is not None
 
-    async def test_engine_ownership_before_and_after_branch_reuse(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_engine_ownership_before_and_after_branch_reuse(self, git_sandbox_feature, noop_probe):
         """Engine ownership is preserved across branch reuse and re-merge."""
         worktree, feature_branch, base_path, _index_path = git_sandbox_feature
         roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
@@ -100,9 +94,7 @@ class TestPlanMergeAndOwnership:
         assert result2.outcome == "merged"
         assert result2.task_id == "TASK-0001"
 
-    async def test_branch_reuse_preserves_attempt_uid(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_branch_reuse_preserves_attempt_uid(self, git_sandbox_feature, noop_probe):
         """Branch reuse preserves the original attempt UID."""
         worktree, feature_branch, base_path, _index_path = git_sandbox_feature
         roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
@@ -118,9 +110,7 @@ class TestPlanMergeAndOwnership:
         assert result.outcome == "merged"
         assert result.attempts[0].attempt_uid == original_uid
 
-    async def test_remerge_after_conflict_preserves_ownership(
-        self, git_sandbox_feature, noop_probe
-    ):
+    async def test_remerge_after_conflict_preserves_ownership(self, git_sandbox_feature, noop_probe):
         """Re-merge after conflict resolution preserves engine ownership."""
         worktree, feature_branch, base_path, _index_path = git_sandbox_feature
         roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")])
@@ -147,9 +137,7 @@ class TestPlanMergeAndOwnership:
     ):
         """Compact plan projection excludes internal engine fields."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
-        engine = SddCoderEngine(
-            roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path)
-        )
+        engine = SddCoderEngine(roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path))
 
         plan = await engine.plan("demo", str(worktree))
 
@@ -167,9 +155,7 @@ class TestPlanMergeAndOwnership:
     ):
         """Plan assessments are preserved when using cached plan."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
-        engine = SddCoderEngine(
-            roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path)
-        )
+        engine = SddCoderEngine(roster=explicit_model_roster, probe=noop_probe, worktree_base_path=str(base_path))
 
         plan1 = await engine.plan("demo", str(worktree))
         plan2 = await engine.plan("demo", str(worktree))
