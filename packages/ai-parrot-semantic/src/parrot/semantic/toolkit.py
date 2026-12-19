@@ -26,7 +26,7 @@ from .engines import compile as compile_query_sql
 from parrot.tools.dataset_manager.sources.resolver import PhysicalResources
 
 from .errors import SemanticAccessError, SemanticError, SemanticPolicyError, SemanticResultError
-from .execution import ConnectionResolver, Executor
+from .execution import ConnectionResolver, Executor, expect_authorized_sql
 from .handoff import GovernedDatasetSink, GovernedSinkRegistry, build_read_authorizer
 from .governance.pbac import PbacGate
 from .governance.pipeline import GovernancePipeline, subject_digest
@@ -290,8 +290,14 @@ class SemanticLayerToolkit(AbstractToolkit):
         await self._pbac.authorize_manifest(context, loaded)
         return loaded, frozenset(context.roles)
 
-    async def _run_governed(self, query: SemanticQuery, *, execute: bool) -> SemanticQueryResult | dict:
-        """Run the shared manifest-authorize, compile, govern, audit pipeline."""
+    async def _run_governed(
+        self,
+        query: SemanticQuery,
+        *,
+        execute: bool,
+        binding: Any | None = None,
+    ) -> SemanticQueryResult | dict:
+        """Validate members and audit final SQL. Bound queries recheck access and suppress retained handles."""
         started = perf_counter()
         loaded = self._models.get(query.model)
         compiled_sql: str | None = None
@@ -315,6 +321,34 @@ class SemanticLayerToolkit(AbstractToolkit):
                 # Callers see the pre-RLS compiled SQL; governed SQL (RLS literals, hidden
                 # physical columns) is recorded only in the audit entry.
                 return {"sql": compiled_sql, "audit_id": audit_id, "members": list(governed.members)}
+
+            # Bound path: recheck access, audit authorized SQL, suppress retained handles
+            if binding is not None:
+                # First authorization: get the approved plan from the binding
+                authorized = await binding.authorize_semantic_plan(governed)
+                # Open the private expectation scope with the authorized SQL
+                with expect_authorized_sql(authorized.sql):
+                    # Second check: executor reauthorizes the original governed plan
+                    rows, row_count, truncated, duration_ms, columns = await self._executor.run_with_columns(
+                        governed, connection=loaded.policy.connection, binding=binding
+                    )
+                # Audit the authorized plan (the SQL actually dispatched)
+                audit_id = await self._audit(
+                    loaded, expanded, authorized, compiled_sql, "ok", None, started, row_count
+                )
+                # Suppress retained handle on bound path
+                return SemanticQueryResult(
+                    columns=columns,
+                    rows=rows,
+                    row_count=row_count,
+                    truncated=truncated,
+                    duration_ms=duration_ms,
+                    compiled_sql=compiled_sql,
+                    audit_id=audit_id,
+                    result_id=None,
+                )
+
+            # Unbound path: legacy executor call without binding
             rows, row_count, truncated, duration_ms, columns = await self._executor.run_with_columns(
                 governed, connection=loaded.policy.connection
             )
