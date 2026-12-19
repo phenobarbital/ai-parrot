@@ -121,7 +121,7 @@ class _StudioSkillsImportLegacyMixin:
             )
 
         markdown = _compose_skill_markdown(entry)
-        error = _validate_skill_markdown(markdown)
+        error = _validate_skill_markdown(markdown, max_tokens=self._agent_skill_max_tokens(agent_name))
         if error:
             return self._error(error, status=422, code="invalid_frontmatter")
 

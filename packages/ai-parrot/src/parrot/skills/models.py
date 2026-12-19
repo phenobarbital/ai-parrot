@@ -122,12 +122,22 @@ class SkillLoadReject(BaseModel):
     max_tokens: int | None = None
 
 
+class SkillTriggerConflict(BaseModel):
+    """A registered skill whose triggers were partly taken by earlier skills."""
+
+    path: Path
+    name: str
+    skipped_triggers: list[str]
+    owners: dict[str, str]
+
+
 class SkillLoadReport(BaseModel):
     """Agent/view discovery result at the effective body limit."""
 
     max_tokens: int
     loaded: list[str]
     rejected: list[SkillLoadReject]
+    trigger_conflicts: list[SkillTriggerConflict] = []
 
 
 @dataclass

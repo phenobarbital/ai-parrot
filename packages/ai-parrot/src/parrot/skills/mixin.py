@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, TYPE_CHECKING, Union
 from parrot.utils.tenancy import select_request_tenant
 
-from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport
+from .models import Skill, SkillCategory, SkillDefinition, SkillLoadReject, SkillLoadReport, SkillTriggerConflict
 from .parsers import resolve_skill_max_tokens
 from .resolver import SkillTurn, SkillTurnResolver
 from .routing import SkillRouter, SkillRoutingIndex
@@ -200,19 +200,23 @@ class SkillRegistryMixin:
         view = self.current_skill_view(tenant)
         loaded = [skill.name for skill in view.list_skills()] if view is not None else []
         rejected: List[SkillLoadReject] = []
+        conflicts: List[SkillTriggerConflict] = []
         global_registry = self.__dict__.get("_skill_file_registry")
         if global_registry is not None:
             rejected.extend(global_registry.rejects)
+            conflicts.extend(global_registry.trigger_conflicts)
 
         resolved = self._resolve_tenant(tenant)
         tenant_registry = self.__dict__.get("_tenant_registries", {}).get(resolved)
         if tenant_registry is not None:
             rejected.extend(tenant_registry.rejects)
+            conflicts.extend(tenant_registry.trigger_conflicts)
 
         return SkillLoadReport(
             max_tokens=self._effective_skill_max_tokens(),
             loaded=loaded,
             rejected=list(rejected),
+            trigger_conflicts=list(conflicts),
         )
 
     async def _rebuild_skill_routing_indexes(self) -> None:

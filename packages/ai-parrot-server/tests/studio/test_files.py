@@ -199,6 +199,61 @@ class TestStudioFiles:
         assert response.status == 422
         assert (await _decode(response))["code"] == "invalid_frontmatter"
 
+    async def test_studio_put_validates_at_agent_limit(self, app, registry, monkeypatch):
+        """A registered bot class with ``skill_max_tokens = 50``: a 100-token
+        skill PUT -> 422; a bot without the attribute -> accepted at the
+        deployment default."""
+        from parrot.bots.basic import BasicBot
+
+        class LimitedBot(BasicBot):
+            skill_max_tokens = 50
+
+        registry.register(
+            "limited-agent",
+            LimitedBot,
+            bot_config=BotConfig(
+                name="limited-agent",
+                class_name="LimitedBot",
+                module="parrot.bots.basic",
+                origin="factory",
+                config={"created_by": "1"},
+            ),
+        )
+        _register_agent(registry)  # "my-agent": plain BasicBot, no skill_max_tokens
+
+        big_skill = (
+            "---\n"
+            "name: big-skill\n"
+            "description: A skill over the agent limit.\n"
+            "triggers:\n"
+            "  - /bigskill\n"
+            "---\n\n"
+            + "word " * 100
+        )
+        monkeypatch.setattr("parrot.skills.parsers._count_tokens", lambda _body: 100)
+
+        handler = _make_handler(
+            app,
+            method="PUT",
+            path="/x",
+            match_info=_mi(name="limited-agent", kind="skills", filename="big-skill.md"),
+            json_body={"content": big_skill},
+        )
+        response = await _unwrap(StudioFilesHandler.put)(handler)
+        assert response.status == 422
+        assert (await _decode(response))["code"] == "invalid_frontmatter"
+
+        # Same content against an agent without the attribute: deployment default applies.
+        handler = _make_handler(
+            app,
+            method="PUT",
+            path="/x",
+            match_info=_mi(kind="skills", filename="big-skill.md"),
+            json_body={"content": big_skill},
+        )
+        response = await _unwrap(StudioFilesHandler.put)(handler)
+        assert response.status == 200, await _decode(response)
+
     async def test_skill_valid_frontmatter_accepted(self, app, registry, tmp_path):
         _register_agent(registry)
         handler = _make_handler(

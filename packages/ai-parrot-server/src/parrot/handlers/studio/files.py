@@ -10,6 +10,7 @@ Module 6).
 
 from __future__ import annotations
 
+import inspect
 import tempfile
 from pathlib import Path
 
@@ -129,8 +130,22 @@ class _StudioFilesMixin:
             return _validate_skills_filename(filename)
         return None
 
+    def _agent_skill_max_tokens(self, name: str) -> int | None:
+        """Positive skill_max_tokens of the registered bot class or bot_config; None for the deployment default."""
+        registry = self._registry()
+        meta = registry.get_metadata(name) if registry is not None else None
+        if meta is None:
+            return None
+        if inspect.isclass(meta.factory):
+            value = getattr(meta.factory, "skill_max_tokens", None)
+        else:
+            value = ((meta.bot_config.config if meta.bot_config is not None else None) or {}).get("skill_max_tokens")
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            return None
+        return value
+
     @staticmethod
-    def _validate_skill_content(content: str) -> str | None:
+    def _validate_skill_content(content: str, *, max_tokens: int | None = None) -> str | None:
         """Validate skill frontmatter via a scratch tmp-file parse.
 
         Returns an error message on failure, ``None`` on success. Never
@@ -143,12 +158,11 @@ class _StudioFilesMixin:
             tmp.write(content)
             tmp_path = Path(tmp.name)
         try:
-            parse_skill_file(tmp_path)
+            parse_skill_file(tmp_path, max_tokens=max_tokens)
             return None
         except Exception as exc:  # pylint: disable=broad-except
-            # ValueError (missing frontmatter fields) or pydantic
-            # ValidationError (e.g. MAX_TOKENS body cap) — both surfaced
-            # verbatim as the 422 message.
+            # ValueError (missing frontmatter fields) or SkillTokenLimitError (body over the agent's
+            # skill_max_tokens) — both surfaced verbatim as the 422 message.
             return str(exc)
         finally:
             tmp_path.unlink(missing_ok=True)
@@ -283,7 +297,7 @@ class StudioFilesHandler(_StudioFilesMixin, StudioBaseView):
             return self._error("'content' is required.", status=400, code="missing_content")
 
         if kind == "skills" and _is_skill_definition_file(filename):
-            error = self._validate_skill_content(content)
+            error = self._validate_skill_content(content, max_tokens=self._agent_skill_max_tokens(agent_name))
             if error:
                 return self._error(error, status=422, code="invalid_frontmatter")
 
