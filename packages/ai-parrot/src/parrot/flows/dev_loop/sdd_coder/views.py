@@ -99,6 +99,7 @@ def _compact_planned_task(task: Dict[str, Any]) -> Dict[str, Any]:
         "backend": task.get("backend"),
         "model": task.get("model"),
         "assessment_id": task.get("assessment_id"),
+        "routing_band": task.get("routing_band"),
     }
 
 
@@ -128,6 +129,12 @@ def _compact_attempt(attempt: Dict[str, Any]) -> Dict[str, Any]:
         "terminal": attempt.get("terminal"),
         "turns": attempt.get("turns"),
         "escalated_from": attempt.get("escalated_from", ""),
+        "routing_band": attempt.get("routing_band"),
+        "classification": attempt.get("classification"),
+        "total_points": attempt.get("total_points"),
+        "component_points": attempt.get("component_points"),
+        "seat_tier": attempt.get("seat_tier"),
+        "dispatch_ordinal": attempt.get("dispatch_ordinal"),
     }
 
 
