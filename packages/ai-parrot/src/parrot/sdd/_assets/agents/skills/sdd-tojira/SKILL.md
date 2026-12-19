@@ -16,7 +16,7 @@ and legacy shell examples; retain all workflow gates and evidence requirements.
 
 Use this skill when the user asks to export an SDD spec to Jira, sync tasks as subtasks, or run `sdd-tojira`.
 
-Invocation: `sdd-tojira <spec-path-or-FEAT-ID> [--ticket KEY] [--with-subtasks] [--project KEY]`.
+Invocation: `sdd-tojira <spec-path-or-FEAT-ID> [--ticket KEY] [--with-subtasks] [--project KEY] [--component NAME] [--ac-field FIELD_ID]`.
 
 ## Purpose
 
@@ -29,10 +29,13 @@ Export an approved specification (`sdd/specs/*.spec.md`) to Jira as a Story, opt
 - Resolve the target in order: `--ticket`, spec metadata/linkage, then search
   by Feature ID. For a search match, ask whether to UPDATE, link only (SKIP),
   or CREATE separately; wait for the choice. CREATE directly only with no match.
-  Default project/component/type are `NAV` / `Nav-AI` / `Story`; honor `--project`.
+  Target project: `--project`, else `jira.project` in `sdd/config.json`; with neither,
+  stop before searching or creating anything. Issue type is `Story`; set components only
+  from `--component`.
   Update an existing ticket only when explicitly requested or resolved through
   `--ticket` or spec metadata; never guess a matching ticket to overwrite.
-- Map acceptance criteria into Jira custom fields (`customfield_10021`, etc.).
+- Keep acceptance criteria in the description; also write them to a custom field only for an
+  explicit `--ac-field` ID. Never guess field IDs.
 - Commit only the modified spec and task index files.
 
 ## Workflow
@@ -44,7 +47,7 @@ Export an approved specification (`sdd/specs/*.spec.md`) to Jira as a Story, opt
    - Prefer Jira MCP tools (`jira_create_issue`, `jira_update_issue`).
    - Fallback to curl with `JIRA_INSTANCE`, `JIRA_USERNAME`, `JIRA_API_TOKEN`.
 3. Create or update Story:
-   - Set summary, description, component, and AC.
+   - Set summary, description and AC in the resolved project; components only when supplied.
    - Add labels = frontmatter `projects` ∪ `tags` (FEAT-576); on update only add, never remove.
 4. Create Subtasks (if `--with-subtasks`):
    - Fetch existing subtasks before creating any. Match each TASK-ID against

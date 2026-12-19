@@ -97,3 +97,105 @@ def test_tojira_calls_pr_review_optional(source: str) -> None:
 def test_pr_review_is_not_shipped() -> None:
     """The premise of the guards: no host receives a `/pr-review` command."""
     assert not {t for t in _targets() if "pr-review" in t}
+
+
+#: packaged Jira command -> its repo source; the skills restate the commands for codex and agy (issue:760be221467e).
+_JIRA_ASSETS = {
+    "claude/commands/sdd-fromjira.md": ".claude/commands/sdd-fromjira.md",
+    "agent/workflows/sdd-fromjira.md": ".agent/workflows/sdd-fromjira.md",
+    "agents/skills/sdd-fromjira/SKILL.md": ".agents/skills/sdd-fromjira/SKILL.md",
+    "claude/commands/sdd-tojira.md": ".claude/commands/sdd-tojira.md",
+    "agent/workflows/sdd-tojira.md": ".agent/workflows/sdd-tojira.md",
+    "agents/skills/sdd-tojira/SKILL.md": ".agents/skills/sdd-tojira/SKILL.md",
+}
+_REPO = Path(__file__).resolve().parents[4]
+#: the project, component and custom fields of one Jira site that used to ship as defaults.
+_SITE_DEFAULT = re.compile(r"\bNAV\b|Nav-AI|customfield_100(?:21|22|35)")
+#: phrases each kind of Jira asset must keep: opt-in fields, read-only access, duplicate guard, confirmation.
+_JIRA_REQUIRED = {
+    "fromjira": ("--ac-field", "Do NOT modify the Jira ticket"),
+    "skill fromjira": ("--ac-field", "Read-only on Jira"),
+    "tojira": (
+        "--project",
+        "jira.project",
+        "--component",
+        "--ac-field",
+        "Do NOT create duplicate tickets",
+        "Wait for user choice",
+        "Proceed? (y/N)",
+    ),
+    "skill tojira": ("--project", "jira.project", "--component", "--ac-field", "wait for the choice"),
+}
+_FROMJIRA = ("claude/commands/sdd-fromjira.md", "agent/workflows/sdd-fromjira.md")
+
+
+def _require_jq() -> None:
+    """Skip when `jq`, which the Jira snippets use to read JSON, is not installed."""
+    if subprocess.run(["bash", "-c", "command -v jq"], capture_output=True).returncode:
+        pytest.skip("jq is not installed")
+
+
+def _bash_block(text: str, marker: str) -> str:
+    """The shell lines from `marker` to the end of the fenced block that holds it."""
+    start = text.index(marker)
+    return text[start : text.index("```", start)]
+
+
+@pytest.mark.parametrize("source", sorted(_JIRA_ASSETS))
+def test_portable_jira_commands(source: str) -> None:
+    """Jira commands ship no site default, keep their duplicate and confirmation gates, and match their source."""
+    text = (_ASSETS / source).read_text(encoding="utf-8")
+    found = _SITE_DEFAULT.search(text)
+    assert found is None, f"{source}: ships the site-specific Jira value {found and found[0]!r}"
+    kind = ("skill " if source.endswith("SKILL.md") else "") + ("tojira" if "tojira" in source else "fromjira")
+    missing = [phrase for phrase in _JIRA_REQUIRED[kind] if phrase not in text]
+    assert not missing, f"{source}: missing {missing}"
+    assert text == (_REPO / _JIRA_ASSETS[source]).read_text(encoding="utf-8"), f"{source}: differs from its source"
+
+
+@pytest.mark.parametrize(
+    ("explicit", "configured", "expected"),
+    [("MINE", "CONFIGURED", "MINE"), ("", "CONFIGURED", "CONFIGURED"), ("", None, None), ("MINE", None, "MINE")],
+)
+@pytest.mark.parametrize("source", _TOJIRA)
+def test_tojira_resolves_project_or_stops(
+    source: str, explicit: str, configured: str | None, expected: str | None, tmp_path: Path
+) -> None:
+    """`--project` wins over `jira.project`; with neither, the command stops before any Jira call."""
+    _require_jq()
+    snippet = _bash_block((_ASSETS / source).read_text(encoding="utf-8"), "# Resolve the target project")
+    config = {"base_branch": "dev"} if configured is None else {"base_branch": "dev", "jira": {"project": configured}}
+    (tmp_path / "sdd").mkdir()
+    (tmp_path / "sdd/config.json").write_text(json.dumps(config), encoding="utf-8")
+    script = f'PROJECT_ARG="{explicit}"\n{snippet}\necho "PROJECT=$PROJECT"\n'
+
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, capture_output=True, text=True)
+
+    if expected is None:
+        assert result.returncode != 0
+        assert "No Jira project" in result.stderr
+        assert "PROJECT=" not in result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines()[-1] == f"PROJECT={expected}"
+
+
+@pytest.mark.parametrize(("ac_fields", "expected"), [("", "1. first\n2. second"), ("customfield_1", "from field")])
+@pytest.mark.parametrize("source", _FROMJIRA)
+def test_fromjira_reads_mapped_ac_field_or_description(source: str, ac_fields: str, expected: str) -> None:
+    """Acceptance criteria come from an explicit `--ac-field` only, else from the description text."""
+    if ac_fields:
+        _require_jq()
+    snippet = _bash_block((_ASSETS / source).read_text(encoding="utf-8"), 'AC=""')
+    response = {"fields": {"customfield_1": "from field", "customfield_10021": "another site's field"}}
+    env = {
+        **os.environ,
+        "AC_FIELDS": ac_fields,
+        "JIRA_RESPONSE": json.dumps(response),
+        "DESCRIPTION_TEXT": "Intro\nAcceptance Criteria\n1. first\n2. second",
+    }
+
+    result = subprocess.run(["bash", "-c", f'{snippet}\nprintf "%s" "$AC"'], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == expected
