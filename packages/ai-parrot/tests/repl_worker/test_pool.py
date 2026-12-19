@@ -15,6 +15,7 @@ import contextvars
 import gc
 import importlib
 import logging
+import os
 import time
 import weakref
 
@@ -27,7 +28,7 @@ from parrot.tools.repl_worker import pool as pool_module
 from parrot.tools.repl_worker import registry as registry_module
 from parrot.tools.repl_worker.pool import WorkerPool, WorkerPoolExhaustedError
 from parrot.tools.repl_worker.protocol import WorkerConfig
-from parrot.tools.repl_worker.registry import ReplSessionKey, ReplWorkerBudget
+from parrot.tools.repl_worker.registry import ReplPoolRegistry, ReplSessionKey, ReplWorkerBudget
 
 abstract_module = importlib.import_module("parrot.tools.abstract")
 
@@ -1498,3 +1499,239 @@ class TestAdmissionAccounting:
         finally:
             await pool.shutdown()
         assert process_budget.in_use == 0
+
+
+def _session_key(**overrides) -> ReplSessionKey:
+    values = {"agent": "analyst", "tenant": "t1", "principal": "u1", "login": "l1", "conversation": "c1"}
+    values.update(overrides)
+    return ReplSessionKey(**values)
+
+
+async def _registry(clock=time.monotonic, **overrides) -> ReplPoolRegistry:
+    values = {"max_workers": 6, "prewarm_pool_size": 0, "idle_ttl_seconds": 600}
+    values.update(overrides)
+    registry = ReplPoolRegistry(clock=clock)
+    await registry.register("analyst", _private_worker_config(**values))
+    return registry
+
+
+class TestReplPoolRegistry:
+    async def test_register_rejects_conflicts_and_clamps_spares(self, report_dir):
+        registry = await _registry(prewarm_pool_size=3)
+        try:
+            assert registry._is_registered("analyst") and not registry._is_registered("other")
+            same = _private_worker_config(max_workers=6, prewarm_pool_size=1, idle_ttl_seconds=600)
+            await registry.register("analyst", same)
+            with pytest.raises(ValueError, match="different"):
+                await registry.register("analyst", _private_worker_config(max_workers=5))
+        finally:
+            await registry.shutdown()
+        assert not registry._is_registered("analyst")
+
+    async def test_five_identities_consume_replenished_spares_cap_six(self, report_dir, process_budget):
+        registry = await _registry(prewarm_pool_size=1)
+        pool = registry._pools["analyst"]
+        try:
+            used = []
+            for index in range(5):
+                await _wait_until(lambda: len(pool._prewarmed) == 1)
+                spare = pool._prewarmed[0]
+                async with registry.lease(_session_key(principal=f"u{index}"), "r1") as handle:
+                    assert handle is spare
+                    used.append(handle)
+            assert len({handle.generation for handle in used}) == 5
+            await _wait_until(lambda: len(pool._prewarmed) == 1)
+            assert process_budget.in_use == 6
+            async with registry.lease(_session_key(principal="u5"), "r1"):
+                assert pool._prewarmed == [] and process_budget.in_use == 6
+                start = time.monotonic()
+                with pytest.raises(WorkerPoolExhaustedError):
+                    async with registry.lease(_session_key(principal="burst"), "r1"):
+                        pass
+                assert time.monotonic() - start < 1.0
+        finally:
+            await registry.shutdown()
+        assert process_budget.in_use == 0
+
+    async def test_same_identity_reuses_pid_other_identities_never_do(self, report_dir):
+        registry = await _registry()
+        keys = [_session_key(), _session_key(tenant="t2"), _session_key(principal="u2"), _session_key(login="l2")]
+        try:
+            pids, outputs = [], []
+            for index, key in enumerate(keys):
+                async with registry.lease(key, "r1") as handle:
+                    await handle.inject_dataframe("sales", pd.DataFrame({"a": [index, 10]}))
+                    assert (await handle.get_var("sales"))["a"].sum() == index + 10
+                    pids.append(handle._proc.pid)
+                    outputs.append(handle._output_dir)
+            assert len(set(pids)) == len(set(outputs)) == 4
+            async with registry.lease(keys[0], "r1") as handle:
+                assert handle._proc.pid == pids[0]
+                assert "sales" not in await handle.list_vars()
+            async with registry.lease(keys[0], "r1") as handle:  # listing names does not block reuse
+                assert handle._proc.pid == pids[0]
+            async with registry.lease(keys[0], "r2") as handle:  # access changed
+                assert handle._proc.pid not in pids
+                changed = handle._proc.pid
+            async with registry.lease(keys[0], "r2") as handle:
+                assert handle._proc.pid == changed
+                await handle.execute("secret = 1")  # reset safety after user code is not provable
+                output_dir = handle._output_dir
+            assert not handle.is_alive
+            await _wait_until(lambda: not os.path.exists(output_dir))
+            async with registry.lease(keys[0], "r2") as handle:
+                assert handle._proc.pid != changed
+                result = await handle.execute("print(secret)")
+                assert result["status"] == "done_with_errors"
+        finally:
+            await registry.shutdown()
+
+    async def test_failed_turn_retires_the_worker(self, report_dir):
+        registry = await _registry()
+        try:
+            with pytest.raises(KeyError):
+                async with registry.lease(_session_key(), "r1") as handle:
+                    raise KeyError("boom")
+            assert not handle.is_alive and registry._assignments == {}
+        finally:
+            await registry.shutdown()
+
+    async def test_concurrent_same_identity_turns_never_interleave(self, report_dir):
+        registry = await _registry()
+        events: list[str] = []
+
+        async def turn(name: str) -> None:
+            async with registry.lease(_session_key(), "r1") as handle:
+                events.append(f"{name}-in")
+                await handle.set_var("who", name)
+                await asyncio.sleep(0.1)
+                assert await handle.get_var("who") == name
+                events.append(f"{name}-out")
+
+        try:
+            await asyncio.gather(turn("a"), turn("b"))
+            assert events == ["a-in", "a-out", "b-in", "b-out"]
+        finally:
+            await registry.shutdown()
+
+    async def test_revocation_kills_child_and_blocks_queued(self, report_dir, process_budget):
+        registry = await _registry()
+        entered, finish = asyncio.Event(), asyncio.Event()
+        held = []
+
+        async def turn() -> None:
+            async with registry.lease(_session_key(), "r1") as handle:
+                held.append(handle)
+                entered.set()
+                await finish.wait()
+
+        try:
+            owner = asyncio.create_task(turn())
+            await asyncio.wait_for(entered.wait(), 20)
+            queued = asyncio.create_task(turn())
+            await asyncio.sleep(0.05)
+            await registry.invalidate("t1", "u1", "l1")
+            assert not held[0].is_alive
+            finish.set()
+            await owner
+            with pytest.raises(RuntimeError, match="revoked"):
+                await queued
+            assert len(held) == 1
+            assert registry._assignments == {} and registry._turn_locks == {}
+            assert process_budget.in_use == 0
+        finally:
+            finish.set()
+            await registry.shutdown()
+
+    async def test_ttl_expiry_drops_mappings_restarts_and_locks(self, report_dir, process_budget):
+        now = [1000.0]
+        registry = await _registry(clock=lambda: now[0], prewarm_pool_size=1)
+        pool = registry._pools["analyst"]
+        try:
+            async with registry.lease(_session_key(), "r1") as handle:
+                now[0] += 601
+                await pool._evict_idle()
+                assert handle.is_alive  # borrowed
+            await _wait_until(lambda: len(pool._prewarmed) == 1)
+            assert registry._assignments
+            now[0] += 601
+            await pool._evict_idle()
+            assert not handle.is_alive and process_budget.in_use == 0
+            assert pool._sessions == {} and pool._prewarmed == [] and pool._restarts == {}
+            assert registry._assignments == {} and registry._turn_locks == {}
+            assert registry._users == {} and registry._epochs == {}
+        finally:
+            await registry.shutdown()
+
+    async def test_retire_drains_generation_without_touching_replacement(self, report_dir):
+        registry = await _registry()
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def turn() -> None:
+            async with registry.lease(_session_key(), "r1") as handle:
+                entered.set()
+                await finish.wait()
+                await handle.set_var("late", 1)  # in-flight work is preserved
+
+        try:
+            owner = asyncio.create_task(turn())
+            await asyncio.wait_for(entered.wait(), 20)
+            old = registry._pools["analyst"]
+            retiring = asyncio.create_task(registry.retire("analyst"))
+            await asyncio.sleep(0.05)
+            await registry.register("analyst", _private_worker_config())
+            assert not retiring.done()
+            finish.set()
+            await owner
+            await retiring
+            assert registry._pools["analyst"] is not old and registry._is_registered("analyst")
+            assert not old.root.exists()
+        finally:
+            finish.set()
+            await registry.shutdown()
+
+    async def test_shutdown_after_partial_startup(self, report_dir, process_budget):
+        registry = await _registry(prewarm_pool_size=1)
+        pool = registry._pools["analyst"]
+        await registry.shutdown()  # the spare is still spawning or booting
+        await registry.shutdown()
+        assert process_budget.in_use == 0 and not pool.root.exists()
+        with pytest.raises(RuntimeError, match="shut down"):
+            async with registry.lease(_session_key(), "r1"):
+                pass
+
+    async def test_clone_enters_one_lease_and_returns_it_from_aclose(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        registry = await _registry()
+        source = PythonPandasTool(dataframes={"sales": pd.DataFrame({"a": [1, 2]})}, report_dir=report_dir)
+        entries = []
+
+        def provider():
+            entries.append(True)
+            return registry.lease(_session_key(), "r1")
+
+        try:
+            clone = source.create_session_clone()
+            clone._repl_lease_provider = provider
+            first, _ = await asyncio.gather(clone.get_var("sales"), clone.get_var("sales"))
+            assert first["a"].sum() == 3
+            assert len(entries) == 1 and clone._worker_pool is None
+            handle = await clone._get_worker_handle()
+            await clone.aclose()
+            assert handle.is_alive  # no code ran: kept for the same identity
+
+            again = source.create_session_clone()
+            again._repl_lease_provider = provider
+            assert (await again._execute("print(sales['a'].sum())")).startswith("3")
+            assert await again._get_worker_handle() is handle
+            await again.aclose()
+            assert not handle.is_alive and len(entries) == 2
+
+            unused = source.create_session_clone()
+            unused._repl_lease_provider = provider
+            await unused.aclose()
+            assert len(entries) == 2
+        finally:
+            await source.aclose()
+            await registry.shutdown()

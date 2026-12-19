@@ -2,8 +2,9 @@
 PythonREPLTool migrated to use AbstractTool framework.
 """
 
-from typing import TYPE_CHECKING, Literal, Optional, Dict, Any, List, Union
+from typing import TYPE_CHECKING, AsyncContextManager, AsyncIterator, Callable, Literal, Optional, Dict, Any, List, Union
 import ast
+import asyncio
 import os
 import types
 import re
@@ -26,7 +27,14 @@ from parrot.security.redaction import redact_text
 from .abstract import AbstractTool
 
 if TYPE_CHECKING:
+    from .repl_worker.handle import WorkerHandle
+    from .repl_worker.inprocess import InProcessHandle
+    from .repl_worker.pool import WorkerPool
     from .repl_worker.protocol import WorkerConfig
+
+
+class _ReplLeaseUncertain(Exception):
+    """Handed to a session lease's exit so the registry retires the worker."""
 
 
 def brace_escape(text: str) -> str:
@@ -938,10 +946,10 @@ print("Use 'execution_results' dict to store intermediate results.")
         """Close an existing owned pool once or return a lease. Preserve borrowed executors and in-process behavior.
 
         Closing never acquires anything: a tool that never used REPL has no
-        pool to shut down. Only the instance built by ``__init__`` owns (and
-        therefore closes) ``_repl_executor``; session clones borrow it and
-        leave it running for their source and sibling clones. TASK-6585
-        extends this method with lease return — keep the signature.
+        pool to shut down and no lease to return. Only the instance built by
+        ``__init__`` owns (and therefore closes) ``_repl_executor``; session
+        clones borrow it and leave it running for their source and sibling
+        clones.
         """
         if getattr(self, "_repl_closed", False):
             return
@@ -949,13 +957,14 @@ print("Use 'execution_results' dict to store intermediate results.")
         pool, self._worker_pool = self._worker_pool, None
         self._inprocess_handle = None
         try:
+            await self._return_repl_lease()
             if pool is not None:
                 await pool.shutdown()
         finally:
             if getattr(self, "_owns_repl_executor", False):
                 self._repl_executor.shutdown(wait=False)
 
-    async def _acquire_worker_pool(self):
+    async def _acquire_worker_pool(self) -> "WorkerPool":
         """Lazily create this tool INSTANCE's dedicated ``WorkerPool``.
 
         FEAT-380 Module 5: there is no broader "session" concept in
@@ -995,6 +1004,61 @@ print("Use 'execution_results' dict to store intermediate results.")
             )
         return self._worker_pool
 
+    async def _get_leased_handle(
+        self, provider: "Callable[[], AsyncContextManager[WorkerHandle]]"
+    ) -> "WorkerHandle":
+        """Enter the session lease once per clone and return its borrowed worker.
+
+        Args:
+            provider: ``_repl_lease_provider``, returning the lease context.
+
+        Raises:
+            RuntimeError: The tool is closed, or the leased worker is gone
+                (crash or revocation): it is never replaced within the turn.
+        """
+        lock = getattr(self, "_repl_lease_lock", None)
+        if lock is None:
+            lock = self._repl_lease_lock = asyncio.Lock()
+        async with lock:
+            if getattr(self, "_repl_closed", False):
+                raise RuntimeError("PythonREPLTool is closed; its worker pool cannot be reacquired")
+            handle = getattr(self, "_repl_lease_handle", None)
+            if handle is not None and not handle.is_alive:
+                self._repl_lease_uncertain = True
+                raise RuntimeError("REPL session lease lost its worker; its variables are gone")
+            if handle is not None and self._pending_worker_reset:
+                self._repl_lease_uncertain = True
+                await self._exit_repl_lease()
+                handle = None
+            if handle is None:
+                self._pending_worker_reset = False
+                stack = contextlib.AsyncExitStack()
+                handle = await stack.enter_async_context(provider())
+                self._repl_lease_stack, self._repl_lease_handle = stack, handle
+            return handle
+
+    async def _exit_repl_lease(self) -> None:
+        """Exit the entered lease, if any (``_repl_lease_lock`` held)."""
+        stack = getattr(self, "_repl_lease_stack", None)
+        self._repl_lease_stack = self._repl_lease_handle = None
+        uncertain = getattr(self, "_repl_lease_uncertain", False) or getattr(self, "_retire_requested", False)
+        self._repl_lease_uncertain = False
+        if stack is None:
+            return
+        if uncertain:
+            error = _ReplLeaseUncertain()
+            await stack.__aexit__(type(error), error, None)
+        else:
+            await stack.aclose()
+
+    async def _return_repl_lease(self) -> None:
+        """Return the session lease; a tool that never entered one does nothing."""
+        lock = getattr(self, "_repl_lease_lock", None)
+        if lock is None:
+            return
+        async with lock:
+            await self._exit_repl_lease()
+
     async def _get_worker_handle(self):
         """Return this instance's live worker, applying any pending reset first.
 
@@ -1010,6 +1074,9 @@ print("Use 'execution_results' dict to store intermediate results.")
         """
         if self._execution_mode == "inprocess":
             return self._get_inprocess_handle()
+        provider = getattr(self, "_repl_lease_provider", None)
+        if provider is not None:
+            return await self._get_leased_handle(provider)
         pool = await self._acquire_worker_pool()
         if self._pending_worker_reset:
             self._pending_worker_reset = False
@@ -1101,8 +1168,10 @@ print("Use 'execution_results' dict to store intermediate results.")
         return await self._worker_pool.retire_session(self._session_id)
 
     @contextlib.asynccontextmanager
-    async def _worker_session(self):
+    async def _worker_session(self) -> "AsyncIterator[WorkerHandle | InProcessHandle]":
         """Acquire this instance's worker for one operation, releasing it after.
+
+        A leased worker is borrowed until turn exit and is not released here.
 
         Code-review fix (post-TASK-1945): ``WorkerPool.release()`` existed
         (TASK-1942) but was never called from anywhere in this class — every
@@ -1121,9 +1190,12 @@ print("Use 'execution_results' dict to store intermediate results.")
         handle = await self._get_worker_handle()
         try:
             yield handle
+        except BaseException:
+            self._repl_lease_uncertain = True
+            raise
         finally:
             pool = self._worker_pool
-            if pool is not None:
+            if pool is not None and handle is not getattr(self, "_repl_lease_handle", None):
                 await pool.release(self._session_id)
 
     async def _execute(self, code: str, debug: bool = False, **kwargs) -> Any:
@@ -1177,6 +1249,7 @@ print("Use 'execution_results' dict to store intermediate results.")
             # "Error executing Python code: " / ValueError('').
             detail = str(e) or type(e).__name__
             self.logger.error("Error executing Python code: %s", detail)
+            self._repl_lease_uncertain = True
             msg = f"ToolError: {type(e).__name__}: {detail}"
             return {"status": "error", "result": msg, "error": detail}
 
@@ -1188,6 +1261,7 @@ print("Use 'execution_results' dict to store intermediate results.")
         # strings (mirrors `_execute_code`'s own redaction of success paths
         # only, never of gate/error messages).
         if isinstance(output, dict):
+            self._repl_lease_uncertain = True
             self.logger.warning(
                 "Tool %s code execution returned an error: %s",
                 self.name,
