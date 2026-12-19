@@ -295,7 +295,9 @@ def _collect_changed_files(repo_root: Path, implementation_sha: str, fix_commits
     """
     changed: set[str] = set()
     for sha in (implementation_sha, *fix_commits):
-        out = _run_git(["show", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", sha], cwd=repo_root).stdout
+        out = _run_git(
+            ["show", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", sha], cwd=repo_root
+        ).stdout
         changed.update(line.strip() for line in out.splitlines() if line.strip())
     return sorted(changed)
 
