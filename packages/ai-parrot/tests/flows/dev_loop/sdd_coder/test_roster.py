@@ -574,6 +574,6 @@ def test_shipped_template_strong_plain_split():
     strong = {seat.label for seat in eligible_seats(_assessment("complex"), seats, policy)}
     plain = {seat.label for seat in eligible_seats(_assessment("standard"), seats, policy)}
 
-    assert strong == {"gpt-5.6-sol", "opus", "kimi-k3", "agy"}
-    assert plain == {"qwen", "ergo", "minimax", "gemini", "codex-spark", "gpt-5.6-terra", "haiku", "sonnet"}
+    assert strong == {"gpt-5.6-sol", "opus", "kimi-k3"}
+    assert plain == {"qwen", "ergo", "minimax", "gemini", "gpt-5.6-terra", "haiku", "sonnet"}
     assert next(seat.model for seat in seats if seat.label == "qwen") == "qwen.qwen3-coder-next"
