@@ -102,7 +102,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "TASK-6622 supplies CheapModelIdentity and policy ceilings",
       "assigned_to": null,
       "started_at": "2026-12-19T01:50:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6625-derive-band.md"
+      "completed_at": "2026-12-19T02:14:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6625-derive-band.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6626",
