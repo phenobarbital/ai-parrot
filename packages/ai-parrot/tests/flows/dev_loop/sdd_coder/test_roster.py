@@ -6,7 +6,7 @@ import pytest
 
 from parrot.flows.dev_loop.task_scheduler import TaskRef
 from parrot.flows.dev_loop.sdd_coder import ChunkAssigner, RosterConfig, RosterProbe, RosterSeat, available_seats
-from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats, eligible_seats_for_tier, is_strong_seat
+from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats, is_strong_seat
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
     ComplexityContract,
@@ -128,6 +128,39 @@ def test_assign_exclusive_tasks_run_alone_and_first():
     assert [[t.task_id for t in c.tasks] for c in chunks] == [["TASK-0002"], ["TASK-0000", "TASK-0001", "TASK-0003"]]
 
 
+def test_assign_uses_partition_wave(monkeypatch):
+    """assign() takes its batches from task_scheduler.partition_wave (FEAT-560 AC-3); output is unchanged."""
+    from parrot.flows.dev_loop.sdd_coder import roster as roster_mod
+
+    calls, real = [], roster_mod.partition_wave
+
+    def spy(wave):
+        calls.append(sorted(t.id for t in wave))
+        return real(wave)
+
+    monkeypatch.setattr(roster_mod, "partition_wave", spy)
+    wave = _wave(5)
+    wave[1] = TaskRef(id="TASK-0001", status="pending", parallel=False)
+    wave[3] = TaskRef(id="TASK-0003", status="pending", parallel=False)
+    chunks = ChunkAssigner(_roster(2).seats).assign(list(reversed(wave)), {})
+    assert calls == [[t.id for t in wave]]
+    expected = [["TASK-0001"], ["TASK-0003"], ["TASK-0000", "TASK-0002"], ["TASK-0004"]]
+    assert [[t.task_id for t in c.tasks] for c in chunks] == expected
+    assert ChunkAssigner(_roster(2).seats).assign([], {}) == []
+    only_exclusive = [TaskRef(id=f"TASK-000{i}", status="pending", parallel=False) for i in (2, 1)]
+    chunks = ChunkAssigner(_roster(3).seats).assign(only_exclusive, {})
+    assert [[t.task_id for t in c.tasks] for c in chunks] == [["TASK-0001"], ["TASK-0002"]]
+
+
+def test_roster_config_ignores_legacy_expert_tier_seats():
+    """A roster that still carries expert_tier_seats validates; the key is ignored (AC-3)."""
+    cfg = RosterConfig.model_validate(
+        {"seats": [{"label": "q", "backend": "nova"}], "expert_tier_seats": {"judgment": "complex"}}
+    )
+    assert [s.label for s in cfg.seats] == ["q"]
+    assert "expert_tier_seats" not in cfg.model_dump()
+
+
 def _assessment(classification: str) -> ComplexityAssessment:
     evidence = ComplexityEvidence(
         task_id="TASK-0001",
@@ -212,36 +245,6 @@ def test_eligible_seats_partition():
 
     assert standard_labels.isdisjoint(complex_labels)
     assert standard_labels | complex_labels == {seat.label for seat in seats}
-
-
-def test_eligible_seats_for_tier_plain_only():
-    """FEAT-987 AC4: standard and cheap hints return plain seats; complex returns strong seats."""
-    policy = ComplexityPolicy(
-        strong_models=(
-            StrongModelIdentity(canonical_model="codex-strong", backend="codex", model="gpt-strong"),
-            StrongModelIdentity(canonical_model="native-strong", backend="native", model="opus"),
-        )
-    )
-    seats = [
-        RosterSeat(label="strong-a", backend="codex", model="gpt-strong"),
-        RosterSeat(label="plain-a", backend="nova", model="qwen"),
-        RosterSeat(label="strong-b", kind="native", model="opus"),
-        RosterSeat(label="plain-b", kind="native", model="haiku"),
-    ]
-    config = RosterConfig(seats=seats)
-
-    assert [seat.label for seat in eligible_seats_for_tier("balanced", seats, policy, config)] == [
-        "plain-a",
-        "plain-b",
-    ]
-    assert [seat.label for seat in eligible_seats_for_tier("templated", seats, policy, config)] == [
-        "plain-a",
-        "plain-b",
-    ]
-    assert [seat.label for seat in eligible_seats_for_tier("judgment", seats, policy, config)] == [
-        "strong-a",
-        "strong-b",
-    ]
 
 
 def test_eligible_seats_complex_restricts_to_strong_models():

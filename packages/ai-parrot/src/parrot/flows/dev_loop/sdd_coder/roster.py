@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
-from parrot.flows.dev_loop.task_scheduler import TaskRef  # verified: task_scheduler.py:25
+from parrot.flows.dev_loop.task_scheduler import TaskRef, is_exclusive_batch, partition_wave
 from parrot.flows.dev_loop.sdd_coder.models import PlanChunk, PlannedTask, RosterConfig, RosterSeat, SeatProbeResult
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment, ComplexityPolicy
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
@@ -315,29 +315,6 @@ def eligible_seats(
     return out
 
 
-def eligible_seats_for_tier(
-    tier: str, seats: List[RosterSeat], policy: ComplexityPolicy, config: RosterConfig
-) -> List[RosterSeat]:
-    """Seat hint for an expert tier (FEAT-890 AC11); unknown tier -> standard.
-
-    The tier is mapped through ``config.expert_tier_seats``:
-
-    * ``complex``: reuse :func:`eligible_seats` with a synthetic complex assessment
-      (only strong-model seats).
-    * ``standard``: plain seats only, in roster order.
-    * ``cheap``: plain seats only, in roster order. Seats carry no cost data, so
-      there is no further ordering among the plain seats.
-
-    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
-    dispatch-time admission check.
-    """
-    hint = config.expert_tier_seats.get(tier, "standard")
-    if hint == "complex":
-        synthetic = ComplexityAssessment.model_construct(classification="complex")
-        return eligible_seats(synthetic, seats, policy)
-    return [seat for seat in seats if not is_strong_seat(seat, policy)]
-
-
 def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> List[RosterSeat]:
     """Seats with available=True, roster order, `model` replaced by `model_used`."""
     by_label = {r.label: r for r in results}
@@ -364,7 +341,8 @@ class ChunkAssigner:
         *,
         eligible_labels: Optional[Dict[str, Set[str]]] = None,
     ) -> List[PlanChunk]:
-        """Sort by id; each exclusive task alone first, then shared chunk k = shared[k*n:(k+1)*n];
+        """Batches come from `partition_wave` (id order, each exclusive task alone first);
+        the parallel batch is re-chunked as shared[k*n:(k+1)*n];
         task j ↦ seats[(start+j) % n]; start
         advances by one for each chunk produced, so consecutive chunks begin on a
         different seat even when every chunk is a full `n`-sized batch (a `+= len(chunk)`
@@ -385,14 +363,17 @@ class ChunkAssigner:
                     raise ValueError(f"task {task.id!r} has no eligible seat labels")
 
         n = len(self._seats)
-        ordered = sorted(wave, key=lambda t: t.id)  # design research S3
         # Exclusive tasks (`parallel: false` under the index's exclusive semantics) get a
         # chunk of their own and come first: the orchestrator dispatches only chunks[0]
         # per round, so an exclusive task queued behind shared batches could starve while
-        # new shared tasks keep unblocking.
-        exclusive = [t for t in ordered if not t.parallel]
-        shared = [t for t in ordered if t.parallel]
-        batches = [[t] for t in exclusive] + [shared[k : k + n] for k in range(0, len(shared), n)]
+        # new shared tasks keep unblocking. `partition_wave` owns that split (FEAT-560 AC-3);
+        # only its parallel batch is re-chunked by seat count here.
+        batches: List[List[TaskRef]] = []
+        for group in partition_wave(wave):
+            if is_exclusive_batch(group):
+                batches.append(group)
+            else:
+                batches.extend(group[k : k + n] for k in range(0, len(group), n))
         chunks: List[PlanChunk] = []
         for batch in batches:
             planned_tasks: List[PlannedTask] = []
