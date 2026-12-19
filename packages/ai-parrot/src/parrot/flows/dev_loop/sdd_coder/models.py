@@ -505,11 +505,17 @@ class AttemptRecord(BaseModel):
     escalated_from: str = ""
     """FEAT-1040: label of the plain seat whose failure sent this standard task to a strong seat; empty otherwise."""
     routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
+    """FEAT-1047: routing band at reservation; None when unset or on historical records."""
     classification: Literal["standard", "complex", "unknown"] | None = None
+    """FEAT-1047: assessment classification; None means not recorded."""
     total_points: int | None = Field(default=None, ge=0)
+    """FEAT-1047: assessment score; None means unmeasured, which differs from a measured zero."""
     component_points: dict[str, Annotated[int, Field(ge=0, le=2)]] | None = None
+    """FEAT-1047: per-metric points (0-2); None means unmeasured."""
     seat_tier: Literal["cheap", "plain", "strong"] | None = None
+    """FEAT-1047: tier of the seat that ran the attempt; None on historical records."""
     dispatch_ordinal: int | None = Field(default=None, ge=1)
+    """FEAT-1047: one-based actual dispatch count per execution and task; never a branch number."""
 
 
 RecoveryState = Literal["empty", "captured", "capture_failed"]
