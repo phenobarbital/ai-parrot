@@ -2375,7 +2375,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
         """
         # Ordered before any await: a logout from here on refuses this turn a shared REPL worker.
         repl_registry = getattr(self.request, "app", {}).get("repl_pool_registry")
-        self._repl_ticket = repl_registry.ticket() if repl_registry is not None else None
+        ticket = self.request.get("repl_ticket") if isinstance(self.request, web.Request) else None
+        if ticket is None and repl_registry is not None:
+            ticket = repl_registry.ticket()
+        self._repl_ticket = ticket
 
         qs = self.query_parameters(self.request)
         method_name = self.request.match_info.get("method_name", None)

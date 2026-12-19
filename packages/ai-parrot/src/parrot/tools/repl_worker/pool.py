@@ -292,7 +292,7 @@ _slot_owners: set["WorkerPool"] = set()
 def _reclaim_closed_loops() -> None:
     """Kill the workers of pools whose event loop closed without ``shutdown()`` and free their slots."""
     for pool in list(_slot_owners):
-        if pool._loop is None or not pool._loop.is_closed():
+        if pool._loop is None or not pool._loop.is_closed() or pool._borrows:
             continue
         for handle in list(pool._slots):
             if handle.kill_now():
@@ -982,6 +982,8 @@ class WorkerPool:
         if self._closed:
             raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
         await self._ensure_started()
+        # A pool can outlive the loop it started on; never reclaim one that moved to a live loop.
+        self._loop = asyncio.get_running_loop()
 
         while True:
             async with self._lock:

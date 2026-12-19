@@ -1575,17 +1575,14 @@ class TestReplPoolRegistry:
                 changed = handle._proc.pid
             async with registry.lease(keys[0], "r2") as handle:
                 assert handle._proc.pid == changed
-                await handle.execute("secret = 1")
+                await handle.execute("secret = 1")  # reset safety after user code is not provable
                 output_dir = handle._output_dir
-            async with registry.lease(keys[0], "r2") as handle:  # the reset clears what user code bound
-                assert handle._proc.pid == changed
-                result = await handle.execute("print(secret)")
-                assert result["status"] == "done_with_errors"
-                await handle.execute("pd.stash = 1")  # state the reset cannot clear
-            async with registry.lease(keys[0], "r2") as replacement:  # the refused reset replaces it
-                assert replacement._proc.pid != changed
             assert not handle.is_alive
             await _wait_until(lambda: not os.path.exists(output_dir))
+            async with registry.lease(keys[0], "r2") as handle:
+                assert handle._proc.pid != changed
+                result = await handle.execute("print(secret)")
+                assert result["status"] == "done_with_errors"
         finally:
             await registry.shutdown()
 
@@ -1729,7 +1726,7 @@ class TestReplPoolRegistry:
             assert (await again._execute("print(sales['a'].sum())")).startswith("3")
             assert await again._get_worker_handle() is handle
             await again.aclose()
-            assert handle.is_alive and len(entries) == 2  # the reset on the next lease clears the code
+            assert not handle.is_alive and len(entries) == 2
 
             unused = source.create_session_clone()
             unused._repl_lease_provider = provider
@@ -1742,20 +1739,6 @@ class TestReplPoolRegistry:
 
 class TestRegistryHardening:
     """FEAT-1046 ledger fixes: warm reuse, private cwd, revocation, expiry, settings and capacity."""
-
-    async def test_six_turns_running_code_reuse_one_worker(self, report_dir):
-        registry = await _registry()
-        try:
-            pids = set()
-            for turn in range(6):
-                async with registry.lease(_session_key(), "r1") as handle:
-                    await handle.inject_dataframe("sales", pd.DataFrame({"a": [turn, 1]}))
-                    assert "leftover" not in await handle.list_vars()
-                    assert str(await handle.execute("leftover = 1\nprint(sales['a'].sum())")).startswith(str(turn + 1))
-                    pids.add(handle._proc.pid)
-            assert len(pids) == 1
-        finally:
-            await registry.shutdown()
 
     async def test_shared_workers_run_in_their_private_directory(self, report_dir):
         registry = await _registry()
@@ -1824,6 +1807,39 @@ class TestRegistryHardening:
         started = time.monotonic()
         await registry.shutdown()
         assert deadlines and deadlines[0] <= started + 5.5
+
+    def test_a_pool_that_moved_to_another_loop_is_not_reclaimed(self, report_dir, monkeypatch):
+        from parrot import conf
+
+        monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 1)
+        config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+        moved = WorkerPool(config=config, output_dir=str(report_dir))
+
+        async def take_and_return():
+            await moved.acquire("s")
+            await moved.release("s")
+
+        first = asyncio.new_event_loop()
+        first.run_until_complete(take_and_return())
+        for task in asyncio.all_tasks(first):
+            task.cancel()
+        first.run_until_complete(asyncio.sleep(0.1))
+        first.close()
+
+        async def borrow_while_another_pool_asks():
+            handle = await moved.acquire("s")
+            other = WorkerPool(config=config, output_dir=str(report_dir))
+            try:
+                with pytest.raises(WorkerPoolExhaustedError):
+                    await other.acquire("t")
+                assert handle.is_alive
+            finally:
+                await moved.release("s")
+                await other.shutdown()
+                # The handle still belongs to the closed loop, so it cannot be retired through shutdown().
+                assert handle.kill_now()
+
+        asyncio.run(borrow_while_another_pool_asks())
 
     def test_pool_of_a_closed_loop_gives_its_slot_back(self, report_dir, monkeypatch):
         from parrot import conf

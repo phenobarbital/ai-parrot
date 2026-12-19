@@ -2155,6 +2155,10 @@ class BotManager:
     ) -> web.StreamResponse:
         """Capture trusted identity before logout and await invalidation on success. Preserve auth errors."""
         route = request.match_info.route
+        registry = getattr(self, "_repl_registry", None)
+        if registry is not None and isinstance(request, web.Request):
+            # Ordered before the view authenticates: a logout from here on refuses this request a shared worker.
+            request["repl_ticket"] = registry.ticket()
         if getattr(route, "name", None) != "api_logout":
             return await handler(request)
 

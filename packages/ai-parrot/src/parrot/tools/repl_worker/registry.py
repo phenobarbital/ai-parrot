@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import keyword
 import logging
 import secrets
 import shutil
@@ -79,6 +80,31 @@ _REVOCATION_MEMORY_S = 24 * 3600.0
 _PROCESS_BUDGET = ReplWorkerBudget()
 
 
+class _RegistryHandle(WorkerHandle):
+    """A registry worker that records what its borrowers did to the namespace."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.ran_user_code = False
+        #: Names the host wrote since the namespace was last proven clean.
+        self.written: set[str] = set()
+
+    async def execute(self, code: str, debug: bool = False) -> str | dict:
+        """Run ``code``; its effects cannot be proven resettable, so the worker is not reused."""
+        self.ran_user_code = True
+        return await super().execute(code, debug=debug)
+
+    async def set_var(self, name: str, value: Any) -> None:
+        """Record ``name``, then write it."""
+        self.written.add(name)
+        await super().set_var(name, value)
+
+    async def inject_dataframe(self, name: str, df: Any, **kwargs: Any) -> None:
+        """Record ``name``, then inject it."""
+        self.written.add(name)
+        await super().inject_dataframe(name, df, **kwargs)
+
+
 class _RegistryPool(WorkerPool):
     """One agent generation: a shared pool with a private output directory per worker."""
 
@@ -115,7 +141,7 @@ class _RegistryPool(WorkerPool):
     def _new_handle(self) -> WorkerHandle:
         directory = self.root / secrets.token_hex(16)
         directory.mkdir(mode=0o700)
-        handle = WorkerHandle(
+        handle = _RegistryHandle(
             self._config, output_dir=str(directory), repl_kwargs=self._repl_kwargs, executor=self._executor
         )
         self._directories[handle] = directory
@@ -337,6 +363,7 @@ class ReplPoolRegistry:
                             clean
                             and not graceful_retirement
                             and handle.is_alive
+                            and not handle.ran_user_code
                             and self._epochs.get(key) == epoch
                             and self._pools.get(key.agent) is pool
                         )
@@ -373,7 +400,7 @@ class ReplPoolRegistry:
 
     async def _assign(
         self, key: ReplSessionKey, pool: _RegistryPool, revision: str, epoch: int
-    ) -> tuple[_Assignment, WorkerHandle]:
+    ) -> tuple[_Assignment, _RegistryHandle]:
         """Borrow a virgin or safely reset worker for this identity (turn lock held)."""
         while True:
             assignment = self._assignments.get(key)
@@ -409,22 +436,31 @@ class ReplPoolRegistry:
                 raise
 
     @staticmethod
-    async def _reset(handle: WorkerHandle, baseline: frozenset[str]) -> bool:
+    async def _reset(handle: _RegistryHandle, baseline: frozenset[str]) -> bool:
         """Reset a returning worker and prove its namespace is back to the virgin one.
 
-        The worker itself refuses the reset when state outside the namespace
-        survived it.
+        ``handle.reset()`` keeps user variables, so the names the host injected are
+        deleted and the result is compared with the baseline.
 
         Returns:
             ``False`` when reset safety cannot be demonstrated.
         """
+        added = set(handle.written)
+        if added & baseline or any(not name.isidentifier() or keyword.iskeyword(name) for name in added):
+            return False
         try:
             await handle.reset()
+            if added:
+                # Host-issued cleanup, not user code: bypass the `ran_user_code` mark.
+                names = ", ".join(sorted(added))
+                if isinstance(await WorkerHandle.execute(handle, f"del {names}"), dict):
+                    return False
             clean = frozenset(await handle.list_vars()) == baseline
         except Exception as exc:  # noqa: BLE001 - any doubt retires the worker
             logger.warning("ReplPoolRegistry: worker reset failed: %s", exc)
             return False
         handle.known_vars = []
+        handle.written.clear()
         return clean
 
     async def _finish(

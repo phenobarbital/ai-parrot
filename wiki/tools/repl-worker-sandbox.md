@@ -804,14 +804,8 @@ private (A). The provider is attached only for a worker-mode agent whose limits
 and `setup_code` match the registration under its name. A changed revision
 retires the old worker.
 
-A returning worker is reset before the next turn: every variable is cleared and
-the environment is set up again. The reset is refused, and the worker replaced,
-when a thread, the working directory, a pandas or numpy setting, or an attribute
-of `pandas`, `numpy`, `DataFrame` or `Series` changed. Other module state is not
-inspected; it can only reach the same identity with the same access revision.
-
-Direct `PandasAgent.ask()` calls and non-HTTP channels have no trusted login
-identity or revision here, so they stay on A.
+A worker that ran code is replaced at the end of the turn: a reset cannot prove
+the process is clean. Only a worker the host read from or wrote to is reused.
 
 ### 7.5 Invalidation limitations
 
@@ -870,10 +864,12 @@ variables are lost. It ends a worker; it does not log the user out.
 
 ### 7.10 Before enabling stage B
 
-- Separation between sessions is not enforced by the operating system. The code
-  gate denies data-IO from user code (`open`, `read_csv`, `to_csv`, …) and each
-  shared worker runs inside its own output directory, but every worker has the
-  host process's file permissions.
+- Separation between sessions is not enforced by the operating system. A shared
+  worker runs inside its own output directory, so relative writes stay there,
+  but every worker has the host process's file permissions, and the code gate
+  lets some file calls through (`np.save`, `np.load`, `to_pickle`).
+- A turn that ran code does not hand its worker to a later turn, so warm reuse
+  is limited.
 
 ### 7.11 Staging procedure and rollback
 
