@@ -262,6 +262,8 @@ class _SemanticScope:
     def __init__(self) -> None:
         self.active = True
         self.entries: set[int] = set()
+        # Per-alias generation captured by a bound fetch before it dispatches to the source.
+        self.generations: Dict[str, int] = {}
 
 
 _semantic_scope: ContextVar[Optional[_SemanticScope]] = ContextVar("dataset_semantic_scope", default=None)
@@ -340,6 +342,8 @@ class DatasetEntry:
         self._frame: Optional[pd.DataFrame] = None
         self._frame_types: Optional[Dict[str, str]] = None
         self._frame_slots: "OrderedDict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]]" = OrderedDict()
+        # Last published slot per subject of a catalog-bound entry, to undo a superseded fetch's write.
+        self._semantic_published: Dict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]] = {}
         self._df = df  # pre-load when df provided directly (routes through the property)
         self._column_types = None
         if df is not None:
@@ -2402,6 +2406,8 @@ class DatasetManager(AbstractToolkit):
                 if entry._frame_slots.pop(item, None) is not None:
                     self._semantic_worker_dirty = True
                 self._semantic_fingerprints.pop((name, item), None)
+            for item in [owner] if owner is not None else list(entry._semantic_published):
+                entry._semantic_published.pop(item, None)
             self._snapshot_seeds.pop(name, None)
 
     @contextlib.asynccontextmanager
@@ -5724,7 +5730,12 @@ class DatasetManager(AbstractToolkit):
         semantic_meta: Dict[str, Any],
         refresh: Optional[DatasetRefreshStatus],
     ) -> Dict[str, Any]:
-        """Build the ``fetch_dataset`` success result for a materialized frame.
+        """Publish a materialized frame as the ``fetch_dataset`` result.
+
+        A catalog-bound result is published only while the generation captured in the validated
+        operation scope is current. Authority is rechecked after the result is built, and the frame
+        is installed immediately before the response. A superseded or revoked operation undoes only
+        its own write.
 
         Args:
             resolved: Resolved dataset name.
@@ -5735,8 +5746,66 @@ class DatasetManager(AbstractToolkit):
 
         Returns:
             Dict with status, shape, column schema, data or sample rows and, when ``refresh`` is
-            given, the refresh status plus a stale/expired warning.
+            given, the refresh status plus a stale/expired warning. A bound result that is no longer
+            current yields an error envelope without rows.
         """
+        if getattr(entry.source, "_binding", None) is None:
+            return await self._build_fetch_result(resolved, entry, df, semantic_meta, refresh)
+
+        scope = _semantic_scope.get()
+        captured = None if scope is None or not scope.active else scope.generations.get(resolved)
+
+        def current() -> bool:
+            return (
+                captured is not None
+                and scope.active
+                and captured == self._semantic_frame_generations.get(resolved, 0)
+                and self._datasets.get(resolved) is entry
+                and self._semantic_entry_owned(resolved, entry)
+            )
+
+        owner = entry._owner()
+        published = False
+        try:
+            if current():
+                result = await self._build_fetch_result(resolved, entry, df, semantic_meta, refresh)
+                await self._revalidate_semantic_frames()
+                if current():
+                    # No await from here to the response.
+                    entry._df = df
+                    if entry.auto_detect_types:
+                        entry._column_types = self.categorize_columns(df)
+                    if owner in entry._frame_slots:
+                        entry._semantic_published[owner] = entry._frame_slots[owner]
+                    published = True
+                    return result
+        finally:
+            if not published:
+                slot = entry._frame_slots.get(owner)
+                if slot is not None and slot[0] is df:
+                    # Restore what this write replaced; invalidation has already dropped revoked rows.
+                    previous = entry._semantic_published.get(owner)
+                    if previous is not None and previous[0] is not df:
+                        entry._frame_slots[owner] = previous
+                    else:
+                        entry._frame_slots.pop(owner)
+        return {
+            "status": "error",
+            "success": False,
+            "result": None,
+            "error": f"dataset_unavailable: the result for '{resolved}' was superseded or revoked. Fetch it again.",
+            "error_code": "dataset_unavailable",
+        }
+
+    async def _build_fetch_result(
+        self,
+        resolved: str,
+        entry: DatasetEntry,
+        df: pd.DataFrame,
+        semantic_meta: Dict[str, Any],
+        refresh: Optional[DatasetRefreshStatus],
+    ) -> Dict[str, Any]:
+        """Build the success envelope for ``df``. Arguments are those of :meth:`_finish_fetch`."""
         # PBAC: drop forbidden columns from the returned DataFrame (drop-silent).
         # The registered entry keeps its full data; only the *returned* df is trimmed.
         pctx_fetch = self._get_current_pctx()
@@ -5749,8 +5818,9 @@ class DatasetManager(AbstractToolkit):
 
         # Compute NaN warnings from the already-column-filtered df when a guard
         # is active, so denied column names never appear in warning messages.
-        # Fall back to the standard helper for the no-guard path.
-        if self._policy_guard:
+        # Fall back to the standard helper for the no-guard path. A catalog-bound result also uses
+        # its own frame: the helper reads the entry, which may hold another operation's rows.
+        if self._policy_guard or getattr(entry.source, "_binding", None) is not None:
             nan_warnings = []
             if not df.empty:
                 _null_counts = df.isnull().sum()
