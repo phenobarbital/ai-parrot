@@ -147,7 +147,7 @@ a `FILTER (WHERE …)` clause adds no function node.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:48013ec89b42646ab6aefd5436e6dab5ccfcca035fb923613f81feddbb1c9889 evaluation_digest=sha256:98911aacbb5812ea39d473007749d20bab459c2e50a800b15f92651f220b4041 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8dff669de5da7a8170749ba24ffc2f476137d6f7da4b2990e20b428cca9dbdaa evaluation_digest=sha256:73c837dccc871fe078e44df6d04ffdddc6cb3456a8e25603f41ec274dfbb2910 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -238,7 +238,8 @@ across all message contents.
   exp.Abs, exp.Coalesce, exp.Nullif, exp.Cast, exp.Extract, exp.TimestampTrunc, exp.DateTrunc, exp.TimeToStr,
   exp.Upper, exp.Lower, exp.Case, exp.If, exp.CurrentDate`. The task checks each class exists in the installed sqlglot
   and drops any that does not.
-- `_check_sql_functions(tree: exp.Expression) -> None`: every `tree.find_all(exp.Func)` node must be an instance of
+- `_check_sql_functions(tree: exp.Expression) -> None`: every `tree.find_all(exp.Func)` node that is not an
+  `exp.Connector` (sqlglot parses `AND` / `OR` as `Func` subclasses; probe 2026-12-19) must be an instance of
   `_FINANCE_SQL_FUNCTIONS`; otherwise `PermissionError("Access denied: SQL function <NAME> is not allowed …")`, where
   NAME is `node.name` for `exp.Anonymous` and `node.sql_name()` otherwise. `exp.Anonymous` is never allowed, so a
   function sqlglot does not model is refused. `_cap_sql_rows` calls it right after parsing.
@@ -252,6 +253,8 @@ across all message contents.
   with `synthetic is True` and `source == "demo_workforce"`, and there may be at most `max_rows` of them. When the call has
   an `employee_id` argument, every record's `employee_id` (when present) and every nested `records[*].employee_id` must
   equal it, and the nested records may number at most `max_rows`. Any violation raises `PermissionError`.
+- `test_company_named_guards` follows: the factory set gains `workforce_scope`, and the `readonly_sql` checks call the
+  returned `NamedGuard`'s `.arguments`.
 - `agents/ontology_agent/company.ontology.yaml`: `guards: [workforce_scope]` on the `employee_profile`,
   `employees_by_department` and `labor_records` grants. `company_guard_factories()` returns the three named guards.
 - `agents/ontology_agent/skills/finance-analysis/SKILL.md`: one line naming the allowed SQL functions and saying that
@@ -528,14 +531,17 @@ def _build_efficiency_guard(self, client, question, *, use_tools, caller_max_rou
 - google `client.py` is 7 259 lines: edit by anchor, not by line number. M2 and M3 both edit it (sequential tasks).
 - `test_tool_loop_guard.py` holds ~105 references to the renamed names; rename all of them in one pass.
 - A disallowed function in the finance SQL now fails a call that used to succeed: the SKILL.md line tells the model what
-  is allowed. `DateTrunc` / `CurrentDate` may not exist in sqlglot 30.x: check and drop.
+  is allowed. All 19 allowlisted classes exist in sqlglot 30.30 (probe 2026-12-19; `DATE_TRUNC` parses as
+  `TimestampTrunc` under the postgres dialect). `EXISTS (subquery)` parses as `exp.Exists`, a `Func`: it is refused.
+  Comparison, `IN`, `BETWEEN`, `LIKE`, `IS`, `NOT`, arithmetic and `||` are not `Func` nodes.
 - `employees_by_department` now fails when a department has more employees than the hr policy `max_rows` (parity with the
   old executor). The fixture's departments are small; the company tests must stay green.
 - The amazon adapter's merge behaviour is not changed; only core stops sending its own instruction to finalization.
 
 ## Worktree Strategy
-One feature worktree (`feat-FEAT-1051-google-client-tech-debt`), base `origin/dev`. Tasks run sequentially (exclusive).
-Order: M1 → M2 → M3 → M4 → M5 → M6. No dependency on another feature.
+One feature worktree (`feat-FEAT-1051-google-client-tech-debt`), base `origin/dev`. Tasks touch disjoint files except the two chains M2 → M3 (google `client.py`) and
+M5 → M6 (the `NamedGuard` API), so the other tasks may run in parallel. Suggested order: M1 → M2 → M3 → M4 → M5 → M6.
+No dependency on another feature.
 
 ## Decisions
 
@@ -558,7 +564,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:48013ec89b42646ab6aefd5436e6dab5ccfcca035fb923613f81feddbb1c9889 evaluation_digest=sha256:98911aacbb5812ea39d473007749d20bab459c2e50a800b15f92651f220b4041 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8dff669de5da7a8170749ba24ffc2f476137d6f7da4b2990e20b428cca9dbdaa evaluation_digest=sha256:73c837dccc871fe078e44df6d04ffdddc6cb3456a8e25603f41ec274dfbb2910 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -607,7 +613,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:98911aacbb5812ea39d473007749d20bab459c2e50a800b15f92651f220b4041",
+  "evaluation_digest": "sha256:73c837dccc871fe078e44df6d04ffdddc6cb3456a8e25603f41ec274dfbb2910",
   "exit_code": 0,
   "findings": [
     {
@@ -628,7 +634,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:48013ec89b42646ab6aefd5436e6dab5ccfcca035fb923613f81feddbb1c9889",
+  "input_digest": "sha256:8dff669de5da7a8170749ba24ffc2f476137d6f7da4b2990e20b428cca9dbdaa",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -670,3 +676,4 @@ The tool-efficiency rename touches no wiki page (grep found none).
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | Initial spec from `fixgroup:6ed760e8b3e8` |
+| 0.2 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | /sdd-task probes: the function check skips `exp.Connector` (AND/OR are `Func` nodes); all allowlisted classes exist; `test_company_named_guards` follows the `NamedGuard` return |
