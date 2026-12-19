@@ -2211,3 +2211,176 @@ async def test_cancel_after_completed_telemetry_still_records_cancellation(git_s
     assert record.terminal == "failed"
     assert record.usage["input_tokens"] == 10
     assert sink.rows[0].error_class == "CancelledError"
+
+
+class _HungSink:
+    """A sink whose write never returns."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Wait forever."""
+        await asyncio.Event().wait()
+
+
+class _RaisingSink:
+    """A sink whose write fails."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Fail the write."""
+        raise RuntimeError("sink down")
+
+
+class _RecordThenCancelSink(_RecordingSink):
+    """A sink that records the row and then raises ``CancelledError``."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Record the row, then cancel."""
+        await super().write_attempt(row)
+        raise asyncio.CancelledError()
+
+
+async def _begin_cancellable(git_sandbox_feature, noop_probe, behaviour: str, *, sink: object = None):
+    """Start TASK-0001 on seat "a" in a fresh execution; return ``(engine, pool, job_task, builder)``."""
+    import uuid
+
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    builder = fake_builder_factory({"nova": behaviour}, gate=asyncio.Event())
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+    engine._sink = sink
+    execution_id = str(uuid.uuid4())
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
+    return engine, engine._executions[execution_id], engine._jobs._tasks[job.job_id], builder
+
+
+async def _until(predicate, what: str) -> None:
+    """Poll *predicate* for up to five seconds."""
+    for _ in range(100):
+        if predicate():
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail(f"timed out waiting for {what}")
+
+
+def _dispatch_started(builder) -> bool:
+    """True once the "nova" fake dispatcher received its call."""
+    dispatcher = builder.dispatchers.get("nova")
+    return dispatcher is not None and bool(dispatcher.calls)
+
+
+async def test_cancel_in_declared_files_window_releases_seat(git_sandbox_feature, noop_probe, monkeypatch):
+    """issue:61dfc273a2c6: a cancel during the declared-files read frees the seat and leaves a record."""
+    real_to_thread = asyncio.to_thread
+    reading = asyncio.Event()
+
+    async def blocking_to_thread(func, /, *args, **kwargs):
+        if not reading.is_set() and getattr(func, "__qualname__", "").startswith("SddCoderEngine._run_attempt."):
+            reading.set()
+            await asyncio.Event().wait()
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", blocking_to_thread)
+    sink = _RecordingSink()
+    engine, pool, job_task, _builder = await _begin_cancellable(git_sandbox_feature, noop_probe, "ok", sink=sink)
+    await asyncio.wait_for(reading.wait(), 5)
+
+    job_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job_task
+
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.error_class == "CancelledError"
+    assert pool.resolve_admission(record.attempt_uid) is None
+    assert len(sink.rows) == 1
+
+
+async def test_hung_sink_does_not_block_cancellation(git_sandbox_feature, noop_probe, monkeypatch):
+    """issue:18cc0239f9a7: a hung sink delays the cancellation by at most the settlement bound."""
+    monkeypatch.setattr("parrot.flows.dev_loop.sdd_coder.engine._SETTLE_SINK_TIMEOUT_S", 0.1, raising=False)
+    engine, pool, job_task, builder = await _begin_cancellable(
+        git_sandbox_feature, noop_probe, "block", sink=_HungSink()
+    )
+    await _until(lambda: _dispatch_started(builder), "dispatch")
+
+    job_task.cancel()
+    done, _pending = await asyncio.wait({job_task}, timeout=2)
+
+    assert job_task in done and job_task.cancelled()
+    record = engine._latest_attempt["TASK-0001"]
+    assert pool.resolve_admission(record.attempt_uid) is None
+
+
+async def test_raising_sink_still_settles_cancelled_attempt(git_sandbox_feature, noop_probe):
+    """A failing sink never replaces the cancellation or keeps the seat."""
+    engine, pool, job_task, _builder = await _begin_cancellable(
+        git_sandbox_feature, noop_probe, "cancelled", sink=_RaisingSink()
+    )
+    await asyncio.wait({job_task}, timeout=5)
+    await _until(lambda: not engine._settlements, "settlement")
+
+    assert job_task.done()
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.error_class == "CancelledError"
+    assert pool.resolve_admission(record.attempt_uid) is None
+
+
+async def test_double_cancel_stores_record_before_release(git_sandbox_feature, noop_probe):
+    """issue:b202be190a8b: the record exists before the release; a second cancel cannot lose it."""
+    sink = _RecordingSink()
+    engine, pool, job_task, builder = await _begin_cancellable(git_sandbox_feature, noop_probe, "block", sink=sink)
+    await _until(lambda: _dispatch_started(builder), "dispatch")
+
+    async with pool._condition:  # stalls pool.release
+        job_task.cancel()
+        await asyncio.sleep(0.1)
+        job_task.cancel()
+        await asyncio.sleep(0.1)
+        record = engine._latest_attempt["TASK-0001"]
+        assert record.error_class == "CancelledError"
+        assert pool.resolve_admission(record.attempt_uid) is not None
+        assert len(engine._settlements) == 1
+
+    with pytest.raises(asyncio.CancelledError):
+        await job_task
+    await _until(lambda: not engine._settlements, "settlement")
+    assert pool.resolve_admission(record.attempt_uid) is None
+    assert len(sink.rows) == 1
+
+
+async def test_cancel_in_normal_settlement_keeps_real_record_and_settles_once(git_sandbox_feature, noop_probe):
+    """A cancel after the record exists keeps the real record, writes one row and frees the seat."""
+    sink = _RecordThenCancelSink()
+    engine, pool, job_task, _builder = await _begin_cancellable(git_sandbox_feature, noop_probe, "ok", sink=sink)
+    await asyncio.wait({job_task}, timeout=10)
+    await _until(lambda: not engine._settlements, "settlement")
+
+    assert job_task.done()
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.seat_label == "a"
+    assert record.error_class != "CancelledError"
+    assert len(sink.rows) == 1
+    assert pool.resolve_admission(record.attempt_uid) is None
+
+
+async def test_cancelled_escalated_attempt_keeps_escalated_from(git_sandbox_feature, noop_probe):
+    """A cancelled escalation keeps ``escalated_from`` and ``assessment_id`` like the normal path."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    engine = SddCoderEngine(
+        roster=TestComplexityDispatchAdmission._escalation_roster(),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_builder_factory({"nova": "fail", "google-compat": "fail", "codex": "cancelled"}),
+    )
+    await engine.plan("demo", str(worktree))
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    await engine.wait(job.job_id, 5)
+
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.seat_label == "strong"
+    assert record.error_class == "CancelledError"
+    assert record.escalated_from in {"plain-a", "plain-b"}
+    assert record.assessment_id
