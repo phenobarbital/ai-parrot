@@ -2,6 +2,7 @@
 
 Exit matrix: 0 pass|skipped · 1 fail (at least one error finding) · 2 invalid (unparseable table or spec).
 """
+
 from __future__ import annotations
 
 import argparse
@@ -31,18 +32,20 @@ _TOTALS = re.compile(
 
 class LadderRow(BaseModel):
     """One row of a spec's `#### Necessity Ladder` table."""
-    module: str            # normalized id, "M1"
+
+    module: str  # normalized id, "M1"
     name: str
-    rung: str              # "R2" … "R7" (validated by the check, not by the model)
-    reuses: str            # raw cell text
+    rung: str  # "R2" … "R7" (validated by the check, not by the model)
+    reuses: str  # raw cell text
     serves: str
     new_code: str
-    est_loc: int | None    # None when the cell holds no number
+    est_loc: int | None  # None when the cell holds no number
 
 
 class LadderFinding(BaseModel):
     """One problem found in a ladder table."""
-    level: str             # "error" | "warning"
+
+    level: str  # "error" | "warning"
     code: str
     modules: list[str] = Field(default_factory=list)
     message: str
@@ -50,8 +53,9 @@ class LadderFinding(BaseModel):
 
 class LadderReport(BaseModel):
     """Result of checking one spec."""
+
     spec: str
-    status: str            # "pass" | "fail" | "skipped" | "invalid"
+    status: str  # "pass" | "fail" | "skipped" | "invalid"
     rows: list[LadderRow] = Field(default_factory=list)
     deferred: int = 0
     ladder_line: str = ""
@@ -115,7 +119,7 @@ def parse_ladder(spec_md: str) -> list[LadderRow] | None:
     heading_idx = spec_md.find(LADDER_HEADING)
     if heading_idx < 0:
         return None
-    body = spec_md[heading_idx + len(LADDER_HEADING):]
+    body = spec_md[heading_idx + len(LADDER_HEADING) :]
     rows: list[LadderRow] = []
     in_table = False
     header_seen = False
@@ -199,7 +203,7 @@ def _read_edit_sites(spec_md: str) -> dict[str, str]:
     m = re.search(r"^### Edit Sites", spec_md, re.M)
     if not m:
         return edit_sites
-    body = spec_md[m.end():]
+    body = spec_md[m.end() :]
     next_heading = re.search(r"^### ", body, re.M)
     if next_heading:
         body = body[: next_heading.start()]
@@ -223,7 +227,7 @@ def _read_packages(spec_md: str) -> list[str]:
     m = re.search(r"^### External Dependencies", spec_md, re.M)
     if not m:
         return packages
-    body = spec_md[m.end():]
+    body = spec_md[m.end() :]
     next_heading = re.search(r"^### ", body, re.M)
     if next_heading:
         body = body[: next_heading.start()]
@@ -248,7 +252,7 @@ def _read_tested_modules(spec_md: str) -> list[str]:
     m = re.search(r"^### Unit Tests", spec_md, re.M)
     if not m:
         return tested
-    body = spec_md[m.end():]
+    body = spec_md[m.end() :]
     next_heading = re.search(r"^### ", body, re.M)
     if next_heading:
         body = body[: next_heading.start()]
@@ -271,7 +275,7 @@ def _read_deferred(spec_md: str) -> int:
     m = re.search(r"^### Non-Goals", spec_md, re.M)
     if not m:
         return 0
-    body = spec_md[m.end():]
+    body = spec_md[m.end() :]
     next_heading = re.search(r"^## ", body, re.M)
     if next_heading:
         body = body[: next_heading.start()]
@@ -320,47 +324,112 @@ def _check_coverage(rows: list[LadderRow], modules: dict[str, list[str]]) -> lis
     seen: set[str] = set()
     for module_id in row_modules:
         if module_id in seen:
-            findings.append(LadderFinding(level="error", code="duplicate-row", modules=[module_id], message=f"{module_id} has more than one ladder row"))
+            findings.append(
+                LadderFinding(
+                    level="error",
+                    code="duplicate-row",
+                    modules=[module_id],
+                    message=f"{module_id} has more than one ladder row",
+                )
+            )
         seen.add(module_id)
     for module_id in modules:
         if module_id not in seen:
-            findings.append(LadderFinding(level="error", code="module-without-row", modules=[module_id], message=f"{module_id} has no ladder row"))
+            findings.append(
+                LadderFinding(
+                    level="error",
+                    code="module-without-row",
+                    modules=[module_id],
+                    message=f"{module_id} has no ladder row",
+                )
+            )
     for row in rows:
         if row.module not in modules:
-            findings.append(LadderFinding(level="error", code="row-without-module", modules=[row.module], message=f"ladder row names {row.module} but no ### Module {row.module[1:]} heading exists"))
+            findings.append(
+                LadderFinding(
+                    level="error",
+                    code="row-without-module",
+                    modules=[row.module],
+                    message=f"ladder row names {row.module} but no ### Module {row.module[1:]} heading exists",
+                )
+            )
         if row.rung not in RUNGS:
-            findings.append(LadderFinding(level="error", code="unknown-rung", modules=[row.module], message=f"{row.module} rung {row.rung!r} is not one of R2–R7"))
+            findings.append(
+                LadderFinding(
+                    level="error",
+                    code="unknown-rung",
+                    modules=[row.module],
+                    message=f"{row.module} rung {row.rung!r} is not one of R2–R7",
+                )
+            )
     return findings
 
 
-def _check_reuse_evidence(rows: list[LadderRow], spec_md: str, edit_sites: dict[str, str], modules: dict[str, list[str]], root: Path) -> list[LadderFinding]:
+def _check_reuse_evidence(
+    rows: list[LadderRow], spec_md: str, edit_sites: dict[str, str], modules: dict[str, list[str]], root: Path
+) -> list[LadderFinding]:
     """Return findings for L2."""
     findings: list[LadderFinding] = []
     for row in rows:
         if row.rung in ("R2", "R4", "R5"):
             citations = _citations(row.reuses)
             if not citations:
-                findings.append(LadderFinding(level="error", code="evidence-missing", modules=[row.module], message=f"{row.module} is {row.rung} but cites no `path:NN`"))
+                findings.append(
+                    LadderFinding(
+                        level="error",
+                        code="evidence-missing",
+                        modules=[row.module],
+                        message=f"{row.module} is {row.rung} but cites no `path:NN`",
+                    )
+                )
             for path, line in citations:
                 target = root / path
                 if not target.is_file():
-                    findings.append(LadderFinding(level="error", code="evidence-path-missing", modules=[row.module], message=f"{row.module} cites `{path}:{line}` but {path} does not exist under --root"))
+                    findings.append(
+                        LadderFinding(
+                            level="error",
+                            code="evidence-path-missing",
+                            modules=[row.module],
+                            message=f"{row.module} cites `{path}:{line}` but {path} does not exist under --root",
+                        )
+                    )
                     continue
                 try:
                     line_count = len(target.read_text(encoding="utf-8").splitlines())
                 except OSError:
                     line_count = 0
                 if line_count < line:
-                    findings.append(LadderFinding(level="error", code="evidence-line-out-of-range", modules=[row.module], message=f"{row.module} cites `{path}:{line}` but {path} has only {line_count} lines"))
+                    findings.append(
+                        LadderFinding(
+                            level="error",
+                            code="evidence-line-out-of-range",
+                            modules=[row.module],
+                            message=f"{row.module} cites `{path}:{line}` but {path} has only {line_count} lines",
+                        )
+                    )
             if row.rung == "R2":
                 for path, _line in citations:
                     if path not in edit_sites:
-                        findings.append(LadderFinding(level="error", code="evidence-not-in-contract", modules=[row.module], message=f"{row.module} is R2 but cited path {path} does not appear in §6 Edit Sites"))
+                        findings.append(
+                            LadderFinding(
+                                level="error",
+                                code="evidence-not-in-contract",
+                                modules=[row.module],
+                                message=f"{row.module} is R2 but cited path {path} does not appear in §6 Edit Sites",
+                            )
+                        )
         if row.rung == "R6":
             module_paths = modules.get(row.module, [])
             has_modify = any(edit_sites.get(p) == "MODIFY" for p in module_paths)
             if not has_modify:
-                findings.append(LadderFinding(level="error", code="single-change-without-edit-site", modules=[row.module], message=f"{row.module} is R6 but has no MODIFY row in §6 Edit Sites"))
+                findings.append(
+                    LadderFinding(
+                        level="error",
+                        code="single-change-without-edit-site",
+                        modules=[row.module],
+                        message=f"{row.module} is R6 but has no MODIFY row in §6 Edit Sites",
+                    )
+                )
     return findings
 
 
@@ -370,11 +439,20 @@ def _check_new_code_proof(rows: list[LadderRow]) -> list[LadderFinding]:
     for row in rows:
         if row.rung == "R7":
             if "Does NOT Exist" not in row.reuses or "query:" not in row.reuses:
-                findings.append(LadderFinding(level="error", code="new-code-without-proof", modules=[row.module], message=f"{row.module} is R7 but does not contain both `Does NOT Exist` and `query:`"))
+                findings.append(
+                    LadderFinding(
+                        level="error",
+                        code="new-code-without-proof",
+                        modules=[row.module],
+                        message=f"{row.module} is R7 but does not contain both `Does NOT Exist` and `query:`",
+                    )
+                )
     return findings
 
 
-def _check_create_rows(rows: list[LadderRow], edit_sites: dict[str, str], modules: dict[str, list[str]]) -> list[LadderFinding]:
+def _check_create_rows(
+    rows: list[LadderRow], edit_sites: dict[str, str], modules: dict[str, list[str]]
+) -> list[LadderFinding]:
     """Return findings for L4."""
     findings: list[LadderFinding] = []
     r7_paths: set[str] = set()
@@ -383,7 +461,13 @@ def _check_create_rows(rows: list[LadderRow], edit_sites: dict[str, str], module
             r7_paths.update(modules.get(row.module, []))
     for path, action in edit_sites.items():
         if action == "CREATE" and path not in r7_paths:
-            findings.append(LadderFinding(level="error", code="create-outside-new-module", message=f"`{path}` is CREATE but belongs to no R7 module's **Path** list"))
+            findings.append(
+                LadderFinding(
+                    level="error",
+                    code="create-outside-new-module",
+                    message=f"`{path}` is CREATE but belongs to no R7 module's **Path** list",
+                )
+            )
     return findings
 
 
@@ -392,14 +476,24 @@ def _check_dependencies(rows: list[LadderRow], packages: list[str], root: Path) 
     findings: list[LadderFinding] = []
     manifests = _tracked_manifests(root)
     if manifests is None:
-        findings.append(LadderFinding(level="warning", code="manifests-unreadable", message="`git ls-files` failed, so L5 was not run"))
+        findings.append(
+            LadderFinding(
+                level="warning", code="manifests-unreadable", message="`git ls-files` failed, so L5 was not run"
+            )
+        )
         return findings
     r7_text = " ".join(row.reuses for row in rows if row.rung == "R7")
     for package in packages:
         in_manifest = any(package in m for m in manifests)
         in_r7 = package in r7_text
         if not in_manifest and not in_r7:
-            findings.append(LadderFinding(level="error", code="undeclared-dependency", message=f"§7 External Dependencies package `{package}` is in no tracked manifest and no R7 row names it"))
+            findings.append(
+                LadderFinding(
+                    level="error",
+                    code="undeclared-dependency",
+                    message=f"§7 External Dependencies package `{package}` is in no tracked manifest and no R7 row names it",
+                )
+            )
     return findings
 
 
@@ -409,9 +503,23 @@ def _check_tests(rows: list[LadderRow], tested_modules: list[str]) -> list[Ladde
     tested_set = set(tested_modules)
     for row in rows:
         if row.rung == "R7" and row.module not in tested_set:
-            findings.append(LadderFinding(level="warning", code="new-code-without-test", modules=[row.module], message=f"{row.module} is R7 with no §4 Unit Tests row"))
+            findings.append(
+                LadderFinding(
+                    level="warning",
+                    code="new-code-without-test",
+                    modules=[row.module],
+                    message=f"{row.module} is R7 with no §4 Unit Tests row",
+                )
+            )
         if row.rung in ("R2", "R3", "R4", "R5", "R6") and row.module in tested_set:
-            findings.append(LadderFinding(level="warning", code="test-for-reused-code", modules=[row.module], message=f"§4 Unit Tests row targets {row.module} which is {row.rung}"))
+            findings.append(
+                LadderFinding(
+                    level="warning",
+                    code="test-for-reused-code",
+                    modules=[row.module],
+                    message=f"§4 Unit Tests row targets {row.module} which is {row.rung}",
+                )
+            )
     return findings
 
 
@@ -435,7 +543,16 @@ def _check_totals(rows: list[LadderRow], deferred: int, spec_md: str) -> tuple[s
         findings.append(LadderFinding(level="error", code="totals-mismatch", message="the `Totals` line is missing"))
         return ladder_line, findings
     t_modules, t_r2, t_r34, t_r5, t_r6, t_r7, t_deferred, t_loc = (int(g) for g in m.groups())
-    expected = (len(rows), counts["R2"], counts["R3"] + counts["R4"], counts["R5"], counts["R6"], counts["R7"], deferred, loc_sum)
+    expected = (
+        len(rows),
+        counts["R2"],
+        counts["R3"] + counts["R4"],
+        counts["R5"],
+        counts["R6"],
+        counts["R7"],
+        deferred,
+        loc_sum,
+    )
     actual = (t_modules, t_r2, t_r34, t_r5, t_r6, t_r7, t_deferred, t_loc)
     if actual != expected:
         findings.append(
