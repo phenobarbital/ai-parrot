@@ -116,7 +116,7 @@ seat: the plain labels; reviewed route: `set()` / `{"strong"}`). Admission alrea
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:71075a1148fc68d61f6e012e3939d2d79444a549ebd8c895b6ead7dd1431daf6 evaluation_digest=sha256:296e67541057de96e7d167c33f88792172c4203a5e17712da5adfa8f60ac90d9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:980db3196827d3b62bccb62228d93b99da66de3be587f2697202d80da9577cc0 evaluation_digest=sha256:0c6672422b385f38d3f75989c97a45f806fe8c86ba9aee9c2df9143bd37094db rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -146,7 +146,8 @@ seat: the plain labels; reviewed route: `set()` / `{"strong"}`). Admission alrea
   `self._held[attempt_uid] = record`. Returns the re-held hold record. Checks, each refusing with nothing changed:
   - `root` configured, `attempt_uid` matches `_ATTEMPT_UID_RE`, `hold.json` readable, `execution_id` non-empty and
     `owned_by(hold, execution_id)` → else `RecoveryReviewError("recovery_scope_mismatch", ...)`;
-  - hold already `held` with a `returned_digest` → return it unchanged (idempotent retry);
+  - hold already `held` with a `returned_digest` → idempotent retry: when `decision.json` still carries that digest
+    (a return that stopped after step 1) finish steps 2 and 3, then return the record; the revision never moves twice;
   - hold `released`, `decision.json` present with `decision` in (`repair`, `redispatch`), no `seeded.json` → else
     `recovery_conflict` ("only an unspent repair or redispatch handoff can return to review");
   - `snapshots/<hold.snapshot_digest>/manifest.json` exists → else `recovery_stale` ("the reviewed snapshot is gone").
@@ -157,8 +158,9 @@ seat: the plain labels; reviewed route: `set()` / `{"strong"}`). Admission alrea
   suppressed), exactly as `_fail_transfer_sync` (`recovery.py:1138`) does after a refused transfer. The candidate
   directory and `review-<digest>.json` stay.
 - `_resolve_sync`, before `prior = _existing()` (`recovery.py:992`): when `record.get("returned_digest")` equals the
-  stored `decision.json` `payload_digest`, unlink `decision.json` and `review.json` first (finishes a return that
-  stopped after step 1). A replay of the returned request then fails with `recovery_stale` (the revision moved), and a
+  stored `decision.json` `payload_digest`, unlink `decision.json` only (finishes a return that stopped after step 1).
+  Never `review.json` there: the reviewer has just read the report at the new revision, and `_report_sync`
+  (`recovery.py:849`) already replaces a review record of an older revision, so a stale one can never bind. A replay of the returned request then fails with `recovery_stale` (the revision moved), and a
   new decision needs a fresh full report, as after a refused transfer.
 - `RecoveryStore.unspent_handoff_branches(inventory: Dict[str, Dict[str, Any]]) -> Set[str]` (sync): the `branch` of
   every `released` hold in *inventory* whose `decision.json` is not a `discard` and that has no `seeded.json`.
@@ -560,7 +562,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:71075a1148fc68d61f6e012e3939d2d79444a549ebd8c895b6ead7dd1431daf6 evaluation_digest=sha256:296e67541057de96e7d167c33f88792172c4203a5e17712da5adfa8f60ac90d9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:980db3196827d3b62bccb62228d93b99da66de3be587f2697202d80da9577cc0 evaluation_digest=sha256:0c6672422b385f38d3f75989c97a45f806fe8c86ba9aee9c2df9143bd37094db rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -614,7 +616,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:296e67541057de96e7d167c33f88792172c4203a5e17712da5adfa8f60ac90d9",
+  "evaluation_digest": "sha256:0c6672422b385f38d3f75989c97a45f806fe8c86ba9aee9c2df9143bd37094db",
   "exit_code": 0,
   "findings": [
     {
@@ -737,7 +739,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:71075a1148fc68d61f6e012e3939d2d79444a549ebd8c895b6ead7dd1431daf6",
+  "input_digest": "sha256:980db3196827d3b62bccb62228d93b99da66de3be587f2697202d80da9577cc0",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -777,3 +779,4 @@ Skipped: /sdd-fix delegated authoring (ledger fix; no exploration document). Tri
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-19 | /sdd-fix (agent:sdd-fix:69060af3) | Initial spec from `fixgroup:b3d88ddef3bd` |
+| 0.2 | 2026-12-19 | /sdd-fix (agent:sdd-fix:69060af3) | M2: the `_resolve_sync` void check keeps `review.json` (deleting it would discard the reviewer's fresh report); an idempotent `return_to_review` retry finishes an interrupted return |
