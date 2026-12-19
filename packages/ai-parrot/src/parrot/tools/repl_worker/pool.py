@@ -11,11 +11,14 @@ everything about *which* worker serves *which* session, and for how long:
 - **Concurrency ceiling** (AC12): ``max_workers`` if set, else
   ``max(4, cpu_count())`` capped at 16. At the ceiling, :meth:`acquire`
   raises :class:`WorkerPoolExhaustedError` immediately — no queueing.
+- **Admission** (FEAT-1046): every worker holds one pool slot and one
+  process-wide slot from before its spawn until its exit is confirmed.
 - **Idle TTL** (AC12): a session's worker idle longer than
   ``idle_ttl_seconds`` is killed and unmapped; a later ``acquire`` for that
   session spawns fresh (the namespace is intentionally gone). Once the pool
   holds no session and has been unused for that long, its prewarmed spares
-  are killed too; the next `acquire` tops them up again.
+  are killed too; the next `acquire` tops them up again. A borrowed worker
+  (acquired, not yet released) is never evicted.
 - **Crash restart**: a session whose worker died gets a fresh one on its
   next ``acquire`` — the *interrupted* call's namespace-loss error was
   already reported by ``WorkerHandle.execute()`` at the time of the crash;
@@ -38,12 +41,15 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
 import psutil
 
 from .handle import WorkerBootstrapError, WorkerHandle
 from .protocol import WorkerConfig
+
+if TYPE_CHECKING:
+    from .registry import ReplWorkerBudget
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +115,13 @@ class WorkerPoolExhaustedError(RuntimeError):
     """
 
 
+def _process_budget() -> "ReplWorkerBudget":
+    """Return the process-wide budget (lazy: registry.py imports this module)."""
+    from .registry import _PROCESS_BUDGET  # noqa: PLC0415
+
+    return _PROCESS_BUDGET
+
+
 class WorkerPool:
     """Prewarmed pool + lifecycle (TTL eviction, ceiling, orphan reaping)."""
 
@@ -118,6 +131,8 @@ class WorkerPool:
         output_dir: Optional[str] = None,
         repl_kwargs: Optional[dict[str, Any]] = None,
         executor: Optional[concurrent.futures.Executor] = None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ):
         """Initialize the pool (does not spawn anything until first use).
 
@@ -137,12 +152,30 @@ class WorkerPool:
                 default executor. Pass ``PythonREPLTool._repl_executor``
                 here to route an entire session's worker I/O through one
                 specific dedicated pool.
+            clock: Monotonic clock driving idle TTL and the restart window.
+                Retirement deadlines always use ``time.monotonic()``, which is
+                what :class:`WorkerHandle` compares them against.
         """
+        from parrot import conf  # noqa: PLC0415
+        from .registry import ReplWorkerBudget  # noqa: PLC0415 - import cycle
+
+        self._clock = clock
         self._config = config or WorkerConfig()
         self._output_dir = output_dir
         self._repl_kwargs = repl_kwargs or {}
         self._executor = executor
         self._ceiling = self._effective_ceiling(self._config)
+        #: This pool's own cap, and the process-wide one that no agent override changes.
+        self._local_budget = ReplWorkerBudget()
+        self._process_limit = self._effective_ceiling(WorkerConfig(max_workers=conf.PYTHON_REPL_MAX_WORKERS))
+        #: Workers holding a slot, with the process budget each one was charged to.
+        self._slots: dict[WorkerHandle, ReplWorkerBudget] = {}
+        #: Demand spawns in flight per session, resolved when the attempt ends.
+        self._spawning: dict[str, asyncio.Future] = {}
+        #: Refill state: spawn not yet returned, the session claiming it, and the booting spare.
+        self._refill_pending = False
+        self._refill_claim: Optional[tuple[str, asyncio.Future]] = None
+        self._booting: Optional[WorkerHandle] = None
         self._warn_if_executor_undersized()
 
         self._sessions: dict[str, WorkerHandle] = {}
@@ -158,7 +191,7 @@ class WorkerPool:
         self._retiring: dict[WorkerHandle, asyncio.Task] = {}
         #: Monotonic time of the last `acquire()`/`release()` on any session;
         #: tells `_evict_idle()` when the spares serve nobody anymore.
-        self._last_used: float = time.monotonic()
+        self._last_used: float = self._clock()
 
         self._lock = asyncio.Lock()
         #: Serializes `_top_up_prewarmed()` so at most one "spawn up to
@@ -257,10 +290,43 @@ class WorkerPool:
         task.add_done_callback(self._background_tasks.discard)
         return task
 
-    def _occupied(self) -> int:
-        """Worker slots in use: bound, spare, superseded and still-retiring processes."""
-        superseded = sum(len(handles) for handles in self._superseded.values())
-        return len(self._sessions) + len(self._prewarmed) + len(self._retiring) + superseded
+    def _reserve(self) -> "ReplWorkerBudget":
+        """Take one pool slot and one process slot, or neither.
+
+        Returns:
+            The process budget charged, to be passed to :meth:`_unreserve`.
+
+        Raises:
+            WorkerPoolExhaustedError: Either cap is reached.
+        """
+        try:
+            self._local_budget.reserve(self._ceiling)
+        except WorkerPoolExhaustedError:
+            raise WorkerPoolExhaustedError(
+                f"WorkerPool ceiling reached ({self._ceiling} workers); raise "
+                "WorkerConfig.max_workers to allow more concurrent sessions."
+            ) from None
+        budget = _process_budget()
+        try:
+            budget.reserve(self._process_limit)
+        except WorkerPoolExhaustedError:
+            self._local_budget.release()
+            raise WorkerPoolExhaustedError(
+                f"Process-wide REPL worker limit reached ({self._process_limit} workers); raise "
+                "PYTHON_REPL_MAX_WORKERS to allow more concurrent sessions."
+            ) from None
+        return budget
+
+    def _unreserve(self, budget: "ReplWorkerBudget") -> None:
+        """Return one pool slot and the matching process slot."""
+        budget.release()
+        self._local_budget.release()
+
+    def _release_slot(self, handle: WorkerHandle) -> None:
+        """Return the slot of a worker whose exit is confirmed (at most once)."""
+        budget = self._slots.pop(handle, None)
+        if budget is not None:
+            self._unreserve(budget)
 
     def _begin_retire(self, handle: WorkerHandle, deadline: float) -> asyncio.Task:
         """Start (or join) the tracked retirement of ``handle``.
@@ -288,6 +354,16 @@ class WorkerPool:
             logger.warning("WorkerPool: worker retirement failed: %s", task.exception())
         if not getattr(handle, "is_alive", False):
             self._retiring.pop(handle, None)
+            self._release_slot(handle)
+
+    def _begin_kill(self, handle: WorkerHandle) -> asyncio.Task:
+        """Like :meth:`_begin_retire`, but for an immediate forced kill."""
+        task = self._retiring.get(handle)
+        if task is None:
+            task = asyncio.get_event_loop().create_task(handle.kill(), context=contextvars.Context())
+            self._retiring[handle] = task
+            task.add_done_callback(functools.partial(self._retire_done, handle), context=contextvars.Context())
+        return task
 
     def _drain_deadline(self) -> float:
         """Absolute deadline of a retirement starting now."""
@@ -297,17 +373,23 @@ class WorkerPool:
         handle = WorkerHandle(
             self._config, output_dir=self._output_dir, repl_kwargs=self._repl_kwargs, executor=self._executor
         )
-        await handle.start()
+        try:
+            await handle.start()
+        except BaseException:
+            # A cancelled start() can leave a late child behind; kill() joins
+            # and reaps it, so the caller's slot is returned only after that.
+            with contextlib.suppress(Exception):
+                await asyncio.shield(handle.kill())
+            raise
         return handle
 
     async def _top_up_prewarmed(self) -> None:
-        """Spawn prewarmed spares up to `prewarm_pool_size`, respecting the ceiling.
+        """Spawn prewarmed spares up to `prewarm_pool_size`, respecting both caps.
 
         Single-flight (guarded by `self._topup_lock`): if another top-up is
         already running, this call is a no-op — the running one will keep
-        going until full anyway. Without this, concurrent invocations could
-        each observe "under ceiling" before any of them recorded its own
-        spawn, transiently overshooting `max_workers` (code-review fix).
+        going until full anyway. Each spare reserves its slots before it is
+        spawned, so a demand admitted meanwhile can never overshoot a cap.
         """
         if self._topup_lock.locked():
             return
@@ -316,8 +398,7 @@ class WorkerPool:
                 async with self._lock:
                     if not self._started:
                         return  # shutdown() ran — stop topping up
-                    total = self._occupied()
-                    if len(self._prewarmed) >= self._config.prewarm_pool_size or total >= self._ceiling:
+                    if len(self._prewarmed) >= self._config.prewarm_pool_size:
                         return
                     # FEAT-521 G5: never grow the prewarmed pool while the
                     # host is below its memory reserve — protecting the
@@ -332,75 +413,81 @@ class WorkerPool:
                                 self._config.host_memory_reserve_bytes,
                             )
                             return
-                handle = None
-                try:
-                    handle = await self._spawn_handle()
-                    # FEAT-500 (G1/AC1): "prewarmed" now means READY. Awaited
-                    # deliberately OUTSIDE `self._lock` — it can take up to
-                    # `bootstrap_timeout_ms`, and holding the lock that long
-                    # would stall every other session's `acquire()`.
-                    ready = await handle.wait_ready()
-                except asyncio.CancelledError:
-                    # `shutdown()` cancels in-flight top-ups, and this handle
-                    # has NOT been appended to `_prewarmed` yet — so the
-                    # shutdown sweep (which only walks `_sessions` +
-                    # `_prewarmed`) can never see it. Kill it here or the
-                    # worker process and its readiness task outlive the pool
-                    # (AC12). The window is real: `wait_ready()` above can be
-                    # awaiting for up to `bootstrap_timeout_ms`.
-                    if handle is not None:
-                        with contextlib.suppress(Exception):
-                            await handle.kill()
-                    raise
-                except WorkerBootstrapError:
-                    logger.exception("WorkerPool: prewarmed worker failed to become ready")
-                    # `_await_ready()` already killed it; idempotent, and it
-                    # also reaps the pipes/executors.
-                    await handle.kill()
+                    try:
+                        budget = self._reserve()
+                    except WorkerPoolExhaustedError:
+                        return
+                    self._refill_pending = True
+                if not await self._refill_one(budget):
                     return
-                except Exception:
-                    logger.exception("WorkerPool: failed to spawn a prewarmed worker")
-                    return
+
+    async def _refill_one(self, budget: "ReplWorkerBudget") -> bool:
+        """Spawn one worker on an already reserved slot.
+
+        The worker becomes a spare once READY, unless demand claimed it first:
+        before the spawn returned (bound here) or while booting (bound by
+        :meth:`acquire`). A worker nobody adopts is killed.
+
+        Args:
+            budget: The process budget charged by :meth:`_reserve`.
+
+        Returns:
+            ``False`` when the top-up loop must stop.
+        """
+        handle: Optional[WorkerHandle] = None
+        claim: Optional[tuple[str, asyncio.Future]] = None
+        bound = False
+        try:
+            handle = await self._spawn_handle()
+            self._slots[handle] = budget
+            self._refill_pending = False
+            claim = self._refill_claim
+            if claim is not None:
                 async with self._lock:
-                    # FEAT-500 (code review): the ceiling must be re-checked
-                    # HERE, not only before the spawn. The lock was released
-                    # for `_spawn_handle()` + `wait_ready()` — a window this
-                    # feature widened from a sub-second spawn to up to
-                    # `bootstrap_timeout_ms` — and a concurrent `acquire()`
-                    # can spawn its own fresh worker off the same stale count
-                    # during it. Appending unconditionally then pushes the
-                    # pool past `max_workers` (reproduced 3/3 with
-                    # `max_workers=1, prewarm_pool_size=1`), breaking the
-                    # "never queues past the ceiling" contract that
-                    # `WorkerPoolExhaustedError` documents.
-                    over_ceiling = self._occupied() >= self._ceiling
-                    if not self._started or over_ceiling:
-                        # Either shutdown() ran while we were spawning — this
-                        # worker would otherwise be appended into a pool that
-                        # already believes it holds zero live workers (an
-                        # orphan `shutdown()` never sees) — or the spare
-                        # became surplus to the ceiling while it booted.
-                        # Either way, kill it instead of adopting it
-                        # (code-review fix, AC12).
-                        if over_ceiling and self._started:
-                            logger.debug(
-                                "WorkerPool: discarding a now-ready spare — the ceiling "
-                                "(%d) was reached while it was bootstrapping",
-                                self._ceiling,
-                            )
-                        stale_handle = handle
-                        handle = None
-                    else:
-                        self._prewarmed.append(handle)
-                if handle is None:
-                    await stale_handle.kill()
-                    return
-                logger.debug(
-                    "WorkerPool: prewarmed worker ready (pid=%s, bootstrap_ms=%d, pool size=%d)",
-                    ready.pid,
-                    ready.bootstrap_ms,
-                    len(self._prewarmed),
-                )
+                    if not self._started:
+                        return False
+                    self._sessions[claim[0]] = handle
+                    self._last_active[claim[0]] = self._clock()
+                    bound = True
+                return True
+            self._booting = handle
+            # FEAT-500 (G1/AC1): "prewarmed" means READY. Awaited outside
+            # `self._lock` — it can take up to `bootstrap_timeout_ms`.
+            ready = await handle.wait_ready()
+            async with self._lock:
+                if self._booting is not handle:
+                    return True  # claimed by a demand while booting
+                if not self._started:
+                    return False
+                self._booting = None
+                self._prewarmed.append(handle)
+            logger.debug(
+                "WorkerPool: prewarmed worker ready (pid=%s, bootstrap_ms=%d, pool size=%d)",
+                ready.pid,
+                ready.bootstrap_ms,
+                len(self._prewarmed),
+            )
+            return True
+        except WorkerBootstrapError:
+            logger.exception("WorkerPool: prewarmed worker failed to become ready")
+            return False
+        except Exception:
+            logger.exception("WorkerPool: failed to spawn a prewarmed worker")
+            return False
+        finally:
+            self._refill_pending = False
+            pending, self._refill_claim = self._refill_claim, None
+            if pending is not None:
+                self._spawning.pop(pending[0], None)
+                if not pending[1].done():
+                    pending[1].set_result(None)
+            if handle is None:
+                self._unreserve(budget)
+            elif self._booting is handle or (claim is not None and not bound):
+                # Never adopted (failure, cancellation or shutdown): no sweep
+                # can see this worker, so it is killed here (AC12).
+                self._booting = None
+                await asyncio.wait({self._begin_kill(handle)})
 
     async def _maintenance_loop(self) -> None:
         """Background TTL-eviction sweep. Cancelled deterministically by shutdown()."""
@@ -410,8 +497,7 @@ class WorkerPool:
                 await asyncio.sleep(interval)
                 await self._evict_idle()
                 # FEAT-521 G5: pressure eviction runs every sweep, after idle
-                # TTL eviction — both only ever remove workers that are not
-                # bound to a live session.
+                # TTL eviction — neither ever touches a borrowed worker.
                 await self._evict_under_pressure()
                 self._log_aggregate_rss_if_pressured()
         except asyncio.CancelledError:
@@ -425,12 +511,12 @@ class WorkerPool:
         belongs to one chat session, so they would otherwise stay resident
         until host shutdown.
         """
-        now = time.monotonic()
+        now = self._clock()
         tasks: list[asyncio.Task] = []
         async with self._lock:
             deadline = self._drain_deadline()
             for session_id, last in list(self._last_active.items()):
-                if now - last > self._config.idle_ttl_seconds:
+                if now - last > self._config.idle_ttl_seconds and not self._borrows.get(session_id):
                     handle = self._sessions.pop(session_id, None)
                     self._last_active.pop(session_id, None)
                     self._retire_on_release.pop(session_id, None)
@@ -451,33 +537,45 @@ class WorkerPool:
             await asyncio.wait(tasks)
 
     async def _evict_under_pressure(self) -> None:
-        """Kill prewarmed spares — never bound sessions — while host memory is short.
+        """Free memory while the host is short: spares first, then idle sessions.
 
-        Spec G5: "the pool ... evicts idle spares first under pressure".
-        Only ``self._prewarmed`` is ever touched here; a session's worker,
-        however memory-hungry, is left alone by this sweep (its own
-        per-worker hard RSS limit, if configured, is what protects the
-        host from THAT worker specifically — see `WorkerHandle.observer`).
+        Spec G5 / FEAT-1046: every prewarmed spare is killed; if the host is
+        still below its reserve, idle sessions are retired one at a time,
+        least recently used first. A borrowed worker is never touched (its
+        own per-worker hard RSS limit, if configured, is what protects the
+        host from THAT worker — see `WorkerHandle.observer`).
         """
-        if self._config.host_memory_reserve_bytes <= 0:
+        reserve = self._config.host_memory_reserve_bytes
+        if reserve <= 0:
             return
         available = _effective_host_available_bytes()
-        if available >= self._config.host_memory_reserve_bytes:
+        if available >= reserve:
             return
         async with self._lock:
-            spares = list(self._prewarmed)
+            tasks = [self._begin_kill(handle) for handle in self._prewarmed]
             self._prewarmed.clear()
-        if not spares:
-            return
-        logger.info(
-            "WorkerPool: host available memory %d bytes is below host_memory_reserve_bytes=%d — "
-            "evicting %d prewarmed spare(s) (sessions are never evicted for memory pressure alone)",
-            available,
-            self._config.host_memory_reserve_bytes,
-            len(spares),
-        )
-        for handle in spares:
-            await handle.kill()
+        if tasks:
+            logger.info(
+                "WorkerPool: host available memory %d bytes is below host_memory_reserve_bytes=%d — "
+                "evicting %d prewarmed spare(s)",
+                available,
+                reserve,
+                len(tasks),
+            )
+            await asyncio.wait(tasks)
+        while _effective_host_available_bytes() < reserve:
+            async with self._lock:
+                idle = [session_id for session_id in self._sessions if not self._borrows.get(session_id)]
+                if not idle:
+                    return
+                session_id = min(idle, key=lambda key: self._last_active.get(key, 0.0))
+                handle = self._sessions.pop(session_id)
+                self._last_active.pop(session_id, None)
+                self._retire_on_release.pop(session_id, None)
+                self._restarts.pop(session_id, None)
+                logger.info("WorkerPool: evicting idle session %r (host memory pressure)", session_id)
+                task = self._begin_retire(handle, self._drain_deadline())
+            await asyncio.wait({task})
 
     def memory_summary(self) -> dict[str, int]:
         """Aggregate memory telemetry across every live worker (spec §2).
@@ -538,7 +636,7 @@ class WorkerPool:
             session_id: The session whose worker just died.
             dead: The dead handle, read for its exit code and stderr tail.
         """
-        now = time.monotonic()
+        now = self._clock()
         recent = [t for t in self._restarts.get(session_id, []) if now - t <= _RESTART_WINDOW_S]
         recent.append(now)
         self._restarts[session_id] = recent
@@ -572,7 +670,7 @@ class WorkerPool:
             Restarts within the last `_RESTART_WINDOW_S` seconds (0 if the
             session is unknown or has never restarted).
         """
-        now = time.monotonic()
+        now = self._clock()
         recent = [t for t in self._restarts.get(session_id, []) if now - t <= _RESTART_WINDOW_S]
         if recent:
             self._restarts[session_id] = recent
@@ -600,93 +698,141 @@ class WorkerPool:
             raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
         await self._ensure_started()
 
-        async with self._lock:
-            # FEAT-1046: an acquire() that was waiting on the lock while
-            # shutdown() cleared the maps must not spawn into a closed pool.
-            if self._closed:
-                raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
-            self._last_used = time.monotonic()
-            existing = self._sessions.get(session_id)
-            marked = self._retire_on_release.get(session_id)
-            if existing is not None and marked is not None and marked == existing.generation:
-                # FEAT-1046: a generation marked for retirement takes no new
-                # borrower. Releases carry no generation, so while borrows are
-                # outstanding it waits for the session's count to reach zero.
-                self._retire_on_release.pop(session_id, None)
-                self._sessions.pop(session_id, None)
-                self._last_active.pop(session_id, None)
-                if self._borrows.get(session_id, 0) > 0:
-                    self._superseded.setdefault(session_id, []).append(existing)
-                else:
-                    self._begin_retire(existing, self._drain_deadline())
-                existing = None
-            if existing is not None:
-                if existing.is_alive:
-                    self._last_active[session_id] = time.monotonic()
-                    self._borrows[session_id] = self._borrows.get(session_id, 0) + 1
-                    return existing
-                # Worker died since last use (crash/OOM/kill). The interrupted
-                # call already got its namespace-loss error from
-                # WorkerHandle.execute() at the time of death — our job here
-                # is just to make the session usable again.
-                logger.warning("WorkerPool: session %r worker is dead, restarting", session_id)
-                self._record_restart(session_id, existing)
-                self._sessions.pop(session_id, None)
-                self._last_active.pop(session_id, None)
+        while True:
+            async with self._lock:
+                # FEAT-1046: an acquire() that was waiting on the lock while
+                # shutdown() cleared the maps must not spawn into a closed pool.
+                if self._closed:
+                    raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
+                pending = self._spawning.get(session_id)
+                if pending is None:
+                    self._last_used = self._clock()
+                    handle = self._bind_available(session_id)
+                    if handle is not None:
+                        return handle
+                    try:
+                        budget = self._reserve()
+                    except WorkerPoolExhaustedError:
+                        # No capacity left, but an unclaimed refill already
+                        # holds a slot: demand takes it over instead.
+                        if self._booting is not None:
+                            handle, self._booting = self._booting, None
+                            return self._bind(session_id, handle)
+                        if not self._refill_pending or self._refill_claim is not None:
+                            raise
+                        pending = asyncio.get_event_loop().create_future()
+                        self._spawning[session_id] = pending
+                        self._refill_claim = (session_id, pending)
+                    else:
+                        # FEAT-521 G5: refuse to SPAWN below the host memory
+                        # reserve — an existing spare or live session is never
+                        # blocked by this check.
+                        if self._config.host_memory_reserve_bytes > 0:
+                            available = _effective_host_available_bytes()
+                            if available < self._config.host_memory_reserve_bytes:
+                                self._unreserve(budget)
+                                raise WorkerPoolExhaustedError(
+                                    f"WorkerPool: host available memory ({available} bytes) is below "
+                                    f"host_memory_reserve_bytes={self._config.host_memory_reserve_bytes}; "
+                                    "refusing to spawn a new worker. Free host memory, retry once "
+                                    "pressure clears, or raise WorkerConfig.host_memory_reserve_bytes."
+                                )
+                        owned = asyncio.get_event_loop().create_future()
+                        self._spawning[session_id] = owned
+                        break
+            # Another caller is producing this session's worker; wait, then re-read.
+            await asyncio.wait({pending})
 
-            # Ceiling check (code-review fix): only reject when there's
-            # neither a prewarmed spare to consume NOR room to spawn a new
-            # one. Consuming a prewarmed spare converts it into a session
-            # slot — total worker count doesn't change — so it must never
-            # be blocked by the ceiling check; only spawning an ADDITIONAL
-            # worker can push past the ceiling. The old `total >= ceiling`
-            # check (regardless of `self._prewarmed`) rejected sessions
-            # even with spares sitting ready to be assigned — e.g.
-            # `max_workers=2, prewarm_pool_size=2` rejected the very first
-            # session ever acquired.
-            if not self._prewarmed:
-                if self._occupied() >= self._ceiling:
-                    raise WorkerPoolExhaustedError(
-                        f"WorkerPool ceiling reached ({self._ceiling} workers); raise "
-                        "WorkerConfig.max_workers to allow more concurrent sessions."
-                    )
+        return await self._spawn_for(session_id, budget, owned)
 
-            if self._prewarmed:
-                # Consuming a spare never spawns anything, so the host
-                # reserve check below does not apply here (spec G5).
-                handle = self._prewarmed.pop(0)
-                logger.debug("WorkerPool: session %r bound to a prewarmed worker", session_id)
-            else:
-                # FEAT-521 G5: refuse to SPAWN below the host memory
-                # reserve — an existing prewarmed spare (branch above) or
-                # live session is never blocked by this check.
-                if self._config.host_memory_reserve_bytes > 0:
-                    available = _effective_host_available_bytes()
-                    if available < self._config.host_memory_reserve_bytes:
-                        raise WorkerPoolExhaustedError(
-                            f"WorkerPool: host available memory ({available} bytes) is below "
-                            f"host_memory_reserve_bytes={self._config.host_memory_reserve_bytes}; "
-                            "refusing to spawn a new worker. Free host memory, retry once "
-                            "pressure clears, or raise WorkerConfig.host_memory_reserve_bytes."
-                        )
-                handle = await self._spawn_handle()
-                logger.debug("WorkerPool: session %r spawned a fresh worker", session_id)
-
-            self._sessions[session_id] = handle
-            self._last_active[session_id] = time.monotonic()
-
-        # Shutdown may have fenced admission while this spawn was in
-        # flight; the cleanup task owns (and will reap) the handle now.
-        if self._closed:
-            raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
-
-        # Top up the prewarmed spares in the background — never block the
-        # caller who just successfully acquired a worker. Never create a
-        # refill task after shutdown has already joined tracked tasks.
-        self._track_background(self._top_up_prewarmed())
-        # Counted only for a handle actually returned; no await since it was bound.
+    def _bind(self, session_id: str, handle: WorkerHandle) -> WorkerHandle:
+        """Map ``handle`` to ``session_id``, count the borrow and refill. Called under ``self._lock``."""
+        self._sessions[session_id] = handle
+        self._last_active[session_id] = self._clock()
         self._borrows[session_id] = self._borrows.get(session_id, 0) + 1
+        # Never create a refill task after shutdown has fenced admission.
+        if not self._closed:
+            self._track_background(self._top_up_prewarmed())
         return handle
+
+    def _bind_available(self, session_id: str) -> Optional[WorkerHandle]:
+        """Borrow the session's live worker or a ready spare. Called under ``self._lock``.
+
+        Args:
+            session_id: The session asking for a worker.
+
+        Returns:
+            The borrowed handle, or ``None`` when a worker must be spawned.
+        """
+        existing = self._sessions.get(session_id)
+        marked = self._retire_on_release.get(session_id)
+        if existing is not None and marked is not None and marked == existing.generation:
+            # FEAT-1046: a generation marked for retirement takes no new
+            # borrower. Releases carry no generation, so while borrows are
+            # outstanding it waits for the session's count to reach zero.
+            self._retire_on_release.pop(session_id, None)
+            self._sessions.pop(session_id, None)
+            self._last_active.pop(session_id, None)
+            if self._borrows.get(session_id, 0) > 0:
+                self._superseded.setdefault(session_id, []).append(existing)
+            else:
+                self._begin_retire(existing, self._drain_deadline())
+            existing = None
+        if existing is not None:
+            if existing.is_alive:
+                self._last_active[session_id] = self._clock()
+                self._borrows[session_id] = self._borrows.get(session_id, 0) + 1
+                return existing
+            # Worker died since last use (crash/OOM/kill). The interrupted
+            # call already got its namespace-loss error from
+            # WorkerHandle.execute() at the time of death — our job here
+            # is just to make the session usable again.
+            logger.warning("WorkerPool: session %r worker is dead, restarting", session_id)
+            self._record_restart(session_id, existing)
+            self._sessions.pop(session_id, None)
+            self._last_active.pop(session_id, None)
+            self._release_slot(existing)
+        if self._prewarmed:
+            # Consuming a spare spawns nothing: its slot moves with it.
+            logger.debug("WorkerPool: session %r bound to a prewarmed worker", session_id)
+            return self._bind(session_id, self._prewarmed.pop(0))
+        return None
+
+    async def _spawn_for(self, session_id: str, budget: "ReplWorkerBudget", done: asyncio.Future) -> WorkerHandle:
+        """Spawn a fresh worker for ``session_id`` on an already reserved slot, outside ``self._lock``.
+
+        Args:
+            session_id: The session being served.
+            budget: The process budget charged by :meth:`_reserve`.
+            done: Future registered in ``self._spawning``; resolved on every exit path.
+
+        Returns:
+            The bound, borrowed handle.
+
+        Raises:
+            RuntimeError: The pool was shut down while the worker was spawning.
+        """
+        handle: Optional[WorkerHandle] = None
+        adopted = False
+        try:
+            handle = await self._spawn_handle()
+            self._slots[handle] = budget
+            async with self._lock:
+                if self._closed:
+                    raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
+                logger.debug("WorkerPool: session %r spawned a fresh worker", session_id)
+                self._bind(session_id, handle)
+                adopted = True
+            return handle
+        finally:
+            try:
+                if handle is None:
+                    self._unreserve(budget)
+                elif not adopted:
+                    await asyncio.wait({self._begin_kill(handle)})
+            finally:
+                self._spawning.pop(session_id, None)
+                done.set_result(None)
 
     async def retire_session(self, session_id: str) -> Literal["retired", "scheduled", "no_worker"]:
         """Retire only the matching generation or defer until release. Propagate teardown errors.
@@ -699,6 +845,8 @@ class WorkerPool:
             when it is borrowed (retired at the last release) and
             ``"no_worker"`` for an unknown session.
         """
+        while (pending := self._spawning.get(session_id)) is not None:
+            await asyncio.wait({pending})
         async with self._lock:
             handle = self._sessions.get(session_id)
             if handle is None:
@@ -733,9 +881,10 @@ class WorkerPool:
 
         tasks: list[asyncio.Task] = []
         async with self._lock:
-            if session_id in self._sessions:
-                self._last_active[session_id] = self._last_used = time.monotonic()
             if self._borrows.get(session_id, 0) == 0:
+                # Idle time starts at the final return only.
+                if session_id in self._sessions:
+                    self._last_active[session_id] = self._last_used = self._clock()
                 targets = self._superseded.pop(session_id, [])
                 marked = self._retire_on_release.pop(session_id, None)
                 current = self._sessions.get(session_id)
@@ -803,6 +952,10 @@ class WorkerPool:
             for result in results:
                 if isinstance(result, Exception) and not isinstance(result, asyncio.CancelledError):
                     failures.append(result)
+
+        # Demand spawns still in flight see the closed pool and kill their worker.
+        if self._spawning:
+            await asyncio.wait(list(self._spawning.values()))
 
         async with self._lock:
             handles = list(self._sessions.values()) + list(self._prewarmed)
