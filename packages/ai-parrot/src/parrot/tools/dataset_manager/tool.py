@@ -5772,6 +5772,9 @@ class DatasetManager(AbstractToolkit):
             return invalid
         if conditions is not None and not isinstance(conditions, dict):
             return invalid
+        # A private scope per fetch: fetches that share a tool call must not share a captured
+        # generation, or a later capture would make a superseded result look current.
+        outer = _semantic_scope.set(None)
         try:
             async with self._semantic_operation():
                 if not self._semantic_entry_owned(resolved, entry):
@@ -5780,10 +5783,9 @@ class DatasetManager(AbstractToolkit):
                 if source is None:
                     return unavailable
                 scope = _semantic_scope.get()
-                if scope is not None and scope.active:
-                    # Allocate the alias generation before dispatch; _finish_fetch compares it
-                    # after every await and refuses a superseded or revoked result.
-                    scope.generations[resolved] = self._semantic_frame_generations.get(resolved, 0)
+                # Allocate the alias generation before dispatch; _finish_fetch compares it
+                # after every await and refuses a superseded or revoked result.
+                scope.generations[resolved] = self._semantic_frame_generations.get(resolved, 0)
                 try:
                     if conditions:
                         payload = dict(conditions)
@@ -5816,10 +5818,7 @@ class DatasetManager(AbstractToolkit):
                     return unavailable
                 return await self._finish_fetch(resolved, entry, df, semantic_meta, None)
         finally:
-            scope = _semantic_scope.get()
-            if scope is not None:
-                # Revoke this fetch's per-alias generation on every exit path.
-                scope.generations.pop(resolved, None)
+            _semantic_scope.reset(outer)
 
     async def _finish_fetch(
         self,
