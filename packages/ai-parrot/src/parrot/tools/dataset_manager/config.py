@@ -117,11 +117,13 @@ class DeltaTableDatasource(_DatasourceBase):
 
 class SemanticRequirement(BaseModel):
     """Agent request. Forbid extras and unsupported query keys. Raise ValueError on malformed input."""
+
     model_config = ConfigDict(extra="forbid")
     kind: Literal["semantic"]
     name: str
     catalog_ref: str
     default_query: dict[str, Any] | None = None
+
 
 DatasourceSpec = Annotated[
     Union[

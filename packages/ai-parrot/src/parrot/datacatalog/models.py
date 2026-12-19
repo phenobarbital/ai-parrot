@@ -72,6 +72,7 @@ def _holds_secret(value: Any) -> bool:
 
 class SemanticPublication(BaseModel):
     """Trusted payload. Validate a nonempty exact table-to-entry mapping or raise ValueError."""
+
     model_config = ConfigDict(extra="forbid")
     kind: Literal["semantic_model"]
     model: str
