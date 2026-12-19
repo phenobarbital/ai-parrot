@@ -2799,7 +2799,10 @@ class SddCoderEngine:
             # `_select_retry_seat` search the full, unrestricted roster
             # (issue:e01c03baf493).
             return set()
-        if assessment.classification not in ("complex", "unknown") and not self.roster.complexity.strong_models:
+        policy = self.roster.complexity
+        if assessment.classification not in ("complex", "unknown") and not (
+            policy.strong_models or policy.cheap_models
+        ):
             return None
         seats = self._executions[execution_id]._seats if execution_id in self._executions else self.seats
         if assessment.classification in ("complex", "unknown"):
@@ -6414,7 +6417,8 @@ class SddCoderEngine:
                     job_id=job_id,
                     execution_id=execution_id,
                     pool=pool,
-                    escalated_from=seat.label,
+                    # Without a cheap policy only a real escalation names its predecessor (FEAT-1040).
+                    escalated_from=seat.label if ladder or escalating else "",
                     strong_escalation=strong_escalation,
                 )
                 attempts.append(rec)
