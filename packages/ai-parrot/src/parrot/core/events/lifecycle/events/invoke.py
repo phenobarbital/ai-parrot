@@ -155,7 +155,6 @@ class TurnPerformanceEvent(LifecycleEvent):
             json.dumps(out)
         except TypeError as exc:
             raise TypeError(
-                f"{type(self).__name__}.to_dict() produced a "
-                f"non-JSON-serializable value: {exc}"
+                f"{type(self).__name__}.to_dict() produced a " f"non-JSON-serializable value: {exc}"
             ) from exc
         return out

@@ -1525,9 +1525,7 @@ class TestAgentTalkTurnSummary:
             name = "agent"
 
             async def ask_stream(self, **kwargs):
-                yield AIMessage(
-                    input="q", output="", response="", model="stub", provider="p", usage=CompletionUsage()
-                )
+                yield AIMessage(input="q", output="", response="", model="stub", provider="p", usage=CompletionUsage())
 
         class _StreamResponse:
             def __init__(self, **kwargs):
