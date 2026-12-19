@@ -2224,6 +2224,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
 
         # ── 7. Load suspended state and resume the agent ──────────────────
+        # Resolve the trusted host identity BEFORE consuming the one-shot
+        # suspended state: a hook failure must leave the suspended turn
+        # intact for a later resume attempt (FEAT-1058).
+        authorized_identity = await self._session_identity()
         redis_client = await hitl_manager._get_redis()
         sus_store = SuspendedExecutionStore(redis_client)
         suspended = await sus_store.load(interaction_id)
@@ -2279,6 +2283,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 async with agent.session(
                     session_id=suspended.session_id,
                     user_id=suspended.user_id or user_id,
+                    authorized_identity=authorized_identity,
                 ) as bot:
                     ai_message = await bot.resume(
                         session_id=suspended.session_id,
@@ -2298,6 +2303,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     async with agent.session(
                         session_id=suspended.session_id,
                         user_id=suspended.user_id or user_id,
+                        authorized_identity=authorized_identity,
                     ) as bot:
                         ai_message = await bot.resume(
                             session_id=suspended.session_id,
