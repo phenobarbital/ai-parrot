@@ -359,12 +359,29 @@ def test_cli_dispatches_ladder() -> None:
 
 def test_sdd_spec_twins_call_the_command() -> None:
     """Both full twins and the codex skill name `parrot sdd spec ladder`."""
-    assets = Path(check_spec_ladder.__file__).resolve().parents[1] / "_assets"
-    twins = (
-        assets / "claude/commands/sdd-spec.md",
-        assets / "agent/workflows/sdd-spec.md",
+    root = Path(__file__).resolve().parents[4]
+    for relative in (
+        ".claude/commands/sdd-spec.md",
+        ".agent/workflows/sdd-spec.md",
+        ".agents/skills/sdd-spec/SKILL.md",
+    ):
+        assert "parrot sdd spec ladder" in (root / relative).read_text(encoding="utf-8"), relative
+
+
+def test_parse_ladder_keeps_pipes_inside_cells(tmp_path: Path) -> None:
+    """An escaped pipe or a pipe inside backticks does not split a cell."""
+    spec = _spec(tmp_path, ladder_rows=r"| M1: a \| b | R2 | `x|y` and a \| b | G1 | none | ~0 |")
+    rows = check_spec_ladder.parse_ladder(spec.read_text(encoding="utf-8"))
+    assert rows is not None
+    assert rows[0].name == "a | b"
+    assert rows[0].reuses == "`x|y` and a | b"
+
+
+def test_heading_in_prose_or_fence_is_not_a_table(tmp_path: Path) -> None:
+    """A spec that only mentions or quotes the heading stays `skipped`."""
+    spec = tmp_path / "spec.md"
+    spec.write_text(
+        "Adds a `#### Necessity Ladder` table.\n\n```markdown\n#### Necessity Ladder\n| a |\n```\n",
+        encoding="utf-8",
     )
-    for twin in twins:
-        assert "parrot sdd spec ladder" in twin.read_text(encoding="utf-8"), twin
-    skill = assets / "agents/skills/sdd-spec/SKILL.md"
-    assert "parrot sdd spec ladder" in skill.read_text(encoding="utf-8"), skill
+    assert check_spec_ladder.check_ladder(spec, tmp_path).status == "skipped"
