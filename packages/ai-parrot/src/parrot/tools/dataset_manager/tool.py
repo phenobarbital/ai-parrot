@@ -256,6 +256,17 @@ _refresh_snapshot_holder: ContextVar[Optional[_RefreshSnapshotHolder]] = Context
 _UNSET_REFRESH_SNAPSHOT = object()
 
 
+class _SemanticScope:
+    """One validated operation: the bound entries whose frames may be read until it ends."""
+
+    def __init__(self) -> None:
+        self.active = True
+        self.entries: set[int] = set()
+
+
+_semantic_scope: ContextVar[Optional[_SemanticScope]] = ContextVar("dataset_semantic_scope", default=None)
+
+
 class DatasetEntry:
     """Lifecycle wrapper around a DataSource.
 
@@ -331,10 +342,6 @@ class DatasetEntry:
         self._frame_slots: "OrderedDict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]]" = OrderedDict()
         self._df = df  # pre-load when df provided directly (routes through the property)
         self._column_types = None
-        # FEAT-1049 (AC5): revision-aware frame tracking for governed sources.
-        # Tracks the revision at which the frame was loaded and whether the worker needs reset.
-        self._semantic_revision: Optional[str] = None
-        self._semantic_dirty: bool = False
         if df is not None:
             # Apply computed columns before type detection
             if self._computed_columns:
@@ -354,6 +361,13 @@ class DatasetEntry:
     def _owner(self) -> Optional[str]:
         """Return the subject that owns the current request (``source.current_owner()``)."""
         return self.source.current_owner()
+
+    def _semantic_hidden(self) -> bool:
+        """Return True for a catalog-bound semantic entry outside a validated operation."""
+        if getattr(getattr(self, "source", None), "_binding", None) is None:
+            return False
+        scope = _semantic_scope.get()
+        return scope is None or not scope.active or id(self) not in scope.entries
 
     # ─────────────────────────────────────────────────────────────
     # FEAT-1027: refresh-bound entries keep no frame of their own
@@ -416,16 +430,14 @@ class DatasetEntry:
         """Loaded frame: the single frame for ordinary sources, the caller's slot for governed ones.
 
         A refresh-bound entry resolves the refresh service's process snapshot instead.
-        For governed (semantic) sources, validates the frame is still accessible before returning.
+        A catalog-bound semantic frame is visible only inside a validated operation.
         """
         if self._refresh_bound() is not None:
             snapshot = self._bound_snapshot()
             return None if snapshot is None else snapshot.frame
         if not self._governed():
             return self._frame
-        # FEAT-1049 (AC5): Guard synchronous frame visibility with dirty flag check.
-        # If the entry was marked dirty due to revocation, reject the stale result.
-        if getattr(self, "_semantic_dirty", False):
+        if self._semantic_hidden():
             return None
         owner = self._owner()
         if owner is None or owner not in self._frame_slots:
@@ -446,9 +458,6 @@ class DatasetEntry:
             return
         if value is None:
             self._frame_slots.pop(owner, None)
-            # FEAT-1049 (AC5): Clear revision tracking on eviction
-            self._semantic_revision = None
-            self._semantic_dirty = False
             return
         previous = self._frame_slots.get(owner)
         types = previous[1] if previous is not None else None
@@ -456,26 +465,19 @@ class DatasetEntry:
         self._frame_slots.move_to_end(owner)
         while len(self._frame_slots) > GOVERNED_FRAME_SLOTS:
             self._frame_slots.popitem(last=False)
-        # FEAT-1049 (AC5): Track revision when frame is set for governed sources
-        source = getattr(self, "source", None)
-        if source is not None:
-            self._semantic_revision = getattr(source, "revision", None)
-            self._semantic_dirty = False
 
     @property
     def _column_types(self) -> Optional[Dict[str, str]]:
         """Column types: single value for ordinary sources, the caller's slot for governed ones.
 
         A refresh-bound entry resolves the types of the same snapshot as its frame.
-        For governed (semantic) sources, validates the frame is still accessible before returning.
         """
         if self._refresh_bound() is not None:
             snapshot = self._bound_snapshot()
             return None if snapshot is None else snapshot.column_types
         if not self._governed():
             return self._frame_types
-        # FEAT-1049 (AC5): Guard synchronous metadata visibility with dirty flag check.
-        if getattr(self, "_semantic_dirty", False):
+        if self._semantic_hidden():
             return None
         owner = self._owner()
         if owner is None or owner not in self._frame_slots:
@@ -974,6 +976,11 @@ class DatasetManager(AbstractToolkit):
         self._semantic_requirements: Dict[str, SemanticRequirement] = {}
         self._semantic_aliases: set[str] = set()
         self._semantic_generation: int = 0
+        # AC5: per-alias frame generation, last validated authority per (alias, subject), and
+        # the pending worker reset (cleared only by the worker owner after a successful reset).
+        self._semantic_frame_generations: Dict[str, int] = {}
+        self._semantic_fingerprints: Dict[Tuple[str, str], str] = {}
+        self._semantic_worker_dirty: bool = False
         # Alias -> private bound source on a per-session manager. Never populated here.
         self._semantic_bindings: Dict[str, Any] = {}
         # FEAT-949: state of a session catalog built by the server from an agent's manager.
@@ -2315,112 +2322,107 @@ class DatasetManager(AbstractToolkit):
             self._semantic_bindings.pop(alias, None)
         self._semantic_bindings.clear()
 
+    async def _semantic_authority(self, alias: str, source: Any) -> str:
+        """Digest the live authority behind one bound alias, rechecking access.
+
+        Covers the caller, publication and table versions, connection target, host toolkit,
+        model and policy digests. PBAC is evaluated again even when every digest is equal.
+
+        Raises:
+            CatalogAccessDenied: If the publication is gone, hidden or changed.
+        """
+        from parrot.datacatalog.models import CatalogAccessDenied
+        from parrot.semantic.dataset_source import SemanticBinding
+        from parrot.semantic.governance.pipeline import subject_digest
+
+        caller = current_caller()
+        binding = source._binding
+        publication, view = await binding.catalog.resolve_semantic_binding(caller, binding.catalog_ref)
+        loaded = source.toolkit._models[source.model]
+        if (
+            SemanticBinding.revision_of(publication, view) != binding.revision
+            or self._semantic_connections.get(loaded.policy.connection) != binding.connection_env
+            or source.toolkit is not self._semantic_toolkit
+        ):
+            raise CatalogAccessDenied("semantic binding changed")
+        await source.toolkit._pbac.authorize_manifest(caller.permission_context, loaded)
+        return "|".join(
+            (
+                subject_digest(caller.permission_context),
+                binding.revision,
+                binding.connection_env,
+                loaded.model_digest,
+                loaded.policy_digest,
+                str(self._semantic_generation),
+            )
+        )
+
     async def _revalidate_semantic_frames(self) -> bool:
         """Check live access and revisions. Evict on any failure. Return whether the worker must be reset.
 
-        Implements AC5: after revocation, every subsequent read boundary rejects stale results.
-        This includes delayed writes, REPL copies and direct calls with caching disabled.
-
-        Checks:
-        - Caller, tenant, roles, publication and table identities and versions
-        - Constraints, target token, model and policy digest
-        - Compiler revision and separate canonical query
-        - Rechecks live PBAC even with equal digests
-
-        Returns:
-            True if the worker must be reset due to revoked access; False if all frames are still valid.
+        Only entries that pass are added to the active operation scope; without one the
+        frames stay hidden. The reset flag stays set until the worker owner clears it.
         """
-        from parrot.semantic.context import bind_semantic_context
-        from parrot.semantic.governance.pipeline import subject_digest
-
-        reset_required = False
-
-        for alias, entry in list(self._datasets.items()):
-            # Only check entries that have a semantic source and are governed
-            if not entry._governed():
+        scope = _semantic_scope.get()
+        for alias, source in list(self._semantic_bindings.items()):
+            entry = self._datasets.get(alias)
+            if entry is None or not self._semantic_entry_owned(alias, entry):
                 continue
-
-            source = getattr(entry, "source", None)
-            if source is None:
+            if scope is not None:
+                scope.entries.discard(id(entry))
+            try:
+                authority = await self._semantic_authority(alias, source)
+            except Exception as exc:  # noqa: BLE001 - any doubt fails closed
+                self.logger.warning("semantic frames evicted (%s)", type(exc).__name__)
+                self._invalidate_semantic_frames({alias})
                 continue
-
-            # Get the current owner (subject digest)
-            current_owner = source.current_owner()
-            if current_owner is None:
-                # No valid context - evict and mark dirty
-                entry._semantic_dirty = True
-                entry._df = None
-                entry._column_types = None
-                entry._semantic_revision = None
-                reset_required = True
-                continue
-
-            # Check if the source has a revision attribute (semantic binding)
-            revision = getattr(source, "revision", None)
-            if revision is None:
-                # Not a semantic source with revision tracking
-                continue
-
-            # Compare with stored revision
-            stored_revision = getattr(entry, "_semantic_revision", None)
-            if stored_revision is not None and stored_revision != revision:
-                # Revision changed - access was revoked
-                entry._semantic_dirty = True
-                entry._df = None
-                entry._column_types = None
-                entry._semantic_revision = None
-                reset_required = True
-                continue
-
-            # Recheck live PBAC even with equal digests (per spec: "Recheck live PBAC
-            # even with equal digests")
-            pctx = self._get_current_pctx()
-            if self._policy_guard and pctx:
-                try:
-                    allowed = await self._policy_guard.can_read_dataset(pctx, alias)
-                    if not allowed:
-                        # Access denied - evict and mark dirty
-                        entry._semantic_dirty = True
-                        entry._df = None
-                        entry._column_types = None
-                        entry._semantic_revision = None
-                        reset_required = True
-                        continue
-                except Exception:
-                    # If we can't verify, fail closed - deny access
-                    entry._semantic_dirty = True
-                    entry._df = None
-                    entry._column_types = None
-                    entry._semantic_revision = None
-                    reset_required = True
-                    continue
-
-        return reset_required
+            owner = entry._owner()
+            previous = self._semantic_fingerprints.get((alias, owner))
+            if previous is not None and previous != authority:
+                self._invalidate_semantic_frames({alias})
+            self._semantic_fingerprints[(alias, owner)] = authority
+            if scope is not None and scope.active:
+                scope.entries.add(id(entry))
+        return self._semantic_worker_dirty
 
     def _invalidate_semantic_frames(self, names: set[str]) -> None:
         """Clear affected rows, summaries, pending writes and derived state without deleting unrelated entries.
 
-        Args:
-            names: Set of dataset names whose frames should be invalidated.
+        The current subject's frame is dropped (every subject's when none can be resolved).
+        The alias generation advances so a fetch already in flight can detect it is stale.
         """
         for name in names:
             entry = self._datasets.get(name)
             if entry is None:
                 continue
+            self._semantic_frame_generations[name] = self._semantic_frame_generations.get(name, 0) + 1
+            owner = entry._owner() if entry._governed() else None
+            owners = [owner] if owner is not None else list(entry._frame_slots)
+            for item in owners:
+                if entry._frame_slots.pop(item, None) is not None:
+                    self._semantic_worker_dirty = True
+                self._semantic_fingerprints.pop((name, item), None)
+            self._snapshot_seeds.pop(name, None)
 
-            # Clear the frame and types
-            entry._df = None
-            entry._column_types = None
+    @contextlib.asynccontextmanager
+    async def _semantic_operation(self) -> AsyncIterator[None]:
+        """Open a freshly validated scope; bound frames are unreadable once it exits.
 
-            # Clear revision tracking
-            entry._semantic_revision = None
-            entry._semantic_dirty = True
-
-            # For governed sources, also clear the frame slots for the current owner
-            if entry._governed():
-                owner = entry._owner()
-                if owner is not None:
-                    entry._frame_slots.pop(owner, None)
+        A nested call joins the enclosing operation and revalidates within it.
+        """
+        current = _semantic_scope.get()
+        if current is not None and current.active:
+            await self._revalidate_semantic_frames()
+            yield
+            return
+        scope = _SemanticScope()
+        token = _semantic_scope.set(scope)
+        try:
+            await self._revalidate_semantic_frames()
+            yield
+        finally:
+            scope.active = False
+            _semantic_scope.reset(token)
 
     def _semantic_entry_owned(self, alias: str, entry: DatasetEntry) -> bool:
         """Return True when ``entry`` was installed by the private semantic binding.
@@ -2543,6 +2545,7 @@ class DatasetManager(AbstractToolkit):
         """Remove one privately bound alias, preserving a foreign replacement."""
         entry = self._datasets.get(alias)
         if entry is not None and self._semantic_entry_owned(alias, entry):
+            self._invalidate_semantic_frames({alias})
             self._datasets.pop(alias, None)
             self._policy_hidden.pop(alias, None)
             self._snapshot_seeds.pop(alias, None)
@@ -2752,6 +2755,17 @@ class DatasetManager(AbstractToolkit):
                     revision=SemanticBinding.revision_of(publication, view),
                     connection_env=connection_env,
                 )
+                previous = self._semantic_bindings.get(alias)
+                if (
+                    previous is not None
+                    and alias in self._datasets
+                    and previous._binding == binding
+                    and previous.toolkit is self._semantic_toolkit
+                    and previous.model == model
+                ):
+                    bound.append(alias)
+                    continue
+                self._drop_semantic_alias(alias)
                 source = SemanticDataSource(
                     name=alias,
                     toolkit=self._semantic_toolkit,
@@ -4728,11 +4742,16 @@ class DatasetManager(AbstractToolkit):
 
         pctx = kwargs.get("_permission_context")
         token = _pctx_var.set(pctx)
+        self._close_semantic_scope()
         task = asyncio.current_task()
         if task is not None:
             if not hasattr(self, "_pctx_tokens"):
                 self._pctx_tokens: Dict[int, Any] = {}
             self._pctx_tokens[id(task)] = token
+
+        if self._semantic_bindings:
+            _semantic_scope.set(_SemanticScope())
+            await self._revalidate_semantic_frames()
 
         if not self._policy_guard or not pctx:
             return
@@ -4763,6 +4782,14 @@ class DatasetManager(AbstractToolkit):
                 ),
             )
 
+    @staticmethod
+    def _close_semantic_scope() -> None:
+        """Expire the tool call's validated scope (also one left open by a failed call)."""
+        scope = _semantic_scope.get()
+        if scope is not None:
+            scope.active = False
+            _semantic_scope.set(None)
+
     async def _post_execute(self, tool_name: str, result: Any, /, **kwargs) -> Any:
         """Reset the ContextVar token after tool execution.
 
@@ -4781,6 +4808,7 @@ class DatasetManager(AbstractToolkit):
         """
         import asyncio
 
+        self._close_semantic_scope()
         task = asyncio.current_task()
         if task is not None and hasattr(self, "_pctx_tokens"):
             token = self._pctx_tokens.pop(id(task), None)
@@ -5214,6 +5242,11 @@ class DatasetManager(AbstractToolkit):
         Returns:
             DataFrame information including shape, columns, and sample rows
         """
+        async with self._semantic_operation():
+            return await self._get_dataframe(name)
+
+    async def _get_dataframe(self, name: str) -> Dict[str, Any]:
+        """Read one dataset inside the caller's validated operation."""
         resolved_name = self._resolve_name(name)
         entry = self._datasets.get(resolved_name)
 
