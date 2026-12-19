@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1052 — finalize_task fixes (review lineage, host-applied paths, ruff for the merge gate)
 **Spec**: `sdd/specs/scripts-finalize-task-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 1h)
 **Depends-on**: none
@@ -212,4 +212,15 @@ def test_host_protected_target_silenced_by_host_applied_note(tmp_path):
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6645
+- Feature: scripts-finalize-task-fixes
+- Implementation SHA: fbe7f873d684ec695efcfbc70b3856c04ac7438c
+- Closed at (UTC): 2026-12-19T10:26:12+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 74s · Tokens: 276968 in / 3572 out |
