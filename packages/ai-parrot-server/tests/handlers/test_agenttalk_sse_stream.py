@@ -1004,6 +1004,13 @@ def _chunked_message(recorder: _Recorder) -> dict[str, Any]:
     return json.loads(recorder.body.split(b"\n\x00", maxsplit=1)[1])
 
 
+def _final_message(recorder: _Recorder, sse: bool) -> dict[str, Any]:
+    """Return the final envelope of a stream in either framing."""
+    if sse:
+        return next(data for event, data in _frames(recorder) if event == "message")
+    return _chunked_message(recorder)
+
+
 async def test_stream_message_carries_data(monkeypatch: pytest.MonkeyPatch) -> None:
     """A final message with data delivers it under ``data`` in the SSE message event (AC1)."""
     recorder = await _stream(monkeypatch, _Bot(_message({"rows": [1, 2]})), sse=True)
@@ -1024,7 +1031,8 @@ async def test_stream_data_parity_between_framings(monkeypatch: pytest.MonkeyPat
     assert sse_message == chunked_message
 
 
-async def test_stream_data_dataframe_becomes_records(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("sse", [True, False])
+async def test_stream_data_dataframe_becomes_records(monkeypatch: pytest.MonkeyPatch, sse: bool) -> None:
     """A DataFrame arrives as a list of row dicts (AC3).
 
     Covers string labels, integer labels, and mixed-type labels that normalize
@@ -1034,20 +1042,20 @@ async def test_stream_data_dataframe_becomes_records(monkeypatch: pytest.MonkeyP
 
     # String labels (original case)
     frame = pd.DataFrame({"a": [1, 2], "b": ["x", "y"]})
-    recorder = await _stream(monkeypatch, _Bot(_message(frame)), sse=True)
-    message = next(data for event, data in _frames(recorder) if event == "message")
+    recorder = await _stream(monkeypatch, _Bot(_message(frame)), sse=sse)
+    message = _final_message(recorder, sse)
     assert message["data"] == [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
 
     # Integer labels (normalized to strings)
     frame_int = pd.DataFrame({0: [1, 2], 1: ["x", "y"]})
-    recorder_int = await _stream(monkeypatch, _Bot(_message(frame_int)), sse=True)
-    message_int = next(data for event, data in _frames(recorder_int) if event == "message")
+    recorder_int = await _stream(monkeypatch, _Bot(_message(frame_int)), sse=sse)
+    message_int = _final_message(recorder_int, sse)
     assert message_int["data"] == [{"0": 1, "1": "x"}, {"0": 2, "1": "y"}]
 
     # Mixed labels (normalized to unique strings)
     frame_mixed = pd.DataFrame({"a": [1, 2], 1: ["x", "y"]})
-    recorder_mixed = await _stream(monkeypatch, _Bot(_message(frame_mixed)), sse=True)
-    message_mixed = next(data for event, data in _frames(recorder_mixed) if event == "message")
+    recorder_mixed = await _stream(monkeypatch, _Bot(_message(frame_mixed)), sse=sse)
+    message_mixed = _final_message(recorder_mixed, sse)
     assert message_mixed["data"] == [{"a": 1, "1": "x"}, {"a": 2, "1": "y"}]
 
     # Original frame immutability: verify original columns unchanged
@@ -1118,9 +1126,10 @@ async def test_stream_unserializable_data_is_omitted(monkeypatch: pytest.MonkeyP
     # Colliding column labels: integer 1 and string "1" both normalize to "1"
     frame_collision = pd.DataFrame({1: [1, 2], "1": ["x", "y"]})
     original_columns = list(frame_collision.columns)
-    recorder_collision = await _stream(monkeypatch, _Bot(_message(frame_collision)), sse=True)
-    message_collision = next(data for event, data in _frames(recorder_collision) if event == "message")
-    assert "data" not in message_collision
-    assert message_collision["data_omitted"] == "not_serializable"
+    for sse in (True, False):
+        recorder_collision = await _stream(monkeypatch, _Bot(_message(frame_collision)), sse=sse)
+        message_collision = _final_message(recorder_collision, sse)
+        assert "data" not in message_collision
+        assert message_collision["data_omitted"] == "not_serializable"
     # Original frame must be unchanged
     assert list(frame_collision.columns) == original_columns
