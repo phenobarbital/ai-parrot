@@ -38,7 +38,7 @@
       "feature_id": "FEAT-1054",
       "feature": "agents-sdd-autopilot-fixes",
       "spec": "sdd/specs/agents-sdd-autopilot-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -46,8 +46,9 @@
       "parallelism_notes": "Owns Jira command templates and test_optional_command_refs.py. No shared writes or consumed outputs.",
       "assigned_to": null,
       "started_at": "2026-12-19T22:10:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6660-portable-jira-commands.md"
+      "completed_at": "2026-12-19T22:20:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6660-portable-jira-commands.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6661",
