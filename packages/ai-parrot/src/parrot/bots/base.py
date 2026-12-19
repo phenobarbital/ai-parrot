@@ -2630,7 +2630,8 @@ class BaseBot(AbstractBot):
             else:
                 _intent_routed = await self._resolve_routed_context(_skill_question)
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
-                yield _intent_routed.direct_reply
+                # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
+                # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
                 _hitl_reply = self._build_direct_skill_response(
                     question=question,
                     content=_intent_routed.direct_reply,
@@ -2644,6 +2645,17 @@ class BaseBot(AbstractBot):
                     _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
                 if _intent_routed.trace is not None:
                     _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                if persist_turn:
+                    await self._persist_finalized_turn(
+                        _hitl_reply,
+                        question=question,
+                        user_id=user_id,
+                        session_id=session_id,
+                        turn_id=_turn_id,
+                        use_history=bool(use_conversation_history),
+                        assistant_text=_intent_routed.direct_reply,
+                    )
+                yield _intent_routed.direct_reply
                 yield _hitl_reply
                 return
 
@@ -3158,7 +3170,7 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask stream task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            if not _invoke_terminal:
+            if _invoke_open and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -3207,7 +3219,7 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask_stream: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            if not _invoke_terminal:
+            if _invoke_open and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
