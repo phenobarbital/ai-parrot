@@ -90,6 +90,12 @@ toolkits:
       # kwarg, so that block was inert config with no reader. Superseded by the
       # `complexity:` block below -- do not reintroduce it.
       complexity:
+        # Measure before raising this strict ceiling. Preserve all strong identities.
+        cheap_max_points: 0
+        cheap_models:
+          - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
+          - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
+          - {canonical_model: haiku, backend: native, model: haiku}
         strong_models:
           - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
           - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
