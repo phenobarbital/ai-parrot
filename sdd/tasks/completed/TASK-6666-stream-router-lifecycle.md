@@ -1,11 +1,11 @@
-# TASK-6665: Pair ask events and store direct router replies
+# TASK-6666: Pair stream events and store clarifications before yielding
 
 **Feature**: FEAT-1056 — Router clarification history and invoke event pairing
 **Spec**: `sdd/specs/bots-base-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
-**Depends-on**: none
+**Depends-on**: TASK-6665
 **Assigned-to**: unassigned
 **Discovered-from**: `issue:a43f979e22d4`
 **Discovered-from**: `issue:8ec31b69a874`
@@ -17,13 +17,13 @@ Both cases bypass the provider. The normal terminal event and persistence logic 
 
 ## Scope
 
-Pair ask events and store direct router replies. Owns the first edit to base.py in BaseBot.ask. Keep provider, guardrail, trace cleanup and public signatures unchanged.
+Pair stream events and store clarifications before yielding. TASK-6665 also writes base.py. Serialize the two edits. Keep provider, guardrail, trace cleanup and public signatures unchanged.
 
 ## Files to Create / Modify
 
 | File | Action | Description |
 |---|---|---|
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | Pair ask events and store direct router replies |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | Pair stream events and store clarifications before yielding |
 
 ## Codebase Contract
 
@@ -51,7 +51,7 @@ The router branch has no provider completion or prepared history snapshot. Do no
     }
   ],
   "contract_symbols": [
-    "sym:packages/ai-parrot/src/parrot/bots/base.py#BaseBot.ask",
+    "sym:packages/ai-parrot/src/parrot/bots/base.py#BaseBot.ask_stream",
     "sym:packages/ai-parrot/src/parrot/bots/abstract.py#AbstractBot._persist_finalized_turn"
   ]
 }
@@ -67,8 +67,8 @@ The router branch has no provider completion or prepared history snapshot. Do no
 
 ### `packages/ai-parrot/src/parrot/bots/base.py` (MODIFY)
 
-Anchor (one occurrence at original L1685): return _hitl_reply.
-Insert after metadata and before this line. Leave the return in place.
+Anchor (one occurrence at original L2635): yield _hitl_reply.
+Insert after metadata and before this line. Move the earlier yield _intent_routed.direct_reply (one occurrence) below the save so early close retains the turn.
 
 ```python
 if persist_turn:
@@ -77,14 +77,14 @@ if persist_turn:
         question=question,
         user_id=user_id,
         session_id=session_id,
-        turn_id=turn_id,
+        turn_id=_turn_id,
         use_history=bool(use_conversation_history),
         assistant_text=_intent_routed.direct_reply,
     )
 ```
 
-Initialize _invoke_open = False beside _invoke_terminal at L1564 before try. Set it True immediately after the awaited BeforeInvokeEvent emission around L1703.
-Replace both exception guards inside BaseBot.ask (original L2334 and L2361) with
+Reuse the existing _invoke_open flag set after BeforeInvokeEvent at original L2652.
+Replace both exception guards inside BaseBot.ask_stream (original L3149 and L3198) with
 `if _invoke_open and not _invoke_terminal:`. Anchor `if not _invoke_terminal:` appears twice in this method.
 Keep status changes, cleanup and raises outside this guard. Never move BeforeInvokeEvent ahead of input checks.
 
@@ -107,3 +107,18 @@ Keep status changes, cleanup and raises outside this guard. Never move BeforeInv
 
 Use the in-memory bot and async mocks. Cover a direct response, early stream close, opt-outs, router failure,
 cancellation and a failure after the start event. Never use live clients.
+
+## Completion Note
+
+- Task: TASK-6666
+- Feature: bots-base-tech-debt
+- Implementation SHA: 072196fbc901e576b2eb9073cc45f85e45bb85e3
+- Closed at (UTC): 2026-12-19T21:27:44+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| recovery | Attempt 1 rejected (fidelity_violation: undeclared test edit); salvaged bots/base.py. Feedback coder-feedback:acbd5f7a031eaa90b0fd1db0. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 321.19s · Tokens: 7766976 in / 21391 out |

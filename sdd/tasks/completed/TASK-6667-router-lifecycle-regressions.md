@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1056 — Router clarification history and invoke event pairing
 **Spec**: `sdd/specs/bots-base-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6666
@@ -110,3 +110,18 @@ Check both disabled history and persist_turn=False separately because publicatio
 
 Use the in-memory bot and async mocks. Cover a direct response, early stream close, opt-outs, router failure,
 cancellation and a failure after the start event. Never use live clients.
+
+## Completion Note
+
+- Task: TASK-6667
+- Feature: bots-base-tech-debt
+- Implementation SHA: 90c7c43d4bab4ad1a49c7a052e6989f7b01ddb2b
+- Closed at (UTC): 2026-12-19T21:36:34+00:00
+- Fix commits: 90c7c43d4bab4ad1a49c7a052e6989f7b01ddb2b
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review | Tests rewritten (coder-feedback:cd98f9500b5465ba2e268f7a). Review also fixed first-turn clarification loss in bots/base.py (commits 92b90e9765, c6c4ad6060), a step the TASK-6665/6666 blueprints omitted. |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 224.355s · Tokens: 1227951 in / 7099 out |
