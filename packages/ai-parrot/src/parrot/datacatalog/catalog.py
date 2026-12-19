@@ -572,6 +572,9 @@ class DataCatalog:
         denied = CatalogAccessDenied("Semantic binding denied by data catalog")
         if caller.anonymous or caller.permission_context is None:
             raise denied
+        session = caller.permission_context.session
+        if session is None or str(session.user_id) != str(caller.user_id):
+            raise denied  # the permission context must belong to this caller
         grant_tenant = self.grant.tenant if self.grant is not None else None
         active_tenant = grant_tenant if grant_tenant is not None else caller.active_tenant
         effective_tenants = caller.effective_tenants(grant_tenant)
@@ -592,11 +595,10 @@ class DataCatalog:
         publication = publications[0]
         tables = publication.entry.payload.tables
 
-        by_id: dict[str, ResolvedEntry] = {}
+        by_id: dict[str, list[ResolvedEntry]] = {}
         for resolved in view.entries:
-            entry_id = resolved.entry.entry_id
-            if entry_id is not None and entry_id not in by_id:
-                by_id[entry_id] = resolved
+            if resolved.entry.entry_id is not None:
+                by_id.setdefault(resolved.entry.entry_id, []).append(resolved)
 
         mapped: list[ResolvedEntry] = []
         seen_ids: set[str] = set()
@@ -604,9 +606,10 @@ class DataCatalog:
         canonical_driver: str | None = None
         connection_env: str | None = None
         for physical_name, entry_id in tables.items():
-            resolved = by_id.get(entry_id)
-            if resolved is None or entry_id in seen_ids:
-                raise denied  # missing, hidden or reused dependency entry
+            matches = by_id.get(entry_id, [])
+            if len(matches) != 1 or entry_id in seen_ids:
+                raise denied  # missing, hidden, repeated or reused dependency entry
+            resolved = matches[0]
             seen_ids.add(entry_id)
             entry = resolved.entry
             payload = entry.payload
@@ -620,12 +623,10 @@ class DataCatalog:
                 raise denied
             if payload.table.lower().removeprefix("public.") != physical_name.lower().removeprefix("public."):
                 raise denied  # the mapped entry covers a different physical table
-            identity = payload.table.lower()
+            identity = payload.table.lower().removeprefix("public.")
             if identity in sql_identities:
                 raise denied  # duplicate SQL identity after normalization
             sql_identities.add(identity)
-            if not identity.removeprefix("public."):
-                raise denied  # unqualified ambiguity: no usable physical identity
             if not entry.connection_env:
                 raise denied  # missing connection identity
             driver = _normalize_driver(payload.driver)
@@ -639,6 +640,10 @@ class DataCatalog:
             if getattr(payload, "permanent_filter", None):
                 raise denied  # permanent filters have no enforced equivalent in the semantic layer
             mapped.append(resolved)
+
+        unqualified = {identity for identity in sql_identities if "." not in identity}
+        if any("." in identity and identity.rsplit(".", 1)[1] in unqualified for identity in sql_identities):
+            raise denied  # an unqualified table name would also match a qualified dependency
 
         narrowed = CatalogView(tuple(mapped), view._catalogued_slugs, view._shared_tables)
         return publication, narrowed
