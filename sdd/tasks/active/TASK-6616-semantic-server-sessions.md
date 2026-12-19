@@ -124,3 +124,13 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 ## Completion Note
 
 Reserved for the task finalizer.
+
+## Blocked (worker note, execution 90488c88-fa53-4c04-9bf8-2ed817b3ebd3)
+
+Attempt 5f9f0e5796ba45d9990220155f261f7f (glm5) is reviewed with decision `repair`; its candidate is
+transferred and verified but cannot be dispatched (`seat_busy`: the repair needs glm5, a plain seat,
+while retries are limited to strong seats). The only defect found: the edit removed the line
+`async def _configure_context_dataset_manager(` after `_reconcile_semantic_aliases`. Restoring it makes
+the module parse. Behaviour has not been tested. Candidate:
+`artifacts/logs/sdd-coder-usage/recovery/5f9f0e5796ba45d9990220155f261f7f/candidate-7351131a5610d183`
+(in the main checkout). Waiting for an owner decision.
