@@ -2,6 +2,7 @@ from __future__ import annotations
 import contextlib
 from contextvars import ContextVar
 from typing import Optional, Dict, Any, Iterator, List, Mapping, TYPE_CHECKING
+import asyncio
 import pandas as pd
 from parrot._imports import lazy_import
 from .abstract import AbstractTool
@@ -1036,7 +1037,9 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
         if manager is None:
             return await super()._execute(code, debug=debug, **kwargs)
 
-        async with manager._semantic_operation():
+        # One worker per tool: concurrent calls must not reset or reseed it under each other.
+        lock = self.__dict__.setdefault("_semantic_worker_lock", asyncio.Lock())
+        async with lock, manager._semantic_operation():
             generations = {
                 alias: manager._semantic_frame_generations.get(alias, 0) for alias in manager._semantic_bindings
             }

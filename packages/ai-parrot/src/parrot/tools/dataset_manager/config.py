@@ -16,7 +16,7 @@ CONTEXT_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,63}$"
 CATALOG_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,62}$"
 # ``SemanticQuery`` fields an agent may default; ``model`` and SQL are never accepted.
 _SEMANTIC_QUERY_KEYS = frozenset(
-    {"metrics", "dimensions", "time_dimensions", "filters", "order_by", "limit", "offset", "timezone", "saved_query"}
+    {"metrics", "dimensions", "time_dimensions", "filters", "order_by", "limit", "offset", "saved_query"}
 )
 
 

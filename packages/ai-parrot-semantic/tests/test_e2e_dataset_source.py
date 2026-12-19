@@ -15,6 +15,7 @@ import pytest
 from parrot.auth import PermissionContext, UserSession
 from parrot.auth.context import _pctx_var
 from parrot.auth.exceptions import AuthorizationRequired
+from parrot.datacatalog.caller import current_caller
 from parrot.datacatalog.catalog import DataCatalog
 from parrot.datacatalog.models import CatalogEntry, CatalogGrant
 from parrot.datacatalog.store import InMemoryCatalogStore
@@ -524,6 +525,9 @@ async def test_semantic_catalog_revocation(
         assert values["first"] not in await run("first", f"print({name}.to_dict('records'))")
         assert values["second"] in await run("second", f"print({name}.to_dict('records'))")
     guard.revoked.clear()
+    async with _acting_as(contexts["first"]):
+        await sessions["first"]._bind_semantic_datasets(current_caller())
+        assert (await sessions["first"].fetch_dataset("alias", conditions=_Q)).get("error") is None
 
     # A failing worker reset discards the output and drops the unusable worker.
     repl, manager = repls["second"], sessions["second"]
@@ -555,3 +559,60 @@ async def test_semantic_catalog_revocation(
     for user in contexts:
         for name in ("copy", "alias"):
             assert values[user] not in await run(user, f"print({name}.to_dict('records'))")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removal", ["evict", "remove", "toolkit"])
+async def test_semantic_catalog_rows_leave_worker_after_removal(
+    removal: str, models_dir: Path, duckdb_warehouse: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Rows copied into the worker disappear however the alias was released before revocation."""
+    from parrot.bots.data import PandasAgent
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    repl = PythonPandasTool()
+    toolkit = _toolkit(models_dir, duckdb_warehouse, monkeypatch)
+    monkeypatch.setenv("SEMANTIC_E2E_DSN", str(duckdb_warehouse))
+    store, publication = await _declared_catalog(toolkit)
+    shared = _agent_manager(store, toolkit, _declarations("inline", tmp_path / "assets"))
+    context = _context("first", "eu")
+    async with _acting_as(context):
+        session = await PandasAgent._build_direct_mirror(None, shared)
+        repl._dataset_manager = session
+        assert (await session.fetch_dataset("alias", conditions=_Q)).get("error") is None
+        assert "12.500" in str(await repl._execute("print(alias.to_dict('records'))"))
+        if removal == "evict":
+            await session.evict_dataset("alias")
+        elif removal == "remove":
+            await session.remove_dataset("alias")
+        else:
+            connections = {toolkit._models["orders"].policy.connection: "SEMANTIC_E2E_DSN"}
+            session.set_semantic_toolkit(_toolkit(models_dir, duckdb_warehouse, monkeypatch), connections=connections)
+        await store.delete(publication)
+        await session._bind_semantic_datasets(current_caller())
+        assert "12.500" not in str(await repl._execute("print(alias.to_dict('records'))"))
+        assert "alias" not in await session.list_available()
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_slower_fetch_never_overwrites_newer(
+    models_dir: Path, duckdb_warehouse: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A fetch that finishes after a later one is refused and leaves the newer rows in place."""
+    from parrot.bots.data import PandasAgent
+
+    toolkit = _toolkit(models_dir, duckdb_warehouse, monkeypatch)
+    monkeypatch.setenv("SEMANTIC_E2E_DSN", str(duckdb_warehouse))
+    _calls, hold = _capture_driver(toolkit, monkeypatch)
+    store, _publication = await _declared_catalog(toolkit)
+    shared = _agent_manager(store, toolkit, _declarations("inline", tmp_path / "assets"))
+    async with _acting_as(_context("first", "eu")):
+        session = await PandasAgent._build_direct_mirror(None, shared)
+        hold["started"], hold["release"] = asyncio.Event(), asyncio.Event()
+        older = asyncio.create_task(session.fetch_dataset("alias", conditions={"metrics": ["revenue"]}))
+        await asyncio.wait_for(hold["started"].wait(), timeout=30)
+        release = hold.pop("release")
+        assert (await session.fetch_dataset("alias", conditions=_Q)).get("error") is None
+        release.set()
+        assert (await older).get("error_code") == "dataset_unavailable"
+        assert await _rows(session) == [{"region": "eu", "revenue": 12.5}]

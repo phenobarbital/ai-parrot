@@ -2317,14 +2317,7 @@ class DatasetManager(AbstractToolkit):
         shared agent manager there are no bindings by design, so this is a no-op.
         """
         for alias in list(self._semantic_bindings):
-            entry = self._datasets.get(alias)
-            if entry is not None and not self._semantic_entry_owned(alias, entry):
-                continue
-            self._datasets.pop(alias, None)
-            self._policy_hidden.pop(alias, None)
-            self._snapshot_seeds.pop(alias, None)
-            self._semantic_bindings.pop(alias, None)
-        self._semantic_bindings.clear()
+            self._drop_semantic_alias(alias)
 
     async def _semantic_authority(self, alias: str, source: Any) -> str:
         """Digest the live authority behind one bound alias, rechecking access.
@@ -2371,14 +2364,16 @@ class DatasetManager(AbstractToolkit):
         for alias, source in list(self._semantic_bindings.items()):
             entry = self._datasets.get(alias)
             if entry is None or not self._semantic_entry_owned(alias, entry):
+                # Removed or replaced behind the binding: the worker may still hold its rows.
+                self._drop_semantic_alias(alias)
                 continue
             if scope is not None:
                 scope.entries.discard(id(entry))
             try:
                 authority = await self._semantic_authority(alias, source)
             except Exception as exc:  # noqa: BLE001 - any doubt fails closed
-                self.logger.warning("semantic frames evicted (%s)", type(exc).__name__)
-                self._invalidate_semantic_frames({alias})
+                self.logger.warning("semantic alias dropped (%s)", type(exc).__name__)
+                self._drop_semantic_alias(alias)
                 continue
             owner = entry._owner()
             previous = self._semantic_fingerprints.get((alias, owner))
@@ -2555,7 +2550,9 @@ class DatasetManager(AbstractToolkit):
             self._datasets.pop(alias, None)
             self._policy_hidden.pop(alias, None)
             self._snapshot_seeds.pop(alias, None)
-        self._semantic_bindings.pop(alias, None)
+        if self._semantic_bindings.pop(alias, None) is not None:
+            # Rows may already be copied into the worker even when no frame slot is left to pop.
+            self._semantic_worker_dirty = True
 
     def _semantic_alias_available(self, alias: str) -> bool:
         """Return True when binding may create or replace its own alias entry.
@@ -5785,7 +5782,8 @@ class DatasetManager(AbstractToolkit):
                 scope = _semantic_scope.get()
                 # Allocate the alias generation before dispatch; _finish_fetch compares it
                 # after every await and refuses a superseded or revoked result.
-                scope.generations[resolved] = self._semantic_frame_generations.get(resolved, 0)
+                generation = self._semantic_frame_generations.get(resolved, 0) + 1
+                self._semantic_frame_generations[resolved] = scope.generations[resolved] = generation
                 try:
                     if conditions:
                         payload = dict(conditions)

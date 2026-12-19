@@ -317,6 +317,9 @@ give the same `dataset_unavailable` answer.
 | `semantic_unavailable` | tool response | A declared alias needs `ai-parrot-semantic`, which is not installed. |
 | `invalid_semantic_requirement` | `ValueError` at configuration | A malformed, duplicate or conflicting requirement. |
 
+Do not also register the raw semantic toolkit on an agent that declares semantic datasets: it is a second
+discovery path around the catalog.
+
 **Revocation.** Access is checked again before rows are published or read. A revoked grant or publication
 evicts that subject's alias and frame and resets the session's Python worker, without touching other
 subjects' sessions.
