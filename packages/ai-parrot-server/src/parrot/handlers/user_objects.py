@@ -849,27 +849,25 @@ class UserObjectsHandler:
             return
 
         # Copy the host-owned toolkit and connection mapping from the agent manager.
-        # The host sets these before session creation; the session manager inherits them.
-        toolkit = getattr(agent_dm, "_semantic_toolkit", None)
-        connections = getattr(agent_dm, "_semantic_connections", None) or {}
+        # A reused session must also forget a toolkit the agent no longer has.
+        toolkit = agent_dm._semantic_toolkit
         if toolkit is not None:
-            session_dm.set_semantic_toolkit(toolkit, connections=connections)
+            session_dm.set_semantic_toolkit(toolkit, connections=agent_dm._semantic_connections)
+        else:
+            session_dm._semantic_toolkit = None
 
-        # Copy validated requirements from the agent manager. These are immutable
-        # declarations that the host validated before session creation.
-        requirements = getattr(agent_dm, "_semantic_requirements", None) or {}
-        if requirements:
-            from parrot.tools.dataset_manager.config import SemanticRequirement
+        # Mirror the agent's validated declarations exactly, so a removed one is also removed here.
+        declared = {
+            alias: session_dm._semantic_requirement_copy(requirement)
+            for alias, requirement in agent_dm._semantic_requirements.items()
+        }
+        session_dm._semantic_aliases.difference_update(set(session_dm._semantic_requirements) - set(declared))
+        session_dm._semantic_aliases.update(declared)
+        session_dm._semantic_requirements = declared
 
-            for alias, requirement in requirements.items():
-                if isinstance(requirement, SemanticRequirement):
-                    session_dm._semantic_requirements[alias] = session_dm._semantic_requirement_copy(requirement)
-                    session_dm._semantic_aliases.add(alias)
-
-        # Rebind with the current request context. This clears revoked aliases and
-        # revalidates old frames before the session is exposed. A hidden model must
-        # disappear even if the physical descriptor fingerprint is unchanged.
-        if session_dm._semantic_requirements:
+        # Rebind with the current request caller, even when no physical descriptor changed: this
+        # drops revoked or undeclared aliases and never replaces a user or catalog dataset.
+        if declared or session_dm._semantic_bindings:
             await session_dm._bind_semantic_datasets(caller)
 
     async def _configure_context_dataset_manager(
