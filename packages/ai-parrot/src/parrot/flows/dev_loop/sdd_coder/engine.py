@@ -2507,19 +2507,52 @@ class SddCoderEngine:
             return cached
         return await self.plan(feature, worktree, execution_id=execution_id)
 
+    def _retry_stage_of(self, seat: RosterSeat) -> str:
+        """The rung a seat occupies on the cheap -> plain -> strong ladder (FEAT-1047)."""
+        if is_strong_seat(seat, self.roster.complexity):
+            return "strong"
+        if is_cheap_seat(seat, self.roster.complexity):
+            return "cheap"
+        return "plain"
+
+    def _stage_transition(self, seat: RosterSeat) -> Optional[str]:
+        """Next rung after *seat*, or ``None`` once strong has failed (FEAT-1047)."""
+        stage = self._retry_stage_of(seat)
+        if stage == "cheap":
+            return "plain"
+        if stage == "plain":
+            return "strong"
+        return None
+
+    def _stage_labels(self, seats: List[RosterSeat], stage: str) -> Set[str]:
+        """Labels of *seats* in *stage* (``"plain"`` excludes strong and cheap identities)."""
+        policy = self.roster.complexity
+        if stage == "strong":
+            return {s.label for s in seats if is_strong_seat(s, policy)}
+        if stage == "cheap":
+            return {s.label for s in seats if is_cheap_seat(s, policy) and not is_strong_seat(s, policy)}
+        return {s.label for s in seats if not is_strong_seat(s, policy) and not is_cheap_seat(s, policy)}
+
     async def _eligible_retry_labels(
-        self, ctx: _FeatureCtx, task: PlannedTask, *, execution_id: Optional[str] = None
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        *,
+        execution_id: Optional[str] = None,
+        failed_seat: Optional[RosterSeat] = None,
     ) -> Optional[Set[str]]:
-        """Current eligible seat labels for `task`'s retry, or `None` when unrestricted.
+        """Labels authorized for `task`'s next retry rung, or ``None`` when unrestricted.
 
         `None` means "standard task and `complexity.strong_models` is empty" and
         must be passed straight through to `ChunkAssigner.retry_seat`'s
         `eligible_labels` (which applies no filter for `None`) -- an empty `set()`
-        would instead mean "no seat is eligible." Otherwise, with
-        `strong_models` set, the retry labels are the strong seats for EVERY
-        classification (FEAT-1040: one plain failure escalates a standard task to a
-        strong seat, never to a second plain one); with it empty, the labels of
-        `eligible_seats()` (FEAT-987).
+        would instead mean "no seat is eligible."
+
+        With a cheap policy active a standard task uses the bounded ladder:
+        ``failed_seat=None`` keeps the legacy reviewed-recovery behavior (strong-only),
+        otherwise the next rung is derived from the EFFECTIVE failed seat:
+        cheap -> plain -> strong, skipping a plain rung that has no eligible plain
+        seat. Restricted tasks always stay strong-only.
 
         `execution_id` (FEAT-559), when given, must match `_cached_plan`'s and
         looks the seats up from that execution's own pool (not the legacy
@@ -2538,21 +2571,65 @@ class SddCoderEngine:
         if assessment.classification not in ("complex", "unknown") and not self.roster.complexity.strong_models:
             return None
         seats = self._executions[execution_id]._seats if execution_id in self._executions else self.seats
-        if self.roster.complexity.strong_models:
-            # FEAT-1040: one plain failure sends a standard task to a strong seat; never to a second plain one.
-            return {s.label for s in seats if is_strong_seat(s, self.roster.complexity)}
-        return {s.label for s in eligible_seats(assessment, seats, self.roster.complexity)}
+        if assessment.classification in ("complex", "unknown"):
+            # Restricted tasks never downgrade: strong seats only.
+            return self._stage_labels(seats, "strong")
+        policy = self.roster.complexity
+        if not policy.cheap_models:
+            # FEAT-1040: one plain failure sends a standard task to a strong seat.
+            return {s.label for s in seats if is_strong_seat(s, policy)}
+        if failed_seat is None:
+            # No failed-seat evidence (reviewed recovery): preserve the legacy
+            # FEAT-1040 strong-only restriction rather than guessing a rung.
+            return {s.label for s in seats if is_strong_seat(s, policy)}
+        eligible = eligible_seats(assessment, seats, policy)
+        stage = self._stage_transition(failed_seat)
+        if stage is None:
+            return set()
+        stage_labels = self._stage_labels(eligible, stage)
+        if stage == "plain" and not stage_labels:
+            # AC4: missing plain capacity skips straight to strong.
+            return self._stage_labels(seats, "strong")
+        return stage_labels
 
     async def _escalates(
-        self, ctx: _FeatureCtx, task: PlannedTask, seat: RosterSeat, *, execution_id: Optional[str] = None
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        *,
+        execution_id: Optional[str] = None,
+        target_seat: Optional[RosterSeat] = None,
     ) -> bool:
-        """Whether a failure of `seat` on `task` escalates: a standard task, on a plain seat, with strong models set."""
+        """Whether a failure of `seat` on `task` advances to an authorized stronger rung.
+
+        FEAT-1040 legacy behavior is preserved: with no cheap policy, a standard
+        task on a plain seat escalates to strong. With a cheap policy, cheap -> plain
+        is an escalation too, but only a strong ``target_seat`` authorizes strong
+        effort -- the ``escalated_from`` label alone never does.
+        """
         policy = self.roster.complexity
-        if not policy.strong_models or is_strong_seat(seat, policy):
+        if is_strong_seat(seat, policy):
             return False
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
         assessment = plan.assessments.get(task.task_id)
-        return assessment is not None and assessment.classification == "standard"
+        if assessment is None or assessment.classification != "standard":
+            return False
+        if not policy.cheap_models:
+            return bool(policy.strong_models)
+        if target_seat is not None:
+            return self._retry_stage_of(target_seat) != self._retry_stage_of(seat)
+        return self._stage_transition(seat) is not None
+
+    def _strong_effort_authorized(self, seat: RosterSeat, assessment: Optional[ComplexityAssessment]) -> bool:
+        """Whether *seat* may resolve strong-model effort (FEAT-1047).
+
+        A complex/unknown task always targets strong seats. A standard task may only
+        use strong effort on a strong seat that the retry ladder explicitly authorized.
+        """
+        if assessment is not None and assessment.classification in ("complex", "unknown"):
+            return True
+        return is_strong_seat(seat, self.roster.complexity)
 
     @staticmethod
     def _worker_id(task_id: str, attempt: int, execution_id: Optional[str]) -> str:
@@ -4728,12 +4805,14 @@ class SddCoderEngine:
         repair_from: Optional[str] = None,
         verdict: Optional[str] = None,
         escalated_from: str = "",
+        strong_escalation: bool = False,
     ) -> Tuple[AttemptRecord, Optional[DevelopmentOutput], str, SubWorktreeManager, str, str]:
         """ONE dispatch in ONE fresh sub-worktree. Returns (record, output|None, error, manager, branch, path).
 
-        FEAT-1040: ``escalated_from`` (the failed plain seat's label) marks an escalation of a standard
-        task to a strong seat: it opens admission for that seat, resolves effort as for a complex task
-        and is stamped on the attempt record.
+        ``escalated_from`` is the immediately failed predecessor's label and is recorded on every
+        retry, including a cheap -> plain move. ``strong_escalation`` is the separate authorization
+        flag: only an authorized strong target may bypass standard-seat admission or resolve strong
+        effort. A non-empty ``escalated_from`` alone no longer implies strong effort (FEAT-1047).
 
         FEAT-709 same-seat repair: ``repair_from`` seeds the sub-worktree from the failed
         attempt branch, and ``verdict`` (already rendered with ``render_for_prompt``) rides
@@ -4902,7 +4981,7 @@ class SddCoderEngine:
             if (
                 assessment is not None
                 and assessment.classification == "standard"
-                and not escalated_from
+                and not strong_escalation
                 and is_strong_seat(seat, self.roster.complexity)
             ):
                 raise CoderFailure(
@@ -4939,7 +5018,7 @@ class SddCoderEngine:
             profile = profile.model_copy(update={"subagent": "sdd-coder"})  # S7 — every profile defaults to sdd-worker
             effort, effort_source = resolve_seat_effort_with_source(
                 seat,
-                "complex" if escalated_from else (assessment.classification if assessment is not None else None),
+                "complex" if strong_escalation else (assessment.classification if assessment is not None else None),
                 self.roster.complexity.strong_models,
             )
             profile = apply_effort_to_profile(
@@ -5685,6 +5764,7 @@ class SddCoderEngine:
         tried_seats: set[str],
         *,
         eligible_labels: Optional[Set[str]] = None,
+        wait: bool = True,
     ) -> Optional[RosterSeat]:
         """Select a healthy, not-yet-tried seat for retry (FEAT-559).
 
@@ -5712,14 +5792,14 @@ class SddCoderEngine:
                 return None
             return self._assigner.retry_seat(failed_label, tried_seats, eligible_labels=eligible_labels)
 
-        # Pool-based selection (FEAT-599: behind `ExecutionPool`'s own condition):
-        # a healthy, free, not-yet-tried MCP seat; waits while a busy-but-healthy
-        # candidate could still free up, returns None once the pool is exhausted
-        # for this request. Native seats are never retry targets here: `_run_attempt`
-        # asserts `seat.backend is not None` and `_run_task` never routes a retry
-        # through `coder_prepare_native` (issue:e01c03baf493).
+        # Pool-based selection (FEAT-599: behind `ExecutionPool`'s own condition).
+        # Native seats are never retry targets here: `_run_attempt` asserts
+        # `seat.backend is not None` and `_run_task` never routes a retry through
+        # `coder_prepare_native` (issue:e01c03baf493). The cheap ladder uses
+        # ``wait=False`` so an exhausted rung advances immediately instead of
+        # parking on a seat that only a later merge can release.
         return await pool.select_free_seat(
-            kind="mcp", tried_seats=tried_seats, eligible_labels=eligible_labels, wait=True
+            kind="mcp", tried_seats=tried_seats, eligible_labels=eligible_labels, wait=wait
         )
 
     @staticmethod
@@ -5824,6 +5904,14 @@ class SddCoderEngine:
         validation_red = False  # FEAT-709: the pending `err` is a repaired attempt's red gate
         last_red_validation = None  # verdict of the repaired attempt's red gate, kept for the final outcome
         fidelity_result: Optional[TaskResult] = None  # FEAT-1040: a plain seat's fidelity violation being escalated
+        # FEAT-1047: a cheap-enabled standard task uses the bounded
+        # cheap -> plain -> strong ladder, capped at three actual launches.
+        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+        assessment = plan.assessments.get(task.task_id)
+        ladder = (
+            self.roster.complexity.cheap_models and assessment is not None and assessment.classification == "standard"
+        )
+        max_launches = 3 if ladder else 2
 
         rec, out, err, manager, branch, path = await self._run_attempt(
             ctx, task, seat, attempt=1, job_id=job_id, execution_id=execution_id, pool=pool
@@ -5843,7 +5931,7 @@ class SddCoderEngine:
             # `dirty_task_worktree` branch that used to sit here: `_consolidate` now
             # extracts and commits an uncommitted-but-declared delivery itself.
             result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
-            if result.outcome == "validation_failed" and self.roster.runners.same_seat_repair:
+            if result.outcome == "validation_failed" and self.roster.runners.same_seat_repair and not ladder:
                 # FEAT-709 S8: one fresh conversation on the SAME seat, seeded from the red
                 # branch with the verdict in its brief. It counts as an attempt; a second red
                 # requires review before another seat can replace it.
@@ -5926,14 +6014,22 @@ class SddCoderEngine:
                     snapshot_digest=snapshot_digest,
                 )
 
-            # FEAT-561/FEAT-987: a retry stays within attempt 1's eligible set --
-            # strong seats for complex/unknown, plain seats for standard. `None`
-            # means unrestricted (standard task with no strong models configured).
-            eligible_labels = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
+            # FEAT-561/FEAT-987/FEAT-1047: restrict the next launch to the rung the
+            # effective failed seat authorizes. `None` means unrestricted.
+            eligible_labels = await self._eligible_retry_labels(ctx, task, execution_id=execution_id, failed_seat=seat)
+            if ladder and len(attempts) >= max_launches:
+                eligible_labels = set()
 
             # FEAT-559: Select retry from healthy not-yet-tried seats,
-            # additionally restricted to `eligible_labels` when given.
-            retry = await self._select_retry_seat(pool, seat.label, tried_seats, eligible_labels=eligible_labels)
+            # additionally restricted to `eligible_labels` when given. On the
+            # cheap ladder the selection never waits: an exhausted rung advances.
+            retry = await self._select_retry_seat(
+                pool,
+                seat.label,
+                tried_seats,
+                eligible_labels=eligible_labels,
+                wait=not ladder,
+            )
             if retry is None and fidelity_result is not None:
                 # FEAT-1040: no strong MCP seat left -- the fidelity violation stays the outcome, unchanged.
                 self._latest_attempt[task.task_id] = rec
@@ -5951,12 +6047,12 @@ class SddCoderEngine:
                 )
                 cached_assessment = cached_plan.assessments.get(task.task_id) if cached_plan is not None else None
                 is_standard = cached_assessment is not None and cached_assessment.classification == "standard"
-                # FEAT-987: the native handoff is for restricted tasks only. A standard task has none:
-                # `_assessment_for` below raises once a sibling merge moves HEAD, losing the attempt record.
-                native_retry_seat = (
-                    None
-                    if is_standard
-                    else await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels)
+                # FEAT-987: standard tasks never hand off to native unless the
+                # cheap ladder explicitly put a native seat in their next rung
+                # (a native cheap identity). `_assessment_for` below raises once a
+                # sibling merge moves HEAD, losing the attempt record.
+                native_retry_seat = await self._select_native_retry_seat(
+                    pool, tried_seats, eligible_labels=eligible_labels
                 )
                 if native_retry_seat is not None:
                     assessment = await self._assessment_for(ctx, task, task.task_file, execution_id=execution_id)
@@ -6030,7 +6126,8 @@ class SddCoderEngine:
                 # per attempt, never to both". (If no retry seat is
                 # available, `rec` — still attempt 1 — falls through to the
                 # single emission below instead, avoiding a double-emit.)
-                escalating = await self._escalates(ctx, task, seat, execution_id=execution_id)
+                escalating = await self._escalates(ctx, task, seat, execution_id=execution_id, target_seat=retry)
+                strong_escalation = self._strong_effort_authorized(retry, assessment)
                 if fidelity_result is not None:
                     rec = rec.model_copy(update={"error": err})
                     attempts[-1] = rec
@@ -6063,7 +6160,8 @@ class SddCoderEngine:
                     job_id=job_id,
                     execution_id=execution_id,
                     pool=pool,
-                    escalated_from=seat.label if escalating else "",
+                    escalated_from=seat.label,
+                    strong_escalation=strong_escalation,
                 )
                 attempts.append(rec)
                 if not err:
