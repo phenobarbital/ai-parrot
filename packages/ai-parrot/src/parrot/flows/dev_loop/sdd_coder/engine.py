@@ -609,7 +609,9 @@ class SddCoderEngine:
         telemetry_dir: Optional[str] = None,
     ) -> None:
         self.logger = logging.getLogger(__name__)
-        self.roster, self._probe = roster, probe or RosterProbe(smoke=default_smoke, smoke_timeout_s=roster.smoke_timeout_s)
+        self.roster, self._probe = roster, probe or RosterProbe(
+            smoke=default_smoke, smoke_timeout_s=roster.smoke_timeout_s
+        )
         self._redis_url = redis_url if redis_url is not None else conf.REDIS_URL
         self._base_path = os.path.realpath(worktree_base_path or conf.WORKTREE_BASE_PATH)
         self._dispatcher_builder, self._stream_ttl = dispatcher_builder, stream_ttl_seconds
