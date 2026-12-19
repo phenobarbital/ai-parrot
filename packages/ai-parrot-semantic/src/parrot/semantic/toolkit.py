@@ -8,13 +8,13 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from pydantic import BaseModel
 
 from parrot.auth import RlsRegistry, RlsRule
-from parrot.datacatalog.models import TRUSTED_INTERNAL
+from parrot.datacatalog.models import TRUSTED_INTERNAL, CatalogAccessDenied
 from parrot.tools.databasequery.toolkit import DatabaseQueryToolkit
 from parrot.tools.toolkit import AbstractToolkit
 
@@ -34,6 +34,9 @@ from .governance.rls import RlsPushdown
 from .loader import LoadedModel, SemanticModelLoader
 from .models import GovernedQuery, SemanticQuery, SemanticQueryResult
 from .results import ResultHandle, ResultHandleStore
+
+if TYPE_CHECKING:
+    from .dataset_source import SemanticBinding
 
 
 class SemanticLayerToolkit(AbstractToolkit):
@@ -295,7 +298,7 @@ class SemanticLayerToolkit(AbstractToolkit):
         query: SemanticQuery,
         *,
         execute: bool,
-        binding: Any | None = None,
+        binding: SemanticBinding | None = None,
     ) -> SemanticQueryResult | dict:
         """Validate members and audit final SQL. Bound queries recheck access and suppress retained handles."""
         started = perf_counter()
@@ -324,17 +327,21 @@ class SemanticLayerToolkit(AbstractToolkit):
 
             # Bound path: recheck access, audit authorized SQL, suppress retained handles
             if binding is not None:
-                # First authorization: get the approved plan from the binding
-                authorized = await binding.authorize_semantic_plan(governed)
-                # Open the private expectation scope with the authorized SQL
-                with expect_authorized_sql(authorized.sql):
-                    # Second check: executor reauthorizes the original governed plan
-                    rows, row_count, truncated, duration_ms, columns = await self._executor.run_with_columns(
-                        governed, connection=loaded.policy.connection, binding=binding
-                    )
-                # Audit the authorized plan (the SQL actually dispatched)
-                audit_id = await self._audit(loaded, expanded, authorized, compiled_sql, "ok", None, started, row_count)
-                # Suppress retained handle on bound path
+                original = governed
+                try:
+                    # From here on the audit records the authorized plan, also when dispatch fails.
+                    governed = await binding.authorize_semantic_plan(original)
+                    with expect_authorized_sql(governed.sql):
+                        rows, row_count, truncated, duration_ms, columns = await self._executor.run_with_columns(
+                            original, connection=loaded.policy.connection, binding=binding
+                        )
+                    # Grants or revisions may have moved while the query ran: withhold the rows then.
+                    await binding.authorize_semantic_plan(original)
+                except CatalogAccessDenied as exc:
+                    raise SemanticAccessError("binding_denied", "This semantic query is not available") from exc
+                if self._models.get(query.model) is not loaded:
+                    raise SemanticAccessError("binding_denied", "This semantic query is not available")
+                audit_id = await self._audit(loaded, expanded, governed, compiled_sql, "ok", None, started, row_count)
                 return SemanticQueryResult(
                     columns=columns,
                     rows=rows,
