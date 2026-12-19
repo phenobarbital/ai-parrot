@@ -8,10 +8,12 @@ from parrot.flows.dev_loop.task_scheduler import TaskRef
 from parrot.flows.dev_loop.sdd_coder import ChunkAssigner, RosterConfig, RosterProbe, RosterSeat, available_seats
 from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats, eligible_seats_for_tier, is_strong_seat
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+    CheapModelIdentity,
     ComplexityAssessment,
     ComplexityContract,
     ComplexityEvidence,
     ComplexityPolicy,
+    MetricEvidence,
     StrongModelIdentity,
 )
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
@@ -656,3 +658,33 @@ def test_shipped_template_strong_plain_split():
     assert strong == {"gpt-5.6-sol", "opus", "kimi-k3"}
     assert plain == {"qwen", "ergo", "minimax", "gemini", "gpt-5.6-terra", "haiku", "sonnet"}
     assert next(seat.model for seat in seats if seat.label == "qwen") == "qwen.qwen3-coder-next"
+
+
+def test_two_point_component_vetoes_cheap_seat_under_any_ceiling():
+    """A two-point metric keeps the task off cheap seats even when its total fits the ceiling."""
+    seats = [
+        RosterSeat(label="cheap", backend="nova", model="cheap-model"),
+        RosterSeat(label="plain", backend="nova", model="plain-model"),
+    ]
+    policy = ComplexityPolicy(
+        cheap_models=(CheapModelIdentity(canonical_model="c", backend="nova", model="cheap-model"),),
+        cheap_max_points=10,
+    )
+    keys = list(policy.bands)
+    metrics = {key: MetricEvidence(state="ok", value=0, reason="measured", source="test") for key in keys}
+
+    def labels(points: int) -> list:
+        components = {key: 0 for key in keys}
+        components[keys[0]] = points
+        base = _assessment("standard")
+        assessment = base.model_copy(
+            update={
+                "evidence": base.evidence.model_copy(update={"metrics": metrics}),
+                "component_points": components,
+                "total_points": points,
+            }
+        )
+        return [seat.label for seat in eligible_seats(assessment, seats, policy)]
+
+    assert labels(1) == ["cheap", "plain"]
+    assert labels(2) == ["plain"]
