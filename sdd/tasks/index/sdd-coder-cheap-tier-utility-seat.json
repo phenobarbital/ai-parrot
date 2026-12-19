@@ -1,0 +1,488 @@
+{
+  "feature": "sdd-coder-cheap-tier-utility-seat",
+  "feature_id": "FEAT-1047",
+  "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-19T01:42:04Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_telemetry.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_usage_analysis.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_roster.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_native_observations.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:dd60722b6d473334278378fe5f807d09770ae202de5240ffef1a905728a8be00"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6622",
+      "slug": "cheap-policy",
+      "title": "Validate cheap model identities and ceilings",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent policy validation in complexity_models.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6622-cheap-policy.md"
+    },
+    {
+      "id": "TASK-6623",
+      "slug": "planned-band",
+      "title": "Carry a nullable routing band on planned tasks",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent nullable plan field in models.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6623-planned-band.md"
+    },
+    {
+      "id": "TASK-6624",
+      "slug": "attempt-scores",
+      "title": "Attach measured routing evidence to attempt records",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6623"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6623 supplies models.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6624-attempt-scores.md"
+    },
+    {
+      "id": "TASK-6625",
+      "slug": "derive-band",
+      "title": "Derive routing bands from measured evidence",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6622"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6622 supplies CheapModelIdentity and policy ceilings",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6625-derive-band.md"
+    },
+    {
+      "id": "TASK-6626",
+      "slug": "usage-projection",
+      "title": "Project scores into bounded attempt JSONL",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6624"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6624 supplies AttemptRecord score fields",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6626-usage-projection.md"
+    },
+    {
+      "id": "TASK-6627",
+      "slug": "score-analysis",
+      "title": "Report first dispatch outcomes and offline ceilings",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6626"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6626 supplies AttemptUsageRow JSONL fields",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6627-score-analysis.md"
+    },
+    {
+      "id": "TASK-6628",
+      "slug": "mcp-score-capture",
+      "title": "Capture MCP attempt identity and scores through cancellation",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6625",
+        "TASK-6626"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6625 supplies routing_band and is_cheap_seat. TASK-6626 supplies build_attempt_row projection",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6628-mcp-score-capture.md"
+    },
+    {
+      "id": "TASK-6629",
+      "slug": "native-score-capture",
+      "title": "Reconcile native evidence and merge by attempt UID",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6628"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6628 supplies engine.py launch bookkeeping",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6629-native-score-capture.md"
+    },
+    {
+      "id": "TASK-6630",
+      "slug": "measurement-regressions",
+      "title": "Verify score rows, calibration and native reconciliation",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6627",
+        "TASK-6629"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6627 supplies success_by_score. TASK-6629 supplies native UID reconciliation",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6630-measurement-regressions.md"
+    },
+    {
+      "id": "TASK-6631",
+      "slug": "cheap-assignment",
+      "title": "Prefer unused cheap seats and enforce individual ceilings",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6625"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6625 supplies routing_band and is_cheap_seat in roster.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6631-cheap-assignment.md"
+    },
+    {
+      "id": "TASK-6632",
+      "slug": "cheap-pool-warnings",
+      "title": "Report unmatched cheap identities and missing plain capacity",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6625"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6625 supplies is_cheap_seat",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6632-cheap-pool-warnings.md"
+    },
+    {
+      "id": "TASK-6633",
+      "slug": "plan-cheap-routing",
+      "title": "Bind bands and preferred labels to engine plans",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6623",
+        "TASK-6629",
+        "TASK-6631"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6623 supplies PlannedTask.routing_band. TASK-6629 supplies engine.py. TASK-6631 supplies ChunkAssigner.assign preferred_labels",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6633-plan-cheap-routing.md"
+    },
+    {
+      "id": "TASK-6634",
+      "slug": "chunk-admission",
+      "title": "Revalidate chunk seats at dispatch and handle busy preference",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6633"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6633 supplies engine.py planned bands and eligible labels",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6634-chunk-admission.md"
+    },
+    {
+      "id": "TASK-6635",
+      "slug": "retry-stages",
+      "title": "Implement bounded retry stages and native admission checks",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6634"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6634 supplies engine.py admission and launch context",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6635-retry-stages.md"
+    },
+    {
+      "id": "TASK-6636",
+      "slug": "native-retry-resume",
+      "title": "Claim native failure transitions once and resume dispatch",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6635"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6635 supplies engine.py bounded transition and retry selection",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6636-native-retry-resume.md"
+    },
+    {
+      "id": "TASK-6637",
+      "slug": "native-retry-tool",
+      "title": "Register scoped native retry on the coder toolkit",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6636"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6636 supplies native failure continuation",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6637-native-retry-tool.md"
+    },
+    {
+      "id": "TASK-6638",
+      "slug": "compact-band-views",
+      "title": "Keep routing bands visible in bounded worker responses",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6633",
+        "TASK-6637"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6633 supplies PlannedTask.routing_band in plans. TASK-6637 supplies toolkit.py retry envelope",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6638-compact-band-views.md"
+    },
+    {
+      "id": "TASK-6639",
+      "slug": "worker-handoffs",
+      "title": "Align worker observation and retry instructions across hosts",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6637"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6637 supplies coder_retry_native",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6639-worker-handoffs.md"
+    },
+    {
+      "id": "TASK-6640",
+      "slug": "routing-regressions",
+      "title": "Verify score eligibility, preference and pool diagnostics",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6632",
+        "TASK-6633"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6632 supplies ExecutionPool warnings. TASK-6633 supplies planned routing bands and preference",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6640-routing-regressions.md"
+    },
+    {
+      "id": "TASK-6641",
+      "slug": "retry-regressions",
+      "title": "Exercise admission races and cross-kind retry ownership",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6630",
+        "TASK-6638"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6630 supplies test_native_observations.py. TASK-6638 supplies compact projections and native retry tool",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6641-retry-regressions.md"
+    },
+    {
+      "id": "TASK-6642",
+      "slug": "cheap-roster-defaults",
+      "title": "Ship matching zero-ceiling cheap roster entries",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6632",
+        "TASK-6635"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6632 supplies cheap roster warnings. TASK-6635 supplies admission and retry enforcement",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6642-cheap-roster-defaults.md"
+    },
+    {
+      "id": "TASK-6643",
+      "slug": "routing-wiki",
+      "title": "Documentation — wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md",
+      "feature": "sdd-coder-cheap-tier-utility-seat",
+      "feature_id": "FEAT-1047",
+      "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6627",
+        "TASK-6638",
+        "TASK-6639",
+        "TASK-6642"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6627 supplies success_by_score report. TASK-6638 supplies compact plan bands. TASK-6639 supplies worker retry and observation instructions. TASK-6642 supplies shipped cheap_models YAML",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6643-routing-wiki.md"
+    }
+  ]
+}
