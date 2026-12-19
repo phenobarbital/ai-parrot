@@ -1684,6 +1684,10 @@ class BaseBot(AbstractBot):
                 if _intent_routed.trace is not None:
                     _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
                 if persist_turn:
+                    # Memory drops a turn for a session with no history yet, and this branch
+                    # returns before the normal turn creates it.
+                    if use_conversation_history and self.conversation_memory:
+                        await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
                     await self._persist_finalized_turn(
                         _hitl_reply,
                         question=question,
