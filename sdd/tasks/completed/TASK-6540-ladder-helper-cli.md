@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-909 - Deterministic check of a spec's Necessity Ladder
 **Spec**: `sdd/specs/sdd-spec-ladder-check.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -291,4 +291,16 @@ Use the feature worktree. Read the spec and confirm dependencies in `sdd/tasks/i
 
 ## Completion Note
 
-Reserved for verified task finalization.
+
+- Task: TASK-6540
+- Feature: sdd-spec-ladder-check
+- Implementation SHA: 819aecf07ccaba12a05dc0a0e59e76ed397814d9
+- Closed at (UTC): 2026-12-19T02:27:29+00:00
+- Fix commits: 819aecf07ccaba12a05dc0a0e59e76ed397814d9
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review | Delivery returned invalid on every spec; corrected by reviewer (feedback coder-feedback:a4db18753ee729716877bb19). Both real specs exit 0. Pre-existing baseline red: test_sdd_cli_mounts_every_helper (codex_review). Reuse: R7 helper follows check_task_graph shape; no existing table parser. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 155.882s · Tokens: 3920932/16320 |
