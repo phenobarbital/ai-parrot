@@ -1691,8 +1691,7 @@ async def test_return_to_review_reopens_an_unspent_handoff(tmp_path: Path) -> No
     items, last = await _read_all_uid(store, uid)
     assert last["revision"] == record["revision"]
     excluded = [
-        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted")
-        for i in items
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
     ]
     receipt, is_new = await store.resolve(
         uid,
@@ -1791,8 +1790,7 @@ async def test_interrupted_return_is_completed_by_the_next_resolution(tmp_path: 
     items, last = await _read_all_uid(store, uid)
     assert last["revision"] == record["revision"]
     excluded = [
-        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted")
-        for i in items
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
     ]
     receipt, is_new = await store.resolve(
         uid,
@@ -1817,8 +1815,7 @@ async def test_unspent_handoff_branches(tmp_path: Path) -> None:
     store = await _captured_uid(tmp_path, uid_discard, task_id="T-discard")
     items, last = await _read_all_uid(store, uid_discard)
     excluded = [
-        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted")
-        for i in items
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
     ]
     await store.resolve(
         uid_discard,
