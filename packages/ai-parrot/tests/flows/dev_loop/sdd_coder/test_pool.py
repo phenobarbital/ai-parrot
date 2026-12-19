@@ -543,3 +543,32 @@ async def test_missing_identities_and_capacity_warnings(
     # Should have no warnings about missing capacity since both strong and plain seats are available
     assert not any("only cheap non-strong seats" in warning for warning in mixed_warnings)
     assert not any("no strong models" in warning for warning in mixed_warnings)
+
+
+async def test_is_dispatchable_counts_busy_but_not_suspended_seats(
+    mock_suspension_store: Mock, sample_roster: RosterConfig, sample_seats: list
+) -> None:
+    """FEAT-1055: busy is still dispatchable; suspended or model-less is not."""
+    pool = make_pool(EXEC_A, sample_roster, sample_seats, mock_suspension_store)
+    qwen = next(s for s in sample_seats if s.label == "qwen")
+    key = ModelKey(backend="nova", model="qwen3")
+
+    assert pool.is_dispatchable(qwen) is True
+
+    await pool.admit("TASK-1", key)
+    assert pool.is_busy(qwen) is True
+    assert pool.is_dispatchable(qwen) is True, "busy is transient; the seat can be admitted once free"
+
+    record = suspension_for(EXEC_A, key)
+    mock_suspension_store.record.return_value = SuspensionReceipt(
+        suspension_id="test-suspension",
+        execution_id=EXEC_A,
+        blocked_keys=[key],
+        persisted=True,
+        expires_at=record.expires_at,
+    )
+    await pool.suspend(record)
+    assert pool.is_dispatchable(qwen) is False, "a suspended seat is undispatchable for the rest of the execution"
+
+    nomodel = RosterSeat(label="nomodel", kind="mcp", backend="nova", model="")
+    assert pool.is_dispatchable(nomodel) is False, "a seat with no model identity can never be admitted"

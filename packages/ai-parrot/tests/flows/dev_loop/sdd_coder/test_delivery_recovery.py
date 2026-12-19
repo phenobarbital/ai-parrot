@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List
 
@@ -27,6 +28,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
 )
 from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryReviewError, RecoveryStore
 from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback
+from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey, SuspensionRecord
 
 # --------------------------------------------------------------------------- helpers
 
@@ -1586,3 +1588,52 @@ async def test_literal_pathspecs_scoped_to_seat_paths(tmp_path: Path, monkeypatc
     assert all(env == {"GIT_LITERAL_PATHSPECS": "1"} for _args, env in name_only)
     merge_base = [(args, env) for args, env in calls if "merge-base" in args]
     assert merge_base and all(env is None for _args, env in merge_base)
+
+
+# --------------------------------------------------------------------------- reviewed route dispatchability (FEAT-1055)
+
+
+async def _suspend_seat(engine: SddCoderEngine, label: str, task_id: str) -> None:
+    """Suspend *label*'s model in EXEC_ID's pool for the rest of the execution (FEAT-1055 tests)."""
+    pool = engine._executions[EXEC_ID]  # noqa: SLF001
+    seat = next(s for s in pool.seats if s.label == label)
+    key = ModelKey(backend=seat.backend, model=seat.model)
+    now = datetime.now(timezone.utc)
+    record = SuspensionRecord(
+        execution_id=EXEC_ID,
+        feature_id=pool.feature_id,
+        task_id=task_id,
+        attempt_uid="s" * 32,
+        source="engine",
+        seat_label=label,
+        backend=seat.backend,
+        configured_model=seat.model,
+        blocked_keys=[key],
+        reason="dispatch_error",
+        occurred_at=now,
+        expires_at=now + timedelta(hours=1),
+        duration_s=0.0,
+        explanation="FEAT-1055 test suspension",
+    )
+    await pool.suspend(record)
+
+
+async def test_reviewed_repair_refused_when_its_seat_is_suspended(git_sandbox_feature, noop_probe) -> None:
+    """FEAT-1055 AC3: a repair whose only seat is suspended is refused at decision time, before any receipt."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured" and task.attempt_uid
+    seat = task.attempts[-1].seat_label
+
+    await _suspend_seat(engine, seat, task.task_id)
+    items, last = await _read_pages(engine, worktree, task)
+    request = _decision(items, last, "req-susp-000001", {"pkg/t1.py"}).model_copy(update={"decision": "repair"})
+    with pytest.raises(CoderFailure) as raised:
+        await engine.resolve_recovery("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid, request)
+    assert raised.value.code == "recovery_route_unavailable"
+    attempt_dir = engine._recovery._attempt_dir(task.attempt_uid)  # noqa: SLF001
+    assert not (attempt_dir / "decision.json").exists(), "a refused route must never write a receipt"
