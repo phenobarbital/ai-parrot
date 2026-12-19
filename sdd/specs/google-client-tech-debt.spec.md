@@ -148,7 +148,7 @@ a `FILTER (WHERE …)` clause adds no function node.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:9eaca7799a364abc9335500e82b80c2fa7bb8a66a570bd6a63d523aea7d06b3d evaluation_digest=sha256:b243fa286004db5192af4b79a85aa2b469ca2c0e03962312a8b2d8979d023441 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:84fb6d50ee38ffdc524bc47feefd0c9c647a755f23434b4900cba9bb5c423c26 evaluation_digest=sha256:931e78129abbcd6dc305802083d11115f213c3bce43386ff55a01e9f460d687c rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -242,7 +242,9 @@ across all message contents.
 - `_check_sql_functions(tree: exp.Expression) -> None`: every `tree.find_all(exp.Func)` node that is not an
   `exp.Connector` (sqlglot parses `AND` / `OR` as `Func` subclasses; probe 2026-12-19) must be an instance of
   `_FINANCE_SQL_FUNCTIONS`; otherwise `PermissionError("Access denied: SQL function <NAME> is not allowed …")`, where
-  NAME is `node.name` for `exp.Anonymous` and `node.sql_name()` otherwise. `exp.Anonymous` is never allowed, so a
+  NAME is `node.name` for `exp.Anonymous`, otherwise the postgres rendering up to its first `(`
+  (`node.sql(dialect="postgres").split("(", 1)[0]`: `JSON_AGG`, `STRING_AGG`; `sql_name()` mangles acronyms such as
+  `J_S_O_N_ARRAY_AGG`, probe 2026-12-19). `exp.Anonymous` is never allowed, so a
   function sqlglot does not model is refused. `_cap_sql_rows` calls it right after parsing.
 - `readonly_sql` returns `NamedGuard(arguments=_check, result=_check_finance_rows)`. `_check_finance_rows(kwargs, result)`:
   an error envelope (a dict with an `"error"` key) passes unchanged; a non-dict raises; `result["shape"]["rows"]` above
@@ -381,6 +383,7 @@ tests:
 - packages/ai-parrot-client-amazon/tests/unit/test_token_budget_mantle.py
 - packages/ai-parrot/tests/knowledge/ontology/test_guarded_tools.py
 - packages/ai-parrot/tests/bots/test_ontology_turn_tools.py
+- packages/ai-parrot/tests/bots/test_ontology_agent.py
 - packages/ai-parrot/tests/bots/test_ontology_company_agent.py
 markers: none
 
@@ -565,7 +568,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:9eaca7799a364abc9335500e82b80c2fa7bb8a66a570bd6a63d523aea7d06b3d evaluation_digest=sha256:b243fa286004db5192af4b79a85aa2b469ca2c0e03962312a8b2d8979d023441 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:84fb6d50ee38ffdc524bc47feefd0c9c647a755f23434b4900cba9bb5c423c26 evaluation_digest=sha256:931e78129abbcd6dc305802083d11115f213c3bce43386ff55a01e9f460d687c rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -614,7 +617,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:b243fa286004db5192af4b79a85aa2b469ca2c0e03962312a8b2d8979d023441",
+  "evaluation_digest": "sha256:931e78129abbcd6dc305802083d11115f213c3bce43386ff55a01e9f460d687c",
   "exit_code": 0,
   "findings": [
     {
@@ -635,7 +638,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:9eaca7799a364abc9335500e82b80c2fa7bb8a66a570bd6a63d523aea7d06b3d",
+  "input_digest": "sha256:84fb6d50ee38ffdc524bc47feefd0c9c647a755f23434b4900cba9bb5c423c26",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -679,3 +682,4 @@ The tool-efficiency rename touches no wiki page (grep found none).
 | 0.1 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | Initial spec from `fixgroup:6ed760e8b3e8` |
 | 0.2 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | /sdd-task probes: the function check skips `exp.Connector` (AND/OR are `Func` nodes); all allowlisted classes exist; `test_company_named_guards` follows the `NamedGuard` return |
 | 0.3 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | `agents/` and `tests/` named as repo-root trees; a finance row without a `tenant_id` column passes the tenant check |
+| 0.4 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | /sdd-task probes: the refusal message uses the postgres function name (`sql_name()` mangles acronyms); `test_ontology_agent.py` (it monkeypatches `_guards_for`) joins the Validation Contract |
