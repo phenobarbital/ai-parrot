@@ -1625,9 +1625,7 @@ class BotManager:
             return
         tool = agent._get_python_pandas_tool()
         try:
-            await registry.register(
-                agent.name, agent._repl_worker_config, getattr(tool, "_worker_repl_kwargs", None)
-            )
+            await registry.register(agent.name, agent._repl_worker_config, getattr(tool, "_worker_repl_kwargs", None))
         except (RuntimeError, ValueError):
             self.logger.warning(
                 "BotManager: REPL registry refused agent '%s'; using turn-scoped workers",

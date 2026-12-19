@@ -1804,7 +1804,6 @@ async def test_impersonated_turn_never_leases_a_shared_worker(monkeypatch: pytes
     assert providers == [None]
 
 
-
 def test_repl_access_revision_changes_with_groups_and_programs() -> None:
     """A narrowed membership must not keep the previous turn's worker."""
 
