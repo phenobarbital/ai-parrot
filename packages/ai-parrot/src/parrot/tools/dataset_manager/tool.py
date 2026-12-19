@@ -2305,7 +2305,7 @@ class DatasetManager(AbstractToolkit):
         source = getattr(entry, "source", None)
         return entry.protected and source is getattr(binding, "source", binding)
 
-    def reserve_semantic_datasets(
+    def _reserve_semantic_datasets(
         self,
         datasources: Sequence[Any],
         *,
@@ -2383,25 +2383,6 @@ class DatasetManager(AbstractToolkit):
     def _pending_semantic_aliases(self) -> set[str]:
         """Return aliases reserved by requirements but not yet bound on this manager."""
         return set(self._semantic_requirements).difference(self._semantic_bindings)
-
-    def load_semantic_requirements(
-        self,
-        datasources: Sequence[Any],
-        *,
-        configured_names: Optional[set[str]] = None,
-        user_names: Optional[set[str]] = None,
-    ) -> list[str]:
-        """Reserve semantic aliases and return their names, ignoring physical descriptors.
-
-        This is the manager-owned intake used by both file and inline setup.
-        ``Datasources`` may include already validated ``SemanticRequirement`` models.
-        """
-        requirements = self.reserve_semantic_datasets(
-            datasources,
-            configured_names=configured_names,
-            user_names=user_names,
-        )
-        return [requirement.name for requirement in requirements]
 
     def _semantic_unavailable(self) -> Optional[str]:
         """Return ``semantic_unavailable`` when a reserved alias needs the optional package.
@@ -3509,7 +3490,7 @@ class DatasetManager(AbstractToolkit):
             for raw in datasources
         ):
             try:
-                reserved = self.reserve_semantic_datasets(datasources)
+                reserved = self._reserve_semantic_datasets(datasources)
             except ValueError as exc:
                 self.logger.warning("replay_datasources: %s", exc)
             else:
