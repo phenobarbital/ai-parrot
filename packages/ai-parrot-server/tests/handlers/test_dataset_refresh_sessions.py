@@ -495,15 +495,24 @@ class TestCatalogSessionSnapshotAdoption:
         policy = DatasetCachePolicy(enabled=True, load_timeout_seconds=60.0)
         owner = object.__new__(PandasAgent)
         owner.__dict__["_agent_dataset_manager"] = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+        owner.__dict__["_agent_dataset_manager"].dataset_cache_policy = policy  # the manager's explicit policy wins
         owner.__dict__["_catalog_snapshot_cache"] = None
         owner.__dict__["_catalog_snapshot_owner"] = None
         owner.__dict__["_catalog_snapshot_jobs"] = set()
+        owner.__dict__["_catalog_snapshot_primed"] = False
         await owner._start_catalog_snapshots()  # preload: the first load publishes the public versions
         cache = owner.__dict__["_catalog_snapshot_cache"]
+        assert cache is not None, (
+            f"owner never became the snapshot owner: policy={owner._effective_cache_policy()!r} "
+            f"catalog={owner._own_data_catalog()!r}"
+        )
         preload = owner.__dict__.get("_catalog_snapshot_loading")
         if preload is not None:
             await preload  # drain the shielded preload task
-        assert sorted(fetches) == ["public_sales", "public_visits"]
+        assert sorted(fetches) == ["public_sales", "public_visits"], (
+            f"preload published nothing: primed={owner.__dict__.get('_catalog_snapshot_primed')!r} "
+            f"records={sorted(cache.snapshot_keys())!r}"
+        )
         assert owner.__dict__["_catalog_snapshot_primed"] is True
 
         # 1. Blocked load: the owner task is bounded by the policy timeout and stays unprimed.
@@ -516,7 +525,7 @@ class TestCatalogSessionSnapshotAdoption:
             return frozenset()
 
         monkeypatch.setattr(cache, "refresh", _blocked_refresh)
-        monkeypatch.setattr(cache.policy, "load_timeout_seconds", 0.05)
+        monkeypatch.setattr(cache, "policy", cache.policy.model_copy(update={"load_timeout_seconds": 0.05}))
         await owner._publish_catalog_snapshots()  # times out without cancelling the shared task
         assert owner.__dict__.get("_catalog_snapshot_primed") is not True
         loading = owner.__dict__["_catalog_snapshot_loading"]

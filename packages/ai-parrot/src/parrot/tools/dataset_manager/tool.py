@@ -3156,6 +3156,9 @@ class DatasetManager(AbstractToolkit):
         adopted: list[str] = []
         hits = 0
         misses = 0
+        for name in list(self._snapshot_seeds):
+            if name not in self._datasets:
+                self._snapshot_seeds.pop(name, None)  # prune a seed whose dataset the session dropped
         for name, entry in list(self._datasets.items()):
             fingerprint = self._snapshot_binding_fingerprint(name, entry, cache, stored_rows)
             if fingerprint is None:

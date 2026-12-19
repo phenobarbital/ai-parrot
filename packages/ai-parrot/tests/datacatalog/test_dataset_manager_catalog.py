@@ -696,9 +696,10 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     #    never lingers in the provenance mapping.
     stale = DatasetManager(generate_guide=False)
     stale.dataset_cache_policy = DatasetCachePolicy(enabled=True)
+    ghost_entry = DatasetEntry(name="ghost", df=pd.DataFrame({"amount": [0.0]}))
     stale._snapshot_seeds["ghost"] = (
         "not-a-fingerprint",
-        weakref.ref(DatasetEntry(name="ghost")),
+        weakref.ref(ghost_entry),
         weakref.ref(_SALES_FRAME),
     )
     assert await stale.seed_public_snapshot(cache) == ()
