@@ -2384,3 +2384,74 @@ async def test_cancelled_escalated_attempt_keeps_escalated_from(git_sandbox_feat
     assert record.error_class == "CancelledError"
     assert record.escalated_from in {"plain-a", "plain-b"}
     assert record.assessment_id
+class _CancellingSink:
+    """A telemetry sink whose attempt-row write raises CancelledError (a cancel after the dispatch finished)."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Raise the cancellation the settlement sees."""
+        raise asyncio.CancelledError()
+
+
+async def test_cancelled_retry_keeps_earlier_attempt(git_sandbox_feature, noop_probe):
+    """{"nova": "fail", "codex": "cancelled"} -> seat labels ["a", "b"]. Fails on dev (["b"])."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    builder = fake_builder_factory({"nova": "fail", "codex": "cancelled"})
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    result = await engine.wait(job.job_id, 5)
+
+    task = result.tasks[0]
+    assert [record.seat_label for record in task.attempts] == ["a", "b"]
+    assert engine._cancelled_attempts == {}
+
+
+async def test_cancel_after_dispatch_keeps_attempt_record(git_sandbox_feature, noop_probe):
+    """A sink whose write_attempt raises CancelledError -> attempts[0].seat_label == "a". Fails on dev (attempts == [])."""
+    # Spec §4 lists it under module 5; owned here: it reads TaskResult.attempts, which needs this task's threading.
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    builder = fake_builder_factory({"nova": "ok"})
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+    engine._sink = _CancellingSink()
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    result = await engine.wait(job.job_id, 5)
+
+    task = result.tasks[0]
+    assert len(task.attempts) == 1
+    assert task.attempts[0].seat_label == "a"
+    assert "codex" not in builder.dispatchers
+    assert task.diagnostics == "task cancelled after attempt 1"
+    assert engine._cancelled_attempts == {}
+
+
+async def test_whole_job_cancel_leaves_no_cancelled_attempts(git_sandbox_feature, noop_probe):
+    """Cancelling the job task mid-dispatch leaves engine._cancelled_attempts empty (AC19; not in spec §4)."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    gate = asyncio.Event()
+    builder = fake_builder_factory({"nova": "block"}, gate=gate)
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    await _until(lambda: _dispatch_started(builder), "dispatch")
+    job_task = engine._jobs._tasks[job.job_id]
+    job_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job_task
+
+    assert engine._cancelled_attempts == {}

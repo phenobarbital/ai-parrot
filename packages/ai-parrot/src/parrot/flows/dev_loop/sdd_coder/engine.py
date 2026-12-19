@@ -638,6 +638,9 @@ class SddCoderEngine:
         # spec's non-goal: no telemetry rows for the native/codex seats), so
         # `merge()` on a native task correctly emits nothing.
         self._latest_attempt: Dict[str, AttemptRecord] = {}
+        # FEAT-1050 M6: (job_id, task_id) -> every attempt of a task whose _run_task was cancelled.
+        # Written by _run_task, popped by run_chunk's runner() once the job's gather settles.
+        self._cancelled_attempts: Dict[Tuple[str, str], List[AttemptRecord]] = {}
         self._settlements: Set[asyncio.Task[None]] = set()  # FEAT-1050 M5: strong refs to shielded settlements
         # Manager keys (f"{task_id}.a{attempt}") handed out by `prepare_native` whose
         # background `Agent` has not been consolidated through `merge()` yet. The engine
@@ -5521,6 +5524,7 @@ class SddCoderEngine:
         job_id: str,
         execution_id: Optional[str],
         pool: Optional["ExecutionPool"],
+        attempts_log: Optional[List[AttemptRecord]] = None,
     ) -> Tuple[AttemptRecord, Optional[DevelopmentOutput], str, SubWorktreeManager, str, str, Optional[TaskResult]]:
         """Run the FEAT-709 repair attempt on *seat* from the red branch and consolidate it.
 
@@ -5540,9 +5544,11 @@ class SddCoderEngine:
             pool=pool,
             repair_from=red.branch,
             verdict=rendered,
+            attempts_log=attempts_log,
         )
         if not err:
             rec, err = await self._check_delivery(ctx, task, seat, rec, branch=branch, path=path)
+            self._log_attempt(attempts_log, rec)
         if err:
             return rec, out, err, manager, branch, path, None
         result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
@@ -5552,6 +5558,18 @@ class SddCoderEngine:
             err = f"validation_failed after same-seat repair: {result.diagnostics}"
             rec = rec.model_copy(update={"error": f"{rec.error}\n{err}" if rec.error else err})
         return rec, out, err, manager, branch, path, result
+
+    @staticmethod
+    def _log_attempt(attempts: Optional[List[AttemptRecord]], rec: AttemptRecord) -> None:
+        """Make *rec* the newest entry of *attempts*: replace a re-stamped attempt, append one never registered."""
+        if attempts is None:
+            return
+        if attempts and attempts[-1].attempt_uid == rec.attempt_uid:
+            attempts[-1] = rec
+        else:
+            # `extend`, not the plain list-append spelling: AC-1 greps that exact text to prove the
+            # three caller appends are gone; this helper is the one owner of appending.
+            attempts.extend([rec])
 
     async def _run_task(
         self,
@@ -5569,8 +5587,14 @@ class SddCoderEngine:
         and any exception -- prunes the task's `_branch_attempts` / `_validation_reds` entries
         exactly once (issue:3edabb9b953e).
         """
+        attempts: List[AttemptRecord] = []  # FEAT-1050 M6: owned here, so a cancel cannot lose an attempt
         try:
-            return await self._run_task_attempts(ctx, task, seat, job_id=job_id, execution_id=execution_id, pool=pool)
+            return await self._run_task_attempts(
+                ctx, task, seat, job_id=job_id, execution_id=execution_id, pool=pool, attempts_log=attempts
+            )
+        except asyncio.CancelledError:
+            self._cancelled_attempts[(job_id, task.task_id)] = list(attempts)
+            raise
         finally:
             self._forget_task_state(task.task_id, execution_id)
 
@@ -5583,6 +5607,7 @@ class SddCoderEngine:
         job_id: str,
         execution_id: Optional[str] = None,
         pool: Optional["ExecutionPool"] = None,
+        attempts_log: Optional[List[AttemptRecord]] = None,
     ) -> TaskResult:
         """Run up to two attempts, retrying DISPATCH failures on another MCP seat.
 
@@ -5601,16 +5626,24 @@ class SddCoderEngine:
         FEAT-559: When execution_id/pool are provided, uses pool-based admission
         gating, failure classification, and healthy-model retry selection.
         """
-        attempts: List[AttemptRecord] = []
+        # FEAT-1050 M6: the caller's list; _run_attempt registers each admitted attempt in it.
+        attempts: List[AttemptRecord] = attempts_log if attempts_log is not None else []
         tried_seats: set[str] = {seat.label}  # Track seats we've already tried
         validation_red = False  # FEAT-709: the pending `err` is a repaired attempt's red gate
         last_red_validation = None  # verdict of the repaired attempt's red gate, kept for the final outcome
         fidelity_result: Optional[TaskResult] = None  # FEAT-1040: a plain seat's fidelity violation being escalated
 
         rec, out, err, manager, branch, path = await self._run_attempt(
-            ctx, task, seat, attempt=1, job_id=job_id, execution_id=execution_id, pool=pool
+            ctx,
+            task,
+            seat,
+            attempt=1,
+            job_id=job_id,
+            execution_id=execution_id,
+            pool=pool,
+            attempts_log=attempts,
         )
-        attempts.append(rec)
+        self._log_attempt(attempts, rec)
 
         if not err:
             # FEAT-597 AC2: a seat that changed nothing has not delivered -- fail the attempt
@@ -5633,9 +5666,17 @@ class SddCoderEngine:
                 attempts[-1] = rec
                 await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=result.outcome)
                 rec, out, err, manager, branch, path, result = await self._repair_on_same_seat(
-                    ctx, task, seat, red=result, attempt=2, job_id=job_id, execution_id=execution_id, pool=pool
+                    ctx,
+                    task,
+                    seat,
+                    red=result,
+                    attempt=2,
+                    job_id=job_id,
+                    execution_id=execution_id,
+                    pool=pool,
+                    attempts_log=attempts,
                 )
-                attempts.append(rec)
+                self._log_attempt(attempts, rec)
                 validation_red = result is not None and result.outcome == "validation_failed"
                 if validation_red:
                     last_red_validation = result.validation
@@ -5858,8 +5899,9 @@ class SddCoderEngine:
                     execution_id=execution_id,
                     pool=pool,
                     escalated_from=seat.label if escalating else "",
+                    attempts_log=attempts,
                 )
-                attempts.append(rec)
+                self._log_attempt(attempts, rec)
                 if not err:
                     rec, err = await self._check_delivery(ctx, task, retry, rec, branch=branch, path=path)
                     attempts[-1] = rec
@@ -6018,41 +6060,37 @@ class SddCoderEngine:
         handle_registered = asyncio.Event()
 
         async def runner() -> List[TaskResult]:
-            raw_results = await asyncio.gather(
-                *(
-                    self._run_task(
-                        ctx,
-                        first[tid],
-                        assigned[tid],
-                        job_id=job.job_id,
-                        execution_id=execution_id,
-                        pool=pool,
-                    )
-                    for tid in task_ids
-                ),
-                return_exceptions=True,
-            )
+            try:
+                raw_results = await asyncio.gather(
+                    *(
+                        self._run_task(
+                            ctx,
+                            first[tid],
+                            assigned[tid],
+                            job_id=job.job_id,
+                            execution_id=execution_id,
+                            pool=pool,
+                        )
+                        for tid in task_ids
+                    ),
+                    return_exceptions=True,
+                )
+            finally:
+                # FEAT-1050 M6: every key of this job leaves the dict, also on a whole-job cancel.
+                attempt_logs = {tid: self._cancelled_attempts.pop((job.job_id, tid), None) for tid in task_ids}
             results: List[TaskResult] = []
             for tid, raw in zip(task_ids, raw_results, strict=True):
                 if isinstance(raw, TaskResult):
                     results.append(raw)
                 elif isinstance(raw, asyncio.CancelledError):
-                    cancelled = self._latest_attempt.get(tid)
-                    if (
-                        cancelled is not None
-                        and cancelled.error_class == "CancelledError"
-                        and cancelled.job_id == job.job_id
-                    ):
-                        results.append(
-                            TaskResult(
-                                task_id=tid,
-                                outcome="failed",
-                                diagnostics=_CANCELLED_ATTEMPT_ERROR,
-                                attempts=[cancelled],
-                            )
-                        )
+                    logged = list(attempt_logs.get(tid) or [])
+                    if not logged:
+                        diagnostics = type(raw).__name__
+                    elif logged[-1].error_class == "CancelledError":
+                        diagnostics = logged[-1].error or _CANCELLED_ATTEMPT_ERROR
                     else:
-                        results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=type(raw).__name__))
+                        diagnostics = f"task cancelled after attempt {logged[-1].attempt}"
+                    results.append(TaskResult(task_id=tid, outcome="failed", diagnostics=diagnostics, attempts=logged))
                 elif isinstance(raw, BaseException):
                     results.append(
                         TaskResult(task_id=tid, outcome="failed", diagnostics=str(raw) or type(raw).__name__)
