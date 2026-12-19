@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -152,4 +152,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6603
+- Feature: semantic-data-access-integration
+- Implementation SHA: eb9aba9c0efb870fca3817d491c4defc4cac9c8c
+- Closed at (UTC): 2026-12-19T01:44:05+00:00
+- Fix commits: eb9aba9c0efb870fca3817d491c4defc4cac9c8c
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:5c2f74809d003acb9430fc1f |
+| review | Delivery widened DatasourceSpec and omitted M1 validation; fixed by reviewer. default_query member/type checks are deferred to semantic attachment (spec M1). |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 114.52s · Tokens: 1128583/3821 |
