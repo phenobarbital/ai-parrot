@@ -76,7 +76,7 @@
       "feature_id": "FEAT-1052",
       "feature": "scripts-finalize-task-fixes",
       "spec": "sdd/specs/scripts-finalize-task-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -84,8 +84,9 @@
       "parallelism_notes": "Exclusive: edits the workspace dependency manifest (root pyproject.toml) and uv.lock, shared by every package; no dependency, it shares no file with TASK-6644 or TASK-6645",
       "assigned_to": null,
       "started_at": "2026-12-19T10:10:41+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6646-ruff-merge-gate-resolution-doctor.md"
+      "completed_at": "2026-12-19T10:18:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6646-ruff-merge-gate-resolution-doctor.md",
+      "verification": "verified"
     }
   ]
 }
