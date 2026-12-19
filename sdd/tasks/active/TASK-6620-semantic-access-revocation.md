@@ -142,3 +142,12 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 ## Completion Note
 
 Reserved for the task finalizer.
+
+## Blocked (worker note, execution 90488c88-fa53-4c04-9bf8-2ed817b3ebd3)
+
+Attempt 563c558a45894ab3926caf03321c2d23 (minimax) is reviewed with decision `redispatch`; its
+candidate is transferred and verified but cannot be dispatched: the engine routes it to a strong seat
+and then rejects that seat with `standard_seat_unavailable`. The candidate tests the programmatic
+`add_semantic` path instead of a catalog declaration, so it needs a rewrite. Candidate:
+`artifacts/logs/sdd-coder-usage/recovery/563c558a45894ab3926caf03321c2d23/candidate-dfadfcefa9472cd8`
+(in the main checkout). Waiting for an owner decision.
