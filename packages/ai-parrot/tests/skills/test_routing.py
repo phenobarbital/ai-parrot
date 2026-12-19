@@ -753,8 +753,11 @@ async def test_registry_failure_keeps_file_matches(tmp_path: Path) -> None:
 async def test_routing_never_counts_or_reads_unqualified_skills() -> None:
     """Routing passes count_access=False and min_similarity, so only qualifying bodies are reconstructed."""
 
-    async def embed(_text: str) -> list[float]:
-        return [1.0, 0.0]
+    async def embed(text: str) -> list[float]:
+        # Only the "qualifying" skill aligns with the [1, 0] query vector.
+        if text.startswith("qualifying") or text == "question":
+            return [1.0, 0.0]
+        return [0.0, 1.0]
 
     registry = SkillRegistry(namespace="test/counts", embedding_model=embed, dimension=2)
     await registry.configure()
@@ -848,7 +851,9 @@ async def test_routing_disabled_warning_without_model(
 
     store = SkillRegistry(namespace="test/no-model", embedding_model=embed, dimension=2)
     await store.configure()
+    # Simulate a store whose model is gone; the rebuild must not embed from here on.
     store._embedding_model = None
+    embed_calls = 0
 
     host._skill_registry = store
     host.__dict__.pop("_skill_turn_resolver", None)

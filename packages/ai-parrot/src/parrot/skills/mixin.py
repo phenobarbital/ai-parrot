@@ -217,9 +217,12 @@ class SkillRegistryMixin:
 
     async def _rebuild_skill_routing_indexes(self) -> None:
         """Rebuild indexes from effective views, disabling routing on a failure."""
+        # Drop the cached resolver AND the live indexes up front: a resolve that
+        # lands mid-rebuild must build a router-less resolver (fail-open) rather
+        # than route against stale indexes or block on the rebuild's embed.
         self.__dict__.pop("_skill_turn_resolver", None)
+        self.__dict__["_skill_routing_indexes"] = {}
         if not self.skill_registry_inject_context:
-            self.__dict__["_skill_routing_indexes"] = {}
             return
 
         registry = self.__dict__.get("_skill_registry")
