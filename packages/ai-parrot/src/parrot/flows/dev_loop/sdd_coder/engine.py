@@ -2531,11 +2531,7 @@ class SddCoderEngine:
             return {s.label for s in seats if is_strong_seat(s, policy)}
         if stage == "cheap":
             return {s.label for s in seats if is_cheap_seat(s, policy) and not is_strong_seat(s, policy)}
-        return {
-            s.label
-            for s in seats
-            if not is_strong_seat(s, policy) and not is_cheap_seat(s, policy)
-        }
+        return {s.label for s in seats if not is_strong_seat(s, policy) and not is_cheap_seat(s, policy)}
 
     async def _eligible_retry_labels(
         self,
@@ -5913,9 +5909,7 @@ class SddCoderEngine:
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
         assessment = plan.assessments.get(task.task_id)
         ladder = (
-            self.roster.complexity.cheap_models
-            and assessment is not None
-            and assessment.classification == "standard"
+            self.roster.complexity.cheap_models and assessment is not None and assessment.classification == "standard"
         )
         max_launches = 3 if ladder else 2
 
@@ -5937,11 +5931,7 @@ class SddCoderEngine:
             # `dirty_task_worktree` branch that used to sit here: `_consolidate` now
             # extracts and commits an uncommitted-but-declared delivery itself.
             result = await self._consolidate(ctx, manager, task, branch=branch, path=path)
-            if (
-                result.outcome == "validation_failed"
-                and self.roster.runners.same_seat_repair
-                and not ladder
-            ):
+            if result.outcome == "validation_failed" and self.roster.runners.same_seat_repair and not ladder:
                 # FEAT-709 S8: one fresh conversation on the SAME seat, seeded from the red
                 # branch with the verdict in its brief. It counts as an attempt; a second red
                 # requires review before another seat can replace it.
@@ -6026,9 +6016,7 @@ class SddCoderEngine:
 
             # FEAT-561/FEAT-987/FEAT-1047: restrict the next launch to the rung the
             # effective failed seat authorizes. `None` means unrestricted.
-            eligible_labels = await self._eligible_retry_labels(
-                ctx, task, execution_id=execution_id, failed_seat=seat
-            )
+            eligible_labels = await self._eligible_retry_labels(ctx, task, execution_id=execution_id, failed_seat=seat)
             if ladder and len(attempts) >= max_launches:
                 eligible_labels = set()
 
@@ -6138,9 +6126,7 @@ class SddCoderEngine:
                 # per attempt, never to both". (If no retry seat is
                 # available, `rec` — still attempt 1 — falls through to the
                 # single emission below instead, avoiding a double-emit.)
-                escalating = await self._escalates(
-                    ctx, task, seat, execution_id=execution_id, target_seat=retry
-                )
+                escalating = await self._escalates(ctx, task, seat, execution_id=execution_id, target_seat=retry)
                 strong_escalation = self._strong_effort_authorized(retry, assessment)
                 if fidelity_result is not None:
                     rec = rec.model_copy(update={"error": err})
