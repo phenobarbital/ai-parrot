@@ -1405,8 +1405,8 @@ async def test_hold_cause_reads_memory_then_durable_hold(tmp_path) -> None:
 
 
 def test_unsafe_reason_rejects_pathspec_magic() -> None:
-    """":!x", ":(exclude)x" and ":x" are refused; "a:b" is allowed. Fails on dev."""
-    for rel in (":!x", ':(exclude)x', ":x"):
+    """ ":!x", ":(exclude)x" and ":x" are refused; "a:b" is allowed. Fails on dev."""
+    for rel in (":!x", ":(exclude)x", ":x"):
         assert RecoveryStore._unsafe_reason(rel) == "reserved or pattern path"
     assert RecoveryStore._unsafe_reason("a:b") == ""
 
@@ -1493,7 +1493,10 @@ async def test_outside_symlink_never_materialized_outside_candidate(tmp_path: Pa
         request_id="req-symlink-1",
         paths=[
             RecoveryPathDisposition(
-                path=i["path"], layer=i["layer"], action="reuse" if i["path"] == "link" else "exclude", reason="reviewed"
+                path=i["path"],
+                layer=i["layer"],
+                action="reuse" if i["path"] == "link" else "exclude",
+                reason="reviewed",
             )
             for i in items
         ],
@@ -1513,7 +1516,10 @@ async def test_outside_symlink_never_materialized_outside_candidate(tmp_path: Pa
         request_id="req-symlink-2",
         paths=[
             RecoveryPathDisposition(
-                path=i["path"], layer=i["layer"], action="exclude" if i["path"] == "link" else "reuse", reason="reviewed"
+                path=i["path"],
+                layer=i["layer"],
+                action="exclude" if i["path"] == "link" else "reuse",
+                reason="reviewed",
             )
             for i in items
         ],
@@ -1561,9 +1567,7 @@ async def test_literal_pathspecs_scoped_to_seat_paths(tmp_path: Path, monkeypatc
     )
     literal = [args for args, env in calls if env == {"GIT_LITERAL_PATHSPECS": "1"}]
     assert any("--ignored" in args for args in literal)
-    filter_calls = [
-        (args, env) for args, env in calls if any(a.startswith(":(top,exclude,literal)") for a in args)
-    ]
+    filter_calls = [(args, env) for args, env in calls if any(a.startswith(":(top,exclude,literal)") for a in args)]
     assert filter_calls, "capture must still use its magic credential filters"
     assert all(env is None for _args, env in filter_calls)
 
