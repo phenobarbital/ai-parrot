@@ -333,9 +333,7 @@ class SemanticLayerToolkit(AbstractToolkit):
                         governed, connection=loaded.policy.connection, binding=binding
                     )
                 # Audit the authorized plan (the SQL actually dispatched)
-                audit_id = await self._audit(
-                    loaded, expanded, authorized, compiled_sql, "ok", None, started, row_count
-                )
+                audit_id = await self._audit(loaded, expanded, authorized, compiled_sql, "ok", None, started, row_count)
                 # Suppress retained handle on bound path
                 return SemanticQueryResult(
                     columns=columns,
