@@ -22,9 +22,12 @@ import pandas as pd
 import pytest
 from pydantic import ValidationError
 
+from parrot import conf
 from parrot.tools.repl_worker import pool as pool_module
+from parrot.tools.repl_worker import registry as registry_module
 from parrot.tools.repl_worker.pool import WorkerPool, WorkerPoolExhaustedError
 from parrot.tools.repl_worker.protocol import WorkerConfig
+from parrot.tools.repl_worker.registry import ReplSessionKey, ReplWorkerBudget
 
 abstract_module = importlib.import_module("parrot.tools.abstract")
 
@@ -42,6 +45,15 @@ def report_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(abstract_module, "STATIC_DIR", tmp_path)
     monkeypatch.setenv("STATIC_DIR", str(tmp_path))
     return str(tmp_path)
+
+
+@pytest.fixture(autouse=True)
+def process_budget(monkeypatch):
+    """A fresh process budget with a roomy cap, independent of the host's CPU count."""
+    budget = ReplWorkerBudget()
+    monkeypatch.setattr(registry_module, "_PROCESS_BUDGET", budget)
+    monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 16)
+    return budget
 
 
 @pytest.fixture
@@ -99,6 +111,7 @@ class TestWorkerPool:
         try:
             handle1 = await pool.acquire("a")
             assert handle1.is_alive
+            await pool.release("a")  # only an idle worker is evicted
 
             # Wait past the TTL + one maintenance-sweep interval.
             await asyncio.sleep(config.idle_ttl_seconds + 2)
@@ -152,6 +165,7 @@ class TestWorkerPool:
             assert pool._prewarmed, "prewarmed worker did not spawn in time"
             spare = pool._prewarmed[0]
 
+            await pool.release("idle")  # only an idle worker is evicted
             pool._last_active["idle"] -= config.idle_ttl_seconds + 1
             await pool._evict_idle()
 
@@ -1232,3 +1246,255 @@ class TestRetireSession:
             assert pool._borrows == {}
         finally:
             await tool.aclose()
+
+
+async def _wait_until(predicate, timeout_s: float = 30.0) -> None:
+    """Poll ``predicate`` until true, failing after ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while not predicate():
+        assert time.monotonic() < deadline, "condition not reached in time"
+        await asyncio.sleep(0.02)
+
+
+def _gate_spawn(pool):
+    """Hold every spawn of ``pool`` behind a barrier; returns ``(entered, gate, spawned)``."""
+    real_spawn = pool._spawn_handle
+    entered, gate, spawned = asyncio.Event(), asyncio.Event(), []
+
+    async def gated_spawn():
+        entered.set()
+        await gate.wait()
+        spawned.append(await real_spawn())
+        return spawned[-1]
+
+    pool._spawn_handle = gated_spawn
+    return entered, gate, spawned
+
+
+class TestAdmissionAccounting:
+    """FEAT-1046 M3: two-cap reservations held from before spawn until confirmed exit."""
+
+    def test_budget_reserve_release_and_immediate_rejection(self, caplog):
+        budget = ReplWorkerBudget()
+        budget.reserve(2)
+        budget.reserve(2)
+        with pytest.raises(WorkerPoolExhaustedError):
+            budget.reserve(2)
+        assert budget.in_use == 2
+        budget.release()
+        budget.release()
+        assert budget.in_use == 0
+        with caplog.at_level(logging.ERROR, logger="parrot.tools.repl_worker.registry"):
+            budget.release()
+        assert budget.in_use == 0
+        assert "release without a reservation" in caplog.text
+
+    def test_session_key_is_redacted_and_nonempty(self):
+        values = {"agent": "a1", "tenant": "t1", "principal": "p1", "login": "l1", "conversation": "c1"}
+        key = ReplSessionKey(**values)
+        assert str(key) == repr(key) == "ReplSessionKey(<redacted>)"
+        assert key == ReplSessionKey(**values) and hash(key) == hash(ReplSessionKey(**values))
+        with pytest.raises(ValidationError):
+            ReplSessionKey(**{**values, "tenant": ""})
+
+    async def test_two_pools_share_the_process_cap(self, report_dir, monkeypatch, process_budget):
+        monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 2)
+        config = _private_worker_config(max_workers=8)  # an agent override never raises the process cap
+        first = WorkerPool(config, output_dir=report_dir)
+        second = WorkerPool(config, output_dir=report_dir)
+        try:
+            await first.acquire("a")
+            await second.acquire("b")
+            assert process_budget.in_use == 2
+            with pytest.raises(WorkerPoolExhaustedError, match="Process-wide"):
+                await second.acquire("c")
+            assert (process_budget.in_use, second._local_budget.in_use) == (2, 1)
+
+            await first.shutdown()
+            assert process_budget.in_use == 1
+            await second.acquire("c")
+            assert process_budget.in_use == 2
+        finally:
+            await first.shutdown()
+            await second.shutdown()
+        assert process_budget.in_use == 0
+
+    async def test_virgin_spares_replenish_up_to_the_cap(self, report_dir, process_budget):
+        """AC3: cap six, sequential identities consume replenished spares, six assigned leave none."""
+        config = _private_worker_config(max_workers=6, prewarm_pool_size=1)
+        pool = WorkerPool(config, output_dir=report_dir)
+        try:
+            await pool._ensure_started()
+            used = []
+            for index in range(5):
+                await _wait_until(lambda: len(pool._prewarmed) == 1)
+                spare = pool._prewarmed[0]
+                handle = await pool.acquire(f"s{index}")
+                assert handle is spare and handle not in used
+                used.append(handle)
+                await pool.release(f"s{index}")
+            await _wait_until(lambda: len(pool._prewarmed) == 1)
+            assert process_budget.in_use == 6  # five assigned + one virgin, no double charge
+            await pool.acquire("s5")
+            await asyncio.sleep(0.2)
+            assert pool._prewarmed == [] and process_budget.in_use == 6
+            with pytest.raises(WorkerPoolExhaustedError):
+                await pool.acquire("s6")
+            assert process_budget.in_use == 6
+        finally:
+            await pool.shutdown()
+        assert process_budget.in_use == 0
+
+    async def test_cancel_during_spawn_returns_the_slot(self, report_dir, process_budget):
+        pool = WorkerPool(_private_worker_config(max_workers=1), output_dir=report_dir)
+        entered, gate, spawned = _gate_spawn(pool)
+        try:
+            owner = asyncio.create_task(pool.acquire("a"))
+            await entered.wait()
+            assert process_budget.in_use == 1  # charged while starting
+            with pytest.raises(WorkerPoolExhaustedError):
+                await pool.acquire("b")
+            waiter = asyncio.create_task(pool.acquire("a"))
+            await asyncio.sleep(0.05)
+            assert not waiter.done()
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert process_budget.in_use == 1  # cancelling a waiter frees nothing
+
+            async with pool._lock:  # hold adoption, then cancel the owner of a spawned worker
+                gate.set()
+                await _wait_until(lambda: bool(spawned))
+                await asyncio.sleep(0.05)
+                owner.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await owner
+            assert not spawned[0].is_alive
+            assert (process_budget.in_use, pool._local_budget.in_use) == (0, 0)
+            assert pool._sessions == {} and pool._spawning == {} and pool._borrows == {}
+        finally:
+            gate.set()
+            await pool.shutdown()
+
+    async def test_failed_or_cancelled_start_returns_the_slot(self, report_dir, process_budget, monkeypatch):
+        pool = WorkerPool(_private_worker_config(max_workers=1), output_dir=report_dir)
+        started = asyncio.Event()
+
+        async def hanging_start(self):
+            started.set()
+            await asyncio.sleep(3600)
+
+        async def failing_start(self):
+            raise OSError("Popen failed")
+
+        try:
+            monkeypatch.setattr(pool_module.WorkerHandle, "start", hanging_start)
+            owner = asyncio.create_task(pool.acquire("a"))
+            await started.wait()
+            assert process_budget.in_use == 1
+            owner.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await owner
+            assert (process_budget.in_use, pool._local_budget.in_use) == (0, 0)
+
+            monkeypatch.setattr(pool_module.WorkerHandle, "start", failing_start)
+            with pytest.raises(OSError, match="Popen failed"):
+                await pool.acquire("a")
+            assert (process_budget.in_use, pool._local_budget.in_use) == (0, 0)
+            assert pool._spawning == {} and pool._borrows == {}
+        finally:
+            await pool.shutdown()
+
+    async def test_late_refill_and_shutdown_race_lose_no_slot(self, report_dir, process_budget):
+        """A demand claims a refill whose spawn has not returned; shutdown then races a demand spawn."""
+        config = _private_worker_config(max_workers=1, prewarm_pool_size=1)
+        pool = WorkerPool(config, output_dir=report_dir)
+        entered, gate, spawned = _gate_spawn(pool)
+        try:
+            await pool._ensure_started()
+            await entered.wait()
+            claimer = asyncio.create_task(pool.acquire("a"))
+            await asyncio.sleep(0.05)
+            assert not claimer.done() and process_budget.in_use == 1
+            gate.set()
+            handle = await claimer
+            assert spawned == [handle] and process_budget.in_use == 1
+            assert pool._prewarmed == [] and pool._borrows == {"a": 1}
+
+            await pool.release("a")
+            assert await pool.retire_session("a") == "retired"
+            gate.clear()
+            entered.clear()
+            owner = asyncio.create_task(pool.acquire("b"))
+            await entered.wait()
+            closing = asyncio.create_task(pool.shutdown())
+            await asyncio.sleep(0.05)
+            gate.set()
+            await closing
+            with pytest.raises(RuntimeError, match="shut down"):
+                await owner
+        finally:
+            gate.set()
+            await pool.shutdown()
+        assert all(not handle.is_alive for handle in spawned)
+        assert (process_budget.in_use, pool._local_budget.in_use) == (0, 0)
+
+    async def test_pressure_evicts_spares_then_idle_sessions_never_borrowed(
+        self, report_dir, monkeypatch, process_budget
+    ):
+        config = _private_worker_config(max_workers=3, prewarm_pool_size=1, host_memory_reserve_bytes=1)
+        pool = WorkerPool(config, output_dir=report_dir)
+        try:
+            idle = await pool.acquire("idle")
+            borrowed = await pool.acquire("busy")
+            await pool.release("idle")
+            await _wait_until(lambda: len(pool._prewarmed) == 1)
+            spare = pool._prewarmed[0]
+            assert process_budget.in_use == 3
+
+            readings = iter([0, 10])  # short before the spares go, fine afterwards
+            monkeypatch.setattr(pool_module, "_effective_host_available_bytes", lambda: next(readings))
+            await pool._evict_under_pressure()
+            assert not spare.is_alive and idle.is_alive
+            assert process_budget.in_use == 2
+
+            monkeypatch.setattr(pool_module, "_effective_host_available_bytes", lambda: 0)
+            await pool._evict_under_pressure()
+            assert not idle.is_alive and borrowed.is_alive
+            assert list(pool._sessions) == ["busy"]
+            assert process_budget.in_use == 1
+        finally:
+            await pool.shutdown()
+        assert process_budget.in_use == 0
+
+    async def test_fake_clock_drives_ttl_and_restart_window(self, report_dir, process_budget):
+        now = [1000.0]
+        pool = WorkerPool(_private_worker_config(idle_ttl_seconds=600), output_dir=report_dir, clock=lambda: now[0])
+        try:
+            first = await pool.acquire("a")
+            await pool.acquire("a")
+            now[0] += 601
+            await pool._evict_idle()
+            assert first.is_alive  # borrowed twice
+            await pool.release("a")
+            now[0] += 601
+            await pool._evict_idle()
+            assert first.is_alive  # still one borrow: idle time is not running
+            await pool.release("a")
+            now[0] += 599
+            await pool._evict_idle()
+            assert first.is_alive  # stamped at the final release
+            now[0] += 2
+            await pool._evict_idle()
+            assert not first.is_alive and process_budget.in_use == 0
+
+            second = await pool.acquire("a")
+            await second.kill()
+            await pool.acquire("a")
+            assert pool.restart_count("a") == 1
+            assert process_budget.in_use == 1  # the dead worker's slot was returned
+            now[0] += 61
+            assert pool.restart_count("a") == 0
+        finally:
+            await pool.shutdown()
+        assert process_budget.in_use == 0
