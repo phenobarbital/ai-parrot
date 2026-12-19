@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1057 — Dataset refresh isolation and turn measurements
 **Spec**: `sdd/specs/bots-data-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6668
@@ -186,3 +186,18 @@ Simulate blocked and failed owner loads with events. Verify lazy fallback, retry
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6669
+- Feature: bots-data-tech-debt
+- Implementation SHA: 3f06e2dcda073e72d21052ea9922ab87a3311fc3
+- Closed at (UTC): 2026-12-19T23:04:22+00:00
+- Fix commits: 497e3b0b6de7fe58da8ceaaf49b6e159c26824e7
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fix | coder-feedback:d920449c1fb160159e410a76 - single load timeout, priming inside the owner load, no fail-open frame_safe default, strict CoW check, unsafe-frame test made falsifiable. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 635s · Tokens: 5314125 in / 26173 out |
