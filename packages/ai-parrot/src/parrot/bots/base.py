@@ -1562,6 +1562,7 @@ class BaseBot(AbstractBot):
         _trace_ctx = trace_context or TraceContext.new_root()
         _ask_started_ms = time.perf_counter()
         _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
+        _invoke_open = False  # True once BeforeInvokeEvent was emitted
         turn_id = None  # FEAT-971: assigned inside the try; the failure handlers read it
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         _tool_sources_list, _tool_sources_token = bind_tool_sources()
@@ -1682,6 +1683,16 @@ class BaseBot(AbstractBot):
                     _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
                 if _intent_routed.trace is not None:
                     _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                if persist_turn:
+                    await self._persist_finalized_turn(
+                        _hitl_reply,
+                        question=question,
+                        user_id=user_id,
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        use_history=bool(use_conversation_history),
+                        assistant_text=_intent_routed.direct_reply,
+                    )
                 return _hitl_reply
 
             # FEAT-176: publish the trace context resolved above and emit
@@ -1701,6 +1712,7 @@ class BaseBot(AbstractBot):
                     source_name=self.name,
                 )
             )
+            _invoke_open = True
 
             # Update status and trigger start event
             self.status = AgentStatus.WORKING
@@ -2331,7 +2343,7 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            if not _invoke_terminal:
+            if _invoke_open and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -2358,7 +2370,7 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            if not _invoke_terminal:
+            if _invoke_open and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
