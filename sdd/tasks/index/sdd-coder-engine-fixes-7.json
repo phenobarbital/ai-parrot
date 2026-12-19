@@ -63,7 +63,7 @@
       "feature_id": "FEAT-1055",
       "feature": "sdd-coder-engine-fixes-7",
       "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -73,8 +73,9 @@
       "parallelism_notes": "depends on TASK-6662 only because both modify test_delivery_recovery.py (serialized to avoid a file-overlap conflict); its recovery.py code needs nothing from TASK-6662",
       "assigned_to": null,
       "started_at": "2026-12-19T18:55:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6663-recovery-return-to-review.md"
+      "completed_at": "2026-12-19T19:14:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6663-recovery-return-to-review.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6664",
