@@ -556,7 +556,9 @@ class DataCatalog:
         resolved.sort(key=lambda item: item.exposed_name)
         return CatalogView(tuple(resolved), catalogued_slugs, shared_tables)
 
-    async def resolve_semantic_binding(self, caller: CallerScope, catalog_ref: str) -> tuple[ResolvedEntry, CatalogView]:
+    async def resolve_semantic_binding(
+        self, caller: CallerScope, catalog_ref: str
+    ) -> tuple[ResolvedEntry, CatalogView]:
         """Return one publication and only its mapped tables. Raise CatalogAccessDenied on incomplete or ambiguous scope.
 
         The full graph is authorized against a fresh, uncached view: the publication and
