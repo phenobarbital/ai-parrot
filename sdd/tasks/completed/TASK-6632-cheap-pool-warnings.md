@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6625
@@ -113,4 +113,15 @@ Assert warning contents for no strong seats, no plain seats, partial cheap avail
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6632
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: b51872aff0cd5ae0a67d8565e4c37d184493d525
+- Closed at (UTC): 2026-12-19T02:29:36+00:00
+- Fix commits: b51872aff0cd5ae0a67d8565e4c37d184493d525
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 · Duration: 191s · Tokens: 2166814 in / 13383 out. Review fix: warnings from available seats; feedback coder-feedback:da9e0a26df9a4c1ebccfd58c |

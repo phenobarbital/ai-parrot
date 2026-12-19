@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-19T01:42:04Z",
-  "completed_at": null,
+  "completed_at": "2026-12-19T09:18:34+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -44,16 +44,17 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent policy validation in complexity_models.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6622-cheap-policy.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:02:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6622-cheap-policy.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6623",
@@ -62,16 +63,17 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent nullable plan field in models.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6623-planned-band.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:02:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6623-planned-band.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6624",
@@ -80,7 +82,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -89,9 +91,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6623 supplies models.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6624-attempt-scores.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:18:29+00:00",
+      "file": "sdd/tasks/completed/TASK-6624-attempt-scores.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6625",
@@ -100,7 +103,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -109,9 +112,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6622 supplies CheapModelIdentity and policy ceilings",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6625-derive-band.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:14:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6625-derive-band.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6626",
@@ -120,7 +124,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -129,9 +133,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6624 supplies AttemptRecord score fields",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6626-usage-projection.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:35:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6626-usage-projection.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6627",
@@ -140,7 +145,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -149,9 +154,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6626 supplies AttemptUsageRow JSONL fields",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6627-score-analysis.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:48:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6627-score-analysis.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6628",
@@ -160,7 +166,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -170,9 +176,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6625 supplies routing_band and is_cheap_seat. TASK-6626 supplies build_attempt_row projection",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6628-mcp-score-capture.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:46:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6628-mcp-score-capture.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6629",
@@ -181,7 +188,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -190,9 +197,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6628 supplies engine.py launch bookkeeping",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6629-native-score-capture.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T03:34:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6629-native-score-capture.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6630",
@@ -201,7 +209,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -211,9 +219,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6627 supplies success_by_score. TASK-6629 supplies native UID reconciliation",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6630-measurement-regressions.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T03:42:12+00:00",
+      "file": "sdd/tasks/completed/TASK-6630-measurement-regressions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6631",
@@ -222,7 +231,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -231,9 +240,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6625 supplies routing_band and is_cheap_seat in roster.py",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6631-cheap-assignment.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T03:50:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6631-cheap-assignment.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6632",
@@ -242,7 +252,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -251,9 +261,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6625 supplies is_cheap_seat",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6632-cheap-pool-warnings.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T02:29:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6632-cheap-pool-warnings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6633",
@@ -262,7 +273,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -273,9 +284,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6623 supplies PlannedTask.routing_band. TASK-6629 supplies engine.py. TASK-6631 supplies ChunkAssigner.assign preferred_labels",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6633-plan-cheap-routing.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T04:00:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6633-plan-cheap-routing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6634",
@@ -284,7 +296,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -293,9 +305,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6633 supplies engine.py planned bands and eligible labels",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6634-chunk-admission.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T04:14:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6634-chunk-admission.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6635",
@@ -304,7 +317,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -313,9 +326,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6634 supplies engine.py admission and launch context",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6635-retry-stages.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T04:41:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6635-retry-stages.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6636",
@@ -324,7 +338,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -333,9 +347,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6635 supplies engine.py bounded transition and retry selection",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6636-native-retry-resume.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T05:16:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6636-native-retry-resume.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6637",
@@ -344,7 +359,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -353,9 +368,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6636 supplies native failure continuation",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6637-native-retry-tool.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T05:31:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6637-native-retry-tool.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6638",
@@ -364,7 +380,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -374,9 +390,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6633 supplies PlannedTask.routing_band in plans. TASK-6637 supplies toolkit.py retry envelope",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6638-compact-band-views.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T05:45:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6638-compact-band-views.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6639",
@@ -385,7 +402,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -394,9 +411,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6637 supplies coder_retry_native",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6639-worker-handoffs.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T09:12:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6639-worker-handoffs.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6640",
@@ -405,7 +423,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -415,9 +433,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6632 supplies ExecutionPool warnings. TASK-6633 supplies planned routing bands and preference",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6640-routing-regressions.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T04:15:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6640-routing-regressions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6641",
@@ -426,7 +445,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -436,9 +455,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6630 supplies test_native_observations.py. TASK-6638 supplies compact projections and native retry tool",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6641-retry-regressions.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T06:38:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6641-retry-regressions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6642",
@@ -447,7 +467,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -457,9 +477,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6632 supplies cheap roster warnings. TASK-6635 supplies admission and retry enforcement",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6642-cheap-roster-defaults.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T04:56:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6642-cheap-roster-defaults.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6643",
@@ -468,7 +489,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -480,9 +501,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6627 supplies success_by_score report. TASK-6638 supplies compact plan bands. TASK-6639 supplies worker retry and observation instructions. TASK-6642 supplies shipped cheap_models YAML",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6643-routing-wiki.md"
+      "started_at": "2026-12-19T01:50:37+00:00",
+      "completed_at": "2026-12-19T09:18:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6643-routing-wiki.md",
+      "verification": "verified"
     }
   ]
 }

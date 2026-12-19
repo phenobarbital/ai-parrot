@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6626
@@ -115,4 +115,15 @@ Use mixed merged and failed outcomes, duplicate attempt IDs, repeated outcome se
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6627
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: d2a50e1187c413b7541f8a51f0327e0cd14924a6
+- Closed at (UTC): 2026-12-19T02:48:52+00:00
+- Fix commits: d2a50e1187c413b7541f8a51f0327e0cd14924a6
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 161s · Tokens: 1083056 in / 5681 out. Review fix: report rewritten to the contract (test_usage_analysis.py 15 passed, run directly; the merge-tier selection was fully cached); feedback coder-feedback:65c97a380ba5570e5221ddae |

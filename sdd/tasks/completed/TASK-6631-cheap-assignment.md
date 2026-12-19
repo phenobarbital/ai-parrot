@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6625
@@ -125,4 +125,15 @@ Compare deterministic chunk ordering with and without preferred labels. Assert o
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6631
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 53f7617d62d8b2440a8f3f731227e6ee73e2e8b8
+- Closed at (UTC): 2026-12-19T03:50:11+00:00
+- Fix commits: 53f7617d62d8b2440a8f3f731227e6ee73e2e8b8
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 2 · Duration: 555 · Tokens: 3582383 in / 10174 out |

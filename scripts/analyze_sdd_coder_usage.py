@@ -124,6 +124,151 @@ def bucket_of(declared_files: Any, known: Any) -> str:
     return "unknown"
 
 
+def _column(df: pd.DataFrame, name: str) -> pd.Series:
+    """Return `df[name]`, or an all-missing column when older rows never wrote it."""
+    return df[name] if name in df.columns else pd.Series([None] * len(df), index=df.index, dtype=object)
+
+
+def _has_two_point(components: Any) -> bool:
+    """Whether a recorded component map carries the two-point veto."""
+    return isinstance(components, dict) and any(points >= 2 for points in components.values())
+
+
+def _ceiling(by_score: pd.DataFrame) -> Tuple[Any, int]:
+    """Return (highest supported contiguous score or None, first unsupported score).
+
+    Score 0 is the baseline; every score up to the ceiling needs MIN_SAMPLES settled
+    first attempts and a success rate of at least the baseline's.
+    """
+    rates = {int(row.total_points): (row.n_merged, row.n_settled) for row in by_score.itertuples()}
+    ceiling = None
+    score = 0
+    while True:
+        merged, settled = rates.get(score, (0, 0))
+        if settled < MIN_SAMPLES or merged / settled < rates[0][0] / rates[0][1]:
+            return ceiling, score
+        ceiling = score
+        score += 1
+
+
+def success_by_score(df: pd.DataFrame) -> pd.DataFrame:
+    """First-attempt outcomes per (backend, effective model, score) for standard tasks.
+
+    Only first dispatches count, failures included; a first dispatch without an outcome is
+    incomplete, not failed. `n_escalations` counts first attempts whose task was later
+    escalated. `proposed_ceiling` is set only for identities that ran as cheap seats and
+    `gap_at` names the first score the evidence does not support. Without any cheap
+    identity only the standard-zero baseline is listed. Never writes policy.
+
+    Returns:
+        One row per (backend, model, score). `attrs["summary"]` carries the legacy,
+        unscored, incomplete and two-point counts and the trivial cheap-first share
+        (None when no attempt has a routing band).
+    """
+    summary: dict[str, Any] = {
+        "legacy": 0,
+        "unscored": 0,
+        "incomplete": 0,
+        "two_point": 0,
+        "trivial_settled": 0,
+        "trivial_cheap_merged": 0,
+        "trivial_cheap_share": None,
+    }
+    columns = [
+        "backend",
+        "model",
+        "total_points",
+        "n_merged",
+        "n_settled",
+        "success_rate",
+        "n_escalations",
+        "n_incomplete",
+        "proposed_ceiling",
+        "gap_at",
+    ]
+
+    def _result(rows: list) -> pd.DataFrame:
+        out = pd.DataFrame(rows, columns=columns)
+        out.attrs["summary"] = summary
+        return out
+
+    if df.empty:
+        return _result([])
+
+    ordinal = _column(df, "dispatch_ordinal")
+    summary["legacy"] = int(ordinal.isna().sum())
+
+    escalated = _column(df, "escalated_from").fillna("") != ""
+    task_keys = list(zip(_column(df, "execution_id"), _column(df, "feature_id"), _column(df, "task_id"), strict=True))
+    escalated_tasks = {key for key, flag in zip(task_keys, escalated, strict=True) if flag}
+
+    first = df[ordinal == 1].copy()
+    if first.empty:
+        return _result([])
+    first["_escalated"] = [key in escalated_tasks for key, keep in zip(task_keys, ordinal == 1, strict=True) if keep]
+    resolved = _column(first, "resolved_model").fillna("")
+    first["model"] = resolved.where(resolved != "", _column(first, "configured_model"))
+    first["_settled"] = _column(first, "outcome").notna()
+    first["_merged"] = _column(first, "outcome") == "merged"
+    summary["incomplete"] = int((~first["_settled"]).sum())
+
+    trivial = first[(_column(first, "routing_band") == "trivial") & first["_settled"]]
+    if not trivial.empty:
+        cheap_merged = int(((_column(trivial, "seat_tier") == "cheap") & trivial["_merged"]).sum())
+        summary["trivial_settled"] = len(trivial)
+        summary["trivial_cheap_merged"] = cheap_merged
+        summary["trivial_cheap_share"] = cheap_merged / len(trivial)
+
+    classification = _column(first, "classification")
+    unscored = _column(first, "total_points").isna() | classification.isna() | (classification == "unknown")
+    summary["unscored"] = int(unscored.sum())
+    scored = first[~unscored & (classification == "standard")]
+    if scored.empty:
+        return _result([])
+    two_point = _column(scored, "component_points").map(_has_two_point).astype(bool)
+    summary["two_point"] = int(two_point.sum())
+    scored = scored[~two_point]
+
+    any_cheap = bool((_column(df, "seat_tier") == "cheap").any())
+    rows: list = []
+    for (backend, model), identity in scored.groupby(["backend", "model"]):
+        by_score = (
+            identity.groupby("total_points")
+            .agg(
+                n_merged=("_merged", "sum"),
+                n_settled=("_settled", "sum"),
+                n_escalations=("_escalated", "sum"),
+                n_rows=("_settled", "size"),
+            )
+            .reset_index()
+        )
+        ceiling, gap_at = None, None
+        if any_cheap and (_column(identity, "seat_tier") == "cheap").any():
+            baseline = by_score[by_score["total_points"] == 0]
+            if baseline.empty or int(baseline["n_settled"].iloc[0]) == 0:
+                gap_at = 0
+            else:
+                ceiling, gap_at = _ceiling(by_score)
+        for row in by_score.itertuples():
+            if not any_cheap and int(row.total_points) != 0:
+                continue
+            rows.append(
+                {
+                    "backend": backend,
+                    "model": model,
+                    "total_points": int(row.total_points),
+                    "n_merged": int(row.n_merged),
+                    "n_settled": int(row.n_settled),
+                    "success_rate": row.n_merged / row.n_settled if row.n_settled else None,
+                    "n_escalations": int(row.n_escalations),
+                    "n_incomplete": int(row.n_rows - row.n_settled),
+                    "proposed_ceiling": ceiling,
+                    "gap_at": gap_at,
+                }
+            )
+    return _result(rows)
+
+
 def recommend(df: pd.DataFrame, *, max_tokens: int) -> pd.DataFrame:
     """Per (seat_label, bucket): sample counts, percentiles, error, ceiling.
 
@@ -272,8 +417,19 @@ def main() -> int:
     args = parser.parse_args()
 
     frame = load_rows(args.root)
+
+    # Print token budget recommendations
     result = recommend(frame, max_tokens=args.max_tokens)
+    print("=== TOKEN BUDGET RECOMMENDATIONS ===")
     print(result.to_string(index=False))
+    print()
+
+    # Print success by score analysis
+    score_result = success_by_score(frame)
+    print("=== SUCCESS BY SCORE (first attempts, standard tasks) ===")
+    print(score_result.to_string(index=False) if not score_result.empty else "no scored first attempts")
+    print(" ".join(f"{key}={value}" for key, value in score_result.attrs["summary"].items()))
+
     return 0
 
 

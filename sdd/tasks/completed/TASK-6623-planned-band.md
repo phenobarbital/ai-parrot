@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: none
@@ -109,4 +109,15 @@ Round-trip the old task shape and all three supported bands. Reject a classifica
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6623
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 63c8b6743d4c9005d9971b922daecb329b926c75
+- Closed at (UTC): 2026-12-19T02:02:54+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 137s · Tokens: 133372 in / 2074 out |

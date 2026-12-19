@@ -32,6 +32,8 @@ EXPECTED_TOOLS = {
     "coder_begin_execution",
     "coder_end_execution",
     "coder_suspend_model",
+    # FEAT-1047 M2: scoped native retry after a verified terminal failure.
+    "coder_retry_native",
     # FEAT-584 M2/R3: worker-reported native observation (no acceptance, no release).
     "coder_record_native_observation",
     # FEAT-584 M1b/R1b: purposeful, side-effect-free reads.

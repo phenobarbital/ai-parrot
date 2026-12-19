@@ -14,7 +14,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Tuple
+from typing import TYPE_CHECKING, Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -79,6 +79,13 @@ class AttemptUsageRow(BaseModel):
     total_cost_usd: Optional[float] = None
     cost_source: str = Field("unavailable", max_length=32)
     cost_coverage: str = Field("unknown", max_length=32)
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
+    classification: Literal["standard", "complex", "unknown"] | None = None
+    total_points: int | None = Field(default=None, ge=0)
+    component_points: dict[str, Annotated[int, Field(ge=0, le=2)]] | None = None
+    seat_tier: Literal["cheap", "plain", "strong"] | None = None
+    dispatch_ordinal: int | None = Field(default=None, ge=1)
+    escalated_from: str = Field("", max_length=32)
 
 
 class OutcomeRow(BaseModel):
@@ -265,6 +272,13 @@ def build_attempt_row(
         total_cost_usd=total_cost_usd,
         cost_source=cost_source,
         cost_coverage=cost_coverage,
+        routing_band=getattr(record, "routing_band", None),
+        classification=getattr(record, "classification", None),
+        total_points=getattr(record, "total_points", None),
+        component_points=getattr(record, "component_points", None),
+        seat_tier=getattr(record, "seat_tier", None),
+        dispatch_ordinal=getattr(record, "dispatch_ordinal", None),
+        escalated_from=getattr(record, "escalated_from", ""),
     )
 
 

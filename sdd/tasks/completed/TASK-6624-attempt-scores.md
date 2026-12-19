@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6623
@@ -114,4 +114,15 @@ Construct records with omitted fields and explicit zero. Reject negative scores,
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6624
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 8b80ce8ff19e45ed6470a61bba3064cc0b739b8f
+- Closed at (UTC): 2026-12-19T02:18:29+00:00
+- Fix commits: 7ae4c83ea01749caafb55a8a7f8eaf9c0f9d8c02, 8b80ce8ff19e45ed6470a61bba3064cc0b739b8f
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 2 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 193s · Tokens: 1309636 in / 5915 out. Review fixes: bound component points 0-2, document fields; feedback coder-feedback:b0b903deae33185b10187fa3 |

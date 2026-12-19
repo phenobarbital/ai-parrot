@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6634
@@ -133,4 +133,15 @@ Exercise a missing plain rung, a three-launch failure, enabled same-seat repair,
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6635
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 852fa19a5b65b3ac3a6a2b43186918e8d2020e31
+- Closed at (UTC): 2026-12-19T04:41:01+00:00
+- Fix commits: 1fe29c36ebe1c7c323b61bba5dc2578fb4e04618
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 950 · Tokens: 21009897 in / 139987 out |

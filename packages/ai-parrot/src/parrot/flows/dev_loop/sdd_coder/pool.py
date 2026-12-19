@@ -25,7 +25,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     SeatKind,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment
-from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats, is_strong_seat
+from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats, is_cheap_seat, is_strong_seat
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     SuspensionReceipt,
@@ -302,10 +302,38 @@ class ExecutionPool:
         Returns:
             Zero or more human-readable warnings; never raises.
         """
-        if not self._complexity.strong_models:
-            return ["Roster has no strong models; every complex/unknown task will block at admission."]
-
         warnings: List[str] = []
+
+        # Cheap diagnostics look at seats this pool could actually admit: a suspended or
+        # probe-failed cheap seat is as unavailable as a missing one. Reads only, no reservation.
+        available: List[RosterSeat] = []
+        for seat in self._seats:
+            key = effective_key(seat)
+            view = self._seat_views.get(key) if key is not None else None
+            if view is not None and view.available and not view.suspended and not view.probe_unavailable:
+                available.append(seat)
+
+        if self._complexity.cheap_models:
+            pairs = {("native" if s.kind == "native" else (s.backend or ""), s.model or "") for s in available}
+            for cm in self._complexity.cheap_models:
+                if (cm.backend, cm.model) not in pairs:
+                    warnings.append(
+                        f"Configured cheap identity {cm.canonical_model} ({cm.backend}/{cm.model}) "
+                        "has no available roster seat."
+                    )
+
+        non_strong = [seat for seat in available if not is_strong_seat(seat, self._complexity)]
+        if non_strong and all(is_cheap_seat(seat, self._complexity) for seat in non_strong):
+            warnings.append(
+                "Roster has only cheap non-strong seats; standard tasks above the cheap ceiling "
+                "have no plain seat and will block at admission."
+            )
+
+        # Existing strong warnings - do not return early, accumulate with cheap warnings
+        if not self._complexity.strong_models:
+            warnings.append("Roster has no strong models; every complex/unknown task will block at admission.")
+            return warnings
+
         restricted_assessment = ComplexityAssessment.model_construct(classification="complex")
         restricted_seats = eligible_seats(restricted_assessment, self._seats, self._complexity)
         retry_capable_seats = [seat for seat in restricted_seats if seat.kind != "native"]
@@ -510,6 +538,11 @@ class ExecutionPool:
         async with self._condition:
             self._status = "exhausted"
             self._condition.notify_all()
+
+    def is_busy(self, seat: RosterSeat) -> bool:
+        """Whether *seat*'s model is currently reserved by an admitted attempt."""
+        key = effective_key(seat)
+        return key is not None and key in self._busy_seats
 
     async def select_free_seat(
         self,
