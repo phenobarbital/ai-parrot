@@ -1,0 +1,446 @@
+{
+  "feature": "semantic-data-access-integration",
+  "feature_id": "FEAT-1049",
+  "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-19T01:11:42Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py",
+          "packages/ai-parrot-semantic/tests/test_e2e_dataset_source.py",
+          "packages/ai-parrot-semantic/tests/test_dataset_source.py",
+          "packages/ai-parrot-semantic/tests/test_catalog.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d96c980eb23eb2c4c3cf43e336fb0ff568443c1da8418b3970ab5350c4196113"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6603",
+      "slug": "semantic-declaration-types",
+      "title": "Separate agent requirements and catalog publications",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent declaration schemas in config.py and models.py use existing Pydantic definitions.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6603-semantic-declaration-types.md"
+    },
+    {
+      "id": "TASK-6604",
+      "slug": "semantic-fresh-resolution",
+      "title": "Extract uncached caller resolution without changing ordinary reads",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Only extracts the existing DataCatalog.resolve selection path, independent of new schema names.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6604-semantic-fresh-resolution.md"
+    },
+    {
+      "id": "TASK-6605",
+      "slug": "semantic-narrowed-view",
+      "title": "Resolve the full graph against a narrowed catalog view",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6603",
+        "TASK-6604"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes validated requirement and publication types from TASK-6603 (config.py). Consumes fresh resolution branch from TASK-6604 (catalog.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6605-semantic-narrowed-view.md"
+    },
+    {
+      "id": "TASK-6606",
+      "slug": "semantic-hide-publications",
+      "title": "Exclude publications from generic datasource replay",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6605"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes resolve_semantic_binding from TASK-6605 (catalog.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6606-semantic-hide-publications.md"
+    },
+    {
+      "id": "TASK-6607",
+      "slug": "semantic-host-registration",
+      "title": "Bind host dependencies and reserve semantic aliases",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6603"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes validated requirement and publication types from TASK-6603 (config.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6607-semantic-host-registration.md"
+    },
+    {
+      "id": "TASK-6608",
+      "slug": "semantic-agent-intake",
+      "title": "Partition file and inline requests before physical replay",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6603",
+        "TASK-6607"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes validated requirement and publication types from TASK-6603 (config.py). Consumes host setter and requirement state from TASK-6607 (tool.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6608-semantic-agent-intake.md"
+    },
+    {
+      "id": "TASK-6609",
+      "slug": "semantic-plan-binding",
+      "title": "Validate publication coverage and authorize governed plans",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6603",
+        "TASK-6605"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes validated requirement and publication types from TASK-6603 (config.py). Consumes resolve_semantic_binding from TASK-6605 (catalog.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6609-semantic-plan-binding.md"
+    },
+    {
+      "id": "TASK-6610",
+      "slug": "semantic-checked-dispatch",
+      "title": "Verify credential targets and final SQL at dispatch",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6609"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes SemanticBinding and publication validator from TASK-6609 (dataset_source.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6610-semantic-checked-dispatch.md"
+    },
+    {
+      "id": "TASK-6611",
+      "slug": "semantic-governed-query",
+      "title": "Audit authorized SQL and suppress unguarded handles",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6609",
+        "TASK-6610"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes SemanticBinding and publication validator from TASK-6609 (dataset_source.py). Consumes checked run_with_columns from TASK-6610 (execution.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6611-semantic-governed-query.md"
+    },
+    {
+      "id": "TASK-6612",
+      "slug": "semantic-alias-discovery",
+      "title": "Register and describe visible semantic aliases",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6606",
+        "TASK-6607",
+        "TASK-6611"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes publication-free datasources from TASK-6606 (catalog.py). Consumes host setter and requirement state from TASK-6607 (tool.py). Consumes bound _run_governed from TASK-6611 (toolkit.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6612-semantic-alias-discovery.md"
+    },
+    {
+      "id": "TASK-6613",
+      "slug": "semantic-frame-lifetime",
+      "title": "Recheck permissions and invalidate private frame slots",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6612"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes private alias binding and discovery from TASK-6612 (tool.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6613-semantic-frame-lifetime.md"
+    },
+    {
+      "id": "TASK-6614",
+      "slug": "semantic-result-publication",
+      "title": "Compare generations before frame installation and output",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6613"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes frame validation and invalidation helpers from TASK-6613 (tool.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6614-semantic-result-publication.md"
+    },
+    {
+      "id": "TASK-6615",
+      "slug": "semantic-fetch-boundary",
+      "title": "Reject forged inputs and superseded fetches",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6614"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes generation-aware _finish_fetch from TASK-6614 (tool.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6615-semantic-fetch-boundary.md"
+    },
+    {
+      "id": "TASK-6616",
+      "slug": "semantic-server-sessions",
+      "title": "Reconcile semantic aliases after per-session catalog sync",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6608",
+        "TASK-6613"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes file and inline intake from TASK-6608 (tools.py). Consumes frame validation and invalidation helpers from TASK-6613 (tool.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6616-semantic-server-sessions.md"
+    },
+    {
+      "id": "TASK-6617",
+      "slug": "semantic-private-mirrors",
+      "title": "Scope direct calls independently of catalog caching",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6608",
+        "TASK-6613"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes file and inline intake from TASK-6608 (tools.py). Consumes frame validation and invalidation helpers from TASK-6613 (tool.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6617-semantic-private-mirrors.md"
+    },
+    {
+      "id": "TASK-6618",
+      "slug": "semantic-worker-revocation",
+      "title": "Suppress revoked worker output and reset derived state",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6613"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes frame validation and invalidation helpers from TASK-6613 (tool.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6618-semantic-worker-revocation.md"
+    },
+    {
+      "id": "TASK-6619",
+      "slug": "semantic-catalog-matrix",
+      "title": "Cover core declarations, physical grants and curated slug isolation",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6603",
+        "TASK-6605",
+        "TASK-6606",
+        "TASK-6608",
+        "TASK-6612",
+        "TASK-6616"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes validated requirement and publication types from TASK-6603 (config.py). Consumes resolve_semantic_binding from TASK-6605 (catalog.py). Consumes publication-free datasources from TASK-6606 (catalog.py). Consumes file and inline intake from TASK-6608 (tools.py). Consumes private alias binding and discovery from TASK-6612 (tool.py). Consumes server session reconciliation from TASK-6616 (user_objects.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6619-semantic-catalog-matrix.md"
+    },
+    {
+      "id": "TASK-6620",
+      "slug": "semantic-access-revocation",
+      "title": "Exercise declared access and revocation end to end",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6611",
+        "TASK-6615",
+        "TASK-6616",
+        "TASK-6617",
+        "TASK-6618"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes bound _run_governed from TASK-6611 (toolkit.py). Consumes guarded fetch_dataset from TASK-6615 (tool.py). Consumes server session reconciliation from TASK-6616 (user_objects.py). Consumes direct mirror scope from TASK-6617 (data.py). Consumes worker reset behavior from TASK-6618 (pythonpandas.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6620-semantic-access-revocation.md"
+    },
+    {
+      "id": "TASK-6621",
+      "slug": "semantic-catalog-documentation",
+      "title": "Documentation — wiki/tools/semantic-layer.md and wiki/tools/data-catalog.md",
+      "feature_id": "FEAT-1049",
+      "feature": "semantic-data-access-integration",
+      "spec": "sdd/specs/semantic-data-access-integration.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6603",
+        "TASK-6604",
+        "TASK-6605",
+        "TASK-6606",
+        "TASK-6607",
+        "TASK-6608",
+        "TASK-6609",
+        "TASK-6610",
+        "TASK-6611",
+        "TASK-6612",
+        "TASK-6613",
+        "TASK-6614",
+        "TASK-6615",
+        "TASK-6616",
+        "TASK-6617",
+        "TASK-6618",
+        "TASK-6619",
+        "TASK-6620"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes validated requirement and publication types from TASK-6603 (config.py). Consumes fresh resolution branch from TASK-6604 (catalog.py). Consumes resolve_semantic_binding from TASK-6605 (catalog.py). Consumes publication-free datasources from TASK-6606 (catalog.py). Consumes host setter and requirement state from TASK-6607 (tool.py). Consumes file and inline intake from TASK-6608 (tools.py). Consumes SemanticBinding and publication validator from TASK-6609 (dataset_source.py). Consumes checked run_with_columns from TASK-6610 (execution.py). Consumes bound _run_governed from TASK-6611 (toolkit.py). Consumes private alias binding and discovery from TASK-6612 (tool.py). Consumes frame validation and invalidation helpers from TASK-6613 (tool.py). Consumes generation-aware _finish_fetch from TASK-6614 (tool.py). Consumes guarded fetch_dataset from TASK-6615 (tool.py). Consumes server session reconciliation from TASK-6616 (user_objects.py). Consumes direct mirror scope from TASK-6617 (data.py). Consumes worker reset behavior from TASK-6618 (pythonpandas.py). Consumes core compatibility examples from TASK-6619 (test_dataset_manager_catalog.py). Consumes deterministic access and revocation nodes from TASK-6620 (test_e2e_dataset_source.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6621-semantic-catalog-documentation.md"
+    }
+  ]
+}
