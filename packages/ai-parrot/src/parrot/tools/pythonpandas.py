@@ -1084,7 +1084,10 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
             # The caller's guards, approval and hooks already ran on this registered instance.
             return await session_tool._execute(code, debug=debug, **kwargs)
 
-        if self._dataset_manager is not None and self._dataset_manager._semantic_bindings:
+        manager = self._dataset_manager
+        # A revocation removes the binding but leaves its rows in the worker: stay on the guarded
+        # path until that worker has been reset.
+        if manager is not None and (manager._semantic_bindings or manager._semantic_worker_dirty):
             return await self._execute_semantic(code, debug=debug, **kwargs)
 
         # Self-heal the REPL namespace before running user code: a dataset
