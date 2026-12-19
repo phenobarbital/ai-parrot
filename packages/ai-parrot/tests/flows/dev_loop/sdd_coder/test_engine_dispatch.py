@@ -232,6 +232,39 @@ class TestAdmissionRacesAndRetryOwnership:
         # Should have used plain seat since cheap was busy
         assert task.attempts[0].seat_label == "plain"
 
+    async def test_cheap_ladder_climbs_plain_then_strong_and_stops(self, git_sandbox_feature, noop_probe):
+        """AC5: a zero-point task launches cheap, plain, strong once each, then fails."""
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import CheapModelIdentity
+
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="cheap", backend="nova", model="cheap-model"),
+                RosterSeat(label="plain", backend="codex", model="plain-model"),
+                RosterSeat(label="strong", backend="google-compat", model="strong-model"),
+                RosterSeat(label="spare", backend="nova", model="spare-model"),
+            ],
+            complexity=ComplexityPolicy(
+                cheap_models=(CheapModelIdentity(canonical_model="cheap", backend="nova", model="cheap-model"),),
+                cheap_max_points=0,
+                strong_models=(
+                    StrongModelIdentity(canonical_model="strong", backend="google-compat", model="strong-model"),
+                ),
+            ),
+        )
+        builder = fake_builder_factory({"nova": "fail", "codex": "fail", "google-compat": "fail"})
+        engine = SddCoderEngine(
+            roster=roster, probe=noop_probe, worktree_base_path=str(base_path), dispatcher_builder=builder
+        )
+
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 10)
+
+        task = result.tasks[0]
+        assert task.outcome == "failed", task.diagnostics
+        assert [a.seat_label for a in task.attempts] == ["cheap", "plain", "strong"]
+        assert [a.escalated_from for a in task.attempts] == ["", "cheap", "plain"]
+
     async def test_fallback_model_substitution_on_failure(self, git_sandbox_feature, noop_probe):
         """AC3–AC5: Fallback model substitution on dispatch failure."""
         worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
