@@ -1222,10 +1222,11 @@ async def test_reviewed_decision_refused_when_budget_spent(git_sandbox_feature, 
     assert raised.value.code == "recovery_budget_exhausted"
     assert not (engine._recovery._attempt_dir(task.attempt_uid) / "decision.json").exists()
     excluded = [
-        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted")
-        for i in items
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="not wanted") for i in items
     ]
-    discard = _decision(items, last, "req-budget-002", set()).model_copy(update={"decision": "discard", "paths": excluded})
+    discard = _decision(items, last, "req-budget-002", set()).model_copy(
+        update={"decision": "discard", "paths": excluded}
+    )
     out = await engine.resolve_recovery("demo", str(worktree), task.task_id, EXEC_ID, task.attempt_uid, discard)
     assert out["receipt"]["decision"] == "discard"
 

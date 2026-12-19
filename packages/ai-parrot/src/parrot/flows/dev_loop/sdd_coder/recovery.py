@@ -980,7 +980,8 @@ class RecoveryStore:
             raise RecoveryReviewError("recovery_review_required", "a reuse decision needs at least one reused path")
         if res.decision == "redispatch" and len(res.repair_unsuitable) < 3:
             raise RecoveryReviewError(
-                "recovery_review_required", "redispatch requires repair_unsuitable: why a repair on the same seat cannot fix it"
+                "recovery_review_required",
+                "redispatch requires repair_unsuitable: why a repair on the same seat cannot fix it",
             )
         if res.decision in ("salvage", "reuse") and len(res.remaining_work) < 3:
             raise RecoveryReviewError(
