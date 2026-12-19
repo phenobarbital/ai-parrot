@@ -144,7 +144,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -156,8 +156,9 @@
       "parallelism_notes": "extends TASK-6578 supervised IPC in handle.py, TASK-6579 _shutdown_once and drain budget in pool.py, and TASK-6580 aclose/_repl_turn_owned in pythonrepl.py and pythonpandas.py (same files)",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6583-graceful-worker-retirement.md"
+      "completed_at": "2026-12-19T10:06:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6583-graceful-worker-retirement.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6584",
