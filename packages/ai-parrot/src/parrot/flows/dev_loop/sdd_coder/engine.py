@@ -1997,6 +1997,8 @@ class SddCoderEngine:
         Returns:
             A bounded snapshot dict (spec AC4/AC5: "16KiB"); see
             `inspection.delivery_report` for its exact shape.
+            Also carries ``recovery_metrics`` (``RecoveryStore.metrics()``), or ``{"status": "unknown"}`` when they
+            cannot be read.
 
         Raises:
             CoderFailure with codes:
@@ -2015,7 +2017,7 @@ class SddCoderEngine:
         from parrot.flows.dev_loop.sdd_coder import inspection  # local: avoid a module-level import cycle
 
         try:
-            return await inspection.delivery_report(
+            report: Dict[str, Any] = await inspection.delivery_report(
                 feature=_index_slug(ctx.index_path),
                 worktree=Path(ctx.worktree),
                 task_id=task_id,
@@ -2028,6 +2030,13 @@ class SddCoderEngine:
             raise CoderFailure("branch_not_found", str(exc)) from exc
         except ValueError as exc:
             raise CoderFailure("internal_error", str(exc)) from exc
+        try:
+            recovery_metrics: Dict[str, Any] = await self._recovery.metrics()
+        except Exception:  # advisory: a metrics read failure never fails the delivery report
+            self.logger.warning("recovery metrics unavailable for execution %s", execution_id, exc_info=True)
+            recovery_metrics = {"status": "unknown"}
+        report["recovery_metrics"] = recovery_metrics
+        return report
 
     async def _resolve_feature(self, feature: str, worktree: str) -> _FeatureCtx:
         """Match per-spec and brief index headers in the sdd-worker.md §1 order.
@@ -3045,12 +3054,24 @@ class SddCoderEngine:
 
         FEAT-559: when `execution_id` is given, it is attached to `feedback` (rejecting
         a caller-supplied `feedback.execution_id` that conflicts with it) before recording.
+
+        FEAT-1050: refused with ``feedback_ineligible`` when the attempt's recovery hold carries a cause other than
+        ``implementation_defect``; an attempt without a hold or a cause is recorded as before.
         """
         ctx = await self._resolve_feature(feature, worktree)
         expected = (ctx.worktree, feedback.task_id, feedback.backend, feedback.model)
         if self._feedback_sources.get(feedback.attempt_uid) != expected:
             raise CoderFailure(
                 "invalid_arguments", "feedback must match a known attempt's task, backend and actual model"
+            )
+        cause = await asyncio.to_thread(self._recovery.hold_cause, feedback.attempt_uid)
+        if cause is not None and cause != "implementation_defect":
+            raise CoderFailure(
+                "feedback_ineligible",
+                f"attempt {feedback.attempt_uid} was held for recovery with cause {cause!r}; only an "
+                "implementation_defect may drive model feedback",
+                attempt_uid=feedback.attempt_uid,
+                cause=cause,
             )
         if execution_id is not None:
             if feedback.execution_id and feedback.execution_id != execution_id:

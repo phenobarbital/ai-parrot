@@ -26,6 +26,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     TaskResult,
 )
 from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryReviewError, RecoveryStore
+from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback
 
 # --------------------------------------------------------------------------- helpers
 
@@ -1285,3 +1286,116 @@ async def test_recovery_held_diagnostic_names_sibling_attempts(git_sandbox_featu
     sibling = next(u for u in uids if u != task.attempt_uid)
     assert f"also pending review for TASK-0001: {sibling}" in task.diagnostics
     assert "at most one may hand off work" in task.diagnostics
+
+
+# --------------------------------------------------------------------------- metrics + feedback gate (TASK-6596)
+
+
+def _feedback(**overrides: object) -> CoderFeedback:
+    """Build a confirmed defect with a reusable regression check (mirrors test_feedback.feedback)."""
+    data = dict(
+        task_id="TASK-0001",
+        attempt_uid="attempt-1",
+        backend="native",
+        model="haiku",
+        source="code_review",
+        pattern="fail-open-authorization",
+        files=["pkg/t1.py"],
+        defect="Exception handler allowed access when authorization failed.",
+        evidence="commit abc123, pkg/t1.py:authorize; failing exception-path test.",
+        correction="Reject the operation when authorization cannot be verified.",
+        verification="pytest test_auth.py::test_lookup_failure_denies: passed after fix.",
+    )
+    data.update(overrides)
+    return CoderFeedback(**data)
+
+
+def _native_engine(base_path: Path, noop_probe) -> SddCoderEngine:
+    return SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="native", kind="native", model="haiku")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+
+
+async def test_delivery_report_exposes_recovery_metrics(git_sandbox_feature, noop_probe, monkeypatch) -> None:
+    """recovery_metrics has every metrics() key and feedback_eligible == 0; metrics() raising -> {"status": "unknown"}."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _native_engine(base_path, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", EXEC_ID)
+
+    report = await engine.delivery_report("demo", str(worktree), "TASK-0001", EXEC_ID)
+
+    metrics = report["recovery_metrics"]
+    for key in ("pending", "unknown", "selected", "excluded", "failed_transfers", "by", "feedback_eligible"):
+        assert key in metrics, key
+    # The held attempt has no cause, so it is pending and never feedback-eligible.
+    assert metrics["feedback_eligible"] == 0
+    assert metrics["pending"] >= 1
+
+    async def _boom():
+        raise OSError("metrics store unreadable")
+
+    monkeypatch.setattr(engine._recovery, "metrics", _boom)
+    degraded = await engine.delivery_report("demo", str(worktree), "TASK-0001", EXEC_ID)
+    assert degraded["recovery_metrics"] == {"status": "unknown"}
+
+
+async def test_feedback_refused_for_non_defect_recovery_cause(git_sandbox_feature, noop_probe) -> None:
+    """Hold cause infrastructure -> feedback_ineligible; implementation_defect -> recorded; no hold -> recorded."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _native_engine(base_path, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", EXEC_ID)
+
+    # A non-defect recovery cause refuses the feedback and writes nothing.
+    await engine._recovery.annotate(prep.attempt_uid, cause="infrastructure")
+    with pytest.raises(CoderFailure) as raised:
+        await engine.record_feedback(
+            "demo", str(worktree), _feedback(attempt_uid=prep.attempt_uid, backend="native", model=prep.model)
+        )
+    assert raised.value.code == "feedback_ineligible"
+    assert raised.value.details["attempt_uid"] == prep.attempt_uid
+    assert raised.value.details["cause"] == "infrastructure"
+
+    # A verified implementation defect is still recorded.
+    await engine._recovery.annotate(prep.attempt_uid, cause="implementation_defect")
+    receipt = await engine.record_feedback(
+        "demo", str(worktree), _feedback(attempt_uid=prep.attempt_uid, backend="native", model=prep.model)
+    )
+    assert receipt.feedback_id.startswith("coder-feedback:")
+
+    # No hold at all: today's behaviour (recorded).
+    no_hold_uid = "f" * 32
+    engine._feedback_sources[no_hold_uid] = engine._feedback_sources[prep.attempt_uid]
+    receipt2 = await engine.record_feedback(
+        "demo", str(worktree), _feedback(attempt_uid=no_hold_uid, backend="native", model=prep.model)
+    )
+    assert receipt2.feedback_id.startswith("coder-feedback:")
+
+
+async def test_hold_cause_reads_memory_then_durable_hold(tmp_path) -> None:
+    """None without hold or cause; the annotated cause from memory and from hold.json after a restart."""
+    uid = "c" * 32
+    store = RecoveryStore(tmp_path / "durable")
+
+    # No hold at all.
+    assert store.hold_cause(uid) is None
+
+    repo = _init_repo(tmp_path / "attempt-cccc")
+    (repo / "seed.txt").write_text("seed\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    await store.hold(uid, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+
+    # A hold without a cause.
+    assert store.hold_cause(uid) is None
+
+    # The annotated cause is read from the in-memory hold.
+    await store.annotate(uid, cause="infrastructure")
+    assert store.hold_cause(uid) == "infrastructure"
+
+    # After a restart (empty memory) the cause is read back from hold.json.
+    restarted = RecoveryStore(tmp_path / "durable")
+    assert restarted.hold_cause(uid) == "infrastructure"

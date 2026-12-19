@@ -117,6 +117,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "recovery_pending",
         "recovery_route_unavailable",
         "recovery_budget_exhausted",
+        # FEAT-1050 M3: coder_record_feedback for an attempt held with a recovery cause other than implementation_defect.
+        "feedback_ineligible",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
