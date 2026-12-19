@@ -385,3 +385,63 @@ def test_heading_in_prose_or_fence_is_not_a_table(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert check_spec_ladder.check_ladder(spec, tmp_path).status == "skipped"
+
+
+def test_unusable_inputs_never_traceback(tmp_path: Path) -> None:
+    """A file as `--root`, an over-long path, a symlink loop and huge numbers all stay findings or exit 2."""
+    spec = _spec(tmp_path)
+    with pytest.raises(SystemExit) as excinfo:
+        check_spec_ladder.main([str(spec), "--root", str(spec)])
+    assert excinfo.value.code == 2
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    huge = "9" * 5000
+    for citation in (f"src/{'a' * 300}.py:1", "loop/x.py:1", f"src/reused.py:{huge}"):
+        spec = _spec(tmp_path, ladder_rows=f"| M1: a | R2 | `{citation}` | G1 | none | ~0 |")
+        assert check_spec_ladder.check_ladder(spec, tmp_path).status == "fail"
+    spec = _spec(tmp_path, totals=f"Totals: 2 modules — reuse {huge}")
+    assert "totals-mismatch" in _codes(check_spec_ladder.check_ladder(spec, tmp_path))
+
+
+def test_comment_between_rows_keeps_the_table(tmp_path: Path) -> None:
+    """An HTML comment line inside the table does not end it."""
+    spec = _spec(tmp_path)
+    text = spec.read_text(encoding="utf-8").replace("| M2: New helper", "<!-- note -->\n| M2: New helper")
+    rows = check_spec_ladder.parse_ladder(text)
+    assert rows is not None
+    assert [row.module for row in rows] == ["M1", "M2"]
+
+
+def test_inline_triple_backticks_do_not_open_a_fence(tmp_path: Path) -> None:
+    """A prose line starting with inline triple backticks does not hide the ladder."""
+    spec = _spec(tmp_path)
+    spec.write_text("```ask()``` is the entry point.\n" + spec.read_text(encoding="utf-8"), encoding="utf-8")
+    assert check_spec_ladder.check_ladder(spec, tmp_path).rows
+
+
+def test_contract_match_is_a_whole_path(tmp_path: Path) -> None:
+    """A longer path containing the cited one does not satisfy the §6 check."""
+    spec = _spec(tmp_path, edit_sites="### Edit Sites\n\n| File | Action |\n|---|---|\n| `src/new.py` | CREATE |\n\n")
+    text = spec.read_text(encoding="utf-8").replace("Verified: `src/reused.py`.", "Verified: `othersrc/reused.pyi`.")
+    spec.write_text(text, encoding="utf-8")
+    assert "evidence-not-in-contract" in _codes(check_spec_ladder.check_ladder(spec, tmp_path))
+
+
+@pytest.mark.parametrize("action", ["**CREATE**", "M1 CREATE", "CREATE (new)"])
+def test_decorated_create_action_is_still_checked(tmp_path: Path, action: str) -> None:
+    """A module id, emphasis or note in the Action cell does not hide a CREATE row."""
+    spec = _spec(
+        tmp_path, edit_sites=f"### Edit Sites\n\n| File | Action |\n|---|---|\n| `src/orphan.py` | {action} |\n\n"
+    )
+    assert "create-outside-new-module" in _codes(check_spec_ladder.check_ladder(spec, tmp_path))
+
+
+def test_module_heading_note_and_wrapped_path_bullet(tmp_path: Path) -> None:
+    """`Module N (note):` is read, a wrapped Path bullet is whole, and an empty one borrows nothing."""
+    modules = (
+        "### Module 1 (Phase 3): Reused helper\n\n- **Path**:\n- **Responsibility**: replaces `old.py`\n\n"
+        "### Module 2: New helper\n\n- **Path**: `src/first.py`,\n  `src/new.py`\n\n"
+    )
+    spec = _spec(tmp_path, modules=modules)
+    report = check_spec_ladder.check_ladder(spec, tmp_path)
+    assert not {"row-without-module", "create-outside-new-module"} & _codes(report)
+    assert check_spec_ladder._read_modules(modules)["M1"] == []

@@ -21,15 +21,15 @@ EXIT_BY_STATUS: dict[str, int] = {"pass": 0, "skipped": 0, "fail": 1, "invalid":
 _LADDER_LINE = re.compile(rf"^{re.escape(LADDER_HEADING)}[ \t]*$", re.M)
 _SECTION_END = re.compile(r"^#{1,3} ", re.M)
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
-_COMMENT = re.compile(r"^[ \t]*<!--.*?-->", re.M | re.S)
+_COMMENT = re.compile(r"^[ \t]*<!--.*?-->(?:[ \t]*\n)?", re.M | re.S)
 _SEPARATOR_ROW = re.compile(r"^\|?[\s|:\-]+\|?$")
-_MODULE_HEADING = re.compile(r"^### Module (\d+)(?::\s*(.*))?$", re.M)
-_PATH_BULLET = re.compile(r"^\s*-\s*\*\*Path\*\*:\s*(.+)$", re.M)
+_MODULE_HEADING = re.compile(r"^### Module (\d+)\b[^:\n]*(?::[ \t]*(.*))?$", re.M)
+_PATH_BULLET = re.compile(r"^([ \t]*)-[ \t]*\*\*Path\*\*:(.*(?:\n\1[ \t]+\S.*)*)", re.M)
 _BACKTICK = re.compile(r"`([^`]+)`")
-_CITATION = re.compile(r"([A-Za-z0-9_./\-]*):(\d+)")
+_CITATION = re.compile(r"([A-Za-z0-9_./\-]*):(\d{1,9})")
 _DEFERRED = re.compile(r"^\s*-\s*Deferred:", re.M)
 _TOTALS = re.compile(
-    r"^Totals:\s*(\d+)\s*modules?\s*—\s*reuse\s+(\d+)\s*·\s*stdlib/platform\s+(\d+)\s*·\s*dependency\s+(\d+)\s*·\s*single change\s+(\d+)\s*·\s*new\s+(\d+)\s*·\s*deferred\s+(\d+)\s*·\s*est\. new LOC\s+~?(\d+)",
+    r"^Totals:\s*(\d+)\s*modules?\s*—\s*reuse\s+(\d+)\s*·\s*stdlib/platform\s+(\d+)\s*·\s*dependency\s+(\d+)\s*·\s*single change\s+(\d+)\s*·\s*new\s+(\d+)\s*·\s*deferred\s+(\d+)\s*·\s*est\. new LOC\s+~?(\d{1,9})(?![\d,])",
     re.M,
 )
 
@@ -113,7 +113,7 @@ def _mask_fences(spec_md: str) -> str:
             if match and match.group(1).startswith(fence) and not match.group(2).strip():
                 fence = ""
             out.append("")
-        elif match:
+        elif match and not (match.group(1).startswith("`") and "`" in match.group(2)):
             fence = match.group(1)
             out.append("")
         else:
@@ -214,7 +214,7 @@ def _read_modules(prose: str) -> dict[str, list[str]]:
         block = prose[match.end() :]
         end = _SECTION_END.search(block)
         path_match = _PATH_BULLET.search(block[: end.start()] if end else block)
-        raw = path_match.group(1) if path_match else ""
+        raw = path_match.group(2).strip() if path_match else ""
         paths = _BACKTICK.findall(raw) or [p.strip() for p in raw.split(",")]
         modules[f"M{match.group(1)}"] = [p for p in paths if p]
     return modules
@@ -227,7 +227,8 @@ def _read_edit_sites(prose: str) -> dict[str, str]:
         if len(cells) < 2 or cells[0].lower() == "file":
             continue
         for path in _BACKTICK.findall(cells[0]) or [cells[0]]:
-            edit_sites[path] = cells[1].upper()
+            action = re.search(r"\b(CREATE|MODIFY)\b", cells[1].upper())
+            edit_sites[path] = action.group(1) if action else cells[1].upper()
     return edit_sites
 
 
@@ -263,6 +264,14 @@ def _citations(cell: str) -> list[tuple[str, int]]:
     return citations
 
 
+def _is_file_under(target: Path, root: Path) -> bool:
+    """True when ``target`` is a readable file inside ``root``; unusable paths are simply absent."""
+    try:
+        return target.resolve().is_relative_to(root.resolve()) and target.is_file()
+    except (OSError, RuntimeError):
+        return False
+
+
 def _tracked_manifests(root: Path) -> list[str] | None:
     """Tracked files matching MANIFEST_GLOBS, or None when git fails."""
     try:
@@ -273,7 +282,7 @@ def _tracked_manifests(root: Path) -> list[str] | None:
             text=True,
             check=True,
         )
-    except (subprocess.CalledProcessError, FileNotFoundError):
+    except (subprocess.CalledProcessError, OSError):
         return None
     files = result.stdout.splitlines()
     manifests: list[str] = []
@@ -350,7 +359,7 @@ def _check_reuse_evidence(
                 )
             for path, line in citations:
                 target = root / path
-                if not target.resolve().is_relative_to(root.resolve()) or not target.is_file():
+                if not _is_file_under(target, root):
                     findings.append(
                         LadderFinding(
                             level="error",
@@ -375,7 +384,7 @@ def _check_reuse_evidence(
                     )
             if row.rung == "R2":
                 for path, _line in citations:
-                    if path not in contract:
+                    if not re.search(rf"(?<![\w./-])(?:\./)?{re.escape(path)}(?![\w/-]|\.\w)", contract):
                         findings.append(
                             LadderFinding(
                                 level="error",
@@ -624,6 +633,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     spec_path = args.spec.resolve()
     root = args.root.resolve()
+    if not root.is_dir():
+        parser.error(f"--root is not a directory: {args.root}")
     report = check_ladder(spec_path, root)
     if args.json:
         print(json.dumps(report.model_dump(), indent=2))  # noqa: T201 - CLI output
