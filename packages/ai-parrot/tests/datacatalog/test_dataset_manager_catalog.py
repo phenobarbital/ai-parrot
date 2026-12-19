@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -656,6 +657,18 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await filtered.seed_public_snapshot(cache) == ()
     assert filtered_entry._df is None
 
+    # 5b. Exact and mismatched fingerprints: the shared builder reproduces the published key
+    #     for a matching trusted binding and a different key for a mismatched revision.
+    stored_row = next(row for row in store._entries.values() if row.name == "sales")
+    exact = session._snapshot_binding_fingerprint("sales", entry, cache, {stored_row.entry_id: stored_row})
+    assert exact == sales_key  # identical canonical fingerprints for a matching trusted binding
+    mismatched = _lazy_session_manager(store)
+    mismatched.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={sales_entry_id: "v9"})
+    mismatched_key = mismatched._snapshot_binding_fingerprint(
+        "sales", mismatched._datasets["sales"], cache, {stored_row.entry_id: stored_row}
+    )
+    assert mismatched_key is not None and mismatched_key != sales_key
+
     # 6. Protected entries never adopt.
     protected = _lazy_session_manager(store)
     protected._datasets["sales"].protected = True
@@ -678,6 +691,19 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     assert entry._df is None  # the obsolete seed was evicted
     assert "sales" not in session._snapshot_seeds
     assert replaced_entry._df["amount"].tolist() == [5.0]  # session replacement survives revocation
+
+    # 9. Stale seed names are pruned: a seed recorded for a dataset the session dropped
+    #    never lingers in the provenance mapping.
+    stale = DatasetManager(generate_guide=False)
+    stale.dataset_cache_policy = DatasetCachePolicy(enabled=True)
+    ghost_entry = DatasetEntry(name="ghost", df=pd.DataFrame({"amount": [0.0]}))
+    stale._snapshot_seeds["ghost"] = (
+        "not-a-fingerprint",
+        weakref.ref(ghost_entry),
+        weakref.ref(_SALES_FRAME),
+    )
+    assert await stale.seed_public_snapshot(cache) == ()
+    assert "ghost" not in stale._snapshot_seeds
 
 
 @pytest.mark.asyncio
@@ -740,6 +766,39 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     deep_entry._df.loc[0, "amount"] = -7.0
     assert published.frame.loc[0, "amount"] == 10.0
     assert second_entry._df.loc[0, "amount"] == 10.0
+
+    # 4b. Unverified pandas CoW (option disabled) deep-copies even when the policy allows shallow copies.
+    monkeypatch.setattr(DatasetManager, "_pandas_copy_on_write_verified", staticmethod(lambda: False))
+    cow_off = _lazy_session_manager(store)
+    assert await cow_off.seed_public_snapshot(cache) == ("sales",)
+    cow_off_entry = cow_off._datasets["sales"]
+    cow_off_entry._df.loc[0, "amount"] = -3.0
+    assert published.frame.loc[0, "amount"] == 10.0
+    assert second_entry._df.loc[0, "amount"] == 10.0
+    monkeypatch.undo()
+
+    # 4c. One safety scan per publication: adoption reads the published verdict and never rescans.
+    scans = 0
+    original_scan = DatasetManager._snapshot_frame_is_safe
+
+    def _counting_scan(frame: pd.DataFrame) -> bool:
+        nonlocal scans
+        scans += 1
+        return original_scan(frame)
+
+    monkeypatch.setattr(DatasetManager, "_snapshot_frame_is_safe", staticmethod(_counting_scan))
+    scans = 0
+    counted_cache, counted_store, _counted_fetches = await _published_cache(monkeypatch)
+    publication_scans = scans  # exactly one scan per published version
+    assert publication_scans == 2
+    counted_key = next(
+        key for key in counted_cache.snapshot_keys() if counted_cache.snapshot(key).frame.shape == (3, 3)
+    )
+    assert counted_cache.snapshot(counted_key).frame_safe is True
+    counted_session = _lazy_session_manager(counted_store)
+    assert await counted_session.seed_public_snapshot(counted_cache) == ("sales",)
+    assert scans == publication_scans  # adoption performed no additional scan
+    monkeypatch.undo()
 
     # 5. Disabled policy preserves existing behavior: no adoption, entries stay lazy.
     disabled = _lazy_session_manager(store)
