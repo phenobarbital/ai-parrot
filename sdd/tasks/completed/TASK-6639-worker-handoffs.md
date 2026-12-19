@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6637
@@ -226,4 +226,8 @@ Compare all source and packaged variants and trace success, verified failure, na
 
 ## Completion Note
 
-Pending finalization.
+Applied on the host by the owner from `sdd/state/FEAT-1047/TASK-6639-host.patch` (the files are protected agent
+configuration, so no coder or worker edited them). The patch adds one rule per copy covering observations, the
+retry outcomes and stop conditions, plus `coder_retry_native` in the Claude tool allowlists; it is shorter than the
+task blueprint. Verified: `test_native_observations.py` + `test_engine_dispatch.py` 100 passed,
+`test_mcp_and_prompt_twins` passed, `check_asset_sync.py` clean.
