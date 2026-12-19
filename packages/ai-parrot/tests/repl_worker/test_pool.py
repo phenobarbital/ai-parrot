@@ -1735,3 +1735,124 @@ class TestReplPoolRegistry:
         finally:
             await source.aclose()
             await registry.shutdown()
+
+
+class TestReplPoolTelemetry:
+    """FEAT-1046 M4: bounded telemetry, redacted logs, OTel-optional fallback."""
+
+    async def test_pool_logs_never_contain_session_ids(self, caplog, report_dir):
+        """No pool log record carries a session id (spec: remove session keys)."""
+        caplog.set_level(logging.DEBUG, logger="parrot.tools.repl_worker.pool")
+        config = WorkerConfig(deadline_ms=5_000, max_workers=2, idle_ttl_seconds=3, prewarm_pool_size=0)
+        pool = WorkerPool(config, output_dir=report_dir)
+        try:
+            handle = await pool.acquire("secret-session-id")
+            await handle.wait_ready()
+            await pool.release("secret-session-id")
+            # Force the eviction log line.
+            pool._last_active["secret-session-id"] -= config.idle_ttl_seconds + 1
+            await pool._evict_idle()
+            # Force the dead-worker restart log line.
+            handle2 = await pool.acquire("secret-session-id")
+            await handle2.wait_ready()
+            await handle2.kill()
+            await pool.acquire("secret-session-id")
+        finally:
+            await pool.shutdown()
+        for record in caplog.records:
+            assert "secret-session-id" not in record.getMessage(), f"session id leaked into log: {record.getMessage()}"
+
+    async def test_aggregate_log_when_opentelemetry_is_missing(self, monkeypatch, caplog):
+        """Without OTel the aggregates appear in ONE structured INFO line; nothing raises."""
+        telemetry = pool_module._ReplPoolTelemetry()
+        monkeypatch.setattr(pool_module, "_telemetry", telemetry)
+        monkeypatch.setattr(registry_module, "_telemetry", telemetry)
+        # Simulate OTel being absent.
+        telemetry._otel_checked = True
+        telemetry._otel_available = False
+        telemetry.count("cold_starts", "unregistered", "turn")
+        telemetry.count("spare_hits", "unregistered", "turn", value=3)
+        telemetry.observe("readiness", 1.25, "unregistered", "turn")
+        with caplog.at_level(logging.INFO, logger="parrot.tools.repl_worker.pool"):
+            telemetry.log_aggregates(force=True)
+        assert "repl_pool_telemetry" in caplog.text
+        assert "cold_starts" in caplog.text
+        assert "spare_hits" in caplog.text
+        assert "readiness" in caplog.text
+        # No ids, no paths — only bounded key=value pairs.
+        line = next(r.getMessage() for r in caplog.records if "repl_pool_telemetry" in r.getMessage())
+        assert "secret" not in line and "/" not in line.split("repl_pool_telemetry", 1)[1].replace(
+            "reason=", ""
+        ).replace("state=", "")
+
+    async def test_otel_counters_and_bounded_dimensions(self, report_dir):
+        """With OTel the pool exports counts with only agent/scope/process/reason labels."""
+        pytest.importorskip("opentelemetry.sdk")
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+        reader = InMemoryMetricReader()
+        provider = MeterProvider(metric_readers=[reader])
+        telemetry = pool_module._ReplPoolTelemetry()
+        telemetry._otel_checked = True
+        telemetry._otel_available = True
+        telemetry._meter = provider.get_meter("parrot.repl_worker")
+
+        telemetry.count("cold_starts", "analyst", "agent")
+        telemetry.count("closes", "analyst", "agent", reason="graceful")
+        telemetry.observe("readiness", 0.5, "analyst", "agent")
+
+        data = reader.get_metrics_data()
+        points = [
+            dp
+            for rm in data.resource_metrics
+            for sm in rm.scope_metrics
+            for metric in sm.metrics
+            for dp in metric.data.data_points
+        ]
+        assert points, "no metric data points exported"
+        allowed = {"agent", "scope", "process", "reason", "state"}
+        for dp in points:
+            assert set(dict(dp.attributes)) <= allowed, f"unbounded label on {dict(dp.attributes)}"
+            attrs = dict(dp.attributes)
+            assert attrs["agent"] == "analyst"
+            assert attrs["scope"] == "agent"
+            assert "process" in attrs
+
+    async def test_capacity_refusal_and_spare_hit_are_counted(self, report_dir, process_budget):
+        """A capacity refusal and a spare hit each move their counter."""
+        telemetry = pool_module._ReplPoolTelemetry()
+        telemetry._otel_checked = True
+        telemetry._otel_available = False  # in-memory aggregates only
+        original = pool_module._telemetry
+        pool_module._telemetry = telemetry
+        try:
+            config = WorkerConfig(deadline_ms=5_000, max_workers=1, idle_ttl_seconds=30, prewarm_pool_size=1)
+            pool = WorkerPool(config, output_dir=report_dir)
+            try:
+                await pool._ensure_started()
+                await _wait_until(lambda: len(pool._prewarmed) == 1)
+                await pool.acquire("a")  # consumes the spare -> spare_hits
+                with pytest.raises(WorkerPoolExhaustedError):
+                    await pool.acquire("b")  # ceiling -> capacity_refusals
+            finally:
+                await pool.shutdown()
+        finally:
+            pool_module._telemetry = original
+        names = {key[0] for key in telemetry._aggregates}
+        assert "spare_hits" in names
+        assert "capacity_refusals" in names
+
+    async def test_unknown_reason_maps_to_other(self):
+        """A reason outside the bounded frozenset is reported as 'other'."""
+        telemetry = pool_module._ReplPoolTelemetry()
+        telemetry._otel_checked = True
+        telemetry._otel_available = False
+        telemetry.count("closes", "unregistered", "turn", reason="some-unbounded-value")
+        telemetry.count("children", "unregistered", "turn", value=1, state="weird-state")
+        reasons = {key[3] for key in telemetry._aggregates}
+        states = {key[4] for key in telemetry._aggregates}
+        assert "some-unbounded-value" not in reasons
+        assert "other" in reasons
+        assert "weird-state" not in states
+        assert "other" in states

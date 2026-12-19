@@ -18,7 +18,7 @@ from typing import Any, AsyncContextManager, AsyncIterator, Callable, Optional
 from pydantic import BaseModel, Field
 
 from .handle import WorkerHandle
-from .pool import WorkerPool, WorkerPoolExhaustedError
+from .pool import WorkerPool, WorkerPoolExhaustedError, _telemetry
 from .protocol import WorkerConfig
 
 logger = logging.getLogger(__name__)
@@ -243,6 +243,10 @@ class ReplPoolRegistry:
                 thread_name_prefix="repl-registry",
             )
             pool = _RegistryPool(effective, root, executor, self._clock, self._expire)
+            # M4: per-agent telemetry dimensions (trusted settings only, never
+            # a request) — the registry's pools serve a whole logical agent.
+            pool._telemetry_agent = agent
+            pool._telemetry_scope = "agent"
             self._pools[agent] = pool
             self._configs[agent] = effective
             await pool._ensure_started()
@@ -287,11 +291,15 @@ class ReplPoolRegistry:
         epoch = self._epochs.setdefault(key, 0)
         self._users[key] = self._users.get(key, 0) + 1
         try:
+            lock_wait_started = time.monotonic()
             async with turn_lock:
+                # M4: time spent waiting on the per-key turn lock (never the id).
+                _telemetry.observe("session_lock_wait", time.monotonic() - lock_wait_started, key.agent, "agent")
                 # Recheck after waiting: generation and revocation may have changed.
                 pool = self._require_pool(key.agent)
                 self._check_fence(key, epoch)
                 pool.enter()
+                _telemetry.count("active_leases", key.agent, "agent")
                 try:
                     assignment, handle = await self._assign(key, pool, access_revision, epoch)
                     clean = False
@@ -309,6 +317,7 @@ class ReplPoolRegistry:
                         await self._run_shielded(self._finish(key, assignment, reusable))
                 finally:
                     pool.leave()
+                    _telemetry.count("active_leases", key.agent, "agent", value=-1)
         finally:
             self._users[key] -= 1
             self._forget_if_unused(key)
@@ -335,6 +344,8 @@ class ReplPoolRegistry:
         while True:
             assignment = self._assignments.get(key)
             if assignment is not None and (assignment.pool is not pool or assignment.revision != revision):
+                # M4: the access revision (or generation) changed — close by reason.
+                _telemetry.count("closes", key.agent, "agent", reason="access_changed")
                 await self._discard(key, assignment)
                 continue
             if assignment is None:
@@ -345,14 +356,20 @@ class ReplPoolRegistry:
                 borrowed = True
                 self._check_fence(key, epoch)
                 if handle.generation != assignment.generation:
+                    # M4: a fresh assignment (new generation) for this identity.
+                    _telemetry.count("cold_starts", key.agent, "agent")
                     assignment.baseline = frozenset(await handle.list_vars())
                     handle.known_vars = []
                     assignment.generation = handle.generation
                 elif not await self._reset(handle, assignment.baseline):
                     borrowed = False
+                    _telemetry.count("closes", key.agent, "agent", reason="reset_failed")
                     await pool.release(assignment.token)
                     await self._discard(key, assignment)
                     continue
+                else:
+                    # M4: the same generation safely reset and reused.
+                    _telemetry.count("reuse", key.agent, "agent")
                 self._check_fence(key, epoch)
                 return assignment, handle
             except BaseException:
@@ -432,6 +449,9 @@ class ReplPoolRegistry:
         for key in keys:
             self._forget_if_unused(key)
         if victims:
+            # M4: invalidation closes one worker per victim, by reason.
+            for victim in victims:
+                _telemetry.count("closes", victim.pool._telemetry_agent, "agent", reason="invalidated")
             await self._run_shielded(self._destroy(victims))
 
     @staticmethod
