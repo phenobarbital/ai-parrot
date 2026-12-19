@@ -933,8 +933,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 continue  # bound (private) entries are never shared with another caller
             if not (entry.metadata or {}).get("catalog_entry_id"):
                 mirror._datasets[name] = entry  # agent-level datasets stay visible to direct calls
+        if own._semantic_toolkit is not None:
+            mirror.set_semantic_toolkit(own._semantic_toolkit, connections=own._semantic_connections)
         for alias, requirement in own._semantic_requirements.items():
             mirror._semantic_requirements[alias] = own._semantic_requirement_copy(requirement)
+        mirror._semantic_aliases.update(own._semantic_aliases)
         await mirror.load_catalog()
         return mirror
 
