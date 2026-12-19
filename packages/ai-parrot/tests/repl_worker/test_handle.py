@@ -12,8 +12,12 @@ import base64
 import concurrent.futures
 import importlib
 import io
+import os
 import pickle
+import signal
+import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -658,5 +662,264 @@ class TestConcurrencyRegressions:
             results = await asyncio.gather(*(handle._kill_process() for _ in range(5)), return_exceptions=True)
             assert all(not isinstance(r, BaseException) for r in results), results
             assert handle.is_alive is False
+        finally:
+            await handle.kill()
+
+
+class TestStartResourceOwnership:
+    """FEAT-1046 M2/AC6: failed or cancelled ``start()`` leaks no fd and no child."""
+
+    @staticmethod
+    def _fd_count() -> int:
+        return len(os.listdir("/proc/self/fd"))
+
+    async def test_popen_failure_closes_all_pipe_fds(self, real_worker_config, report_dir, monkeypatch):
+        """A failing Popen leaves the descriptor count unchanged and re-raises the OSError."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+
+        def boom(*args, **kwargs):
+            raise OSError("spawn refused by test")
+
+        monkeypatch.setattr(subprocess, "Popen", boom)
+        before = self._fd_count()
+        with pytest.raises(OSError, match="spawn refused by test"):
+            await handle.start()
+        assert self._fd_count() == before
+        await handle.kill()
+
+    async def test_second_pipe_failure_closes_first_pair(self, real_worker_config, report_dir, monkeypatch):
+        """os.pipe() failing on its second call closes the first pair."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        real_pipe = os.pipe
+        calls = 0
+
+        def flaky_pipe():
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("second pipe refused by test")
+            return real_pipe()
+
+        monkeypatch.setattr(os, "pipe", flaky_pipe)
+        before = self._fd_count()
+        with pytest.raises(OSError, match="second pipe refused by test"):
+            await handle.start()
+        assert calls == 2
+        assert self._fd_count() == before
+        await handle.kill()
+
+    async def test_cancelled_start_reaps_late_child(self, real_worker_config, report_dir, monkeypatch):
+        """Cancelling start() mid-spawn never leaves a live child after kill()."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        entered = threading.Event()
+        release = threading.Event()
+        spawned: dict = {}
+        real_popen = subprocess.Popen
+
+        def gated_popen(*args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=30)
+            proc = real_popen(*args, **kwargs)
+            spawned["proc"] = proc
+            return proc
+
+        monkeypatch.setattr(subprocess, "Popen", gated_popen)
+        task = asyncio.create_task(handle.start())
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, entered.wait, 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await asyncio.wait_for(handle.kill(), timeout=30)
+        assert "proc" in spawned, "the gated spawn never ran"
+        assert spawned["proc"].poll() is not None, "the late child was never reaped"
+        assert spawned["proc"].stdout.closed and spawned["proc"].stderr.closed
+
+    async def test_cancelled_start_keeps_child_fds_until_spawn_finishes(
+        self, real_worker_config, report_dir, monkeypatch
+    ):
+        """The child's pipe ends stay open while the executor's Popen may still use them."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        entered = threading.Event()
+        release = threading.Event()
+        still_open: list[bool] = []
+        real_popen = subprocess.Popen
+
+        def gated_popen(*args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=30)
+            still_open.extend(os.path.exists(f"/proc/self/fd/{fd}") for fd in kwargs["pass_fds"])
+            return real_popen(*args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "Popen", gated_popen)
+        before = self._fd_count()
+        task = asyncio.create_task(handle.start())
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, entered.wait, 30)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+        await asyncio.wait_for(handle.kill(), timeout=30)
+        assert still_open == [True, True]
+        assert self._fd_count() == before
+
+    async def test_kill_propagates_caller_cancellation(self, real_worker_config, report_dir):
+        """Cancelling kill() while it joins the reaper cancels the caller, not the reaper."""
+        handle = WorkerHandle(real_worker_config, output_dir=report_dir)
+        release = asyncio.Event()
+        reaper = asyncio.create_task(release.wait())
+        handle._late_spawn_task = reaper
+        killer = asyncio.create_task(handle.kill())
+        await asyncio.sleep(0)
+        killer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await killer
+        assert not reaper.done()
+        release.set()
+        await handle.kill()
+        assert reaper.done()
+
+
+#: Worker-side hooks mirrored through `repl_kwargs`: a child that receives EOF,
+#: leaves its service loop and then stalls (or also ignores SIGTERM) at exit.
+STALL_AT_EXIT = {"setup_code": "import atexit, time\natexit.register(time.sleep, 60)"}
+IGNORE_SIGTERM = {
+    "setup_code": (
+        "import atexit, signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "atexit.register(time.sleep, 60)"
+    )
+}
+
+
+async def _ready_handle(config: WorkerConfig, report_dir: str, **kwargs) -> WorkerHandle:
+    """Spawn a real worker and wait for its readiness frame."""
+    handle = WorkerHandle(config, output_dir=report_dir, **kwargs)
+    await handle.start()
+    await handle.wait_ready()
+    return handle
+
+
+def _assert_torn_down(handle: WorkerHandle) -> None:
+    """The child is reaped and no pipe, task or parked reply is left behind."""
+    assert handle._proc.returncode is not None
+    assert handle._to_worker is None and handle._from_worker is None
+    assert handle._ready_task is None
+    assert handle._stdio_task is None
+    assert handle._observer_task is None
+    assert handle._pending_reply is None
+
+
+class TestGracefulRetirement:
+    """FEAT-1046 M5a: EOF first, SIGTERM at 80% of the budget, kill at the deadline."""
+
+    async def test_idle_child_exits_on_eof_without_signal(self, real_worker_config, report_dir):
+        handle = await _ready_handle(real_worker_config, report_dir)
+        try:
+            await handle.retire(deadline=time.monotonic() + 10)
+
+            assert handle._retirement_outcome == "graceful"
+            assert handle._proc.returncode == 0
+            assert handle._retirement_elapsed < 8
+            _assert_torn_down(handle)
+            with pytest.raises(RuntimeError, match="retiring"):
+                await handle.list_vars()
+        finally:
+            await handle.kill()
+
+    @posix_only
+    async def test_stalled_child_escalates_within_deadline(self, real_worker_config, report_dir):
+        handle = await _ready_handle(real_worker_config, report_dir, repl_kwargs=STALL_AT_EXIT)
+        try:
+            started = time.monotonic()
+            await handle.retire(deadline=started + 3)
+
+            assert handle._retirement_outcome == "terminated"
+            assert handle._proc.returncode == -signal.SIGTERM
+            assert 2.3 <= time.monotonic() - started < 4
+            _assert_torn_down(handle)
+        finally:
+            await handle.kill()
+
+    async def test_active_work_is_terminated_without_eof(self, real_worker_config, report_dir):
+        handle = await _ready_handle(real_worker_config, report_dir)
+        try:
+            running = asyncio.create_task(handle.execute("while True:\n    pass"))
+            await asyncio.sleep(0.3)
+            await handle.retire(deadline=time.monotonic() + 2)
+
+            assert handle._retirement_outcome == "terminated"
+            result = await asyncio.wait_for(running, timeout=5)
+            assert result["status"] == "error"
+            _assert_torn_down(handle)
+        finally:
+            await handle.kill()
+
+    async def test_admitted_work_completes_before_eof(self, real_worker_config, report_dir):
+        handle = await _ready_handle(real_worker_config, report_dir)
+        try:
+            running = asyncio.create_task(handle.execute("import time\ntime.sleep(1)\nprint('done')"))
+            await asyncio.sleep(0.2)
+            await handle.retire(deadline=time.monotonic() + 10)
+
+            assert "done" in await running
+            assert handle._retirement_outcome == "graceful"
+        finally:
+            await handle.kill()
+
+    @posix_only
+    async def test_sigterm_ignoring_child_is_killed_at_deadline(self, real_worker_config, report_dir):
+        handle = await _ready_handle(real_worker_config, report_dir, repl_kwargs=IGNORE_SIGTERM)
+        try:
+            started = time.monotonic()
+            await handle.retire(deadline=started + 2)
+
+            assert handle._retirement_outcome == "killed"
+            assert handle._proc.returncode == -signal.SIGKILL
+            assert 2 <= time.monotonic() - started < 4
+            _assert_torn_down(handle)
+        finally:
+            await handle.kill()
+
+    async def test_concurrent_retire_reaps_once(self, real_worker_config, report_dir, monkeypatch):
+        handle = await _ready_handle(real_worker_config, report_dir)
+        teardowns = 0
+        real_kill = handle.kill
+
+        async def counting_kill():
+            nonlocal teardowns
+            teardowns += 1
+            await real_kill()
+
+        monkeypatch.setattr(handle, "kill", counting_kill)
+        try:
+            deadline = time.monotonic() + 10
+            cancelled = asyncio.create_task(handle.retire(deadline=deadline))
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            await asyncio.gather(*(handle.retire(deadline=deadline) for _ in range(3)))
+
+            assert teardowns == 1
+            _assert_torn_down(handle)
+        finally:
+            await real_kill()
+
+    @posix_only
+    async def test_kill_preempts_retire(self, real_worker_config, report_dir):
+        handle = await _ready_handle(real_worker_config, report_dir, repl_kwargs=IGNORE_SIGTERM)
+        try:
+            started = time.monotonic()
+            retiring = asyncio.create_task(handle.retire(deadline=started + 60))
+            await asyncio.sleep(0.5)
+            await handle.kill()
+            await asyncio.wait_for(retiring, timeout=5)
+
+            assert time.monotonic() - started < 5
+            assert handle._retirement_outcome == "killed"
+            _assert_torn_down(handle)
         finally:
             await handle.kill()

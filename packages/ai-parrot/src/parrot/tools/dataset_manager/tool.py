@@ -1348,6 +1348,22 @@ class DatasetManager(AbstractToolkit):
         """
         self._repl_locals_getter = getter
 
+    def _clear_repl_hooks(self, callback: Callable[[], None], getter: Callable[[], Awaitable[dict[str, Any]]]) -> None:
+        """Clear only identical slot values. Never expose this helper as a tool.
+
+        Each slot is compared independently by identity: a later turn may
+        have replaced one hook (or both) with newer bindings, and an older
+        turn's exit must not erase them.
+
+        Args:
+            callback: The exact callback object this turn installed.
+            getter: The exact bound ``snapshot`` object this turn installed.
+        """
+        if self._on_change_callback is callback:
+            self._on_change_callback = None
+        if self._repl_locals_getter is getter:
+            self._repl_locals_getter = None
+
     def drain_artifacts(self) -> List[Dict[str, Any]]:
         """Return accumulated artifacts and clear the internal list.
 

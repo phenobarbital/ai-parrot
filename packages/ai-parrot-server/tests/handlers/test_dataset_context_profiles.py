@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import contextlib
 import logging
 import re
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from aiohttp import web
 from navigator_session.data import SessionData
 
 import parrot.handlers.agent as agent_module
+from parrot.auth.permission import PermissionContext, UserSession
 from parrot.bots.data import PandasAgent
 from parrot.core.exceptions import HumanInteractionInterrupt
 from parrot.handlers import dataset_policy
@@ -29,6 +31,8 @@ from parrot.human.suspended_store import SuspendedExecution, SuspendedExecutionS
 from parrot.models.datasets import ExtraQuerySlug
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.filtering.contracts import FilterDefinition
+from parrot.tools.pythonpandas import PythonPandasTool
+from parrot.tools.repl_worker.registry import ReplSessionKey
 
 CONTEXTS = {
     "verizon": [{"kind": "query_slug", "name": "vz_sales", "slug": "vz_sales_daily"}],
@@ -41,6 +45,19 @@ class _Session(dict[str, Any]):
 
     def __bool__(self) -> bool:
         return True
+
+
+class _TrustedSession(_Session):
+    """Test session carrying the server-side Navigator login identity."""
+
+    def __init__(self, session_id: str, **values: Any) -> None:
+        super().__init__(values)
+        self._session_id = session_id
+
+    @property
+    def session_id(self) -> str:
+        """Return the trusted login identity exposed by ``SessionData``."""
+        return self._session_id
 
 
 def _agent(name: str = "sales_agent", contexts: dict | None = None) -> SimpleNamespace:
@@ -850,6 +867,62 @@ async def test_session_repl_is_invisible_to_other_callers() -> None:
 
 
 @pytest.mark.asyncio
+async def test_model_retirement_before_final_dataframe_extraction_keeps_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A model retirement call preserves host reads, sibling state and a fresh next-turn namespace."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df=pd.DataFrame({"value": [1, 2]}),
+        generate_eda=False,
+        python_repl_execution_mode="worker",
+        enable_repl_retirement_tool=True,
+    )
+
+    @asynccontextmanager
+    async def session(**_: Any) -> AsyncIterator[PandasAgent]:
+        yield agent
+
+    agent.session = session
+    talk = _post_talk(monkeypatch)
+    shared = agent._get_python_pandas_tool()
+    assert shared is not None
+    sibling = shared.create_session_clone()
+    sibling.locals["other_session_value"] = "untouched"
+    retirement_tool = next(tool for tool in agent.tool_manager.get_tools() if tool.name == "end_repl_session")
+    clones: list[PythonPandasTool] = []
+    extracted: list[pd.DataFrame] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        clone = _bound_clone(agent)
+        clones.append(clone)
+        assert "final_result" not in clone.locals
+        clone.locals["final_result"] = pd.DataFrame({"total": [3]})
+
+        async def end_session() -> str:
+            clone._retire_requested = True
+            return "scheduled"
+
+        clone.end_session = AsyncMock(side_effect=end_session)
+        clone.get_var = AsyncMock(side_effect=lambda name: clone.locals[name])
+        assert await retirement_tool._execute() == {"status": "scheduled"}
+        extracted.append((await clone.get_var("final_result")).copy())
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    try:
+        await talk._run_locked(agent, **_turn_kwargs({"query": "first total"}))
+        await talk._run_locked(agent, **_turn_kwargs({"query": "second total"}))
+    finally:
+        await sibling.aclose()
+
+    assert len(clones) == 2 and clones[0] is not clones[1]
+    assert all(clone._retire_requested for clone in clones)
+    assert sibling.locals["other_session_value"] == "untouched"
+    assert [frame.to_dict(orient="list") for frame in extracted] == [{"total": [3]}, {"total": [3]}]
+
+
+@pytest.mark.asyncio
 async def test_pbac_removes_lazy_protected_datasets(monkeypatch: pytest.MonkeyPatch) -> None:
     """A denied dataset is removed even when it is a lazy, protected context entry."""
     _enable_dataset_pbac(monkeypatch)
@@ -1181,3 +1254,564 @@ async def test_datasets_handler_builds_uninstantiated_agent(monkeypatch: pytest.
 
     assert set(dataset_manager._datasets) == {"vz_sales"}
     get_bot.assert_awaited_once()
+
+
+# ── FEAT-1046: the HTTP turn owns and closes its REPL clone ───────────────
+
+
+def _repl_agent() -> PandasAgent:
+    """An offline pandas agent whose REPL runs in-process, so no worker is spawned."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df=pd.DataFrame({"value": [1, 2]}),
+        generate_eda=False,
+        python_repl_execution_mode="inprocess",
+    )
+
+    @asynccontextmanager
+    async def session(**_: Any) -> AsyncIterator[PandasAgent]:
+        yield agent
+
+    agent.session = session
+    agent.ask = AsyncMock(return_value=SimpleNamespace(response="done"))
+    return agent
+
+
+def _spy_clone_closes(monkeypatch: pytest.MonkeyPatch, agent: PandasAgent) -> list[tuple[PythonPandasTool, bool]]:
+    """Record every ``aclose`` call with whether the agent's HTTP request lock was held."""
+    closes: list[tuple[PythonPandasTool, bool]] = []
+    original = PythonPandasTool.aclose
+
+    async def aclose(tool: PythonPandasTool) -> None:
+        lock = getattr(agent, "_http_request_lock", None)
+        closes.append((tool, lock is not None and lock.locked()))
+        await original(tool)
+
+    monkeypatch.setattr(PythonPandasTool, "aclose", aclose)
+    return closes
+
+
+def _bound_clone(agent: PandasAgent) -> PythonPandasTool:
+    """The turn-owned clone bound to the current context."""
+    clone = agent._get_python_pandas_tool()
+    assert clone._repl_turn_owned and not clone._repl_closed
+    return clone
+
+
+def _turn_kwargs(data: dict[str, Any]) -> dict[str, Any]:
+    """Arguments of one ``_run_locked`` turn."""
+    return {
+        "data": data,
+        "attachments": {},
+        "qs": {},
+        "method_name": None,
+        "user_id": "user-1",
+        "user_session": "session-1",
+        "request_session": _Session(),
+        "is_user_bot": True,
+    }
+
+
+def _assert_closed_once(
+    closes: list[tuple[PythonPandasTool, bool]], clones: list[PythonPandasTool], agent: PandasAgent
+) -> None:
+    """Every turn clone was closed exactly once, under the lock, leaving no hooks or worker."""
+    assert [tool for tool, _ in closes] == clones
+    assert all(locked for _, locked in closes)
+    for clone in clones:
+        assert clone._repl_closed and clone._worker_pool is None
+    shared = agent._get_python_pandas_tool()
+    assert shared not in clones and not shared._repl_closed
+    assert shared.active_instance() is shared
+
+
+def _capture_session_managers(talk: AgentTalk) -> list[DatasetManager]:
+    """Record the session DatasetManager each turn is bound to."""
+    managers: list[DatasetManager] = []
+    handler = talk._user_objects_handler
+    original = handler.configure_dataset_manager
+
+    async def configure(*args: Any, **kwargs: Any) -> DatasetManager:
+        managers.append(await original(*args, **kwargs))
+        return managers[-1]
+
+    handler.configure_dataset_manager = configure
+    return managers
+
+
+@pytest.mark.asyncio
+async def test_json_turn_closes_its_clone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A JSON turn closes its clone once and unbinds the hooks it installed."""
+    agent = _repl_agent()
+    closes = _spy_clone_closes(monkeypatch, agent)
+    talk = _post_talk(monkeypatch)
+    managers = _capture_session_managers(talk)
+    clones: list[PythonPandasTool] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        clones.append(_bound_clone(agent))
+        assert managers[-1]._on_change_callback is not None
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+
+    await talk._run_locked(agent, **_turn_kwargs({"query": "total"}))
+
+    assert len(clones) == 1
+    _assert_closed_once(closes, clones, agent)
+    assert managers[0]._on_change_callback is None
+    assert managers[0]._repl_locals_getter is None
+
+
+@pytest.mark.asyncio
+async def test_older_turn_exit_keeps_newer_hooks() -> None:
+    """Closing an older turn's stack leaves the callbacks a newer turn installed."""
+    agent = _repl_agent()
+    talk = AgentTalk.__new__(AgentTalk)
+    talk.logger = MagicMock(spec=logging.Logger)
+    talk._filter_datasets_for_user = AsyncMock()
+    talk._user_objects_handler = UserObjectsHandler()
+    managers = _capture_session_managers(talk)
+    session = _Session()
+    older, newer = contextlib.AsyncExitStack(), contextlib.AsyncExitStack()
+
+    async def turn(stack: contextlib.AsyncExitStack, bound: asyncio.Event, release: asyncio.Event) -> None:
+        async with stack:
+            await talk._bind_session_datasets(agent, session, None, stack)
+            bound.set()
+            await release.wait()
+
+    events = [asyncio.Event() for _ in range(4)]
+    first = asyncio.create_task(turn(older, events[0], events[1]))
+    await events[0].wait()
+    second = asyncio.create_task(turn(newer, events[2], events[3]))
+    await events[2].wait()
+    assert managers[0] is managers[1]
+    newer_hooks = (managers[1]._on_change_callback, managers[1]._repl_locals_getter)
+
+    events[1].set()
+    await first
+
+    assert (managers[1]._on_change_callback, managers[1]._repl_locals_getter) == newer_hooks
+    events[3].set()
+    await second
+    assert managers[1]._on_change_callback is None
+
+
+@pytest.mark.asyncio
+async def test_hitl_resume_binds_and_closes_a_fresh_clone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resumed turn owns its own clone, closed when the resume returns."""
+    agent = _repl_agent()
+    closes = _spy_clone_closes(monkeypatch, agent)
+    talk = _post_talk(monkeypatch)
+    clones: list[PythonPandasTool] = []
+
+    async def turn(**_: Any) -> SimpleNamespace:
+        clones.append(_bound_clone(agent))
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=turn)
+    talk._handle_hitl_resume = AsyncMock(side_effect=turn)
+
+    await talk._run_locked(agent, **_turn_kwargs({"query": "total"}))
+    await talk._run_locked(agent, **_turn_kwargs({"hitl_response": {"turn_id": "t1", "value": "yes"}}))
+
+    assert len(clones) == 2 and clones[0] is not clones[1]
+    _assert_closed_once(closes, clones, agent)
+
+
+class _StreamRecorder:
+    """Fake ``web.StreamResponse`` whose chunk writes can fail like a gone client."""
+
+    disconnected = False
+
+    def __init__(self, **_: Any) -> None:
+        self.writes: list[bytes] = []
+
+    async def prepare(self, request: Any) -> None:
+        """Satisfy the StreamResponse interface."""
+
+    async def write(self, data: bytes) -> None:
+        if self.disconnected:
+            raise ConnectionResetError("client gone")
+        self.writes.append(data)
+
+    async def drain(self) -> None:
+        """Satisfy the StreamResponse interface."""
+
+    async def write_eof(self) -> None:
+        """Satisfy the StreamResponse interface."""
+
+
+@pytest.mark.parametrize(
+    ("disconnected", "finish_on_disconnect", "stream_format"),
+    [
+        (False, False, "sse"),
+        (True, False, "sse"),
+        (True, True, "sse"),
+        (True, False, "chunked"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sse_disconnect_and_early_close_close_the_clone(
+    monkeypatch: pytest.MonkeyPatch, disconnected: bool, finish_on_disconnect: bool, stream_format: str
+) -> None:
+    """A completed, abandoned or finished-after-disconnect stream closes the clone after the generator stops."""
+    agent = _repl_agent()
+    agent.finish_turn_on_disconnect = finish_on_disconnect
+    closes = _spy_clone_closes(monkeypatch, agent)
+    monkeypatch.setattr(agent_module.web, "StreamResponse", _StreamRecorder)
+    monkeypatch.setattr(_StreamRecorder, "disconnected", disconnected)
+    talk = _post_talk(monkeypatch)
+    talk._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+    clones: list[PythonPandasTool] = []
+    produced: list[str] = []
+
+    async def ask_stream(**_: Any) -> AsyncIterator[str]:
+        clones.append(_bound_clone(agent))
+        for chunk in ("one", "two"):
+            assert not clones[-1]._repl_closed
+            produced.append(chunk)
+            yield chunk
+
+    agent.ask_stream = ask_stream
+
+    await talk._run_locked(agent, **_turn_kwargs({"query": "total", "stream": True, "stream_format": stream_format}))
+
+    # An abandoned stream stops after the first chunk, leaving its generator unexhausted.
+    assert produced == (["one"] if disconnected and not finish_on_disconnect else ["one", "two"])
+    assert len(clones) == 1
+    _assert_closed_once(closes, clones, agent)
+
+
+@pytest.mark.asyncio
+async def test_background_ack_leaves_ownership_with_continuation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The acknowledgement returns while the continuation still holds the lock and an open clone."""
+    agent = _repl_agent()
+    closes = _spy_clone_closes(monkeypatch, agent)
+    clones: list[PythonPandasTool] = []
+    release = asyncio.Event()
+
+    async def rebuild() -> str:
+        clones.append(_bound_clone(agent))
+        await release.wait()
+        return "rebuilt"
+
+    agent.rebuild = rebuild
+    talk = _post_talk(monkeypatch)
+    talk._request = SimpleNamespace(
+        headers={},
+        app={},
+        match_info={"agent_id": agent.name, "method_name": "rebuild"},
+        session=_Session(),
+    )
+    talk.query_parameters = lambda *_: {}
+    talk._check_pbac_agent_access = AsyncMock(return_value=None)
+    talk.handle_upload = AsyncMock(return_value=({}, {"background": True}))
+    talk._get_user_session = AsyncMock(return_value=("user-1", "session-1"))
+    talk._resolve_bot = AsyncMock(return_value=(agent, True))
+    monkeypatch.setattr(agent_module, "enforce_agent_talk_rate_limit", AsyncMock())
+
+    response = await AgentTalk.post.__wrapped__.__wrapped__(talk)
+    pending = set(agent_module._BACKGROUND_AGENT_REQUESTS)
+
+    assert "background" in _response_body(response)["message"]
+    assert len(clones) == 1 and not clones[0]._repl_closed and not closes
+    assert agent._http_request_lock.locked()
+
+    release.set()
+    await asyncio.gather(*pending)
+
+    assert not agent._http_request_lock.locked()
+    _assert_closed_once(closes, clones, agent)
+
+
+def _permission_context(tenant: str, *roles: str) -> PermissionContext:
+    """Build the effective server-side permission context used by REPL binding tests."""
+    return PermissionContext(session=UserSession(user_id="user-1", tenant_id=tenant, roles=frozenset(roles)))
+
+
+def _trusted_repl_talk(
+    monkeypatch: pytest.MonkeyPatch,
+    agent: PandasAgent,
+    *,
+    tenant: str | None,
+    permission_context: PermissionContext | None,
+    registered: bool = True,
+    authenticated_user: str = "user-1",
+) -> tuple[AgentTalk, SimpleNamespace]:
+    """Configure an AgentTalk instance with trusted identity resolvers and a recording registry."""
+    talk = _post_talk(monkeypatch)
+    registry = SimpleNamespace(
+        _accepts=MagicMock(return_value=registered),
+        ticket=MagicMock(return_value=0),
+        schedule_expiry=MagicMock(),
+        lease=MagicMock(return_value=object()),
+    )
+    talk._request.app["repl_pool_registry"] = registry
+    agent._repl_pool_scope = "agent"
+    monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=tenant))
+    monkeypatch.setattr(agent_module, "resolve_user_id", lambda request, session=None: authenticated_user)
+    monkeypatch.setattr(
+        agent_module,
+        "get_scope_resolver",
+        lambda _app: SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace())),
+    )
+    monkeypatch.setattr(agent_module, "permission_context_for", AsyncMock(return_value=permission_context))
+    return talk, registry
+
+
+@pytest.mark.asyncio
+async def test_agent_scope_turn_attaches_lease_with_trusted_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registered worker turn receives a lazy lease built from trusted server identity."""
+    agent = _pandas_agent()
+    talk, registry = _trusted_repl_talk(
+        monkeypatch, agent, tenant="tenant-1", permission_context=_permission_context("tenant-1", "analyst")
+    )
+    captured: list[tuple[ReplSessionKey, str]] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        provider = getattr(_bound_clone(agent), "_repl_lease_provider", None)
+        assert provider is not None
+        provider()
+        captured.append(registry.lease.call_args.args[:2])
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="user-1",
+        user_session="conversation-1",
+        request_session=_TrustedSession("login-1"),
+        is_user_bot=True,
+    )
+
+    key, revision = captured[0]
+    assert key == ReplSessionKey(
+        agent="sales_agent",
+        tenant="tenant-1",
+        principal="user-1",
+        login="login-1",
+        conversation="conversation-1",
+    )
+    assert len(revision) == 64
+
+
+@pytest.mark.asyncio
+async def test_spoofed_body_identity_never_reaches_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Body identity fields cannot replace the server-resolved REPL key dimensions."""
+    agent = _pandas_agent()
+    talk, registry = _trusted_repl_talk(
+        monkeypatch, agent, tenant="trusted-tenant", permission_context=_permission_context("trusted-tenant", "reader"),
+        authenticated_user="trusted-user",
+    )
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        provider = _bound_clone(agent)._repl_lease_provider
+        provider()
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    body = {
+        "query": "total",
+        "tenant": "body-tenant",
+        "permission_context": {"tenant": "body-tenant"},
+        "user_id": "body-user",
+        "session_id": "body-conversation",
+    }
+    # ``post`` resolves these two fields before entering ``_post_with_agent``: the body user is rejected by
+    # ``_get_user_session``, while the body session is the authorized conversation id, never the Navigator login.
+    body.pop("user_id")
+    conversation = body.pop("session_id")
+    await talk._post_with_agent(
+        agent,
+        data=body,
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="trusted-user",
+        user_session=conversation,
+        request_session=_TrustedSession("trusted-login"),
+        is_user_bot=True,
+    )
+
+    key = registry.lease.call_args.args[0]
+    assert key.model_dump() == {
+        "agent": "sales_agent",
+        "tenant": "trusted-tenant",
+        "principal": "trusted-user",
+        "login": "trusted-login",
+        "conversation": "body-conversation",
+    }
+
+
+@pytest.mark.parametrize("missing", ["tenant", "principal", "login", "conversation", "revision"])
+@pytest.mark.asyncio
+async def test_missing_identity_or_revision_keeps_turn_scope(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
+    """Every missing trusted key dimension or permission context leaves the clone on private turn scope."""
+    agent = _pandas_agent()
+    tenant = None if missing == "tenant" else "tenant-1"
+    permission_context = None if missing == "revision" else _permission_context("tenant-1", "reader")
+    talk, registry = _trusted_repl_talk(monkeypatch, agent, tenant=tenant, permission_context=permission_context)
+    request_session: _Session = _Session() if missing == "login" else _TrustedSession("login-1")
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        assert getattr(_bound_clone(agent), "_repl_lease_provider", None) is None
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id=None if missing == "principal" else "user-1",
+        user_session=None if missing == "conversation" else "conversation-1",
+        request_session=request_session,
+        is_user_bot=True,
+    )
+
+    registry.lease.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_changed_permissions_change_the_revision() -> None:
+    """Roles, effective context and allowed dataset names each participate in the access revision."""
+    datasets = SimpleNamespace(list_dataframes=lambda: {"orders": {}})
+    extra_datasets = SimpleNamespace(list_dataframes=lambda: {"orders": {}, "salaries": {}})
+    base = agent_module._repl_access_revision(_permission_context("tenant-1", "reader"), "sales", datasets)
+
+    assert base is not None
+    assert agent_module._repl_access_revision(_permission_context("tenant-1", "admin"), "sales", datasets) != base
+    assert agent_module._repl_access_revision(_permission_context("tenant-1", "reader"), "finance", datasets) != base
+    assert (
+        agent_module._repl_access_revision(_permission_context("tenant-1", "reader"), "sales", extra_datasets) != base
+    )
+
+
+@pytest.mark.parametrize(("execution_mode", "registered"), [("worker", False), ("inprocess", True)])
+@pytest.mark.asyncio
+async def test_unregistered_or_inprocess_agent_stays_on_a(
+    monkeypatch: pytest.MonkeyPatch, execution_mode: str, registered: bool
+) -> None:
+    """An unregistered worker or an in-process clone never receives the shared lease provider."""
+    agent = PandasAgent(
+        name="sales_agent",
+        df=pd.DataFrame({"value": [1, 2]}),
+        generate_eda=False,
+        python_repl_execution_mode=execution_mode,
+    )
+    talk, registry = _trusted_repl_talk(
+        monkeypatch,
+        agent,
+        tenant="tenant-1",
+        permission_context=_permission_context("tenant-1", "reader"),
+        registered=registered,
+    )
+    key = ReplSessionKey(
+        agent="sales_agent",
+        tenant="tenant-1",
+        principal="user-1",
+        login="login-1",
+        conversation="conversation-1",
+    )
+
+    async with contextlib.AsyncExitStack() as stack:
+        await talk._bind_session_datasets(
+            agent,
+            _TrustedSession("login-1"),
+            None,
+            stack,
+            repl_key=key,
+            permission_context=_permission_context("tenant-1", "reader"),
+        )
+        assert getattr(_bound_clone(agent), "_repl_lease_provider", None) is None
+
+    registry.lease.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_two_tenants_sharing_a_conversation_id_get_distinct_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The trusted tenant keeps identical conversation IDs in separate registry assignments."""
+    keys: list[ReplSessionKey] = []
+
+    async def capture(tenant: str) -> None:
+        agent = _pandas_agent()
+        talk, registry = _trusted_repl_talk(
+            monkeypatch, agent, tenant=tenant, permission_context=_permission_context(tenant, "reader")
+        )
+
+        async def ask(**_: Any) -> SimpleNamespace:
+            _bound_clone(agent)._repl_lease_provider()
+            keys.append(registry.lease.call_args.args[0])
+            return SimpleNamespace(response="done")
+
+        agent.ask = AsyncMock(side_effect=ask)
+        await talk._post_with_agent(
+            agent,
+            data={"query": "total"},
+            attachments={},
+            qs={},
+            method_name=None,
+            user_id="user-1",
+            user_session="shared-conversation",
+            request_session=_TrustedSession("login-1"),
+            is_user_bot=True,
+        )
+
+    await capture("tenant-1")
+    await capture("tenant-2")
+
+    assert keys[0] != keys[1]
+    assert {key.tenant for key in keys} == {"tenant-1", "tenant-2"}
+
+
+@pytest.mark.asyncio
+async def test_impersonated_turn_never_leases_a_shared_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A superuser acting as another user keeps a private REPL: logout could not invalidate a lease."""
+    agent = _pandas_agent()
+    talk, registry = _trusted_repl_talk(
+        monkeypatch,
+        agent,
+        tenant="tenant-1",
+        permission_context=_permission_context("tenant-1", "analyst"),
+        authenticated_user="superuser",
+    )
+    providers: list[Any] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        providers.append(getattr(_bound_clone(agent), "_repl_lease_provider", None))
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="impersonated-user",
+        user_session="conversation-1",
+        request_session=_TrustedSession("login-1"),
+        is_user_bot=True,
+    )
+
+    assert providers == [None]
+
+
+def test_repl_access_revision_changes_with_groups_and_programs() -> None:
+    """A narrowed membership must not keep the previous turn's worker."""
+
+    def revision(**metadata: Any) -> str | None:
+        session = SimpleNamespace(tenant_id="t", roles=frozenset({"analyst"}), metadata=metadata)
+        return agent_module._repl_access_revision(SimpleNamespace(session=session), None, None)
+
+    base = revision(groups=["a", "b"], programs=["p"])
+    assert base == revision(groups=["b", "a"], programs=["p"])
+    assert base != revision(groups=["a"], programs=["p"])
+    assert base != revision(groups=["a", "b"], programs=[])

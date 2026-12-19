@@ -1,6 +1,7 @@
 """Settings that bound the memory of an agent server: ONNX graph directory, skill encoder and REPL workers."""
 
 import asyncio
+import logging
 import sys
 import types
 from pathlib import Path
@@ -8,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from parrot import conf
+import parrot.bots.data as data_module
+from parrot.bots.data import PandasAgent
 from parrot.bots.guardrails.base import GuardrailStage
 from parrot.bots.guardrails.builtin import prompt_injection as pi_module
 from parrot.bots.guardrails.config import build_pipelines_from_config
@@ -163,6 +166,116 @@ def test_invalid_worker_settings_are_rejected(monkeypatch, name, value):
     monkeypatch.setattr(conf, name, value)
     with pytest.raises(ValueError, match=name):
         default_worker_config()
+
+
+def test_pool_scope_defaults_to_turn(monkeypatch):
+    monkeypatch.setattr(conf, "PYTHON_REPL_POOL_SCOPE", "turn")
+
+    scope, _, sources, enabled = PandasAgent._resolve_repl_settings({})
+
+    assert scope == "turn"
+    assert sources["repl_pool_scope"] == "global"
+    assert enabled is False
+
+
+def test_agent_repl_precedence_including_zero(monkeypatch, tmp_path):
+    monkeypatch.setattr(conf, "PYTHON_REPL_POOL_SCOPE", "turn")
+    monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 8)
+    monkeypatch.setattr(conf, "PYTHON_REPL_PREWARM_WORKERS", 4)
+    monkeypatch.setattr(conf, "PYTHON_REPL_IDLE_TTL_SECONDS", 90)
+
+    class ConfiguredPandasAgent(PandasAgent):
+        repl_pool_scope = "agent"
+        repl_max_workers = 2
+        repl_prewarm_workers = 3
+
+    kwargs = {"repl_prewarm_workers": 0, "unrelated": "preserved"}
+    scope, worker_config, sources, _ = ConfiguredPandasAgent._resolve_repl_settings(kwargs)
+
+    assert scope == "agent"
+    assert worker_config.max_workers == 2
+    assert worker_config.prewarm_pool_size == 0
+    assert worker_config.idle_ttl_seconds == 90
+    assert sources["repl_pool_scope"] == "class"
+    assert sources["repl_max_workers"] == "class"
+    assert sources["repl_prewarm_workers"] == "kwarg"
+    assert sources["repl_idle_ttl_seconds"] == "global"
+    assert kwargs == {"unrelated": "preserved"}
+
+    captured = {}
+
+    class StopConstruction(Exception):
+        pass
+
+    def capture_tool(*args, **tool_kwargs):
+        captured.update(tool_kwargs)
+        raise StopConstruction
+
+    monkeypatch.setattr(data_module, "PythonPandasTool", capture_tool)
+    monkeypatch.setattr(data_module, "secure_path", lambda *args, **tool_kwargs: tmp_path / "reports")
+    with pytest.raises(StopConstruction):
+        ConfiguredPandasAgent(name="settings-probe", repl_prewarm_workers=0)
+
+    assert captured["worker_config"] == worker_config
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("repl_pool_scope", "process"),
+        ("repl_max_workers", -1),
+        ("repl_prewarm_workers", -1),
+        ("repl_idle_ttl_seconds", 0),
+    ],
+)
+def test_invalid_agent_repl_settings_are_rejected(name, value):
+    with pytest.raises(ValueError, match=name):
+        PandasAgent._resolve_repl_settings({name: value})
+
+
+def test_resolution_reports_provenance(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(conf, "PYTHON_REPL_POOL_SCOPE", "turn")
+    monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 6)
+    monkeypatch.setattr(conf, "PYTHON_REPL_PREWARM_WORKERS", 1)
+    monkeypatch.setattr(conf, "PYTHON_REPL_IDLE_TTL_SECONDS", 120)
+
+    class ConfiguredPandasAgent(PandasAgent):
+        repl_max_workers = 3
+        enable_repl_retirement_tool = True
+
+    kwargs = {"repl_idle_ttl_seconds": 45, "enable_repl_retirement_tool": False}
+    _, _, sources, enabled = ConfiguredPandasAgent._resolve_repl_settings(kwargs)
+
+    assert sources == {
+        "repl_pool_scope": "global",
+        "repl_max_workers": "class",
+        "repl_idle_ttl_seconds": "kwarg",
+        "repl_prewarm_workers": "global",
+        "enable_repl_retirement_tool": "kwarg",
+    }
+    assert enabled is False
+    assert kwargs == {}
+
+    class StopConstruction(Exception):
+        pass
+
+    monkeypatch.setattr(
+        data_module, "PythonPandasTool", lambda *args, **kwargs: (_ for _ in ()).throw(StopConstruction)
+    )
+    monkeypatch.setattr(data_module, "secure_path", lambda *args, **kwargs: tmp_path / "reports")
+    with caplog.at_level(logging.INFO), pytest.raises(StopConstruction):
+        ConfiguredPandasAgent(
+            name="provenance-probe",
+            repl_idle_ttl_seconds=45,
+            enable_repl_retirement_tool=False,
+        )
+
+    messages = [record.getMessage() for record in caplog.records if record.getMessage().startswith("PandasAgent REPL")]
+    assert len(messages) == 1
+    assert "scope=turn (global)" in messages[0]
+    assert "max_workers=3 (class)" in messages[0]
+    assert "idle_ttl_seconds=45 (kwarg)" in messages[0]
+    assert "retirement_tool=False (kwarg)" in messages[0]
 
 
 def test_injection_kill_switch_removes_every_guardrail(monkeypatch):

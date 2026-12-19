@@ -590,6 +590,11 @@ def main(argv: list[str] | None = None) -> int:
     unclassified_failure = False
     unstartable: set[str] = set()
     registry_state: object = None
+    launched = None
+    if namespace is not None and not args.no_ledger:
+        import test_scope.green_cache as green_cache  # noqa: PLC0415 — path-dependent import
+
+        launched = green_cache.target_keys(worktree, plan)  # before any test runs
     for ordinal, invocation in enumerate(plan.invocations):
         # FEAT-617: bound each test so a hang fails loudly, named, instead of stalling
         # the whole merge gate. Build a local argv -- invocation.argv is read elsewhere
@@ -754,6 +759,7 @@ def main(argv: list[str] | None = None) -> int:
             nodes=all_nodes,
             unmapped=unmapped,
             baseline_reds=tuple(verdict.nodeid for verdict in verdicts if verdict.status == "baseline_red"),
+            launched=launched,
         )
     if recording and report_mod is not None and plan.cached:
         report_mod.append_cached(

@@ -6,6 +6,7 @@ with support for multiple output modes and MCP server integration.
 """
 
 from __future__ import annotations
+import hashlib
 import contextlib
 import json
 import re
@@ -377,6 +378,29 @@ def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequ
 
 def _ignore_dataset_change() -> None:
     """DatasetManager change callback that does nothing, used while a request rewires a session DatasetManager."""
+
+
+def _repl_access_revision(
+    permission_context: Optional["PermissionContext"], dataset_context: Optional[str], dataset_manager: Any
+) -> Optional[str]:
+    """Digest what authorizes a REPL turn, or return ``None`` when it cannot be read reliably."""
+    if permission_context is None:
+        return None
+    try:
+        session = permission_context.session
+        claims = session.metadata or {}
+        payload = {
+            "tenant": session.tenant_id,
+            "roles": sorted(session.roles),
+            "groups": sorted(claims.get("groups") or []),
+            "programs": sorted(claims.get("programs") or []),
+            "context": dataset_context,
+            "sources": sorted(dataset_manager.list_dataframes()) if dataset_manager else [],
+        }
+        canonical = json.dumps(payload, sort_keys=True, default=str).encode()
+    except Exception:  # noqa: BLE001 - an incomplete authorization view must keep the turn on private scope
+        return None
+    return hashlib.sha256(canonical).hexdigest()
 
 
 @is_authenticated()
@@ -1584,9 +1608,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         agent: AbstractBot,
         request_session: Any,
         dataset_context: Optional[str],
-        turn_scope: contextlib.ExitStack,
+        turn_scope: contextlib.AsyncExitStack,
         *,
         evict_tables: bool = True,
+        repl_key: Optional[Any] = None,
+        permission_context: Optional["PermissionContext"] = None,
     ) -> None:
         """Bind this request's session datasets and REPL to a PandasAgent until ``turn_scope`` closes.
 
@@ -1596,8 +1622,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
             agent: Agent receiving the turn.
             request_session: Request-scoped session storage.
             dataset_context: Effective dataset context, or ``None`` for the default catalog.
-            turn_scope: Exit stack that unbinds the catalog and restores the REPL tool.
+            turn_scope: Async exit stack that unbinds the catalog, restores the REPL tool and closes its clone.
             evict_tables: Drop table frames left by the previous turn; ``False`` when resuming a turn.
+            repl_key: Trusted server-side identity for an agent-scoped REPL lease.
+            permission_context: Effective permissions used to derive the access revision.
         """
         # Import PandasAgent here to avoid circular imports
         from ..bots.data import PandasAgent
@@ -1639,9 +1667,27 @@ class AgentTalk(SafeUploadMixin, BaseView):
         original_pandas_tool = agent._get_python_pandas_tool()
         if original_pandas_tool:
             dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
-            session_pandas_tool = original_pandas_tool.create_session_clone(
-                dataset_manager=dm,
-            )
+            from parrot.tools.pythonpandas import ReplTurn  # noqa: PLC0415 - same lazy pattern as PandasAgent above
+
+            # The turn owns its clone: turn_scope closes it and clears only the hooks installed below.
+            turn = ReplTurn(original_pandas_tool, dm)
+            session_pandas_tool = await turn_scope.enter_async_context(turn)
+            request = getattr(self, "request", None)
+            registry = getattr(request, "app", {}).get("repl_pool_registry")
+            if registry is not None and repl_key is not None and getattr(agent, "_repl_pool_scope", None) == "agent":
+                revision = _repl_access_revision(permission_context, dataset_context, user_dataset_manager)
+                if (
+                    revision is not None
+                    and session_pandas_tool.execution_mode == "worker"
+                    and registry._accepts(
+                        repl_key.agent,
+                        agent._repl_worker_config,
+                        getattr(original_pandas_tool, "_worker_repl_kwargs", None),
+                    )
+                ):
+                    self._schedule_repl_expiry(registry, repl_key, request_session)
+                    ticket = getattr(self, "_repl_ticket", None)
+                    session_pandas_tool._repl_lease_provider = lambda: registry.lease(repl_key, revision, ticket)
             # Bound to this request only; turn_scope unbinds it. The shared registry is never written.
             turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
             if not getattr(agent, "_dataset_router_enabled", False):
@@ -1650,8 +1696,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 turn_scope.enter_context(original_pandas_tool.redirect_to(session_pandas_tool))
             # Point the sync callback and repl_locals at the session tool
             if dm:
-                dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
-                dm.set_repl_locals_getter(session_pandas_tool.snapshot)
+                turn._install_hooks(lambda: self._sync_session_pandas(session_pandas_tool, dm))
             self.logger.debug(
                 "Created session-isolated PythonPandasTool for agent '%s'.",
                 agent.name,
@@ -1665,6 +1710,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
                 user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
                 user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
+
+    @staticmethod
+    def _schedule_repl_expiry(registry: Any, repl_key: Any, request_session: Any) -> None:
+        """Invalidate shared REPL workers when the session says it expires; silent expiry stays with the idle TTL."""
+        created = getattr(request_session, "created", None)
+        max_age = getattr(request_session, "max_age", None)
+        if isinstance(created, (int, float)) and isinstance(max_age, (int, float)) and max_age > 0:
+            registry.schedule_expiry(repl_key, created + max_age)
 
     async def _setup_agent_tools(
         self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
@@ -2320,6 +2373,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
           chunk, tool_event, message, auth_required, suggestions, done / error; the body field wins; any other
           value → HTTP 400.
         """
+        # Ordered before any await: a logout from here on refuses this turn a shared REPL worker.
+        repl_registry = getattr(self.request, "app", {}).get("repl_pool_registry")
+        ticket = self.request.get("repl_ticket") if isinstance(self.request, web.Request) else None
+        if ticket is None and repl_registry is not None:
+            ticket = repl_registry.ticket()
+        self._repl_ticket = ticket
+
         qs = self.query_parameters(self.request)
         method_name = self.request.match_info.get("method_name", None)
 
@@ -2626,6 +2686,26 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
             permission_context = None
 
+        repl_key = None
+        login = getattr(request_session, "session_id", None)
+        # Only the authenticated caller's own turn may lease: logout invalidates by that identity,
+        # so an impersonated (or host-overridden) user_id keeps a private REPL.
+        own_identity = bool(user_id) and str(user_id) == str(resolve_user_id(self.request, request_session))
+        if tenant and own_identity and login and user_session:
+            from parrot.tools.repl_worker.registry import ReplSessionKey  # noqa: PLC0415
+
+            try:
+                repl_key = ReplSessionKey(
+                    agent=agent_name,
+                    tenant=tenant,
+                    principal=user_id,
+                    login=login,
+                    conversation=user_session,
+                )
+            except ValidationError:
+                # The exception text carries identity values, so it is not logged.
+                self.logger.debug("Agent %s: no valid REPL session key; the turn keeps a private REPL", agent_name)
+
         # Load user's tool_manager from session (configured via PATCH).
         # User-defined bots own their own ToolManager in the session cache
         # (built when the bot was instantiated from the DB row), so the
@@ -2751,7 +2831,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
         original_enable_tools = agent.enable_tools
         upload_errors = None
         turn_auth = None
-        turn_scope = contextlib.ExitStack()
+        turn_scope = contextlib.AsyncExitStack()
+        # The turn's failure, handed to turn_scope so a cleanup error never replaces it. The except
+        # branches that return a response swallow it, so sys.exc_info() is empty by the finally.
+        turn_error: Optional[BaseException] = None
         try:
             # --- WebSearchAgent-specific flags ---
             if isinstance(agent, WebSearchAgent):
@@ -2790,7 +2873,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 # ask_human during it is suspended by the HumanInteractionInterrupt handler below, with
                 # this resume's dataset context.
                 await self._bind_session_datasets(
-                    agent, request_session, dataset_context, turn_scope, evict_tables=False
+                    agent,
+                    request_session,
+                    dataset_context,
+                    turn_scope,
+                    evict_tables=False,
+                    repl_key=repl_key,
+                    permission_context=permission_context,
                 )
                 return await self._handle_hitl_resume(
                     hitl_response=hitl_response,
@@ -2800,7 +2889,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     request_session=request_session,
                 )
 
-            await self._bind_session_datasets(agent, request_session, dataset_context, turn_scope)
+            await self._bind_session_datasets(
+                agent,
+                request_session,
+                dataset_context,
+                turn_scope,
+                repl_key=repl_key,
+                permission_context=permission_context,
+            )
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
@@ -2888,12 +2984,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
                         **data,
                     )
                 turn_auth = self._turn_auth_requirement(response)
-        except SessionDeletedError:
+        except SessionDeletedError as exc:
+            turn_error = exc
             return self.error(response={"message": "This conversation was deleted"}, status=410)
         except HydrationUnavailableError as exc:
+            turn_error = exc
             self.logger.error("AgentTalk: conversation history unavailable (fail closed): %s", exc)
             return self.error(response={"message": "Conversation history is temporarily unavailable"}, status=503)
         except (AuthorizationRequired, CredentialRequired) as exc:
+            turn_error = exc
             # Translate the exception into a structured envelope so the web
             # frontend can render a "Connect" pill.  HTTP 200 — the chat call
             # succeeded; the envelope IS the agent's reply.
@@ -2911,6 +3010,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             envelope = AuthRequiredEnvelope(**payload.model_dump(), retry_safe=retry_safe)
             return web.json_response(envelope.model_dump(), status=200)
         except HumanInteractionInterrupt as exc:
+            turn_error = exc
             # FEAT-204: SUSPEND path — the agent's SuspendingWebHumanTool raised
             # this interrupt instead of blocking.  Persist the tool-loop state,
             # rehydrate the interaction, and return a structured paused envelope.
@@ -3020,10 +3120,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
             return web.json_response(paused.model_dump(), status=200)
         except Exception as exc:
+            turn_error = exc
             public = self._public_error_response(exc)
             if public is None:
                 raise
             return public
+        except BaseException as exc:  # cancellation must reach turn_scope too
+            turn_error = exc
+            raise
         finally:
             # Restore agent's original tool_manager
             if user_tool_manager is not None:
@@ -3043,7 +3147,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             try:
                 reset_current_web_session(_hitl_token)
             finally:
-                turn_scope.close()
+                await turn_scope.__aexit__(
+                    None if turn_error is None else type(turn_error),
+                    turn_error,
+                    None if turn_error is None else turn_error.__traceback__,
+                )
         response_time_ms = int((time.perf_counter() - start_time) * 1000)
 
         # Notify WebSocket channel if requested
