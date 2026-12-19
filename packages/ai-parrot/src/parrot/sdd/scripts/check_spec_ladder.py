@@ -18,11 +18,15 @@ RUNGS: tuple[str, ...] = ("R2", "R3", "R4", "R5", "R6", "R7")
 MANIFEST_GLOBS: tuple[str, ...] = ("*pyproject.toml", "*package.json", "*Cargo.toml", "*requirements*.txt", "*go.mod")
 EXIT_BY_STATUS: dict[str, int] = {"pass": 0, "skipped": 0, "fail": 1, "invalid": 2}
 
+_LADDER_LINE = re.compile(rf"^{re.escape(LADDER_HEADING)}[ \t]*$", re.M)
+_SECTION_END = re.compile(r"^#{1,3} ", re.M)
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_COMMENT = re.compile(r"^[ \t]*<!--.*?-->", re.M | re.S)
 _SEPARATOR_ROW = re.compile(r"^\|?[\s|:\-]+\|?$")
 _MODULE_HEADING = re.compile(r"^### Module (\d+)(?::\s*(.*))?$", re.M)
 _PATH_BULLET = re.compile(r"^\s*-\s*\*\*Path\*\*:\s*(.+)$", re.M)
 _BACKTICK = re.compile(r"`([^`]+)`")
-_CITATION = re.compile(r"([A-Za-z0-9_./\-]+):(\d+)")
+_CITATION = re.compile(r"([A-Za-z0-9_./\-]*):(\d+)")
 _DEFERRED = re.compile(r"^\s*-\s*Deferred:", re.M)
 _TOTALS = re.compile(
     r"^Totals:\s*(\d+)\s*modules?\s*—\s*reuse\s+(\d+)\s*·\s*stdlib/platform\s+(\d+)\s*·\s*dependency\s+(\d+)\s*·\s*single change\s+(\d+)\s*·\s*new\s+(\d+)\s*·\s*deferred\s+(\d+)\s*·\s*est\. new LOC\s+~?(\d+)",
@@ -92,7 +96,60 @@ def _split_row(line: str) -> list[str]:
         current.append(ch)
         i += 1
     cells.append("".join(current).strip())
+    if line.startswith("|"):
+        cells = cells[1:]
+    if cells and not cells[-1] and line.endswith("|"):
+        cells = cells[:-1]
     return cells
+
+
+def _mask_fences(spec_md: str) -> str:
+    """Blank fenced code blocks, keeping the line count so offsets by line still match."""
+    fence = ""
+    out: list[str] = []
+    for line in spec_md.splitlines():
+        match = _FENCE.match(line)
+        if fence:
+            if match and match.group(1).startswith(fence) and not match.group(2).strip():
+                fence = ""
+            out.append("")
+        elif match:
+            fence = match.group(1)
+            out.append("")
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _prose(spec_md: str) -> str:
+    """The spec without fenced examples and HTML comments."""
+    return _COMMENT.sub("", _mask_fences(spec_md))
+
+
+def _section(prose: str, heading: str) -> str:
+    """Body under the ``### <heading>`` line, up to the next heading of level 1 to 3."""
+    match = re.search(rf"^### {re.escape(heading)}", prose, re.M)
+    if not match:
+        return ""
+    body = prose[match.end() :]
+    end = _SECTION_END.search(body)
+    return body[: end.start()] if end else body
+
+
+def _table_rows(body: str) -> list[list[str]]:
+    """Cells of every table line in ``body``, without separator rows."""
+    lines = (raw.strip() for raw in body.splitlines())
+    return [_split_row(line) for line in lines if line.startswith("|") and not _SEPARATOR_ROW.match(line)]
+
+
+def _contract_text(spec_md: str) -> str:
+    """The §6 Codebase Contract, fenced signatures included."""
+    masked = _mask_fences(spec_md).split("\n")
+    start = next((i for i, line in enumerate(masked) if re.match(r"## .*Codebase Contract", line)), None)
+    if start is None:
+        return ""
+    end = next((i for i in range(start + 1, len(masked)) if masked[i].startswith("## ")), len(masked))
+    return "\n".join(spec_md.splitlines()[start:end])
 
 
 def _normalize_module_id(text: str) -> str:
@@ -116,55 +173,27 @@ def parse_ladder(spec_md: str) -> list[LadderRow] | None:
     Raises:
         ValueError: The heading exists but a row does not have six cells, or there are no rows.
     """
-    heading_idx = spec_md.find(LADDER_HEADING)
-    if heading_idx < 0:
+    prose = _prose(spec_md)
+    heading = _LADDER_LINE.search(prose)
+    if not heading:
         return None
-    body = spec_md[heading_idx + len(LADDER_HEADING) :]
-    rows: list[LadderRow] = []
-    in_table = False
-    header_seen = False
-    for raw in body.splitlines():
+    table: list[str] = []
+    for raw in prose[heading.end() :].splitlines():
         line = raw.strip()
-        if not line:
-            if in_table:
-                break
-            continue
-        if line.startswith("<!--"):
-            continue
-        if not line.startswith("|"):
-            if in_table:
-                break
-            continue
-        if _SEPARATOR_ROW.match(line):
-            in_table = True
-            continue
+        if line.startswith("|"):
+            table.append(line)
+        elif table or line.startswith("#"):
+            break
+    data = [line for line in table if not _SEPARATOR_ROW.match(line)][1:]  # [0] is the header
+    rows: list[LadderRow] = []
+    for line in data:
         cells = _split_row(line)
         if len(cells) != 6:
-            if not header_seen:
-                # not the ladder table yet; keep scanning
-                continue
             raise ValueError(f"ladder row has {len(cells)} cells, expected 6: {line[:80]}")
-        if cells[0].lower() == "module" and cells[1].lower() == "rung":
-            header_seen = True
-            in_table = True
-            continue
-        if not header_seen:
-            # not the ladder table yet; keep scanning
-            continue
-        if cells[0].startswith("M") and cells[1] in RUNGS:
-            in_table = True
-        elif in_table and rows:
-            # a non-matching row after data rows ends the table
-            break
-        else:
-            # not a ladder data row; keep scanning
-            continue
-        module_cell = cells[0]
-        module_id = _normalize_module_id(module_cell)
-        name = module_cell.split(":", 1)[1].strip() if ":" in module_cell else module_cell
+        name = cells[0].split(":", 1)[1].strip() if ":" in cells[0] else cells[0]
         rows.append(
             LadderRow(
-                module=module_id,
+                module=_normalize_module_id(cells[0]),
                 name=name,
                 rung=cells[1],
                 reuses=cells[2],
@@ -178,122 +207,58 @@ def parse_ladder(spec_md: str) -> list[LadderRow] | None:
     return rows
 
 
-def _read_modules(spec_md: str) -> dict[str, list[str]]:
+def _read_modules(prose: str) -> dict[str, list[str]]:
     """Map ``M<N>`` to the paths in its ``**Path**`` bullet."""
     modules: dict[str, list[str]] = {}
-    for match in _MODULE_HEADING.finditer(spec_md):
-        module_id = f"M{match.group(1)}"
-        start = match.end()
-        next_heading = re.search(r"^### ", spec_md[start:], re.M)
-        end = start + next_heading.start() if next_heading else len(spec_md)
-        block = spec_md[start:end]
-        path_match = _PATH_BULLET.search(block)
-        if path_match:
-            raw = path_match.group(1)
-            paths = [p.strip().strip("`") for p in raw.split(",")]
-            modules[module_id] = [p for p in paths if p]
-        else:
-            modules[module_id] = []
+    for match in _MODULE_HEADING.finditer(prose):
+        block = prose[match.end() :]
+        end = _SECTION_END.search(block)
+        path_match = _PATH_BULLET.search(block[: end.start()] if end else block)
+        raw = path_match.group(1) if path_match else ""
+        paths = _BACKTICK.findall(raw) or [p.strip() for p in raw.split(",")]
+        modules[f"M{match.group(1)}"] = [p for p in paths if p]
     return modules
 
 
-def _read_edit_sites(spec_md: str) -> dict[str, str]:
+def _read_edit_sites(prose: str) -> dict[str, str]:
     """Map each path under ``### Edit Sites`` to ``CREATE`` or ``MODIFY``."""
     edit_sites: dict[str, str] = {}
-    m = re.search(r"^### Edit Sites", spec_md, re.M)
-    if not m:
-        return edit_sites
-    body = spec_md[m.end() :]
-    next_heading = re.search(r"^### ", body, re.M)
-    if next_heading:
-        body = body[: next_heading.start()]
-    for raw in body.splitlines():
-        line = raw.strip()
-        if not line.startswith("|") or _SEPARATOR_ROW.match(line):
+    for cells in _table_rows(_section(prose, "Edit Sites")):
+        if len(cells) < 2 or cells[0].lower() == "file":
             continue
-        cells = _split_row(line)
-        if len(cells) < 2:
-            continue
-        path = cells[0].strip().strip("`")
-        action = cells[1].strip().upper()
-        if path and path.lower() != "file":
-            edit_sites[path] = action
+        for path in _BACKTICK.findall(cells[0]) or [cells[0]]:
+            edit_sites[path] = cells[1].upper()
     return edit_sites
 
 
-def _read_packages(spec_md: str) -> list[str]:
+def _read_packages(prose: str) -> list[str]:
     """Backticked first cells of the table under ``### External Dependencies``."""
-    packages: list[str] = []
-    m = re.search(r"^### External Dependencies", spec_md, re.M)
-    if not m:
-        return packages
-    body = spec_md[m.end() :]
-    next_heading = re.search(r"^### ", body, re.M)
-    if next_heading:
-        body = body[: next_heading.start()]
-    for raw in body.splitlines():
-        line = raw.strip()
-        if not line.startswith("|") or _SEPARATOR_ROW.match(line):
-            continue
-        cells = _split_row(line)
-        if not cells:
-            continue
-        first = cells[0].strip()
-        if first.lower() in ("package", "name", ""):
-            continue
-        bt = _BACKTICK.search(first)
-        packages.append(bt.group(1) if bt else first)
-    return packages
+    rows = _table_rows(_section(prose, "External Dependencies"))
+    return [name for cells in rows if cells for name in _BACKTICK.findall(cells[0])]
 
 
-def _read_tested_modules(spec_md: str) -> list[str]:
+def _read_tested_modules(prose: str) -> list[str]:
     """Normalized Module cells of the table under ``### Unit Tests``."""
-    tested: list[str] = []
-    m = re.search(r"^### Unit Tests", spec_md, re.M)
-    if not m:
-        return tested
-    body = spec_md[m.end() :]
-    next_heading = re.search(r"^### ", body, re.M)
-    if next_heading:
-        body = body[: next_heading.start()]
-    for raw in body.splitlines():
-        line = raw.strip()
-        if not line.startswith("|") or _SEPARATOR_ROW.match(line):
-            continue
-        cells = _split_row(line)
-        if len(cells) < 2:
-            continue
-        module_cell = cells[1].strip()
-        if module_cell.lower() == "module":
-            continue
-        tested.append(_normalize_module_id(module_cell))
-    return tested
+    rows = _table_rows(_section(prose, "Unit Tests"))
+    return [_normalize_module_id(cells[1]) for cells in rows if len(cells) > 1 and cells[1].lower() != "module"]
 
 
-def _read_deferred(spec_md: str) -> int:
+def _read_deferred(prose: str) -> int:
     """Number of ``- Deferred:`` lines under ``### Non-Goals``."""
-    m = re.search(r"^### Non-Goals", spec_md, re.M)
-    if not m:
-        return 0
-    body = spec_md[m.end() :]
-    next_heading = re.search(r"^## ", body, re.M)
-    if next_heading:
-        body = body[: next_heading.start()]
-    return len(_DEFERRED.findall(body))
+    return len(_DEFERRED.findall(_section(prose, "Non-Goals")))
 
 
 def _citations(cell: str) -> list[tuple[str, int]]:
     """Every ``path:NN`` inside backticks in the cell, with continuations."""
     citations: list[tuple[str, int]] = []
+    last_path: str | None = None
     for bt in _BACKTICK.finditer(cell):
-        text = bt.group(1)
-        last_path: str | None = None
-        for m in _CITATION.finditer(text):
+        for m in _CITATION.finditer(bt.group(1)):
             path, line = m.group(1), int(m.group(2))
             if "/" in path or "." in path:
                 last_path = path
                 citations.append((path, line))
-            elif last_path is not None:
+            elif not path and last_path is not None:
                 citations.append((last_path, line))
     return citations
 
@@ -370,6 +335,7 @@ def _check_reuse_evidence(
 ) -> list[LadderFinding]:
     """Return findings for L2."""
     findings: list[LadderFinding] = []
+    contract = _contract_text(spec_md)
     for row in rows:
         if row.rung in ("R2", "R4", "R5"):
             citations = _citations(row.reuses)
@@ -384,7 +350,7 @@ def _check_reuse_evidence(
                 )
             for path, line in citations:
                 target = root / path
-                if not target.is_file():
+                if not target.resolve().is_relative_to(root.resolve()) or not target.is_file():
                     findings.append(
                         LadderFinding(
                             level="error",
@@ -396,7 +362,7 @@ def _check_reuse_evidence(
                     continue
                 try:
                     line_count = len(target.read_text(encoding="utf-8").splitlines())
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     line_count = 0
                 if line_count < line:
                     findings.append(
@@ -409,13 +375,13 @@ def _check_reuse_evidence(
                     )
             if row.rung == "R2":
                 for path, _line in citations:
-                    if path not in edit_sites:
+                    if path not in contract:
                         findings.append(
                             LadderFinding(
                                 level="error",
                                 code="evidence-not-in-contract",
                                 modules=[row.module],
-                                message=f"{row.module} is R2 but cited path {path} does not appear in §6 Edit Sites",
+                                message=f"{row.module} is R2 but cited path {path} does not appear in §6",
                             )
                         )
         if row.rung == "R6":
@@ -461,10 +427,12 @@ def _check_create_rows(
             r7_paths.update(modules.get(row.module, []))
     for path, action in edit_sites.items():
         if action == "CREATE" and path not in r7_paths:
+            owners = [row for row in rows if path in modules.get(row.module, [])]
             findings.append(
                 LadderFinding(
                     level="error",
                     code="create-outside-new-module",
+                    modules=[row.module for row in owners],
                     message=f"`{path}` is CREATE but belongs to no R7 module's **Path** list",
                 )
             )
@@ -482,11 +450,17 @@ def _check_dependencies(rows: list[LadderRow], packages: list[str], root: Path) 
             )
         )
         return findings
-    r7_text = " ".join(row.reuses for row in rows if row.rung == "R7")
+    r7_text = " ".join(f"{r.name} {r.reuses} {r.new_code}" for r in rows if r.rung == "R7")
+    texts: list[str] = []
+    for manifest in manifests:
+        try:
+            texts.append((root / manifest).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+    declared = "\n".join([*texts, r7_text]).lower().replace("_", "-")
     for package in packages:
-        in_manifest = any(package in m for m in manifests)
-        in_r7 = package in r7_text
-        if not in_manifest and not in_r7:
+        name = re.escape(package.lower().replace("_", "-"))
+        if not re.search(rf"(?<![\w.-]){name}(?![\w-])", declared):
             findings.append(
                 LadderFinding(
                     level="error",
@@ -538,7 +512,9 @@ def _check_totals(rows: list[LadderRow], deferred: int, spec_md: str) -> tuple[s
         f"dependency {counts['R5']} · single change {counts['R6']} · new {counts['R7']} · "
         f"deferred {deferred} · est. new LOC {loc_sum}"
     )
-    m = _TOTALS.search(spec_md)
+    prose = _prose(spec_md)
+    heading = _LADDER_LINE.search(prose)
+    m = _TOTALS.search(prose, heading.end() if heading else 0)
     if not m:
         findings.append(LadderFinding(level="error", code="totals-mismatch", message="the `Totals` line is missing"))
         return ladder_line, findings
@@ -582,7 +558,7 @@ def check_ladder(spec_path: Path, root: Path) -> LadderReport:
     """
     try:
         spec_md = spec_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         return LadderReport(
             spec=str(spec_path),
             status="invalid",
@@ -598,11 +574,12 @@ def check_ladder(spec_path: Path, root: Path) -> LadderReport:
         )
     if rows is None:
         return LadderReport(spec=str(spec_path), status="skipped")
-    modules = _read_modules(spec_md)
-    edit_sites = _read_edit_sites(spec_md)
-    packages = _read_packages(spec_md)
-    tested_modules = _read_tested_modules(spec_md)
-    deferred = _read_deferred(spec_md)
+    prose = _prose(spec_md)
+    modules = _read_modules(prose)
+    edit_sites = _read_edit_sites(prose)
+    packages = _read_packages(prose)
+    tested_modules = _read_tested_modules(prose)
+    deferred = _read_deferred(prose)
     findings: list[LadderFinding] = []
     findings.extend(_check_coverage(rows, modules))
     findings.extend(_check_reuse_evidence(rows, spec_md, edit_sites, modules, root))
@@ -631,8 +608,8 @@ def format_report(report: LadderReport) -> str:
         f"{report.spec}: {report.status} — {len(report.rows)} modules, {error_count} error(s), {warning_count} warning(s)"
     ]
     for finding in sorted(report.findings, key=lambda f: (f.level != "error", f.code)):
-        modules = f" {', '.join(finding.modules)}" if finding.modules else ""
-        lines.append(f"  {finding.level.upper():7} {finding.code}:{modules} — {finding.message}")
+        modules = f"{', '.join(finding.modules)} — " if finding.modules else ""
+        lines.append(f"  {finding.level.upper():7} {finding.code}: {modules}{finding.message}")
     if report.ladder_line:
         lines.append(report.ladder_line)
     return "\n".join(lines)
