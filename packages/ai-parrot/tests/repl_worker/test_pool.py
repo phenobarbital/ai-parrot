@@ -299,7 +299,7 @@ class TestRestartLoopVisibility:
 
             assert pool.restart_count("s1") == 3
             assert caplog.text.count("possible restart loop") == 1
-            assert "'s1'" in caplog.text
+            assert "'s1'" not in caplog.text
         finally:
             await pool.shutdown()
 
@@ -1856,3 +1856,47 @@ class TestReplPoolTelemetry:
         assert "other" in reasons
         assert "weird-state" not in states
         assert "other" in states
+
+    async def test_gauges_accept_decrements_with_opentelemetry(self):
+        """A gauge first seen going up still records its way back down."""
+        pytest.importorskip("opentelemetry.sdk")
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import InMemoryMetricReader
+
+        reader = InMemoryMetricReader()
+        telemetry = pool_module._ReplPoolTelemetry()
+        telemetry._otel_checked = telemetry._otel_available = True
+        telemetry._meter = MeterProvider(metric_readers=[reader]).get_meter("parrot.repl_worker")
+
+        telemetry.count("active_leases", "analyst", "agent")
+        telemetry.count("active_leases", "analyst", "agent", value=-1)
+
+        metric = reader.get_metrics_data().resource_metrics[0].scope_metrics[0].metrics[0]
+        assert [point.value for point in metric.data.data_points] == [0]
+
+    async def test_close_reason_and_gauges_are_balanced_after_shutdown(self, monkeypatch, report_dir):
+        """A TTL eviction is counted once by its reason; no gauge or handle outlives the pool."""
+        telemetry = pool_module._ReplPoolTelemetry()
+        telemetry._otel_checked = True
+        monkeypatch.setattr(pool_module, "_telemetry", telemetry)
+        config = WorkerConfig(deadline_ms=5_000, max_workers=1, idle_ttl_seconds=3, prewarm_pool_size=0)
+        pool = WorkerPool(config, output_dir=report_dir)
+        try:
+            handle = await pool.acquire("s1")
+            await handle.wait_ready()
+            await pool.release("s1")
+            pool._report_children_by_state()
+            pool._last_active["s1"] -= config.idle_ttl_seconds + 1
+            await pool._evict_idle()
+        finally:
+            await pool.shutdown()
+
+        totals: dict[tuple[str, str], float] = {}
+        for (name, _agent, _scope, reason, _state), value in telemetry._aggregates.items():
+            totals[(name, reason)] = totals.get((name, reason), 0) + value
+        assert totals[("closes", "idle_ttl")] == 1
+        assert sum(value for (name, _), value in totals.items() if name == "closes") == 1
+        for gauge in ("pools", "children", "tasks"):
+            assert sum(value for (name, _), value in totals.items() if name == gauge) == 0
+        assert not pool._first_release_done and not pool._close_started
+

@@ -345,7 +345,7 @@ class ReplPoolRegistry:
             assignment = self._assignments.get(key)
             if assignment is not None and (assignment.pool is not pool or assignment.revision != revision):
                 # M4: the access revision (or generation) changed — close by reason.
-                _telemetry.count("closes", key.agent, "agent", reason="access_changed")
+                assignment.pool._mark_close(assignment.token, "access_changed")
                 await self._discard(key, assignment)
                 continue
             if assignment is None:
@@ -356,20 +356,15 @@ class ReplPoolRegistry:
                 borrowed = True
                 self._check_fence(key, epoch)
                 if handle.generation != assignment.generation:
-                    # M4: a fresh assignment (new generation) for this identity.
-                    _telemetry.count("cold_starts", key.agent, "agent")
                     assignment.baseline = frozenset(await handle.list_vars())
                     handle.known_vars = []
                     assignment.generation = handle.generation
                 elif not await self._reset(handle, assignment.baseline):
                     borrowed = False
-                    _telemetry.count("closes", key.agent, "agent", reason="reset_failed")
+                    pool._mark_close(assignment.token, "reset_failed")
                     await pool.release(assignment.token)
                     await self._discard(key, assignment)
                     continue
-                else:
-                    # M4: the same generation safely reset and reused.
-                    _telemetry.count("reuse", key.agent, "agent")
                 self._check_fence(key, epoch)
                 return assignment, handle
             except BaseException:
@@ -451,7 +446,7 @@ class ReplPoolRegistry:
         if victims:
             # M4: invalidation closes one worker per victim, by reason.
             for victim in victims:
-                _telemetry.count("closes", victim.pool._telemetry_agent, "agent", reason="invalidated")
+                victim.pool._mark_close(victim.token, "invalidated")
             await self._run_shielded(self._destroy(victims))
 
     @staticmethod

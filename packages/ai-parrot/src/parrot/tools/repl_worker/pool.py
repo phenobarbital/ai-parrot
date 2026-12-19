@@ -76,6 +76,8 @@ _TELEMETRY_REASONS = frozenset(
 
 #: Bounded child lifecycle states exported as telemetry labels.
 _TELEMETRY_STATES = frozenset({"starting", "virgin", "assigned", "retiring"})
+#: Metrics that go up and down; a monotonic counter would drop their decrements.
+_TELEMETRY_GAUGES = frozenset({"children", "active_leases", "pools", "tasks"})
 
 
 class _ReplPoolTelemetry:
@@ -141,7 +143,7 @@ class _ReplPoolTelemetry:
         value: float = 1,
         state: Optional[str] = None,
     ) -> None:
-        """Add ``value`` to a counter (an up-down counter for negative deltas).
+        """Add ``value`` to a counter, or to an up-down counter for the gauge metrics.
 
         The in-memory aggregate is always updated — it backs the structured
         fallback log and is bounded by the spec's fixed dimension sets.
@@ -155,7 +157,7 @@ class _ReplPoolTelemetry:
         try:
             instrument = self._instruments.get(name)
             if instrument is None:
-                if value < 0:
+                if name in _TELEMETRY_GAUGES:
                     instrument = self._meter.create_up_down_counter(
                         f"parrot.repl_worker.{name}", description=f"REPL worker pool {name} gauge delta."
                     )
@@ -389,6 +391,11 @@ class WorkerPool:
         self._telemetry_scope = "turn"
         #: Workers that have completed their first release (first-execution timing).
         self._first_release_done: set[WorkerHandle] = set()
+        #: Last gauge values reported, and when each in-flight close began.
+        self._children_reported: dict[str, int] = {}
+        self._tasks_reported = 0
+        self._counted_live = False
+        self._close_started: dict[WorkerHandle, float] = {}
 
     def _warn_if_executor_undersized(self) -> None:
         """Warn when the shared executor cannot serve every live worker.
@@ -446,6 +453,8 @@ class WorkerPool:
         if self._started or self._closed:
             return
         self._started = True
+        self._counted_live = True
+        _telemetry.count("pools", self._telemetry_agent, self._telemetry_scope)
         loop = asyncio.get_event_loop()
         # FEAT-1046 (spec §2 A): pool background work must never capture the
         # caller's contextvars — a request-scoped ContextVar set by whichever
@@ -498,6 +507,7 @@ class WorkerPool:
 
     def _release_slot(self, handle: WorkerHandle) -> None:
         """Return the slot of a worker whose exit is confirmed (at most once)."""
+        self._first_release_done.discard(handle)
         budget = self._slots.pop(handle, None)
         if budget is not None:
             self._unreserve(budget)
@@ -517,6 +527,7 @@ class WorkerPool:
         """
         task = self._retiring.get(handle)
         if task is None:
+            self._close_started.setdefault(handle, time.monotonic())
             task = asyncio.get_event_loop().create_task(handle.retire(deadline=deadline), context=contextvars.Context())
             self._retiring[handle] = task
             task.add_done_callback(functools.partial(self._retire_done, handle), context=contextvars.Context())
@@ -533,7 +544,15 @@ class WorkerPool:
             # exit is confirmed (TASK-6583's handle._retirement_outcome /
             # _retirement_elapsed; a bare kill() records neither).
             outcome = getattr(handle, "_retirement_outcome", None)
-            _telemetry.count("closes", self._telemetry_agent, self._telemetry_scope, reason=outcome or "killed")
+            reason = getattr(handle, "_close_reason", None) or outcome or "killed"
+            _telemetry.count("closes", self._telemetry_agent, self._telemetry_scope, reason=reason)
+            started = self._close_started.pop(handle, None)
+            if started is not None:
+                elapsed_close = time.monotonic() - started
+                _telemetry.observe("close", elapsed_close, self._telemetry_agent, self._telemetry_scope, reason=reason)
+            if outcome == "overdue":
+                logger.error("WorkerPool: overdue cleanup of a retired worker")
+                _telemetry.count("overdue_cleanups", self._telemetry_agent, self._telemetry_scope, reason="overdue")
             elapsed = getattr(handle, "_retirement_elapsed", None)
             if outcome is not None and elapsed is not None:
                 _telemetry.observe("retirement", elapsed, self._telemetry_agent, self._telemetry_scope, reason=outcome)
@@ -542,10 +561,17 @@ class WorkerPool:
         """Like :meth:`_begin_retire`, but for an immediate forced kill."""
         task = self._retiring.get(handle)
         if task is None:
+            self._close_started.setdefault(handle, time.monotonic())
             task = asyncio.get_event_loop().create_task(handle.kill(), context=contextvars.Context())
             self._retiring[handle] = task
             task.add_done_callback(functools.partial(self._retire_done, handle), context=contextvars.Context())
         return task
+
+    def _mark_close(self, session_id: str, reason: str) -> None:
+        """Record why ``session_id``'s worker is about to close (the first reason wins)."""
+        handle = self._sessions.get(session_id)
+        if handle is not None and getattr(handle, "_close_reason", None) is None:
+            handle._close_reason = reason
 
     def _drain_deadline(self) -> float:
         """Absolute deadline of a retirement starting now."""
@@ -714,14 +740,18 @@ class WorkerPool:
             "assigned": len(self._sessions),
             "retiring": len(self._retiring),
         }
-        last = getattr(self, "_children_reported", None)
-        if last is None:
-            last = dict.fromkeys(current, 0)
         for state, count in current.items():
-            delta = count - last.get(state, 0)
+            delta = count - self._children_reported.get(state, 0)
             if delta:
                 _telemetry.count("children", self._telemetry_agent, self._telemetry_scope, value=delta, state=state)
         self._children_reported = current
+        owned = [self._maintenance_task, *self._background_tasks]
+        owned += [getattr(h, "_stdio_task", None) for h in (*self._sessions.values(), *self._prewarmed)]
+        live = sum(1 for task in owned if isinstance(task, asyncio.Task) and not task.done())
+        if live != self._tasks_reported:
+            delta = live - self._tasks_reported
+            _telemetry.count("tasks", self._telemetry_agent, self._telemetry_scope, value=delta)
+            self._tasks_reported = live
 
     async def _evict_idle(self) -> None:
         """Unmap and retire any session worker idle longer than `idle_ttl_seconds`.
@@ -746,10 +776,13 @@ class WorkerPool:
                     self._restarts.pop(session_id, None)
                     if handle is not None:
                         logger.info("WorkerPool: evicting an idle session (TTL exceeded)")
+                        handle._close_reason = "idle_ttl"
                         tasks.append(self._begin_retire(handle, deadline))
             if not self._sessions and now - self._last_used > self._config.idle_ttl_seconds and self._prewarmed:
                 logger.info("WorkerPool: evicting %d prewarmed spare(s) of an idle pool", len(self._prewarmed))
-                tasks.extend(self._begin_retire(handle, deadline) for handle in self._prewarmed)
+                for handle in self._prewarmed:
+                    handle._close_reason = "spare_evicted"
+                    tasks.append(self._begin_retire(handle, deadline))
                 self._prewarmed.clear()
         if tasks:
             # `wait` never cancels the retirements if this sweep is cancelled;
@@ -772,6 +805,8 @@ class WorkerPool:
         if available >= reserve:
             return
         async with self._lock:
+            for handle in self._prewarmed:
+                handle._close_reason = "pressure"
             tasks = [self._begin_kill(handle) for handle in self._prewarmed]
             self._prewarmed.clear()
         if tasks:
@@ -794,6 +829,7 @@ class WorkerPool:
                 self._retire_on_release.pop(session_id, None)
                 self._restarts.pop(session_id, None)
                 logger.info("WorkerPool: evicting an idle session (host memory pressure)")
+                handle._close_reason = "pressure"
                 task = self._begin_retire(handle, self._drain_deadline())
             await asyncio.wait({task})
 
@@ -846,7 +882,7 @@ class WorkerPool:
         seconds in complete silence (FEAT-500 G5). Restarts are kept in a
         `_RESTART_WINDOW_S` sliding window; crossing
         `_RESTART_LOOP_THRESHOLD` logs one warning naming the session and the
-        dead worker's exit code / stderr tail — and, when the observer
+        dead worker's exit code — and, when the observer
         recorded one, its memory cause (FEAT-521) — so the real cause is
         visible.
 
@@ -862,19 +898,17 @@ class WorkerPool:
         self._restarts[session_id] = recent
         if len(recent) < _RESTART_LOOP_THRESHOLD:
             return
-        exit_code, stderr_tail = dead.death_summary()
+        exit_code, _stderr_tail = dead.death_summary()  # worker output may carry code or data
         memory_note = ""
         if dead.observer is not None and dead.observer.memory_verdict is not None:
             verdict = dead.observer.memory_verdict
             memory_note = f", memory cause: rss={verdict.rss} limit={verdict.limit}"
         logger.warning(
-            "WorkerPool: session %r restarted %d times in the last %ds — possible "
-            "restart loop (last worker exit code=%s, stderr tail=%r%s)",
-            session_id,
+            "WorkerPool: a session restarted %d times in the last %ds — possible "
+            "restart loop (last worker exit code=%s%s)",
             len(recent),
             int(_RESTART_WINDOW_S),
             exit_code,
-            stderr_tail,
             memory_note,
         )
 
@@ -1015,6 +1049,7 @@ class WorkerPool:
             self._record_restart(session_id, existing)
             self._sessions.pop(session_id, None)
             self._last_active.pop(session_id, None)
+            _telemetry.count("closes", self._telemetry_agent, self._telemetry_scope, reason="crash")
             self._release_slot(existing)
         if self._prewarmed:
             # Consuming a spare spawns nothing: its slot moves with it.
@@ -1207,6 +1242,8 @@ class WorkerPool:
             self._retire_on_release.clear()
             self._borrows.clear()
             for handle in handles:
+                if getattr(handle, "_close_reason", None) is None:
+                    handle._close_reason = "shutdown"
                 self._begin_retire(handle, deadline)
             # Includes retirements already in flight (eviction, `retire_session`).
             reap_tasks = list(self._retiring.values())
@@ -1214,7 +1251,7 @@ class WorkerPool:
         if reap_tasks:
             _, pending = await asyncio.wait(reap_tasks, timeout=max(0.0, deadline - time.monotonic()))
             if pending or time.monotonic() >= deadline:
-                logger.warning(
+                logger.error(
                     "WorkerPool: overdue cleanup — %d of %d worker(s) still exiting after the "
                     "%.3fs drain budget; waiting for confirmed exit",
                     len(pending),
@@ -1244,6 +1281,11 @@ class WorkerPool:
                 self._ceiling,
             )
             _telemetry.count("cap_breaches", self._telemetry_agent, self._telemetry_scope)
+        # M4: bring the gauges back to zero before the final flush.
+        self._report_children_by_state()
+        if self._counted_live:
+            self._counted_live = False
+            _telemetry.count("pools", self._telemetry_agent, self._telemetry_scope, value=-1)
         # M4: final structured aggregate flush when OTel is unavailable.
         _telemetry.log_aggregates(force=True)
 
