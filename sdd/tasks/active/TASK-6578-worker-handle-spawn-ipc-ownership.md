@@ -312,3 +312,8 @@ When you pick up this task:
 **Notes**: What was implemented, any deviations from scope, issues encountered.
 
 **Deviations from spec**: none | describe if any
+
+**Blocked 2026-12-19 (execution 85f2ce71-7a56-4d0b-8744-819a1b8730f9), NOT closed.**
+Engine validation fails because `tests/repl_worker/conftest.py` writes under the primary checkout's
+`static/`, read-only in the sandbox (issue:43b5b164f696). No review has been recorded.
+Code is NOT merged. It is held for recovery review (kimi-k3; attempts 1af4b93bde5249708586c2d113d68c09 and e8e0d8bb50bc49bdb8ee0ddc3d38d629); do not discard. `test_transport.py` passes (9) on attempt 2 with a writable `STATIC_DIR`.

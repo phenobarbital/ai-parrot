@@ -250,3 +250,8 @@ When you pick up this task:
 **Notes**: What was implemented, any deviations from scope, issues encountered.
 
 **Deviations from spec**: none | describe if any
+
+**Blocked 2026-12-19 (execution 85f2ce71-7a56-4d0b-8744-819a1b8730f9), NOT closed.**
+Engine validation fails because `tests/repl_worker/conftest.py` writes under the primary checkout's
+`static/`, read-only in the sandbox (issue:43b5b164f696). No review has been recorded.
+Code is already merged on the feature branch (ergo, us.amazon.ergo-1.0): do not re-implement. `test_transport.py` passes (7) with a writable `STATIC_DIR`.
