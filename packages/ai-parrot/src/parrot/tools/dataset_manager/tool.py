@@ -3118,7 +3118,7 @@ class DatasetManager(AbstractToolkit):
             self._snapshot_seeds.pop(name, None)
         return tuple(sorted(released))
 
-    def _record_catalog_adoption(self, *, hits: int, misses: int, wait_ms: float) -> None:
+    def _record_catalog_adoption(self, *, hits: int, misses: int) -> None:
         """Count eligible entries only. Never record names, filters or policy outcomes."""
         from parrot.observability.turn import current_turn_recorder
 
@@ -3127,7 +3127,6 @@ class DatasetManager(AbstractToolkit):
             return
         recorder.add("dataset_cache_hits", hits)
         recorder.add("dataset_cache_misses", misses)
-        recorder.add("snapshot_wait_ms", wait_ms)
 
     async def seed_public_snapshot(self, cache: CatalogSnapshotCache) -> Tuple[str, ...]:
         """Adopt only exact authorized bindings, drop obsolete seeds and preserve local replacements. Fail closed.
@@ -3152,9 +3151,7 @@ class DatasetManager(AbstractToolkit):
             return ()
         if not isinstance(cache, CatalogSnapshotCache):
             return ()
-        wait_started = time.perf_counter()
         stored_rows = await self._load_stored_catalog_rows()
-        wait_ms = (time.perf_counter() - wait_started) * 1000
         adopted: list[str] = []
         hits = 0
         misses = 0
@@ -3201,7 +3198,7 @@ class DatasetManager(AbstractToolkit):
             adopted.append(name)
             hits += 1
         if hits or misses:
-            self._record_catalog_adoption(hits=hits, misses=misses, wait_ms=wait_ms)
+            self._record_catalog_adoption(hits=hits, misses=misses)
         return tuple(sorted(adopted))
 
     async def load_catalog(self, caller: CallerScope | None = None) -> list[str]:

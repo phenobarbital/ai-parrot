@@ -18,7 +18,7 @@ from parrot.datacatalog.store import InMemoryCatalogStore
 from parrot.handlers.datasets import _clone_entry
 from parrot.handlers.scope import EMPTY_SCOPE
 from parrot.handlers.user_objects import UserObjectsHandler
-from parrot.observability.turn import capture_turn_performance
+from parrot.observability.turn import TurnPerformanceMetrics, capture_turn_performance
 from parrot.skills.store import SkillRegistry
 from parrot.tools.dataset_manager import DatasetEntry, DatasetManager
 from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
@@ -645,13 +645,13 @@ class TestTurnDataPhases:
         """Eligible outcomes count, while a bypass leaves cache fields absent."""
         manager = DatasetManager(generate_guide=False)
         with capture_turn_performance() as recorder:
-            manager._record_catalog_adoption(hits=2, misses=1, wait_ms=12.5)
+            manager._record_catalog_adoption(hits=2, misses=1)
 
         summary = recorder.summary
         assert summary is not None
         assert summary.dataset_cache_hits == 2
         assert summary.dataset_cache_misses == 1
-        assert summary.snapshot_wait_ms == 12.5
+        assert summary.snapshot_wait_ms is None
 
         cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=True))
         with capture_turn_performance() as bypass_recorder:
@@ -677,13 +677,61 @@ class TestTurnDataPhases:
 
     @pytest.mark.asyncio
     async def test_two_sessions_cold_then_warm(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Owner preload fetches twice; warm session adoption records two hits and no fetch."""
+        """Only the session joining a blocked shared load records wait time; a warm row read records none."""
+        from parrot.bots.data import PandasAgent
+
         fetches = _count_slug_fetches(monkeypatch)
         store = await _public_slug_store()
-        policy = DatasetCachePolicy(enabled=True)
-        cache = await _published_public_cache(store, policy)
+        policy = DatasetCachePolicy(enabled=True, load_timeout_seconds=60.0)
+        owner = object.__new__(PandasAgent)
+        owner.__dict__["_agent_dataset_manager"] = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+        owner.__dict__["_agent_dataset_manager"].dataset_cache_policy = policy
+        owner.__dict__["_catalog_snapshot_cache"] = None
+        owner.__dict__["_catalog_snapshot_owner"] = None
+        owner.__dict__["_catalog_snapshot_jobs"] = set()
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        await owner._start_catalog_snapshots()  # preload publishes the public versions
+        cache = owner.__dict__["_catalog_snapshot_cache"]
+        assert cache is not None
+        preload = owner.__dict__.get("_catalog_snapshot_loading")
+        if preload is not None:
+            await preload
         assert sorted(fetches) == ["public_sales", "public_visits"]
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
 
+        # Cold: two sessions drive one blocked shared load; only the joiner records wait time.
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        owner.__dict__.pop("_catalog_snapshot_loading", None)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _gated_refresh(manager: DatasetManager) -> frozenset[str]:
+            entered.set()
+            await release.wait()
+            return frozenset()
+
+        monkeypatch.setattr(cache, "refresh", _gated_refresh)
+
+        async def _measure_publish() -> TurnPerformanceMetrics | None:
+            """Measure one publish call in its own turn; nested captures would share a recorder."""
+            with capture_turn_performance() as recorder:
+                await owner._publish_catalog_snapshots()
+            return recorder.summary
+
+        starter = asyncio.create_task(_measure_publish())
+        await entered.wait()
+        joiner = asyncio.create_task(_measure_publish())
+        await asyncio.sleep(0)  # the joiner is now waiting on the live owner task
+        release.set()
+        starter_summary = await starter
+        joiner_summary = await joiner
+        monkeypatch.undo()
+        assert starter_summary is not None and joiner_summary is not None
+        assert starter_summary.snapshot_wait_ms is None  # the starter owns the load; it never joins one
+        assert joiner_summary.snapshot_wait_ms is not None and joiner_summary.snapshot_wait_ms >= 0.0
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
+
+        # Warm: two sessions adopt the published versions; a warm row read contributes no shared wait.
         summaries = []
         for _ in range(2):
             with capture_turn_performance() as recorder:
@@ -699,6 +747,7 @@ class TestTurnDataPhases:
             assert summary.dataset_cache_hits == 2
             assert summary.dataset_cache_misses == 0
             assert summary.dataset_fetch_ms is None
+            assert summary.snapshot_wait_ms is None
 
         session_without_collection = await UserObjectsHandler().configure_dataset_manager(
             {}, _catalog_agent(store, policy)
@@ -706,13 +755,13 @@ class TestTurnDataPhases:
         session_without_collection.dataset_cache_policy = policy
         assert await session_without_collection.seed_public_snapshot(cache) == ("sales", "visits")
         assert sorted(fetches) == ["public_sales", "public_visits"]
-        await cache.close()
+        await owner._close_catalog_snapshots()
 
     def test_no_caller_information_serialized(self) -> None:
         """The fixed summary contains no caller, tenant, dataset, or model identifiers."""
         registry = object.__new__(SkillRegistry)
         with capture_turn_performance() as recorder:
-            DatasetManager(generate_guide=False)._record_catalog_adoption(hits=1, misses=0, wait_ms=1.0)
+            DatasetManager(generate_guide=False)._record_catalog_adoption(hits=1, misses=0)
             registry._record_encoder_acquisition(reused=True, elapsed_ms=2.0)
 
         summary = recorder.summary
