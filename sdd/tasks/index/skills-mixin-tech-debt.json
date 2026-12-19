@@ -77,7 +77,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -87,8 +87,9 @@
       "parallelism_notes": "needs SkillEncoderPin (claim/release_if_unclaimed/release) that TASK-6653 creates in embeddings/registry.py; first editor of skills/store.py, skills/mixin.py (line 556) and tests/unit/test_skill_tenant_store.py",
       "assigned_to": null,
       "started_at": "2026-12-19T10:28:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6654-store-bounded-executor-pin-borrowing.md"
+      "completed_at": "2026-12-19T10:45:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6654-store-bounded-executor-pin-borrowing.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6655",
