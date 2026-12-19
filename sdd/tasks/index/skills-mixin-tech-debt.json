@@ -58,14 +58,14 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: first and only task on embeddings/registry.py, tests/embeddings/test_registry.py and test_matryoshka_registry.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6653-registry-pin-fork-dispose-cache-key.md"
     },
@@ -76,7 +76,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -85,7 +85,7 @@
       "parallel": true,
       "parallelism_notes": "needs SkillEncoderPin (claim/release_if_unclaimed/release) that TASK-6653 creates in embeddings/registry.py; first editor of skills/store.py, skills/mixin.py (line 556) and tests/unit/test_skill_tenant_store.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6654-store-bounded-executor-pin-borrowing.md"
     },
@@ -96,7 +96,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -105,7 +105,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6654 done first: both modify skills/store.py, and the dimension probe runs through the _run_gated that TASK-6654 rewrites",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6655-store-clean-configure-filtered-search.md"
     },
@@ -116,7 +116,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -125,7 +125,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6655 done first: the string skill_embedding_model takes the configure() path TASK-6655 changes (store.py), and skills/mixin.py was last edited by TASK-6654 (serialized through TASK-6655)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6656-mixin-agent-id-identity.md"
     },
@@ -136,7 +136,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -146,7 +146,7 @@
       "parallel": true,
       "parallelism_notes": "needs search_skills(min_similarity, exclude_names, count_access) from TASK-6655 (store.py) and TASK-6656 done first: both modify skills/mixin.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6657-routing-trust-boundary.md"
     },
@@ -157,7 +157,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -166,7 +166,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6657 done first: both modify skills/mixin.py (skill_load_report); models.py, file_registry.py, the Studio handlers and their tests are touched by no other task",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6658-load-report-studio-agent-limit.md"
     },
@@ -177,7 +177,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -189,7 +189,7 @@
       "parallel": true,
       "parallelism_notes": "documents CacheKey/SkillEncoderPin (TASK-6653), the bounded executor and borrow_encoder_from (TASK-6654), _skill_identity and the legacy fallback (TASK-6656) and RoutedSkill.untrusted (TASK-6657); edits only the four wiki pages, which no other task touches",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T10:28:58+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6659-documentation.md"
     }
