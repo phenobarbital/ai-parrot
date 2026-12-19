@@ -2450,8 +2450,7 @@ class DatasetManager(AbstractToolkit):
         if not entries:
             return False
         return all(
-            item.entry.payload.kind == "table" and item.entry.connection_env == connection_env
-            for item in entries
+            item.entry.payload.kind == "table" and item.entry.connection_env == connection_env for item in entries
         )
 
     @staticmethod
@@ -2508,9 +2507,7 @@ class DatasetManager(AbstractToolkit):
             expanded.validate_against(dict(member_kinds), set(time_dimensions))
             if any(member_kinds.get(name) != "metric" for name in expanded.metrics):
                 return False
-            if any(
-                member_kinds.get(name) not in {"dimension", "time_dimension"} for name in expanded.dimensions
-            ):
+            if any(member_kinds.get(name) not in {"dimension", "time_dimension"} for name in expanded.dimensions):
                 return False
             if any(member_kinds.get(item.name) != "time_dimension" for item in expanded.time_dimensions):
                 return False
@@ -2534,9 +2531,7 @@ class DatasetManager(AbstractToolkit):
             return []
         visible: list[str] = []
         for saved in loaded.policy.saved_queries:
-            if cls._semantic_query_visible(
-                toolkit, model, saved.query, roles, member_kinds, time_dimensions
-            ):
+            if cls._semantic_query_visible(toolkit, model, saved.query, roles, member_kinds, time_dimensions):
                 visible.append(saved.name)
         return sorted(visible)
 
@@ -2570,9 +2565,7 @@ class DatasetManager(AbstractToolkit):
         time_dimensions = {member.name for member in loaded.members if member.kind == "time_dimension"}
         permission_context = caller.permission_context
         roles = frozenset(permission_context.roles) if permission_context is not None else caller.roles
-        if not cls._semantic_query_visible(
-            toolkit, model, query, roles, member_kinds, time_dimensions
-        ):
+        if not cls._semantic_query_visible(toolkit, model, query, roles, member_kinds, time_dimensions):
             raise ValueError("invalid_semantic_requirement: default_query")
 
     async def _bind_semantic_datasets(self, caller: CallerScope) -> list[str]:
@@ -2612,9 +2605,7 @@ class DatasetManager(AbstractToolkit):
             try:
                 if not self._semantic_alias_available(alias):
                     raise ValueError("semantic alias conflicts with an existing dataset")
-                publication, view = await self.data_catalog.resolve_semantic_binding(
-                    caller, requirement.catalog_ref
-                )
+                publication, view = await self.data_catalog.resolve_semantic_binding(caller, requirement.catalog_ref)
                 payload = publication.entry.payload
                 validate_publication(self._semantic_toolkit, payload)
                 model = payload.model
@@ -2626,9 +2617,7 @@ class DatasetManager(AbstractToolkit):
                     raise ValueError("semantic binding connection does not match the catalog")
                 # Bind only when the live manifest is authorized; discovery rechecks it.
                 await self._semantic_toolkit._pbac.authorize_manifest(caller.permission_context, loaded)
-                self._validate_semantic_default_query(
-                    self._semantic_toolkit, model, requirement.default_query, caller
-                )
+                self._validate_semantic_default_query(self._semantic_toolkit, model, requirement.default_query, caller)
                 binding = SemanticBinding(
                     catalog=self.data_catalog,
                     catalog_ref=requirement.catalog_ref,
@@ -2691,11 +2680,7 @@ class DatasetManager(AbstractToolkit):
             bound_context = current_pctx()
             if bound_context is not None and bound_context != permission_context:
                 return unavailable
-            scope = (
-                contextlib.nullcontext()
-                if bound_context is not None
-                else bind_semantic_context(permission_context)
-            )
+            scope = contextlib.nullcontext() if bound_context is not None else bind_semantic_context(permission_context)
             async with scope:
                 toolkit = source.toolkit
                 model = source.model
@@ -2707,12 +2692,8 @@ class DatasetManager(AbstractToolkit):
                 metric_rows = await toolkit.list_metrics(model)
                 dimension_rows = await toolkit.get_dimensions(model)
                 member_kinds = {member.name: member.kind for member in loaded.members}
-                time_dimensions = {
-                    member.name for member in loaded.members if member.kind == "time_dimension"
-                }
-                saved_queries = self._semantic_saved_query_names(
-                    toolkit, model, roles, member_kinds, time_dimensions
-                )
+                time_dimensions = {member.name for member in loaded.members if member.kind == "time_dimension"}
+                saved_queries = self._semantic_saved_query_names(toolkit, model, roles, member_kinds, time_dimensions)
         except Exception:  # noqa: BLE001 - hidden and unknown are indistinguishable
             return unavailable
         metrics = sorted(
