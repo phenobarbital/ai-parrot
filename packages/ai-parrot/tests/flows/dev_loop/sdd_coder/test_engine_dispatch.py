@@ -1063,7 +1063,8 @@ class TestComplexityDispatchAdmission:
         assert task_result.outcome == "failed"
         assert task_result.native_retry is None
         assert len(task_result.attempts) == 1
-        assert "standard_seat_unavailable" in task_result.diagnostics
+        assert "strong_seat_unavailable" in task_result.diagnostics
+        assert "standard_seat_unavailable" not in task_result.diagnostics
 
     @staticmethod
     def _escalation_roster(*, with_strong: bool = True) -> RosterConfig:
@@ -1110,50 +1111,107 @@ class TestComplexityDispatchAdmission:
         assert "TASK-0001" in warnings[0] and first in warnings[0] and "strong" in warnings[0]
 
     async def test_fidelity_violation_escalates_standard_task(self, git_sandbox_feature, noop_probe, monkeypatch):
-        """FEAT-1040: a plain seat's fidelity violation escalates without suspending; no strong seat -> unchanged."""
+        """FEAT-1050: a plain seat's fidelity violation that left work is held; a reviewed redispatch escalates it."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.models import RecoveryPathDisposition, RecoveryResolution
+
         worktree, _fb, base_path, _ix = git_sandbox_feature
-        with_strong = SddCoderEngine(
+        fake = fake_builder_factory({"nova": "extra", "google-compat": "extra"})
+        engine = SddCoderEngine(
             roster=self._escalation_roster(),
             probe=noop_probe,
             worktree_base_path=str(base_path),
-            dispatcher_builder=fake_builder_factory({"nova": "extra", "google-compat": "extra"}),
+            dispatcher_builder=fake,
         )
         classify_calls: list = []
 
         async def spy(**kwargs):
             classify_calls.append(kwargs)
 
-        monkeypatch.setattr(with_strong, "_classify_and_suspend", spy)
-        await with_strong.plan("demo", str(worktree))
-        ctx = await with_strong._resolve_feature("demo", str(worktree))  # noqa: SLF001
-        task = next(t for c in (await with_strong.plan("demo", str(worktree))).chunks for t in c.tasks)
-        plain = next(s for s in with_strong.seats if s.label == task.seat_label)
+        monkeypatch.setattr(engine, "_classify_and_suspend", spy)
+        real_consolidate = engine._consolidate  # noqa: SLF001
+        violated: list = []
 
-        async def fidelity_consolidate(ctx_, manager, task_, *, branch, path):
-            return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+        async def fidelity_once(ctx_, manager, task_, *, branch, path):
+            if not violated:
+                violated.append(branch)
+                return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+            return await real_consolidate(ctx_, manager, task_, branch=branch, path=path)
 
-        monkeypatch.setattr(with_strong, "_consolidate", fidelity_consolidate)
-        result = await with_strong._run_task_attempts(ctx, task, plain, job_id="job-1")  # noqa: SLF001
-        assert len(result.attempts) == 2
-        assert result.attempts[1].seat_label == "strong"
-        assert result.attempts[1].escalated_from == plain.label
-        assert "fidelity_violation" in result.attempts[0].error
+        monkeypatch.setattr(engine, "_consolidate", fidelity_once)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        plan = await engine.plan("demo", str(worktree), execution_id=exec_id)
+        planned = next(t for c in plan.chunks for t in c.tasks if t.task_id == "TASK-0001")
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        held = (await engine.wait(job.job_id, 10)).tasks[0]
+        assert held.outcome == "failed"
+        assert held.recovery_state == "captured"
+        assert held.attempt_uid
+        assert [a.seat_label for a in held.attempts] == [planned.seat_label]
+        assert "recovery_held" in held.diagnostics
         assert classify_calls == []
 
-        # No strong MCP seat: the original fidelity result is returned unchanged.
+        items, cursor = [], None
+        while True:
+            last = await engine.recovery_report("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, cursor)
+            items += last["items"]
+            cursor = last["cursor"]
+            if cursor is None:
+                break
+        resolution = RecoveryResolution(
+            report_ref=last["report_ref"],
+            snapshot_digest=last["snapshot_digest"],
+            revision=last["revision"],
+            request_id="req-redispatch-0001",
+            decision="redispatch",
+            repair_unsuitable="the plain seat went outside the task scope",
+            reason="hand the declared deliverable to another seat",
+            review_evidence="read every page",
+            paths=[
+                RecoveryPathDisposition(
+                    path=i["path"],
+                    layer=i["layer"],
+                    action="reuse" if i["path"] == "pkg/t1.py" else "exclude",
+                    reason="reviewed",
+                )
+                for i in items
+            ],
+            remaining_work="the rest of the task remains",
+        )
+        out = await engine.resolve_recovery("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, resolution)
+        assert out["receipt"]["decision"] == "redispatch"
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        replacement = (await engine.wait(job.job_id, 10)).tasks[0]
+        assert replacement.outcome == "merged", replacement.diagnostics
+        assert [a.seat_label for a in replacement.attempts] == ["strong"]
+        assert replacement.attempts[0].escalated_from == planned.seat_label
+        assert classify_calls == []
+
+        # No strong seat: the hold is the same (another task; TASK-0001 is merged by now).
         no_strong = SddCoderEngine(
             roster=self._escalation_roster(with_strong=False),
             probe=noop_probe,
             worktree_base_path=str(base_path),
             dispatcher_builder=fake_builder_factory({}),
         )
-        await no_strong.plan("demo", str(worktree))
-        ctx2 = await no_strong._resolve_feature("demo", str(worktree))  # noqa: SLF001
+
+        async def fidelity_consolidate(ctx_, manager, task_, *, branch, path):
+            return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+
+        monkeypatch.setattr(no_strong, "_classify_and_suspend", spy)
         monkeypatch.setattr(no_strong, "_consolidate", fidelity_consolidate)
-        plain2 = next(s for s in no_strong.seats if s.label == task.seat_label)
-        result2 = await no_strong._run_task_attempts(ctx2, task, plain2, job_id="job-2")  # noqa: SLF001
-        assert result2.outcome == "fidelity_violation"
-        assert len(result2.attempts) == 1
+        exec_id = str(uuid.uuid4())
+        await no_strong.begin_execution("demo", str(worktree), exec_id)
+        job = await no_strong.run_chunk("demo", str(worktree), ["TASK-0002"], execution_id=exec_id)
+        held = (await no_strong.wait(job.job_id, 10)).tasks[0]
+        assert held.outcome == "failed"
+        assert held.recovery_state == "captured"
+        assert held.attempt_uid
+        assert len(held.attempts) == 1
+        assert "recovery_held" in held.diagnostics
+        assert classify_calls == []
 
     async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""

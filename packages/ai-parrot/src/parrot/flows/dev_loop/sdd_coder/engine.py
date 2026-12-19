@@ -2525,6 +2525,28 @@ class SddCoderEngine:
         assessment = plan.assessments.get(task.task_id)
         return assessment is not None and assessment.classification == "standard"
 
+    async def _reviewed_escalation(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        *,
+        execution_id: Optional[str],
+        pool: Optional["ExecutionPool"],
+    ) -> str:
+        """Original seat label if a reviewed redispatch moves a standard task to a strong seat, else "" (FEAT-1050)."""
+        policy = self.roster.complexity
+        if not policy.strong_models or not is_strong_seat(seat, policy):
+            return ""
+        seed = await self._reviewed_seed(ctx, task, execution_id)
+        if not seed or seed["decision"] != "redispatch" or not seed["seat"] or seed["seat"] == seat.label:
+            return ""
+        seats = pool.seats if pool is not None else self.seats
+        original = next((s for s in seats if s.label == seed["seat"]), None)
+        if original is None or not await self._escalates(ctx, task, original, execution_id=execution_id):
+            return ""
+        return seed["seat"]
+
     @staticmethod
     def _worker_id(task_id: str, attempt: int, execution_id: Optional[str]) -> str:
         """Centralized worker id: `TASK-N.a<attempt>[.<execution_uuid_hex>]` (spec §2 Execution lifecycle).
@@ -4837,6 +4859,11 @@ class SddCoderEngine:
                             f"eligible for {assessment.classification} task {task.task_id}",
                             task_id=task.task_id,
                         )
+                if not escalated_from and not repair_from:
+                    # FEAT-1050: must run before the seed install below (seeded.json hides the seed).
+                    escalated_from = await self._reviewed_escalation(
+                        ctx, task, seat, execution_id=execution_id, pool=pool
+                    )
                 if (
                     assessment is not None
                     and assessment.classification == "standard"
@@ -5452,6 +5479,10 @@ class SddCoderEngine:
         timeout. A busy native seat is treated as unavailable and the caller
         emits the explicit `complex_model_unavailable` block instead.
 
+        Only complex/unknown tasks reach this selector: a standard task never gets a native
+        handoff (FEAT-987). With ``strong_models`` set, a failed standard task escalates to a
+        strong MCP seat only (FEAT-1040) and gets ``strong_seat_unavailable`` when none is left.
+
         Args:
             pool: The execution pool; None (legacy path) always yields None.
             tried_seats: Seat labels already attempted for this task.
@@ -5482,8 +5513,9 @@ class SddCoderEngine:
 
         `eligible_labels` (FEAT-561), when given, additionally restricts the
         candidate to that set -- spec: "a failed strong-model attempt cannot
-        retry through a weak seat." `None` means unrestricted (standard
-        classification).
+        retry through a weak seat." With ``complexity.strong_models`` set it is the strong seats for every
+        classification (FEAT-1040: a failed standard task escalates to a strong seat, never to a second
+        plain one). `None` means unrestricted: a standard task with no strong models configured.
 
         Args:
             pool: The execution pool (or None for legacy behavior).
@@ -5764,8 +5796,8 @@ class SddCoderEngine:
                     snapshot_digest=snapshot_digest,
                 )
 
-            # FEAT-561/FEAT-987: a retry stays within attempt 1's eligible set --
-            # strong seats for complex/unknown, plain seats for standard. `None`
+            # FEAT-561/FEAT-1040: with strong models set, a retry goes to a strong seat for every
+            # classification (a standard task escalates, never to a second plain seat). `None`
             # means unrestricted (standard task with no strong models configured).
             eligible_labels = await self._eligible_retry_labels(ctx, task, execution_id=execution_id)
 
@@ -5838,11 +5870,14 @@ class SddCoderEngine:
                 remaining_seats = (
                     [candidate for candidate in pool.seats if candidate.label in remaining] if pool is not None else []
                 )
-                no_retry_code = "standard_seat_unavailable" if is_standard else "complex_model_unavailable"
-                if remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
-                    no_retry_error = f"{no_retry_code}: MCP-only retry ladder has no eligible seat for {task.task_id}"
+                if is_standard:  # FEAT-1050: strong set spent (FEAT-987 standard_seat_unavailable = no plain seat)
+                    no_retry_error = f"strong_seat_unavailable: no strong MCP seat left to escalate {task.task_id}"
+                elif remaining_seats and all(candidate.kind == "native" for candidate in remaining_seats):
+                    no_retry_error = (
+                        f"complex_model_unavailable: MCP-only retry ladder has no eligible seat for {task.task_id}"
+                    )
                 else:
-                    no_retry_error = f"{no_retry_code}: no eligible retry seat for {task.task_id}"
+                    no_retry_error = f"complex_model_unavailable: no eligible retry seat for {task.task_id}"
                 rec = rec.model_copy(
                     update={"error": f"{rec.error}\n{no_retry_error}" if rec.error else no_retry_error}
                 )
