@@ -837,47 +837,83 @@ async def test_pandas_agent_mixed_entrypoint_isolation(sample_sales_df: pd.DataF
     assert "FINAL RESPONSE FORMAT" in split_client.calls[-1]["system_prompt"]
 
 
+def _direct_mirror_agent(df: pd.DataFrame, router: bool) -> tuple[PandasAgent, DatasetManager]:
+    """Agent whose direct call reaches the mirror branch; only catalog gating and row loading are stubbed."""
+    agent = _routed_agent(df, _CapturingGoogleClient())
+    agent._dataset_router_enabled = router
+    mirror = DatasetManager()
+    agent.__dict__["_catalog_snapshot_cache"] = object()
+    agent._effective_cache_policy = lambda: object()
+    agent._own_data_catalog = lambda: object()
+    agent._build_direct_mirror = AsyncMock(return_value=mirror)
+    agent._adopt_catalog_snapshots = AsyncMock()
+    agent._pin_snapshots = lambda manager: None
+    agent._release_snapshots = lambda manager: None
+    return agent, mirror
+
+
+def _spy_clones(agent: PandasAgent) -> List[PythonPandasTool]:
+    """Record every clone the shared pandas tool creates."""
+    shared = agent._get_python_pandas_tool()
+    created: List[PythonPandasTool] = []
+    real_clone = shared.create_session_clone
+
+    def spy(*args: Any, **kwargs: Any) -> PythonPandasTool:
+        created.append(real_clone(*args, **kwargs))
+        return created[-1]
+
+    object.__setattr__(shared, "create_session_clone", spy)
+    return created
+
+
 @pytest.mark.asyncio
-async def test_direct_call_closes_its_clone(sample_sales_df) -> None:
-    """Direct call (router on and off) closes its clone on success; no clone pool survives."""
-    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
-    agent = _routed_agent(sample_sales_df, client)
-    # Ensure a direct call creates a clone
-    assert agent._get_python_pandas_tool() is not None
-    # Perform a direct call
-    await agent.ask("total sales by month", use_conversation_history=False)
-    # Verify the clone is closed and no pool survives
-    # Since the clone is owned by ReplTurn and closed in __aexit__, we can't directly check the pool
-    # but we can verify that the agent's state is consistent
-    assert agent._get_python_pandas_tool() is not None
+@pytest.mark.parametrize("router", [True, False])
+async def test_direct_call_closes_its_clone(sample_sales_df, router: bool) -> None:
+    """Direct call (router on and off) shuts its clone's pool down and detaches its hooks."""
+    agent, mirror = _direct_mirror_agent(sample_sales_df, router)
+    clones = _spy_clones(agent)
+    pool = SimpleNamespace(shutdown=AsyncMock())
+
+    async with agent._catalog_snapshot_operation():
+        (clone,) = clones
+        assert mirror._repl_locals_getter.__self__ is clone
+        clone._worker_pool = pool  # stands in for the pool a REPL operation would create
+
+    pool.shutdown.assert_awaited_once()
+    assert clone._repl_closed is True
+    assert clone._worker_pool is None
+    assert mirror._repl_locals_getter is None
+    assert mirror._on_change_callback is None
 
 
 @pytest.mark.asyncio
 async def test_direct_call_without_repl_creates_no_worker(sample_sales_df) -> None:
-    """A call that never runs REPL creates no worker."""
-    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.CONVERSATIONAL, reason="conversational"))
-    agent = _routed_agent(sample_sales_df, client)
-    # Perform a conversational call that doesn't use REPL
-    await agent.ask("hello", use_conversation_history=False)
-    # Verify no worker was created
-    # Since the worker is created lazily by the first REPL operation, and we didn't perform any REPL operation,
-    # no worker should have been created
-    assert agent._get_python_pandas_tool() is not None
+    """A call that never runs REPL creates no worker pool."""
+    agent, _mirror = _direct_mirror_agent(sample_sales_df, True)
+    clones = _spy_clones(agent)
+
+    async with agent._catalog_snapshot_operation():
+        (clone,) = clones
+
+    assert clone._worker_pool is None
+    assert clone._inprocess_handle is None
+    assert clone._repl_closed is True
 
 
 @pytest.mark.asyncio
-async def test_failed_direct_call_still_closes_clone(sample_sales_df) -> None:
-    """Error or cancellation inside the call still closes the clone."""
-    client = _CapturingGoogleClient(DataRouteDecision(route=DataToolRoute.DATA_ANALYSIS, reason="analysis"))
-    client.invoke = AsyncMock(side_effect=Exception("boom"))
-    agent = _routed_agent(sample_sales_df, client)
-    # Perform a call that fails
-    try:
-        await agent.ask("this will fail", use_conversation_history=False)
-    except Exception:
-        pass  # Expected to fail
-    # Verify the clone is closed even after failure
-    assert agent._get_python_pandas_tool() is not None
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_direct_call_still_closes_clone(sample_sales_df, error: type[BaseException]) -> None:
+    """Error or cancellation inside the call still closes the clone and keeps the original exception."""
+    agent, mirror = _direct_mirror_agent(sample_sales_df, True)
+    clones = _spy_clones(agent)
+
+    with pytest.raises(error):
+        async with agent._catalog_snapshot_operation():
+            raise error()
+
+    (clone,) = clones
+    assert clone._repl_closed is True
+    assert mirror._repl_locals_getter is None
 
 
 @pytest.mark.asyncio

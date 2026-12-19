@@ -873,9 +873,8 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             await self._close_catalog_snapshots()
         finally:
             try:
-                # Collect ROOT PythonPandasTool instances from self.tool_manager.get_tools() and
-                # self._deferred_data_tools (dedupe by identity) and await tool.aclose() on each,
-                # logging (not raising) a failure so super().cleanup() still runs — bounded by spec §2 A
+                # Close each root pandas tool once (router agents hold theirs in _deferred_data_tools).
+                # Session clones belong to their turn; a failed close must not skip the inherited cleanup.
                 root_tools = set()
                 for tool in self.tool_manager.get_tools():
                     if isinstance(tool, PythonPandasTool):
