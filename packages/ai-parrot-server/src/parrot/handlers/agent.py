@@ -66,6 +66,7 @@ from parrot.security.vault_utils import retrieve_vault_credential
 from parrot.tools.spec import agent_tooling_ref, hydrate_params
 from parrot.human.ingress import HitlMessageContext, hitl_message_scope
 from parrot.human.journal import HitlAuditUnavailable
+from parrot.observability.turn import current_turn_recorder
 
 # Canonical PBAC EvalContext builder (FEAT-446) — single source of truth.
 from parrot.auth.eval_context import build_eval_context as _core_build_eval_context
@@ -2986,11 +2987,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 turn_auth = self._turn_auth_requirement(response)
         except SessionDeletedError as exc:
             turn_error = exc
-            return self.error(response={"message": "This conversation was deleted"}, status=410)
+            # BaseHandler.error maps only 400/401/403/404/406/412/428; a 410/503
+            # through it would answer 400, so use json_response directly.
+            return self.json_response({"message": "This conversation was deleted"}, status=410)
         except HydrationUnavailableError as exc:
             turn_error = exc
             self.logger.error("AgentTalk: conversation history unavailable (fail closed): %s", exc)
-            return self.error(response={"message": "Conversation history is temporarily unavailable"}, status=503)
+            return self.json_response({"message": "Conversation history is temporarily unavailable"}, status=503)
         except (AuthorizationRequired, CredentialRequired) as exc:
             turn_error = exc
             # Translate the exception into a structured envelope so the web
@@ -3118,7 +3121,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 source_agent=_agent_name or None,
                 delivery_id=delivery_id,
             )
-            return web.json_response(paused.model_dump(), status=200)
+            # Build the paused response before finishing the active recorder as
+            # paused, so the outer _run_agent_request finish() stays an idempotent
+            # no-op and never reclassifies this 200 as a success.
+            paused_response = web.json_response(paused.model_dump(), status=200)
+            recorder = current_turn_recorder()
+            if recorder is not None:
+                recorder.finish("paused")
+            return paused_response
         except Exception as exc:
             turn_error = exc
             public = self._public_error_response(exc)
