@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6635
@@ -128,4 +128,15 @@ Race identical retry requests and a foreign execution. Confirm one release and o
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6636
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: d4bb1caa60cf2d93d5726954f429d289d818500e
+- Closed at (UTC): 2026-12-19T05:16:57+00:00
+- Fix commits: d4bb1caa60cf2d93d5726954f429d289d818500e
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 · Duration: 1575 · Tokens: n/a in / n/a out |

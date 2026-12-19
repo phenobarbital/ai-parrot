@@ -9,12 +9,12 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
 from parrot.flows.dev_loop.task_scheduler import TaskRef, is_exclusive_batch, partition_wave
 from parrot.flows.dev_loop.sdd_coder.models import PlanChunk, PlannedTask, RosterConfig, RosterSeat, SeatProbeResult
-from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment, ComplexityPolicy
+from parrot.flows.dev_loop.sdd_coder.complexity_models import CheapModelIdentity, ComplexityAssessment, ComplexityPolicy
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
 
 SmokeFn = Callable[[RosterSeat, str], Awaitable[bool]]
@@ -332,6 +332,122 @@ def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     return any((sm.backend, sm.model) == (backend, seat.model or "") for sm in policy.strong_models)
 
 
+def is_cheap_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
+    """Return True when `seat` is one of `policy.cheap_models` (FEAT-1047).
+
+    A seat is cheap when its exact `(backend, model)` pair -- `backend="native"`
+    for `kind="native"` seats -- matches a configured cheap-model identity. A
+    cheap seat is preferred for fully measured zero-point standard tasks and
+    admitted, under its ceiling, for low-scoring standard tasks.
+
+    Args:
+        seat: The roster seat to test.
+        policy: The complexity policy holding `cheap_models`.
+
+    Returns:
+        True when the seat is a cheap seat.
+    """
+    return _cheap_identity(seat, policy) is not None
+
+
+def _cheap_identity(seat: RosterSeat, policy: ComplexityPolicy) -> Optional[CheapModelIdentity]:
+    """The `policy.cheap_models` entry matching *seat*'s exact `(backend, model)` pair, if any."""
+    backend = "native" if seat.kind == "native" else (seat.backend or "")
+    return next((cm for cm in policy.cheap_models if (cm.backend, cm.model) == (backend, seat.model or "")), None)
+
+
+def _ceiling(identity: CheapModelIdentity, policy: ComplexityPolicy) -> int:
+    """*identity*'s own `max_points` (explicit zero included), else the policy-wide ceiling."""
+    return identity.max_points if identity.max_points is not None else policy.cheap_max_points
+
+
+def routing_band(
+    assessment: ComplexityAssessment, policy: ComplexityPolicy
+) -> Literal["trivial", "cheap_eligible", "plain_only"] | None:
+    """Apply §2 to validated evidence. Fail closed on inconsistent scored metrics.
+
+    Derive a routing band from a validated complexity assessment and active policy.
+    Band calculation is independent of seat health, preference and live pricing.
+
+    Args:
+        assessment: The validated complexity assessment with scored metrics.
+        policy: The complexity policy with `cheap_models` and band definitions.
+
+    Returns:
+        - None when no cheap policy is configured, or for complex/unknown tasks.
+        - "trivial" for fully measured standard-zero tasks.
+        - "cheap_eligible" for standard tasks with positive scores under all ceilings.
+        - "plain_only" for other measured standard tasks.
+
+    Raises:
+        ValueError: When standard evidence is inconsistent (missing scored metrics
+            with state "ok" or "not_applicable", or component points not matching
+            the assessment's total_points).
+    """
+    # No cheap policy → no band
+    if not policy.cheap_models:
+        return None
+
+    # Complex/unknown tasks never get a band
+    if assessment.classification in ("complex", "unknown"):
+        return None
+
+    # Only standard tasks can have a band
+    if assessment.classification != "standard":
+        return None
+
+    # Collect scored metric keys from policy.bands
+    scored_keys = set(policy.bands.keys())
+
+    # Check that all scored metrics have valid evidence (ok or not_applicable)
+    # and collect component points for verification
+    total_component_points = 0
+    for key in scored_keys:
+        evidence = assessment.evidence.metrics.get(key)
+        if evidence is None:
+            # Missing scored metric evidence is inconsistent
+            raise ValueError(f"missing scored metric evidence for {key!r}")
+        if evidence.state not in ("ok", "not_applicable"):
+            # unknown state is inconsistent for standard tasks
+            raise ValueError(f"scored metric {key!r} has state {evidence.state!r}, expected ok or not_applicable")
+        # A missing score is missing evidence, never a measured zero.
+        if key not in assessment.component_points:
+            raise ValueError(f"missing component points for scored metric {key!r}")
+        total_component_points += assessment.component_points[key]
+
+    # Verify component points match total_points
+    if total_component_points != assessment.total_points:
+        raise ValueError(
+            f"component points ({total_component_points}) do not match total_points ({assessment.total_points})"
+        )
+
+    # Now determine the band
+    # Trivial: fully measured zero (all metrics ok or not_applicable, total_points == 0)
+    if assessment.total_points == 0:
+        # Check that all metrics are either ok or not_applicable (already verified above)
+        # and that there are no unknown states
+        return "trivial"
+
+    # Positive scores: check if cheap_eligible or plain_only
+    # cheap_eligible: positive, every component below two, at least one configured ceiling admits
+    # plain_only: other measured standard
+
+    # Check if any two-point component exists
+    has_two_point_component = any(assessment.component_points.get(key, 0) >= 2 for key in scored_keys)
+
+    if has_two_point_component:
+        return "plain_only"
+
+    # Check if at least one cheap identity admits (under its ceiling)
+    # A cheap identity admits if its max_points ceiling (policy or per-identity) is >= total_points
+    # and there's no two-point veto
+    if any(_ceiling(cm, policy) >= assessment.total_points for cm in policy.cheap_models):
+        return "cheap_eligible"
+
+    # No cheap identity admits, or all have zero ceiling but total_points > 0
+    return "plain_only"
+
+
 def eligible_seats(
     assessment: ComplexityAssessment, seats: List[RosterSeat], policy: ComplexityPolicy
 ) -> List[RosterSeat]:
@@ -360,9 +476,34 @@ def eligible_seats(
     Never matches a seat nickname or an inferred alias, and never overrides
     seat availability or suspension: `seats` is expected to already be the
     caller's available/unsuspended subset.
+
+    FEAT-1047 (spec §2, AC3): for a `standard` task a cheap seat is admitted
+    only under its individual ceiling -- the per-identity `max_points` when
+    set (an explicit zero narrows the identity to fully measured zero-point
+    tasks), otherwise the policy-wide `cheap_max_points` -- compared against
+    the assessment's `total_points` with an explicit ``is not None`` check,
+    so a configured ceiling of 0 still admits measured zeroes while an
+    unconfigured (None) ceiling admits nothing. The ceiling is enforced with
+    the same fail-closed rule dispatch-time admission uses: preference is a
+    subset of permission and never bypasses it.
     """
     if assessment.classification == "standard":
-        return [seat for seat in seats if not is_strong_seat(seat, policy)]
+        # The band carries the two-point veto and the evidence checks; inconsistent
+        # evidence fails closed for cheap seats only.
+        try:
+            band = routing_band(assessment, policy)
+        except ValueError:
+            band = None
+        out: List[RosterSeat] = []
+        for seat in seats:
+            if is_strong_seat(seat, policy):
+                continue
+            identity = _cheap_identity(seat, policy)
+            if identity is not None:
+                if band not in ("trivial", "cheap_eligible") or assessment.total_points > _ceiling(identity, policy):
+                    continue
+            out.append(seat)
+        return out
 
     strong_keys = {(sm.backend, sm.model) for sm in policy.strong_models}
     out: List[RosterSeat] = []
@@ -398,6 +539,7 @@ class ChunkAssigner:
         task_files: Dict[str, str],
         *,
         eligible_labels: Optional[Dict[str, Set[str]]] = None,
+        preferred_labels: Optional[Dict[str, Set[str]]] = None,
     ) -> List[PlanChunk]:
         """Batches come from `partition_wave` (id order, each exclusive task alone first);
         the parallel batch is re-chunked as shared[k*n:(k+1)*n];
@@ -414,6 +556,16 @@ class ChunkAssigner:
         next task's only eligible seats are already used in the current chunk,
         that chunk is closed early and a new one (on the next rotation) continues
         with that task, rather than ever dispatching it to an ineligible seat.
+
+        `preferred_labels` (FEAT-1047, spec §2: trivial standard tasks prefer a
+        cheap seat), when given, maps a task's ID to the seat labels it prefers.
+        Preference is a subset of permission and never bypasses it: at each seat
+        search the unused ``preferred ∩ allowed`` seats are scanned first, in the
+        same cyclic rotation order, and only when that intersection is empty does
+        the ordinary unused-allowed pass run -- so an occupied cheap seat never
+        closes a chunk while free plain capacity remains, and a preferred label
+        outside the allowed set is never assigned. An empty preferred set means
+        "no preference", never "unrestricted".
         """
         if eligible_labels is not None:
             for task in wave:
@@ -438,7 +590,8 @@ class ChunkAssigner:
             used_labels: Set[str] = set()
             for task in batch:
                 allowed = eligible_labels.get(task.id) if eligible_labels is not None else None
-                seat = self._next_seat(used_labels, allowed)
+                preferred = preferred_labels.get(task.id) if preferred_labels is not None else None
+                seat = self._preferred_seat(used_labels, allowed, preferred)
                 if seat is None and planned_tasks:
                     # No unused eligible seat left in this chunk: close it and
                     # retry this task against a freshly-rotated, empty chunk
@@ -447,7 +600,7 @@ class ChunkAssigner:
                     self._start = (self._start + 1) % n
                     planned_tasks = []
                     used_labels = set()
-                    seat = self._next_seat(used_labels, allowed)
+                    seat = self._preferred_seat(used_labels, allowed, preferred)
                 if seat is None:
                     raise ValueError(f"no eligible seat available for task {task.id!r}")
                 planned_tasks.append(
@@ -479,6 +632,27 @@ class ChunkAssigner:
                 continue
             return candidate
         return None
+
+    def _preferred_seat(
+        self, used_labels: Set[str], allowed: Optional[Set[str]], preferred: Optional[Set[str]]
+    ) -> Optional[RosterSeat]:
+        """First unused preferred ∩ allowed seat, else the ordinary unused allowed seat.
+
+        Preference is a subset of permission (FEAT-1047, spec §2): the preferred
+        scan is restricted to the same `allowed` set the ordinary pass uses, so a
+        preferred label outside the eligible set is never assigned, and an empty
+        intersection falls through to the ordinary pass instead of closing the
+        chunk while free plain capacity remains. Both passes keep the cyclic
+        cursor's rotation order; `self._start` is untouched here -- it advances
+        only when `assign` closes a chunk.
+        """
+        if preferred:
+            narrowed = preferred if allowed is None else (preferred & allowed)
+            if narrowed:
+                seat = self._next_seat(used_labels, narrowed)
+                if seat is not None:
+                    return seat
+        return self._next_seat(used_labels, allowed)
 
     def retry_seat(
         self, failed_label: str, exclude: Set[str], *, eligible_labels: Optional[Set[str]] = None

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6622
@@ -122,4 +122,15 @@ Check a legitimate N/A zero, missing and unknown evidence, positive scores, hard
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6625
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 13a4c1c7627c15bd894fa6c8b7a767edf47eef48
+- Closed at (UTC): 2026-12-19T02:14:55+00:00
+- Fix commits: 13a4c1c7627c15bd894fa6c8b7a767edf47eef48
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 1 · Duration: 106s · Tokens: 1151092 in / 4610 out. Review fix: missing component points raise; feedback coder-feedback:16cb1c89dac286693dddafaf |

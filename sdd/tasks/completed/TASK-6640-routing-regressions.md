@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6632, TASK-6633
@@ -166,4 +166,15 @@ TASK-6632 supplies ExecutionPool warnings. TASK-6633 supplies planned routing ba
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6640
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: aca7cb609d8d81166785117e40d2f8b5f2bdc966
+- Closed at (UTC): 2026-12-19T04:15:06+00:00
+- Fix commits: e87f4a8da0bbca5221bf3e9c2ab4da08de8193e1
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 548 · Tokens: 3669081 in / 19975 out |

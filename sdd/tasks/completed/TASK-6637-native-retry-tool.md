@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6636
@@ -25,6 +25,7 @@ Define a private strict CoderPrepareNativeArgs derivative with required nonblank
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py` | MODIFY | Register scoped native retry on the coder toolkit |
+| `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py` | MODIFY | Added at review: `EXPECTED_TOOLS` must list the new `coder_retry_native` tool (commit 375d2b923e) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -132,4 +133,15 @@ Probe schema and method dispatch with a missing UID, wrong execution and a verif
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6637
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: c9240f97d3c775154e569f5f792f4a82bef760bb
+- Closed at (UTC): 2026-12-19T05:31:10+00:00
+- Fix commits: 375d2b923e367589a8b23fef4653a0787ee8b08b
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 3 · Duration: 533 · Tokens: 5677229 in / 22562 out |

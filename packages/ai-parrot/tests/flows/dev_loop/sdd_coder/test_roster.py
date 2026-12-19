@@ -11,10 +11,12 @@ from parrot.flows.dev_loop.task_scheduler import TaskRef
 from parrot.flows.dev_loop.sdd_coder import ChunkAssigner, RosterConfig, RosterProbe, RosterSeat, available_seats
 from parrot.flows.dev_loop.sdd_coder.roster import eligible_seats, is_strong_seat, default_smoke
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+    CheapModelIdentity,
     ComplexityAssessment,
     ComplexityContract,
     ComplexityEvidence,
     ComplexityPolicy,
+    MetricEvidence,
     StrongModelIdentity,
 )
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
@@ -557,6 +559,85 @@ def test_retry_seat_with_eligible_labels_none_match_returns_none():
     assert assigner.retry_seat("q", {"q"}, eligible_labels={"c"}) is None
 
 
+def test_duplicate_preferred_labels_with_exhaustion():
+    """Force duplicate preferred labels, exhaustion and plain fallback in the same chunk."""
+    seats = [
+        RosterSeat(label="cheap1", backend="nova", model="cheap-model"),
+        RosterSeat(label="cheap2", backend="nova", model="cheap-model"),
+        RosterSeat(label="plain1", backend="nova", model="plain-model"),
+    ]
+    assigner = ChunkAssigner(seats)
+    wave = [
+        TaskRef(id="TASK-0000", status="pending"),
+        TaskRef(id="TASK-0001", status="pending"),
+        TaskRef(id="TASK-0002", status="pending"),
+    ]
+
+    # All tasks prefer the same cheap seats, but there are only 2 cheap seats for 3 tasks
+    preferred_labels = {
+        "TASK-0000": {"cheap1", "cheap2"},
+        "TASK-0001": {"cheap1", "cheap2"},
+        "TASK-0002": {"cheap1", "cheap2"},
+    }
+
+    chunks = assigner.assign(wave, {}, preferred_labels=preferred_labels)
+
+    # Should create 1 chunk with all 3 tasks: 2 on cheap seats, 1 on plain seat (fallback)
+    assert len(chunks) == 1
+    assert len(chunks[0].tasks) == 3
+
+    # Check that the first two tasks got cheap seats and the third got plain seat
+    task_labels = [task.seat_label for task in chunks[0].tasks]
+    assert "cheap1" in task_labels
+    assert "cheap2" in task_labels
+    assert "plain1" in task_labels
+
+    # Verify that preferred seats were used first (cheap seats come before plain in assignment)
+    cheap_count = sum(1 for label in task_labels if label.startswith("cheap"))
+    plain_count = sum(1 for label in task_labels if label.startswith("plain"))
+    assert cheap_count == 2
+    assert plain_count == 1
+
+
+def test_rotation_with_no_preferred_labels():
+    """Compare rotation with no preferred labels vs with preferred labels."""
+    seats = [
+        RosterSeat(label="seat1", backend="nova", model="model1"),
+        RosterSeat(label="seat2", backend="nova", model="model2"),
+        RosterSeat(label="seat3", backend="nova", model="model3"),
+    ]
+    assigner = ChunkAssigner(seats)
+    wave = [
+        TaskRef(id="TASK-0000", status="pending"),
+        TaskRef(id="TASK-0001", status="pending"),
+        TaskRef(id="TASK-0002", status="pending"),
+    ]
+
+    # Test without preferred labels - should rotate through all seats
+    chunks_no_pref = assigner.assign(wave, {})
+    assert len(chunks_no_pref) == 1
+    assert len(chunks_no_pref[0].tasks) == 3
+
+    # Test with preferred labels (each task prefers a different seat)
+    assigner_with_pref = ChunkAssigner(seats)
+    preferred_labels = {
+        "TASK-0000": {"seat1"},
+        "TASK-0001": {"seat2"},
+        "TASK-0002": {"seat3"},
+    }
+    chunks_with_pref = assigner_with_pref.assign(wave, {}, preferred_labels=preferred_labels)
+
+    # Should create 1 chunk with all tasks on their preferred seats
+    assert len(chunks_with_pref) == 1
+    assert len(chunks_with_pref[0].tasks) == 3
+
+    # Verify each task got its preferred seat
+    task_seats = {task.task_id: task.seat_label for task in chunks_with_pref[0].tasks}
+    assert task_seats["TASK-0000"] == "seat1"
+    assert task_seats["TASK-0001"] == "seat2"
+    assert task_seats["TASK-0002"] == "seat3"
+
+
 async def test_identity_and_fallback_gate():
     """Excluded primary/fallback IDs and their aliases cause zero calls; an independently
     healthy configured fallback remains eligible."""
@@ -729,3 +810,33 @@ def test_shipped_template_strong_plain_split():
     assert strong == {"gpt-5.6-sol", "opus", "kimi-k3"}
     assert plain == {"qwen", "ergo", "minimax", "gemini", "gpt-5.6-terra", "haiku", "sonnet"}
     assert next(seat.model for seat in seats if seat.label == "qwen") == "qwen.qwen3-coder-next"
+
+
+def test_two_point_component_vetoes_cheap_seat_under_any_ceiling():
+    """A two-point metric keeps the task off cheap seats even when its total fits the ceiling."""
+    seats = [
+        RosterSeat(label="cheap", backend="nova", model="cheap-model"),
+        RosterSeat(label="plain", backend="nova", model="plain-model"),
+    ]
+    policy = ComplexityPolicy(
+        cheap_models=(CheapModelIdentity(canonical_model="c", backend="nova", model="cheap-model"),),
+        cheap_max_points=10,
+    )
+    keys = list(policy.bands)
+    metrics = {key: MetricEvidence(state="ok", value=0, reason="measured", source="test") for key in keys}
+
+    def labels(points: int) -> list:
+        components = dict.fromkeys(keys, 0)
+        components[keys[0]] = points
+        base = _assessment("standard")
+        assessment = base.model_copy(
+            update={
+                "evidence": base.evidence.model_copy(update={"metrics": metrics}),
+                "component_points": components,
+                "total_points": points,
+            }
+        )
+        return [seat.label for seat in eligible_seats(assessment, seats, policy)]
+
+    assert labels(1) == ["cheap", "plain"]
+    assert labels(2) == ["plain"]

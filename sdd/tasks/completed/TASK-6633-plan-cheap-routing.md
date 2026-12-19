@@ -1,22 +1,22 @@
-# TASK-6634: Revalidate chunk seats at dispatch and handle busy preference
+# TASK-6633: Bind bands and preferred labels to engine plans
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
-**Depends-on**: TASK-6633
+**Depends-on**: TASK-6623, TASK-6629, TASK-6631
 **Assigned-to**: unassigned
 
 ## Context
 
-run_chunk has 89 impacted symbols. A stale preference must not delay or misroute other ready work. See §3 M2 routing and §5 AC3–5.
+Plan has 43 impacted symbols. Keep selection and persistence together without changing admission here. See §3 M2 routing and §5 AC3–5.
 
 ## Scope
 
 **Ladder**: R7 · reuses `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py:276`, §6 gap `preferred_labels` (rg preferred_labels) · est. 245 LOC across M2 routing · policy, assignment, retry transitions · AC3–5
 
-Recheck actual post-probe seat identity and current assessment before starting each MCP task. If a preferred seat became busy, obtain eligible plain capacity without waiting. Preserve execution ownership and plan invalidation.
+Build preferred_labels only for trivial tasks, derive allowed labels from eligible_seats, and copy routing_band onto assigned PlannedTask entries. Reassess inconsistent cached evidence once and fail closed if still invalid.
 
 **NOT in scope**: Adding classifications, changing the shipped defaults or enabling utility operations.
 
@@ -24,7 +24,7 @@ Recheck actual post-probe seat identity and current assessment before starting e
 
 | File | Action | Description |
 |---|---|---|
-| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | Revalidate chunk seats at dispatch and handle busy preference |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` | MODIFY | Bind bands and preferred labels to engine plans |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -42,13 +42,13 @@ Recheck actual post-probe seat identity and current assessment before starting e
 ### Existing Signatures to Use
 
 - `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py:276` — `def eligible_seats( assessment: ComplexityAssessment, seats: List[RosterSeat], policy: ComplexityPolicy ) -> List[RosterSeat]:`
-- `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/pool.py:343` — `async def admit(self, task_id: str, key: ModelKey, *, wait: bool = True) -> str:`
-- `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/pool.py:514` — `async def select_free_seat( self, *, kind: SeatKind, tried_seats: Set[str], eligible_labels: Optional[Set[str]] = None, wait: bool = False, ) -> Optional[RosterSeat]:`
-- `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:5839` — `async def run_chunk( self, feature: str, worktree: str, task_ids: List[str], execution_id: Optional[str] = None, ) -> CoderJob:`
+- `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py:360` — `def assign( self, wave: List[TaskRef], task_files: Dict[str, str], *, eligible_labels: Optional[Dict[str, Set[str]]] = None, ) -> List[PlanChunk]:`
+- `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py:392` — `class PlannedTask(BaseModel):`
+- `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:2104` — `async def plan( self, feature: str, worktree: str, *, execution_id: Optional[str] = None, ) -> CoderPlan:`
 
 ### Does NOT Exist
 
-No guarantee that a preferred identity remains free after planning.
+No preferred set in plan at base. A band does not replace classification.
 
 ## Complexity Contract
 
@@ -63,24 +63,24 @@ No guarantee that a preferred identity remains free after planning.
   ],
   "contract_symbols": [
     "sym:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py#eligible_seats",
-    "sym:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/pool.py#ExecutionPool.admit",
-    "sym:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/pool.py#ExecutionPool.select_free_seat",
-    "sym:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py#SddCoderEngine.run_chunk"
+    "sym:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py#ChunkAssigner.assign",
+    "sym:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py#PlannedTask",
+    "sym:packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py#SddCoderEngine.plan"
   ]
 }
 ```
 
 ## Implementation Notes
 
-TASK-6633 supplies engine.py planned bands and eligible labels. Refresh engine anchors after FEAT-1050 or prerequisite edits. Preserve cancellation settlement, reviewed recovery and ownership.
+TASK-6623 supplies PlannedTask.routing_band. TASK-6629 supplies engine.py. TASK-6631 supplies ChunkAssigner.assign preferred_labels. Refresh engine anchors after FEAT-1050 or prerequisite edits. Preserve cancellation settlement, reviewed recovery and ownership.
 
 ## Implementation Blueprint
 
 ### Steps (in order)
 
 1. Recheck the listed anchors and dependency interfaces to detect concurrent edits.
-2. Recheck actual post-probe seat identity and current assessment before starting each MCP task. If a preferred seat became busy, obtain eligible plain capacity without waiting. Preserve execution ownership and plan invalidation. run_chunk has 89 impacted symbols. A stale preference must not delay or misroute other ready work.
-3. Recheck current eligibility before dispatch side effects. Preserve execution-qualified job identity on a kind switch and carry the selected native reservation exactly once.
+2. Build preferred_labels only for trivial tasks, derive allowed labels from eligible_seats, and copy routing_band onto assigned PlannedTask entries. Reassess inconsistent cached evidence once and fail closed if still invalid. Plan has 43 impacted symbols. Keep selection and persistence together without changing admission here.
+3. At engine.py:2225 compute the band from the current assessment. Pass preferred_labels to assign at the assignable_wave call. Populate band values before CoderPlan enters the execution-private cache.
 4. Exercise the cases below to catch regressions in AC3–5.
 
 ### `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py` (MODIFY)
@@ -88,30 +88,30 @@ TASK-6633 supplies engine.py planned bands and eligible labels. Refresh engine a
 ```python
 # occurrences: 1 (verified: grep -Fxc `class SddCoderEngine:` packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py)
 # MODIFY — `class SddCoderEngine:` (verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:587)
-# Scope: SddCoderEngine.run_chunk at 5839
-# Existing: async def run_chunk( self, feature: str, worktree: str, task_ids: List[str], execution_id: Optional[str] = None, ) -> CoderJob:
-# FILL IN: Launch MCP work only on an admitted MCP seat. For a native replacement use the existing native preparation handoff through TaskResult. Block only on exhaustion and never dispatch a restricted task to plain.
+# Scope: SddCoderEngine.plan at 2104
+# Existing: async def plan( self, feature: str, worktree: str, *, execution_id: Optional[str] = None, ) -> CoderPlan:
+# FILL IN: Full plans show each band, preserve blocking codes for unavailable seats and exclude blocked IDs without stalling peers. No preference for positive scores.
 ```
 
-**Why**: run_chunk has 89 impacted symbols. A stale preference must not delay or misroute other ready work.
+**Why**: Plan has 43 impacted symbols. Keep selection and persistence together without changing admission here.
 
 ### FILL IN checklist
 
-- [ ] Launch MCP work only on an admitted MCP seat. For a native replacement use the existing native preparation handoff through TaskResult. Block only on exhaustion and never dispatch a restricted task to plain.
+- [ ] Full plans show each band, preserve blocking codes for unavailable seats and exclude blocked IDs without stalling peers. No preference for positive scores.
 - [ ] Verify every declared target and run the focused checks below.
 
 ## Acceptance Criteria
 
-- [ ] Launch MCP work only on an admitted MCP seat. For a native replacement use the existing native preparation handoff through TaskResult. Block only on exhaustion and never dispatch a restricted task to plain.
+- [ ] Full plans show each band, preserve blocking codes for unavailable seats and exclude blocked IDs without stalling peers. No preference for positive scores.
 - [ ] Focused tests pass without network access or live dispatch.
 
 ## Validation Commands
 
-- `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py -q`
+- `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py -q`
 
 ## Test Specification
 
-Force the planned cheap model to become suspended or busy, then exercise a substituted model above its ceiling. Verify immediate fallback without a second launch.
+Compare empty-policy plans and reruns. A blocked task must leave peers runnable, and an eligible positive score must not create a preference.
 
 ## Agent Instructions
 
@@ -121,4 +121,15 @@ Force the planned cheap model to become suspended or busy, then exercise a subst
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6633
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 98c7a74fefd4f990677c5477d0f6f428344fc3f6
+- Closed at (UTC): 2026-12-19T04:00:49+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 376 · Tokens: 940942 in / 3455 out |
