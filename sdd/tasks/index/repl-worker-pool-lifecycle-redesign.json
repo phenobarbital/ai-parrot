@@ -252,7 +252,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -263,8 +263,9 @@
       "parallelism_notes": "modifies handlers/agent.py and test_dataset_context_profiles.py after TASK-6582 (same files, ReplTurn binder); reads app[\"repl_pool_registry\"] bound by TASK-6587 (manager.py)",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6588-agenttalk-repl-session-keys.md"
+      "completed_at": "2026-12-19T12:00:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6588-agenttalk-repl-session-keys.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6589",
