@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from .models import SkillDefinition, SkillLoadReject, SkillTokenLimitError
+from .models import SkillDefinition, SkillLoadReject, SkillTokenLimitError, SkillTriggerConflict
 from .parsers import discover_skills_in_dir, resolve_skill_max_tokens
 
 class SkillFileRegistry:
@@ -38,6 +38,7 @@ class SkillFileRegistry:
         self._by_name: Dict[str, SkillDefinition] = {}  # name -> skill
         self._max_tokens = resolve_skill_max_tokens(max_tokens)
         self._rejects: List[SkillLoadReject] = []
+        self._trigger_conflicts: List[SkillTriggerConflict] = []
         self._lock = asyncio.Lock()
         self.logger = logging.getLogger(__name__)
 
@@ -51,6 +52,11 @@ class SkillFileRegistry:
         """Return a defensive list copy of current rejects."""
         return list(self._rejects)
 
+    @property
+    def trigger_conflicts(self) -> List[SkillTriggerConflict]:
+        """Defensive copy of the partial trigger collisions of the last load and hot-adds."""
+        return list(self._trigger_conflicts)
+
     def record_rejects(self, rejects: Iterable[SkillLoadReject]) -> None:
         """Append records already logged by an external discovery operation."""
         self._rejects.extend(rejects)
@@ -60,6 +66,7 @@ class SkillFileRegistry:
         self._skills.clear()
         self._by_name.clear()
         self._rejects.clear()
+        self._trigger_conflicts.clear()
         authored = self._scan_dir(self.skills_dir, exclude_subdir="learned")
         learned = self._scan_dir(self.learned_dir)
 
@@ -144,15 +151,30 @@ class SkillFileRegistry:
             return
 
         self._by_name[skill.name] = skill
+        skipped: List[str] = []
+        owners: Dict[str, str] = {}
         for trigger in skill.triggers:
             if trigger in self._skills:
-                detail = (
-                    f"Trigger collision: '{trigger}' already registered by "
-                    f"'{self._skills[trigger].name}' — skipping for '{skill.name}'"
-                )
-                self._record_reject(skill, detail)
+                skipped.append(trigger)
+                owners[trigger] = self._skills[trigger].name
                 continue
             self._skills[trigger] = skill
+        if skipped:
+            self._trigger_conflicts.append(
+                SkillTriggerConflict(
+                    path=skill.file_path,
+                    name=skill.name,
+                    skipped_triggers=skipped,
+                    owners=owners,
+                )
+            )
+            self.logger.warning(
+                "Skill '%s' loaded with %d trigger collision(s): %s already registered by %s",
+                skill.name,
+                len(skipped),
+                ", ".join(f"'{trigger}'" for trigger in skipped),
+                ", ".join(f"'{trigger}' -> '{owners[trigger]}'" for trigger in skipped),
+            )
 
     def get(self, trigger: str) -> Optional[SkillDefinition]:
         """Look up a skill by its trigger name.
