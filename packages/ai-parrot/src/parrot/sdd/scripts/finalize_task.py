@@ -225,7 +225,9 @@ def _require_review_lineage(
         )
 
 
-def _verify_evidence_refs(durable_root: Path, evidence: TaskCompletionEvidence, repo_root: Path, expected_head: str) -> None:
+def _verify_evidence_refs(
+    durable_root: Path, evidence: TaskCompletionEvidence, repo_root: Path, expected_head: str
+) -> None:
     """Resolve every evidence reference against durable storage; never trust a claim.
 
     Rejects an empty `validation_refs` (no settled validation recorded) and

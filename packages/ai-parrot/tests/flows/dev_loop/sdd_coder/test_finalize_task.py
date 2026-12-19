@@ -769,7 +769,7 @@ def test_review_after_later_merge_accepts_own_merge_commit(tmp_path: Path, monke
     # Merge the default branch (which has impl_sha) into feature
     _git(["merge", "-q", "--no-ff", "-m", "merge task A", "-"], cwd=repo_root)
     mA = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
-    
+
     # Create task-b branch from the base commit
     _git(["checkout", "-q", "-b", "task-b", f"{impl_sha}~1"], cwd=repo_root)
     # Add a new file for task B
@@ -777,12 +777,12 @@ def test_review_after_later_merge_accepts_own_merge_commit(tmp_path: Path, monke
     (repo_root / "src" / "demo" / "bar.py").write_text("value = 2\n", encoding="utf-8")
     _git(["add", "--", "src/demo/bar.py"], cwd=repo_root)
     _git(["commit", "-q", "-m", "feat: task B implementation"], cwd=repo_root)
-    
+
     # Switch back to feature branch and merge task-b
     _git(["checkout", "-q", "feature"], cwd=repo_root)
     _git(["merge", "-q", "--no-ff", "-m", "merge task B", "task-b"], cwd=repo_root)
     mB = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
-    
+
     # Build evidence with implementation_sha=mA, review head=mB, expected_head=mB
     evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=mA)
     _replace_review(evidence, durable_root, "review-later-merge", implementation_sha=mB)
@@ -808,9 +808,11 @@ def test_host_commit_after_coder_commit_finalizes_on_coder_commit(
     _git(["add", "--", ".claude/commands/demo.md"], cwd=repo_root)
     _git(["commit", "-q", "-m", "chore: add demo command"], cwd=repo_root)
     host_sha = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
-    
+
     # Review head = host commit, expected_head = host commit
-    evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha)
+    evidence = _build_evidence(
+        durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha
+    )
     _replace_review(evidence, durable_root, "review-host-commit", implementation_sha=host_sha)
 
     result = finalize_task(evidence=evidence, worktree=repo_root, expected_head=host_sha)
@@ -833,12 +835,14 @@ def test_review_descendant_outside_expected_head_is_refused(tmp_path: Path, monk
     _git(["add", "--", "src/demo/side.py"], cwd=repo_root)
     _git(["commit", "-q", "-m", "feat: side branch"], cwd=repo_root)
     side_sha = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
-    
+
     # Back to the default branch
     _git(["checkout", "-q", "-"], cwd=repo_root)
-    
+
     # Review head = side commit, expected_head = implementation_sha
-    evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha)
+    evidence = _build_evidence(
+        durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha
+    )
     _replace_review(evidence, durable_root, "review-unmerged-descendant", implementation_sha=side_sha)
 
     with pytest.raises(InvalidEvidenceError, match="not an ancestor of expected_head.*review-unmerged-descendant"):
@@ -858,8 +862,10 @@ def test_fidelity_failure_names_host_protected(tmp_path: Path, monkeypatch: pyte
     repo_root = task_md_path.parents[3]
     durable_root = tmp_path / "durable"
     monkeypatch.setenv("SDD_CODER_TELEMETRY_DIR", str(durable_root))
-    
-    evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha)
+
+    evidence = _build_evidence(
+        durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=implementation_sha
+    )
 
     # Finalize should raise InvalidEvidenceError with host_protected message
     with pytest.raises(InvalidEvidenceError) as exc_info:
@@ -868,7 +874,7 @@ def test_fidelity_failure_names_host_protected(tmp_path: Path, monkeypatch: pyte
     error_message = str(exc_info.value)
     assert "host_protected=['.claude/commands/demo.md']" in error_message
     assert f"parrot sdd task close {task_id} {feature_slug} verified" in error_message
-    
+
     # The task file should still be in active/
     assert task_md_path.is_file()
     assert not (repo_root / "sdd" / "tasks" / "completed").exists()
