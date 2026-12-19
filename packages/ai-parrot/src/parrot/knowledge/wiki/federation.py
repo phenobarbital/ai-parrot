@@ -222,6 +222,42 @@ def _generation_plane(storage_dir: Path) -> tuple[Path | None, bool]:
     return published, managed
 
 
+class _PublishedGenerationStore(SQLiteWikiStore):
+    """Read-only store that follows the published generation of a plane.
+
+    A rebuild publishes a new generation and prunes older ones, so a path
+    fixed at open time would serve stale data and then stop opening. The base
+    store connects per operation through ``_db_path``; resolving that through
+    the marker keeps a long-lived handle current.
+
+    Args:
+        plane_dir: Directory holding the ``index.json`` marker.
+        generation_dir: Generation published when the store is opened.
+        wiki_name: Wiki name of the namespace.
+    """
+
+    def __init__(self, plane_dir: Path, generation_dir: Path, *, wiki_name: str) -> None:
+        self._plane_dir = plane_dir
+        super().__init__(
+            generation_dir / "wiki.db",
+            wiki_name=wiki_name,
+            read_only=True,
+            sqlite_policy=SQLitePragmaPolicy(),
+        )
+
+    @property
+    def _db_path(self) -> Path:
+        """Database of the current generation, or the last one that resolved."""
+        published, _ = _generation_plane(self._plane_dir)
+        if published is not None:
+            self._last_db_path = published / "wiki.db"
+        return self._last_db_path
+
+    @_db_path.setter
+    def _db_path(self, value: Path) -> None:
+        self._last_db_path = value
+
+
 def _entry_target(cfg: WikiNamespaceConfig) -> str | None:
     """The on-disk target of a namespace entry, ``None`` for a server-hosted one."""
     return None if cfg.kind == "database" else cfg.target
@@ -452,12 +488,7 @@ async def open_namespace_store(
                     "rebuilt from its event log; it cannot be written through a namespace"
                 )
             if published is not None:
-                store = _open_local_plane(
-                    published,
-                    wiki_name=name,
-                    backend="sqlite",
-                    read_only=True,
-                )
+                store = _PublishedGenerationStore(storage_dir, published, wiki_name=name)
                 await _assert_plane_readable(store)
                 return store, published
             if managed:

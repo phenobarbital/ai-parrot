@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sqlite3
+import shutil
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -614,6 +615,28 @@ class TestGenerationPublishedStore:
 
         # Verify no root wiki.db was created
         assert not (store_dir / "wiki.db").exists()
+
+    async def test_open_store_follows_later_publications(self, tmp_path: Path):
+        """A long-lived handle reads the current generation after its first one is pruned."""
+        store_dir = tmp_path / "exp"
+        store_dir.mkdir()
+        first_dir = await _publish(store_dir, [("file:old", "old", "first publication")])
+        config = WikiProjectConfig(namespaces={"exp": WikiNamespaceConfig(store=str(store_dir))})
+        handles, skipped = await resolve_namespaces(tmp_path, config, registry_path=tmp_path / "absent.json")
+        assert not skipped
+        store = handles[0].store
+        assert await store.get_page("file:old") is not None
+
+        second = "generation-" + "b" * 32
+        await _build_plane(store_dir / "generations" / second, [("file:new", "new", "second publication")])
+        (store_dir / "index.json").write_text(f'{{"generation": "{second}"}}')
+        shutil.rmtree(first_dir)
+
+        assert [hit["concept_id"] for hit in await store.search_fts("publication")] == ["file:new"]
+
+        # A marker that stops resolving keeps the last good generation.
+        (store_dir / "index.json").unlink()
+        assert await store.get_page("file:new") is not None
 
     async def test_unpublished_generation_store_is_unbuilt(self, tmp_path: Path):
         """AC-2: A store with events.jsonl but no valid marker is skipped as unbuilt."""
