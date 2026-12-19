@@ -15,14 +15,15 @@ docs:
 **Status**: approved
 **Target version**: next patch
 
-**Discovered-from**: `issue:fef87537cbce` (primary), `issue:e0e44a83333f`, `issue:a2ee0b8a04e4`, `issue:6ceb9b54b06f`, `issue:61dfc273a2c6`, `issue:18cc0239f9a7`, `issue:f7e5ddb6f88b`, `issue:b202be190a8b`, `issue:b55431ca18d5`, `issue:0af9c12f991c`, `issue:262bbf38df9f`, `issue:506c047f5955`, `issue:882cc020e330`, `issue:ccabb38def33`, `issue:9d83f951bdc6`, `issue:bb48e32ffe15`
+**Discovered-from**: `issue:fef87537cbce` (primary), `issue:e0e44a83333f`, `issue:a2ee0b8a04e4`, `issue:6ceb9b54b06f`, `issue:61dfc273a2c6`, `issue:18cc0239f9a7`, `issue:f7e5ddb6f88b`, `issue:b202be190a8b`, `issue:b55431ca18d5`, `issue:0af9c12f991c`, `issue:262bbf38df9f`, `issue:506c047f5955`, `issue:882cc020e330`, `issue:ccabb38def33`, `issue:bb48e32ffe15`
 
 > Ledger-driven fix. Drains the `/sdd-fix` group `fixgroup:6d3b2c565ec3` (planner v2, lane `sdd` because
 > `max_severity` is `major`; no open parent spec). The issue bodies are the requirement, checked against
 > `origin/dev` @ `fa8b022ce9`. Two group issues were already fixed by `f201d0f812` (FEAT-1039, PR #2419) and were
 > closed on that commit before this spec: `issue:79c39d3ee9ea` (replay after release) and `issue:32ebbc693683` (cleanup
 > `recovery_pending`). Two red tests found during research were filed and claimed into this spec:
-> `issue:9d83f951bdc6`, `issue:bb48e32ffe15`. The owner chose the design of the four design-level issues
+> `issue:9d83f951bdc6`, `issue:bb48e32ffe15`. `issue:9d83f951bdc6` turned out to be fixed already by `ae9a1240e1`
+> (the test passes on dev) and was closed on that commit during `/sdd-task` (rev 0.3). The owner chose the design of the four design-level issues
 > (a2ee0b8a04e4, 262bbf38df9f, 506c047f5955, e0e44a83333f) and "no withdraw marker" for fef87537cbce on 2026-12-19.
 
 ---
@@ -78,12 +79,12 @@ FEAT-974 guarded only the dispatch `try` of `_run_attempt` (`engine.py:4592`):
   reference to the shielded task, and awaits the sink with no timeout; there are no raising-sink, hung-sink or
   double-cancel tests.
 
-**F. Roster cleanups (`issue:b55431ca18d5`, `issue:0af9c12f991c`, `issue:262bbf38df9f`, `issue:9d83f951bdc6`).**
+**F. Roster cleanups (`issue:b55431ca18d5`, `issue:0af9c12f991c`, `issue:262bbf38df9f`).**
 `ChunkAssigner.assign` (`roster.py:360`) re-implements the exclusive/parallel split (`roster.py:393-395`) that
 `task_scheduler.partition_wave` / `is_exclusive_batch` own (FEAT-560 AC-3; lost in merge `a157228617`; the
 0af9c12f991c comment it describes is already gone). `eligible_seats_for_tier` (`roster.py:318`) and
-`RosterConfig.expert_tier_seats` (`models.py:363`) have no production caller. `test_shipped_template_strong_plain_split`
-still expects the agy seat that `e2aff985c2` removed from the roster template (red on dev).
+`RosterConfig.expert_tier_seats` (`models.py:363`) have no production caller. (`test_shipped_template_strong_plain_split`,
+filed as red, already passes on dev since `ae9a1240e1`; `issue:9d83f951bdc6` is closed.)
 
 **G. A nova seat is "available" when its endpoint does not serve the model (`issue:506c047f5955`, minor).**
 `RosterProbe._probe_one` (`roster.py:77`) checks only the key rules; the engine builds the probe without a smoke
@@ -114,7 +115,7 @@ means "no plain seat" (FEAT-987). `test_fidelity_violation_escalates_standard_ta
 - Recovery capture on cancellation (a cancelled attempt's hold stays `held` without a snapshot; fail-closed). Filed
   separately as a follow-up ledger issue.
 - Whole-job cancellation in `JobTable._run` (`issue:224eae1fc68d`, another group).
-- The nova probe key mismatch (`issue:687f186ac426`, unclaimed). M7's smoke uses the dispatcher's own key resolution,
+- The nova probe key mismatch (`issue:687f186ac426`, unclaimed). M8's smoke uses the dispatcher's own key resolution,
   which is compatible with either fix of that issue.
 - A `CleanupReport.recovery_pending` field (32ebbc693683 closed as fixed: cleanup raises `recovery_pending`).
 - Wiring an expert tier into planning (262bbf38df9f: removal chosen instead).
@@ -139,9 +140,9 @@ means "no plain seat" (FEAT-987). `test_fidelity_violation_escalates_standard_ta
   non-discard decision, raise `RecoveryReviewError("recovery_conflict", ...)` when another attempt of the same owner
   execution, `task_id` and `meta.feature_worktree` has a stored non-discard `decision.json` that is `pending_transfer`,
   or released without `seeded.json`. The message names that attempt and says to discard this one.
-- `SddCoderEngine._resolve_owned` serializes per `(execution_id, task_id)` with an `asyncio.Lock` held from the
-  replay check through the transfer, so two sibling resolutions cannot both pass the check (sibling attempts use
-  different `lock_for(uid)` locks).
+- `SddCoderEngine.resolve_recovery` already serializes through `self._resolution_locks` (`engine.py:740`, `:4146`),
+  keyed by `attempt_uid`. Re-key that lock by `(execution_id, task_id)` so two sibling resolutions of one task cannot
+  both pass the check (sibling attempts use different keys today); same-attempt retries stay serialized.
 - `pending_seed` keeps its fail-closed raise for an ambiguous inventory (only reachable for state recorded before
   this fix), and its message names both attempt uids.
 
@@ -149,25 +150,31 @@ means "no plain seat" (FEAT-987). `test_fidelity_violation_escalates_standard_ta
 `remaining_work: str = ""` (stripped, max 2000/4000). All rule checks run in `_resolve_sync` after the replay check
 (never as Pydantic validators), so a payload stored before this change replays unchanged:
 - `redispatch` requires a non-empty `repair_unsuitable` (min 3 chars after strip) → else `recovery_review_required`.
-- `salvage` and the legacy `reuse` require a non-empty `remaining_work` and at least one `exclude` disposition
-  (taking every change is `adopt`) → else `recovery_review_required`.
+- `salvage` and the legacy `reuse` require a non-empty `remaining_work` (min 3 chars after strip) → else
+  `recovery_review_required`. Each omitted path is already documented: every `RecoveryPathDisposition.reason` is
+  required (min 3 chars).
 - Payload digest and stored review evidence use ONE helper, `res.model_dump(mode="json", exclude_defaults=True)`, everywhere
   the resolution is hashed or stored (`_resolve_sync`, `completed_resolution`, and any other `model_dump` of a
   resolution in `recovery.py` / `engine.py`). Today no field of `RecoveryResolution` or `RecoveryPathDisposition` has
   a default, so the digest of every pre-change payload is unchanged.
-- In `_resolve_owned`, after the replay check and before `self._recovery.resolve`, for `repair` / `redispatch`:
-  - **route:** compute the reviewed route labels with the same rule `_reviewed_seat` uses (extract it into one helper
-    used by both): `repair` → the hold's original `seat_label`; `redispatch` → every other pool seat; both filtered by
+- `RecoveryStore` gains `hold_record(attempt_uid) -> Optional[Dict[str, Any]]` (sync; in-memory `_held` first, else
+  the durable `hold.json`; `None` when unknown). It supplies the original `meta.seat_label` after a restart.
+- In `_resolve_owned`, after the replay check and before `self._recovery.resolve`:
+  - **route** (`repair` / `redispatch` only): compute the reviewed route labels with the same rule `_reviewed_seat`
+    uses (extract it into one helper used by both; `_eligible_retry_labels` reads only `task.task_id`, so give it an
+    id-based twin that the PlannedTask form delegates to): `repair` → the hold's original `seat_label`; `redispatch` → every other pool seat; both filtered by
     `_eligible_retry_labels`. An empty set (or no execution pool) → `CoderFailure("recovery_route_unavailable", ...)`.
     A busy seat is NOT a refusal (only eligibility counts).
-  - **budget:** when every attempt number `1.._MAX_ATTEMPT_NUMBER` is taken for the task and execution (the
-    `taken()` rule of `_free_attempt`) → `CoderFailure("recovery_budget_exhausted", ...)`.
+  - **budget** (every non-discard decision, since each seeds a new attempt): when every attempt number
+    `1.._MAX_ATTEMPT_NUMBER` is taken for the task and execution → `CoderFailure("recovery_budget_exhausted", ...)`.
+    Extract `_free_attempt`'s local `taken()` rule into `_taken_attempt_numbers(ctx, task_id, execution_id) -> Set[int]`
+    used by both (`_free_attempt` behaviour unchanged).
 - `ERROR_CODES` (`models.py:51`) gains `recovery_route_unavailable` and `recovery_budget_exhausted`.
 
 **M3 — Metrics exposed, feedback gated (C).** `delivery_report` (`engine.py:1980`) adds
 `"recovery_metrics": await self._recovery.metrics()` to its returned dict (a metrics failure is logged and reported as
-`{"status": "unknown"}`, never raised). `RecoveryStore` gains `hold_cause(attempt_uid) -> Optional[str]` (sync read of the
-in-memory or durable hold record's `cause`, `None` when the attempt has no hold). `record_feedback`, after its existing
+`{"status": "unknown"}`, never raised). `RecoveryStore` gains `hold_cause(attempt_uid) -> Optional[str]` (the `cause` of `hold_record(attempt_uid)`, M2;
+`None` when the attempt has no hold or no cause). `record_feedback`, after its existing
 attribution check, raises `CoderFailure("feedback_ineligible", ...)` when the cause is present and not
 `implementation_defect`; an attempt without a hold keeps today's behaviour. `ERROR_CODES` gains `feedback_ineligible`.
 Suspension is unchanged (already skipped for validation reds and fidelity failures; invalid contracts never reach a seat).
@@ -216,7 +223,8 @@ all-exclusive, all-parallel and mixed waves. Remove `eligible_seats_for_tier`, `
 `tests/flows/dev_loop/test_tier_seat_hint.py`, `test_roster.py::test_eligible_seats_for_tier_plain_only` (and its import),
 the two lines of `wiki/experts/expert-stages-and-scope-grid.md` (83-84) and the symbol entry in
 `tests/experts/test_expert_stages_docs.py` (line 28). `RosterConfig` has no `extra="forbid"`, so a roster YAML that still
-carries the key loads unchanged. Update `test_shipped_template_strong_plain_split` to the template as shipped.
+carries the key loads unchanged. `test_shipped_template_strong_plain_split` already passes on dev (`ae9a1240e1`) and
+must stay green.
 
 **M8 — Nova model smoke (G).** `roster.py` gains `async def default_smoke(seat: RosterSeat, model: str) -> bool`
 (matches `SmokeFn`): `True` without I/O for any backend other than `nova`; for `nova` one bounded aiohttp
@@ -233,17 +241,24 @@ strong escalation set is spent, the retry diagnostic becomes `strong_seat_unavai
 (complex/unknown keep `complex_model_unavailable`); it is a diagnostic token only (not added to `ERROR_CODES`; nothing
 parses it). For bb48e32ffe15 the default decision is **the FEAT-1039 hold wins** (AC4: review is mandatory before a
 replacement): a fidelity violation that left work is held; escalation applies to the replacement attempt after the
-reviewer's `discard` / `redispatch`. First confirm that the hold is the cause of the red; then update
-`test_fidelity_violation_escalates_standard_task` to assert the hold, resolve with `discard`, run again, and assert the
-replacement runs on a strong seat. If the cause is something else, fix the code so the existing assertions hold and
-explain it in the Completion Note.
+reviewer's `redispatch`. A `discard` reruns on the planned seat (`pending_seed` skips discard receipts, so no failed seat
+is remembered). Today a reviewed `redispatch` of a standard task to a strong seat is refused at dispatch
+(`standard_seat_unavailable`, `_run_attempt`'s FEAT-987 check) and stays "awaiting dispatch" forever. So add
+`_reviewed_escalation(ctx, task, seat, *, execution_id, pool) -> str`, called once in `_run_attempt` when neither
+`escalated_from` nor `repair_from` is set: it returns the original seat label when strong models are configured, the
+target seat is strong, the reviewed seed is a `redispatch` to another seat, and `_escalates` holds for the original
+seat; `_run_attempt` uses it as `escalated_from`. First confirm that the hold is the cause of the red; then update
+`test_fidelity_violation_escalates_standard_task` to assert the hold, resolve with `redispatch`, run again, and assert
+the replacement runs on a strong seat with `escalated_from` set; with no strong seat the result is held (not
+`fidelity_violation`). If the cause is something else, fix the code so the existing assertions hold and explain it in
+the Completion Note.
 
 **M10 — Worker guidance (all of the above).** The four guidance copies (`.claude/agents/sdd-worker.md`,
 `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md`, `.codex/agents/sdd-worker.toml`,
 `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml`) say: review every attempt a
 `recovery_review_required` / `recovery_held` names; at most one non-discard decision per task, discard the others; a
 `recovery_conflict` naming a sibling means discard this attempt; `redispatch` needs `repair_unsuitable`; `salvage`
-needs `remaining_work` and at least one excluded path; the meaning of `recovery_route_unavailable`,
+needs `remaining_work`; every non-discard decision needs a free attempt number; the meaning of `recovery_route_unavailable`,
 `recovery_budget_exhausted`, `feedback_ineligible` and `strong_seat_unavailable`; `coder_delivery_report` carries
 `recovery_metrics`. **Host-applied**: worker seats cannot write `.claude/agents/` (native sandbox deny list), and the
 parity test requires host and packaged copies to be identical, so the host session applies all four copies.
@@ -273,8 +288,8 @@ parity test requires host and packaged copies to be identical, so the host sessi
 | M5: cancel-safe settlement | R6 | FEAT-974 `_settle_cancelled_attempt` (`engine.py:4981`), `ExecutionPool.release` (`pool.py:387`) | Goal 5, AC14-17 | 2 helpers, restructured guard | ~100 |
 | M6: attempt list ownership | R6 | `_run_task` (`engine.py:5476`), `runner()` (`engine.py:5947`) | Goal 5, AC18-19 | list threading, 1 dict | ~50 |
 | M7: roster cleanups | R2 | `partition_wave` (`task_scheduler.py:113`), `is_exclusive_batch` (`task_scheduler.py:165`) | Goal 6, AC20-22 | deletions + 8-line loop | ~10 |
-| M8: nova smoke | R7 | `SmokeFn` path in `RosterProbe` (`roster.py:20`, `143-253`), `NovaCodeDispatcher._resolve_bedrock_api_key` / `_resolve_base_url` (`dispatchers/nova.py:153`, `185`). Nothing calls a model-existence check today: no `SmokeFn` implementation under `packages/*/src` | Goal 7, AC23-24 | 1 function | ~45 |
-| M9: wording + fidelity red | R6 | `_run_task_attempts` (`engine.py:5497`) | Goal 8, AC25-26 | strings, test | ~15 |
+| M8: nova smoke | R7 | `SmokeFn` path in `RosterProbe` (`roster.py:20`, `124-255`), `NovaCodeDispatcher._resolve_bedrock_api_key` / `_resolve_base_url` (`dispatchers/nova.py:153`, `185`). Nothing calls a model-existence check today: no `SmokeFn` implementation under `packages/*/src` | Goal 7, AC23-24 | 1 function | ~45 |
+| M9: wording + fidelity red | R6 | `_run_task_attempts` (`engine.py:5497`), `_reviewed_seed`, `_escalates` | Goal 8, AC25-26 | strings, 1 helper, test | ~40 |
 | M10: worker guidance | R6 | the four guidance copies, `scripts/sdd/check_asset_sync.py` | Goal 9, AC27 | prose | ~30 |
 
 Totals: 10 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single change 7 · new 1 · deferred 0 · est. new LOC ~505
@@ -345,10 +360,10 @@ Totals: 10 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single ch
 | `test_pending_recovery_error_lists_every_attempt` | 1 | Two pending holds for T → one `CoderFailure` `recovery_review_required`, `details["attempt_uids"]` == both, sorted. Fails on dev (one uid). |
 | `test_recovery_held_diagnostic_names_sibling_attempts` | 1 | Same-seat repair red twice → the `recovery_held` line names both attempt uids. Fails on dev. |
 | `test_redispatch_requires_repair_unsuitable` | 2 | `redispatch` without `repair_unsuitable` → `recovery_review_required`; with it → accepted. |
-| `test_salvage_requires_remaining_work_and_an_exclusion` | 2 | `salvage` / `reuse` without `remaining_work`, or with every path reused → `recovery_review_required`. |
+| `test_salvage_requires_remaining_work` | 2 | `salvage` / `reuse` without `remaining_work` → `recovery_review_required`; existing `reuse`/`salvage` tests gain a `remaining_work`. |
 | `test_pre_change_payload_replays_unchanged` | 2 | A resolution payload without the new fields hashes to the same digest as before (literal digest computed on dev) and replays its stored receipt. |
 | `test_reviewed_route_unavailable_is_refused_at_decision` | 2 | `repair` when the original seat is not eligible, `redispatch` with no other eligible seat → `recovery_route_unavailable` and no `decision.json` written. |
-| `test_reviewed_decision_refused_when_budget_spent` | 2 | All attempt numbers taken → `recovery_budget_exhausted`. |
+| `test_reviewed_decision_refused_when_budget_spent` | 2 | All attempt numbers taken → `recovery_budget_exhausted` for any non-discard decision; `discard` still accepted. |
 | `test_delivery_report_exposes_recovery_metrics` | 3 | `"recovery_metrics" in report` with `feedback_eligible`. |
 | `test_feedback_refused_for_non_defect_recovery_cause` | 3 | Held attempt with cause `infrastructure` → `feedback_ineligible`; cause `implementation_defect` → recorded; no hold → recorded. |
 | `test_unsafe_reason_rejects_pathspec_magic` | 4 | `":!x"`, `":(exclude)x"` refused. Fails on dev. |
@@ -359,14 +374,14 @@ Totals: 10 modules — reuse 2 · stdlib/platform 0 · dependency 0 · single ch
 | `test_hung_sink_does_not_block_cancellation` | 5 | `write_attempt` never returns, timeout patched to 0.1 → the job task raises `CancelledError` within 2 s. Fails on dev. |
 | `test_raising_sink_still_settles_cancelled_attempt` | 5 | `write_attempt` raises `RuntimeError` → record stored, seat released. |
 | `test_double_cancel_stores_record_before_release` | 5 | Hold `pool._condition`, cancel twice → `_latest_attempt` already holds the cancelled record; after release the reservation is freed. Fails on dev. |
-| `test_cancel_after_dispatch_keeps_attempt_record` | 5 | A sink whose `write_attempt` raises `CancelledError` → `attempts[0].seat_label == "a"`. Fails on dev (`attempts == []`). |
+| `test_cancel_after_dispatch_keeps_attempt_record` | 5+6 (in TASK-6599: needs the attempt list) | A sink whose `write_attempt` raises `CancelledError` → `attempts[0].seat_label == "a"`. Fails on dev (`attempts == []`). |
 | `test_cancelled_retry_keeps_earlier_attempt` | 6 | `{"nova": "fail", "codex": "cancelled"}` → seat labels `["a", "b"]`. Fails on dev (`["b"]`). |
 | `test_assign_uses_partition_wave` | 7 | Spy on `roster.partition_wave`; existing `test_assign_*` tests pass unchanged. |
-| `test_shipped_template_strong_plain_split` | 7 | Updated to the shipped template; green. |
+| `test_shipped_template_strong_plain_split` | 7 | Already green on dev (`ae9a1240e1`); stays green. |
 | `test_default_smoke_*` | 8 | In-process stub (no network): 200 → True; 404 → False; 400 naming the model → False; 401 → False; 503 / connection error → True; non-nova backend → True with no request; missing key → False. |
 | `test_engine_default_probe_has_smoke` | 8 | `SddCoderEngine(roster)._probe._smoke is default_smoke` (or equivalent). |
 | `test_standard_failure_has_no_native_handoff` | 9 | Assertion changes to `"strong_seat_unavailable" in d and "standard_seat_unavailable" not in d`. |
-| `test_fidelity_violation_escalates_standard_task` | 9 | Per §2 M9: hold, discard, replacement on a strong seat. Green. |
+| `test_fidelity_violation_escalates_standard_task` | 9 | Per §2 M9: hold, `redispatch`, replacement on a strong seat with `escalated_from`; no strong seat → held. Green. |
 | `test_worker_recovery_guidance_parity` | 10 | existing; host == packaged copies. |
 
 ### Validation Contract
@@ -379,6 +394,11 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py
 - packages/ai-parrot/tests/flows/dev_loop/test_task_scheduler.py
 - packages/ai-parrot/tests/experts/test_expert_stages_docs.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_complexity_routing.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_mcp.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py
+- packages/ai-parrot/tests/memory/dynamics/test_coder_evidence.py
+- packages/ai-parrot/tests/flows/dev_loop/test_subagent_parity.py
 markers: none
 
 ### Test Data / Fixtures
@@ -388,22 +408,23 @@ Add new `FakeDispatcher` behaviours without changing existing ones.
 
 ### Validation Notes
 > Run from the feature worktree with `PYTHONPATH=packages/ai-parrot/src` (the shared venv is editable-installed
-> against the main checkout). Before M9, `test_shipped_template_strong_plain_split` (M7) and
-> `test_fidelity_violation_escalates_standard_task` (M9) are known reds on `origin/dev` @ `fa8b022ce9`.
+> against the main checkout). Before M9, `test_fidelity_violation_escalates_standard_task` (M9) is a known red on
+> `origin/dev` @ `fa8b022ce9` (`test_shipped_template_strong_plain_split` passes there since `ae9a1240e1`).
 
 ## 5. Acceptance Criteria
 - [ ] AC1 `_resolve_sync` refuses a second non-discard decision for a task while a sibling's non-discard handoff is
       pending transfer or released-unseeded (`recovery_conflict` naming the sibling); a `discard` is always accepted.
 - [ ] AC2 `recovery_review_required` from `_require_no_pending_recovery` names every pending attempt and carries
       `attempt_uids`; the `recovery_held` diagnostic names every pending attempt of the task.
-- [ ] AC3 Sibling resolutions of one task are serialized per `(execution_id, task_id)`; `pending_seed` names both uids when it
+- [ ] AC3 Sibling resolutions of one task are serialized per `(execution_id, task_id)` (the re-keyed `_resolution_locks`); `pending_seed` names both uids when it
       still finds an ambiguous inventory.
 - [ ] AC4 `redispatch` without `repair_unsuitable` is refused.
-- [ ] AC5 `salvage` / `reuse` without `remaining_work` or without an excluded path is refused.
+- [ ] AC5 `salvage` / `reuse` without `remaining_work` is refused.
 - [ ] AC6 A payload recorded before this change replays with an unchanged digest; the digest and the stored evidence use
       one helper.
-- [ ] AC7 `repair` / `redispatch` are refused at decision time with `recovery_route_unavailable` (no eligible route) or
-      `recovery_budget_exhausted` (no attempt number left), before any receipt is written; both codes are in `ERROR_CODES`.
+- [ ] AC7 `repair` / `redispatch` with no eligible route are refused with `recovery_route_unavailable`, and any non-discard
+      decision with no attempt number left with `recovery_budget_exhausted`, before any receipt is written; both codes
+      are in `ERROR_CODES`.
 - [ ] AC8 `delivery_report` returns `recovery_metrics`.
 - [ ] AC9 `record_feedback` refuses `feedback_ineligible` for a held attempt whose cause is not `implementation_defect`;
       `feedback_ineligible` is in `ERROR_CODES`.
@@ -426,13 +447,14 @@ Add new `FakeDispatcher` behaviours without changing existing ones.
       (`grep -rnE "not [a-z_]+(\[0\])?\.parallel" packages/ai-parrot/src`) finds nothing in `roster.py`.
 - [ ] AC21 `eligible_seats_for_tier` and `expert_tier_seats` no longer exist anywhere under `packages/` or `wiki/`; a roster
       YAML that still carries `expert_tier_seats` loads.
-- [ ] AC22 `test_shipped_template_strong_plain_split` is green.
+- [ ] AC22 `test_shipped_template_strong_plain_split` stays green (fixed on dev by `ae9a1240e1`).
 - [ ] AC23 A nova seat whose model the endpoint rejects (404, or 400 naming the model) is unavailable with a reason at
       plan time; transient errors keep the seat available; no test performs a network call.
 - [ ] AC24 The engine's default probe uses `default_smoke`; the installer's probe is unchanged.
 - [ ] AC25 The four docstrings/comments describe the FEAT-987/1040 rule; a standard task with no strong seat left gets
       `strong_seat_unavailable`.
-- [ ] AC26 `test_fidelity_violation_escalates_standard_task` is green and asserts the decided behaviour.
+- [ ] AC26 `test_fidelity_violation_escalates_standard_task` is green and asserts the decided behaviour: hold, reviewed
+      `redispatch`, replacement on a strong seat via `_reviewed_escalation`.
 - [ ] AC27 The four guidance copies describe M1-M3 and M9; the parity test and `check_asset_sync.py` pass.
 - [ ] AC28 Every test in §4 exists; the ones marked "fails on dev" fail without the fix. All Validation Contract files
       pass; `ruff check` is clean on the changed files.
@@ -518,7 +540,7 @@ class NovaCodeDispatcher(LLMCodeDispatcher):  # :71
 ### Does NOT Exist
 - No sibling-handoff check anywhere in `recovery.py` / `engine.py`; no per-task resolution lock.
 - No `repair_unsuitable` / `remaining_work` field; no `recovery_route_unavailable`, `recovery_budget_exhausted` or
-  `feedback_ineligible` code; no `RecoveryStore.hold_cause`.
+  `feedback_ineligible` code; no `RecoveryStore.hold_cause` / `hold_record`; no `_taken_attempt_numbers`.
 - No caller of `RecoveryStore.metrics()` outside tests.
 - No `_settle_attempt`, `_shielded`, `_settlements`, `_cancelled_attempts` or `_SETTLE_SINK_TIMEOUT_S`.
 - No `SmokeFn` implementation under `packages/*/src` (no `default_smoke`).
@@ -549,8 +571,8 @@ class NovaCodeDispatcher(LLMCodeDispatcher):  # :71
 - `decision.json` stays write-once (compare-and-swap via `os.link`). No re-deciding.
 - Never set `GIT_LITERAL_PATHSPECS` module-wide (capture uses `:(top,exclude,literal)` magic).
 - Ledger linkage: M1 ← fef87537cbce; M2 ← e0e44a83333f; M3 ← a2ee0b8a04e4; M4 ← 6ceb9b54b06f; M5 ← 61dfc273a2c6,
-  b202be190a8b, 18cc0239f9a7; M6 ← f7e5ddb6f88b, 18cc0239f9a7; M7 ← b55431ca18d5, 0af9c12f991c, 262bbf38df9f,
-  9d83f951bdc6; M8 ← 506c047f5955; M9 ← 882cc020e330, ccabb38def33, bb48e32ffe15. Each task carries one
+  b202be190a8b, 18cc0239f9a7; M6 ← f7e5ddb6f88b, 18cc0239f9a7; M7 ← b55431ca18d5, 0af9c12f991c, 262bbf38df9f
+  (9d83f951bdc6 closed: fixed by `ae9a1240e1`); M8 ← 506c047f5955; M9 ← 882cc020e330, ccabb38def33, bb48e32ffe15. Each task carries one
   `**Discovered-from**` line per issue.
 
 ### Known Risks / Gotchas
@@ -678,3 +700,5 @@ guidance (M10) and tool docstrings. `wiki/experts/expert-stages-and-scope-grid.m
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-19 | /sdd-fix (agent:sdd-fix:0ec84918) | Initial spec from `fixgroup:6d3b2c565ec3` |
+| 0.2 | 2026-12-19 | /sdd-fix (agent:sdd-fix:0ec84918) | /sdd-task review: re-key the existing `_resolution_locks`; `hold_record`; budget for every non-discard decision; salvage needs `remaining_work` only (a one-path snapshot must stay resolvable) |
+| 0.3 | 2026-12-19 | /sdd-fix (agent:sdd-fix:0ec84918) | /sdd-task contracts: 9d83f951bdc6 already fixed by `ae9a1240e1` (closed, dropped from M7); M9 resolves with `redispatch` plus `_reviewed_escalation` (a reviewed redispatch to a strong seat was undispatchable); the after-dispatch cancel test moves to M6; M8 line refs |
