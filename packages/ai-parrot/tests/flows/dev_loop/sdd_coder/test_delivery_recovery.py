@@ -1120,7 +1120,9 @@ async def test_second_non_discard_handoff_for_task_is_refused(tmp_path: Path) ->
         for i in items_b
     ]
     receipt_b, is_new_b = await store.resolve(
-        uid_b, OWNER, _resolution(items_b, last_b, request_id="req-b-discard", decision="discard", paths=excluded_b),
+        uid_b,
+        OWNER,
+        _resolution(items_b, last_b, request_id="req-b-discard", decision="discard", paths=excluded_b),
         classify=_classify,
     )
     assert is_new_b and receipt_b.state == "resolved"
