@@ -119,7 +119,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -129,8 +129,9 @@
       "parallelism_notes": "needs TASK-6655 done first: the string skill_embedding_model takes the configure() path TASK-6655 changes (store.py), and skills/mixin.py was last edited by TASK-6654 (serialized through TASK-6655)",
       "assigned_to": null,
       "started_at": "2026-12-19T10:28:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6656-mixin-agent-id-identity.md"
+      "completed_at": "2026-12-19T21:01:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6656-mixin-agent-id-identity.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6657",

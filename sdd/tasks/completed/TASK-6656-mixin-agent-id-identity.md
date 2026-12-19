@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1053 — skills mixin tech debt (encoder leases, store setup, agent identity, routing trust boundary)
 **Spec**: `sdd/specs/skills-mixin-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6655
@@ -320,10 +320,15 @@ See the CREATE block above (spec §4, Module 4). `test_agent_id_preferred_over_n
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6656
+- Feature: skills-mixin-tech-debt
+- Implementation SHA: 1864e7f6b545ad3698303d2db46a7b112d72e2c4
+- Closed at (UTC): 2026-12-19T21:01:58+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 193 · Tokens: 1898128/4364 |
