@@ -674,7 +674,7 @@ def test_two_point_component_vetoes_cheap_seat_under_any_ceiling():
     metrics = {key: MetricEvidence(state="ok", value=0, reason="measured", source="test") for key in keys}
 
     def labels(points: int) -> list:
-        components = {key: 0 for key in keys}
+        components = dict.fromkeys(keys, 0)
         components[keys[0]] = points
         base = _assessment("standard")
         assessment = base.model_copy(
