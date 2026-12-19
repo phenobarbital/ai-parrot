@@ -79,7 +79,7 @@ def test_ask_lifts_mermaid_tool_result() -> None:
         cls._extract_last_linked_surface_result.__doc__
         and "a2ui_surface" in cls._extract_last_linked_surface_result.__doc__
     )
-    source = inspect.getsource(cls.ask)
+    source = inspect.getsource(cls._ask_in_scope)
     linked_idx = source.index("_extract_last_linked_surface_result(")
     assert source.index("_extract_last_infographic_result(") < linked_idx
     guard = source[source.rindex("if (", 0, linked_idx) : linked_idx]
@@ -121,7 +121,7 @@ def test_extract_last_published_surface_id() -> None:
 
 def test_ask_linked_lift_precedence_source_level() -> None:
     """ask() lifts linked only after the interactive and infographic lifts, and never over an existing envelope."""
-    source = inspect.getsource(_base_bot().ask)
+    source = inspect.getsource(_base_bot()._ask_in_scope)
     infographic_idx = source.index("_extract_last_infographic_result(")
     interactive_idx = source.index("_extract_last_interactive_result(")
     linked_idx = source.index("_extract_last_linked_surface_result(")

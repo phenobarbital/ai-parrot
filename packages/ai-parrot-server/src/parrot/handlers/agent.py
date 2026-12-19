@@ -2172,6 +2172,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 status=403,
             )
 
+        # Resolve the trusted host identity BEFORE recording the response: that
+        # write is one-shot, so a hook failure after it would strand the
+        # suspended turn as "already_answered" (FEAT-1058).
+        authorized_identity = await self._session_identity()
+
         # ── 6. Record the response in the HITL ledger ─────────────────────
         response_type: "InteractionType" = interaction_alive.interaction_type
         if response_type_raw:
@@ -2224,10 +2229,6 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
 
         # ── 7. Load suspended state and resume the agent ──────────────────
-        # Resolve the trusted host identity BEFORE consuming the one-shot
-        # suspended state: a hook failure must leave the suspended turn
-        # intact for a later resume attempt (FEAT-1058).
-        authorized_identity = await self._session_identity()
         redis_client = await hitl_manager._get_redis()
         sus_store = SuspendedExecutionStore(redis_client)
         suspended = await sus_store.load(interaction_id)

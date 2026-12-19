@@ -473,6 +473,47 @@ async def test_e2e_resume_to_success(manager, sus_store, fake_redis, view):
 
 
 @pytest.mark.asyncio
+async def test_failed_identity_hook_allows_a_retry(manager, sus_store, fake_redis, view):
+    """A hook failure records nothing, so the same submission can resume later (FEAT-1058)."""
+    interaction = _make_interaction(interaction_id="iid-hook-retry")
+    ttl = manager._compute_ttl(interaction)
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-hook-retry"), ttl=ttl)
+    await _record_delivery(fake_redis, interaction_id="iid-hook-retry", delivery_id="delivery-hook-retry")
+
+    bot_mock = MagicMock()
+    bot_mock.resume = AsyncMock(return_value="final answer")
+    session_ctx = MagicMock()
+    session_ctx.__aenter__ = AsyncMock(return_value=bot_mock)
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+    agent = MagicMock()
+    agent.name = "test-agent"
+    agent.session = MagicMock(return_value=session_ctx)
+    view._session_identity = AsyncMock(side_effect=[RuntimeError("hook exploded"), None])
+    submission = {
+        "hitl_response": {
+            "turn_id": "iid-hook-retry",
+            "value": "yes",
+            "delivery_id": "delivery-hook-retry",
+            "response_id": "response-hook-retry",
+        },
+        "agent": agent,
+        "session_id": "sess-1",
+        "user_id": "user-1",
+        "request_session": {"user_id": "user-1"},
+    }
+
+    with patch("parrot.human.get_default_human_manager", return_value=manager):
+        with pytest.raises(RuntimeError, match="hook exploded"):
+            await view._handle_hitl_resume(**submission)
+        assert await fake_redis.get("hitl:result:iid-hook-retry") is None
+        response = await view._handle_hitl_resume(**submission)
+
+    assert response.status == 200
+    bot_mock.resume.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [InteractionStatus.TIMEOUT, InteractionStatus.COMPLETED])
 async def test_resume_skipped_when_another_outcome_wins(status, manager, sus_store, fake_redis, view):
     """A submission that loses the terminal race never resumes the suspended agent."""

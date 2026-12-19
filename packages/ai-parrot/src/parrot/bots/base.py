@@ -2478,10 +2478,6 @@ class BaseBot(AbstractBot):
             current_agent_name.reset(_agent_token)  # FEAT-228
             reset_tool_sources(_tool_sources_token)
 
-    # Expose the extracted turn as the wrapped implementation so introspection
-    # of the public entry point (source checks, signature tools) sees its body.
-    ask.__wrapped__ = _ask_in_scope
-
     async def _prepare_stream_request(
         self,
         question: str,

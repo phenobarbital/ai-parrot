@@ -345,7 +345,8 @@ async def test_failed_hook_leaves_suspended_state(view, fake_agent, fake_manager
                 request_session=fake_request_session,
             )
 
-    # The hook is resolved before the one-shot state is consumed.
+    # The hook is resolved before any one-shot state is consumed.
+    fake_manager.receive_response.assert_not_called()
     store_instance.delete.assert_not_called()
     fake_agent.session.assert_not_called()
 
