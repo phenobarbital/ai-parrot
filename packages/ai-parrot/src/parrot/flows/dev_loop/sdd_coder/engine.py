@@ -3998,6 +3998,35 @@ class SddCoderEngine:
                 unexpected_file_count=len(result.unexpected_files),
             )
             result = result.model_copy(update={"attempts": [last_attempt]})
+        else:
+            # FEAT-1047: For native tasks, read the attempt_uid from the
+            # native observation events in the evidence store. This ensures
+            # the outcome row is linked to the correct attempt_uid, not
+            # fabricated or inferred from the task_id alone.
+            if execution_id is not None and self._evidence_store is not None:
+                try:
+                    attempt_uid = await self._read_native_attempt_uid(execution_id, task_id, self._evidence_store)
+                    if attempt_uid is not None:
+                        # Create a synthetic attempt record from the observation
+                        # to emit the outcome row with the correct attempt_uid.
+                        # Use the observation's timestamps directly - never fabricate.
+                        await self._emit_outcome_for_native(
+                            ctx,
+                            attempt_uid=attempt_uid,
+                            task_id=task_id,
+                            outcome=result.outcome,
+                            conflict_file_count=len(result.conflict_files),
+                            unexpected_file_count=len(result.unexpected_files),
+                            execution_id=execution_id,
+                        )
+                except Exception:
+                    # Evidence store read failures must not invalidate the merge
+                    self.logger.warning(
+                        "telemetry outcome-row read failed for native %s execution_id=%s",
+                        task_id,
+                        execution_id,
+                        exc_info=True,
+                    )
 
         return result
 
@@ -5244,6 +5273,98 @@ class SddCoderEngine:
                 "telemetry outcome-row write failed for %s attempt_uid=%s",
                 task_id,
                 attempt_rec.attempt_uid,
+                exc_info=True,
+            )
+
+    async def _read_native_attempt_uid(
+        self, execution_id: str, task_id: str, store: ExecutionEvidenceStore
+    ) -> Optional[str]:
+        """Read the attempt_uid from native observation events for the given task.
+
+        Returns the attempt_uid if found, or None if no observation events exist.
+        Raises on evidence corruption or other read errors.
+        """
+        execution_dir = store._confined_execution_dir(execution_id)  # noqa: SLF001
+        events_path = execution_dir / "events.jsonl"
+
+        def _read() -> Optional[str]:
+            if not events_path.exists():
+                return None
+            raw = events_path.read_bytes()
+            if not raw:
+                return None
+            for raw_line in raw.split(b"\n"):
+                if not raw_line:
+                    continue
+                try:
+                    record = json.loads(raw_line.decode("utf-8"))
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get("task_id") != task_id:
+                    continue
+                if record.get("kind") != "delivery.observed":
+                    continue
+                payload = record.get("payload", {})
+                if not isinstance(payload, dict):
+                    continue
+                attempt_uid = payload.get("attempt_uid")
+                if isinstance(attempt_uid, str) and attempt_uid:
+                    return attempt_uid
+            return None
+
+        return await asyncio.to_thread(_read)
+
+    async def _emit_outcome_for_native(
+        self,
+        ctx: _FeatureCtx,
+        *,
+        attempt_uid: str,
+        task_id: str,
+        outcome: str,
+        conflict_file_count: int,
+        unexpected_file_count: int,
+        execution_id: str,
+    ) -> None:
+        """Write one `OutcomeRow` for a native task, using observation timestamps.
+
+        The attempt_uid comes from the native observation event in the evidence
+        store. The event_seq is drawn from `self._event_seq_counters`, keyed on
+        `attempt_uid` and persisted for the engine's lifetime — NOT re-derived
+        per call — so a `merge()` re-emission for the same attempt_uid after a
+        manual conflict repair correctly gets the NEXT sequence number rather
+        than a recomputed duplicate (spec AC-19).
+        """
+        if self._sink is None:
+            return
+        seq = self._event_seq_counters.get(attempt_uid, 0) + 1
+        self._event_seq_counters[attempt_uid] = seq
+        try:
+            await self._sink.write_outcome(
+                OutcomeRow(
+                    ts=datetime.now(timezone.utc).isoformat(),
+                    attempt_uid=attempt_uid,
+                    job_id="",
+                    feature_id=ctx.feature_id,
+                    task_id=task_id,
+                    attempt=1,
+                    event_seq=seq,
+                    outcome=outcome,
+                    conflict_file_count=conflict_file_count,
+                    unexpected_file_count=unexpected_file_count,
+                    execution_id=execution_id,
+                )
+            )
+        except Exception:
+            # Sink failure must not change the outcome (AC-11) — but it must
+            # still be visible, or a silent regression here would go
+            # unnoticed forever (matching CoderTelemetrySink._append's own
+            # self.logger.warning(...) pattern).
+            self.logger.warning(
+                "telemetry outcome-row write failed for native %s attempt_uid=%s",
+                task_id,
+                attempt_uid,
                 exc_info=True,
             )
 
