@@ -55,10 +55,24 @@ logger = logging.getLogger(__name__)
 
 #: Bounded close/retirement reasons exported as telemetry labels (spec §3 M4:
 #: "bounded state/reason"). Anything outside this set is reported as "other".
-_TELEMETRY_REASONS = frozenset({
-    "graceful", "terminated", "killed", "overdue", "idle_ttl", "spare_evicted", "pressure", "crash",
-    "reset_failed", "access_changed", "invalidated", "shutdown", "retired", "other",
-})
+_TELEMETRY_REASONS = frozenset(
+    {
+        "graceful",
+        "terminated",
+        "killed",
+        "overdue",
+        "idle_ttl",
+        "spare_evicted",
+        "pressure",
+        "crash",
+        "reset_failed",
+        "access_changed",
+        "invalidated",
+        "shutdown",
+        "retired",
+        "other",
+    }
+)
 
 #: Bounded child lifecycle states exported as telemetry labels.
 _TELEMETRY_STATES = frozenset({"starting", "virgin", "assigned", "retiring"})
@@ -702,13 +716,11 @@ class WorkerPool:
         }
         last = getattr(self, "_children_reported", None)
         if last is None:
-            last = {state: 0 for state in current}
+            last = dict.fromkeys(current, 0)
         for state, count in current.items():
             delta = count - last.get(state, 0)
             if delta:
-                _telemetry.count(
-                    "children", self._telemetry_agent, self._telemetry_scope, value=delta, state=state
-                )
+                _telemetry.count("children", self._telemetry_agent, self._telemetry_scope, value=delta, state=state)
         self._children_reported = current
 
     async def _evict_idle(self) -> None:
@@ -927,9 +939,7 @@ class WorkerPool:
                             handle, self._booting = self._booting, None
                             return self._bind(session_id, handle)
                         if not self._refill_pending or self._refill_claim is not None:
-                            _telemetry.count(
-                                "capacity_refusals", self._telemetry_agent, self._telemetry_scope
-                            )
+                            _telemetry.count("capacity_refusals", self._telemetry_agent, self._telemetry_scope)
                             raise
                         pending = asyncio.get_event_loop().create_future()
                         self._spawning[session_id] = pending
@@ -942,9 +952,7 @@ class WorkerPool:
                             available = _effective_host_available_bytes()
                             if available < self._config.host_memory_reserve_bytes:
                                 self._unreserve(budget)
-                                _telemetry.count(
-                                    "capacity_refusals", self._telemetry_agent, self._telemetry_scope
-                                )
+                                _telemetry.count("capacity_refusals", self._telemetry_agent, self._telemetry_scope)
                                 raise WorkerPoolExhaustedError(
                                     f"WorkerPool: host available memory ({available} bytes) is below "
                                     f"host_memory_reserve_bytes={self._config.host_memory_reserve_bytes}; "
@@ -1227,9 +1235,7 @@ class WorkerPool:
         # happen" — surfaced as ERROR + counter when they do).
         ownerless = [handle for handle in handles if getattr(handle, "is_alive", False)]
         if ownerless:
-            logger.error(
-                "WorkerPool: %d ownerless child(ren) still alive after shutdown", len(ownerless)
-            )
+            logger.error("WorkerPool: %d ownerless child(ren) still alive after shutdown", len(ownerless))
             _telemetry.count("ownerless_children", self._telemetry_agent, self._telemetry_scope, value=len(ownerless))
         if self._local_budget.in_use > self._ceiling:
             logger.error(

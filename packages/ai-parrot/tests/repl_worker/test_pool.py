@@ -1760,9 +1760,7 @@ class TestReplPoolTelemetry:
         finally:
             await pool.shutdown()
         for record in caplog.records:
-            assert "secret-session-id" not in record.getMessage(), (
-                f"session id leaked into log: {record.getMessage()}"
-            )
+            assert "secret-session-id" not in record.getMessage(), f"session id leaked into log: {record.getMessage()}"
 
     async def test_aggregate_log_when_opentelemetry_is_missing(self, monkeypatch, caplog):
         """Without OTel the aggregates appear in ONE structured INFO line; nothing raises."""
@@ -1783,7 +1781,9 @@ class TestReplPoolTelemetry:
         assert "readiness" in caplog.text
         # No ids, no paths — only bounded key=value pairs.
         line = next(r.getMessage() for r in caplog.records if "repl_pool_telemetry" in r.getMessage())
-        assert "secret" not in line and "/" not in line.split("repl_pool_telemetry", 1)[1].replace("reason=", "").replace("state=", "")
+        assert "secret" not in line and "/" not in line.split("repl_pool_telemetry", 1)[1].replace(
+            "reason=", ""
+        ).replace("state=", "")
 
     async def test_otel_counters_and_bounded_dimensions(self, report_dir):
         """With OTel the pool exports counts with only agent/scope/process/reason labels."""
