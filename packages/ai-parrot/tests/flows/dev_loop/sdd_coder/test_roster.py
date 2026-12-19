@@ -418,26 +418,26 @@ def test_duplicate_preferred_labels_with_exhaustion():
         TaskRef(id="TASK-0001", status="pending"),
         TaskRef(id="TASK-0002", status="pending"),
     ]
-    
+
     # All tasks prefer the same cheap seats, but there are only 2 cheap seats for 3 tasks
     preferred_labels = {
         "TASK-0000": {"cheap1", "cheap2"},
         "TASK-0001": {"cheap1", "cheap2"},
         "TASK-0002": {"cheap1", "cheap2"},
     }
-    
+
     chunks = assigner.assign(wave, {}, preferred_labels=preferred_labels)
-    
+
     # Should create 1 chunk with all 3 tasks: 2 on cheap seats, 1 on plain seat (fallback)
     assert len(chunks) == 1
     assert len(chunks[0].tasks) == 3
-    
+
     # Check that the first two tasks got cheap seats and the third got plain seat
     task_labels = [task.seat_label for task in chunks[0].tasks]
     assert "cheap1" in task_labels
     assert "cheap2" in task_labels
     assert "plain1" in task_labels
-    
+
     # Verify that preferred seats were used first (cheap seats come before plain in assignment)
     cheap_count = sum(1 for label in task_labels if label.startswith("cheap"))
     plain_count = sum(1 for label in task_labels if label.startswith("plain"))
@@ -458,12 +458,12 @@ def test_rotation_with_no_preferred_labels():
         TaskRef(id="TASK-0001", status="pending"),
         TaskRef(id="TASK-0002", status="pending"),
     ]
-    
+
     # Test without preferred labels - should rotate through all seats
     chunks_no_pref = assigner.assign(wave, {})
     assert len(chunks_no_pref) == 1
     assert len(chunks_no_pref[0].tasks) == 3
-    
+
     # Test with preferred labels (each task prefers a different seat)
     assigner_with_pref = ChunkAssigner(seats)
     preferred_labels = {
@@ -472,11 +472,11 @@ def test_rotation_with_no_preferred_labels():
         "TASK-0002": {"seat3"},
     }
     chunks_with_pref = assigner_with_pref.assign(wave, {}, preferred_labels=preferred_labels)
-    
+
     # Should create 1 chunk with all tasks on their preferred seats
     assert len(chunks_with_pref) == 1
     assert len(chunks_with_pref[0].tasks) == 3
-    
+
     # Verify each task got its preferred seat
     task_seats = {task.task_id: task.seat_label for task in chunks_with_pref[0].tasks}
     assert task_seats["TASK-0000"] == "seat1"

@@ -439,19 +439,21 @@ async def test_missing_identities_and_capacity_warnings(
     mock_suspension_store: Mock, sample_roster: RosterConfig, sample_seats: list
 ) -> None:
     """Compare missing identities, strong-only, cheap-only and mixed capacity, including simultaneous warnings."""
-    from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, CheapModelIdentity, StrongModelIdentity
-    
+    from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+        ComplexityPolicy,
+        CheapModelIdentity,
+        StrongModelIdentity,
+    )
+
     # Test with missing identities
     policy_with_missing = ComplexityPolicy(
         strong_models=(
             StrongModelIdentity(canonical_model="strong1", backend="codex", model="gpt-strong"),
             StrongModelIdentity(canonical_model="strong2", backend="native", model="opus"),
         ),
-        cheap_models=(
-            CheapModelIdentity(canonical_model="cheap1", backend="nova", model="cheap-model"),
-        )
+        cheap_models=(CheapModelIdentity(canonical_model="cheap1", backend="nova", model="cheap-model"),),
     )
-    
+
     roster_with_missing = RosterConfig(seats=sample_seats, complexity=policy_with_missing)
     pool = ExecutionPool(
         execution_id=EXEC_A,
@@ -462,16 +464,13 @@ async def test_missing_identities_and_capacity_warnings(
         suspension_store=mock_suspension_store,
         initial_exclusions=[],
     )
-    
+
     warnings = pool.view().roster_warnings
     assert any("cheap1" in warning and "no available roster seat" in warning for warning in warnings)
-    
+
     # Test strong-only capacity (roster with no strong models configured)
-    strong_only_policy = ComplexityPolicy(
-        strong_models=(),  # No strong models
-        cheap_models=()
-    )
-    
+    strong_only_policy = ComplexityPolicy(strong_models=(), cheap_models=())  # No strong models
+
     roster_strong_only = RosterConfig(seats=sample_seats, complexity=strong_only_policy)
     pool_strong_only = ExecutionPool(
         execution_id=EXEC_B,
@@ -482,27 +481,27 @@ async def test_missing_identities_and_capacity_warnings(
         suspension_store=mock_suspension_store,
         initial_exclusions=[],
     )
-    
+
     strong_warnings = pool_strong_only.view().roster_warnings
     assert any("no strong models" in warning for warning in strong_warnings)
-    
+
     # Test cheap-only capacity (all non-strong seats are cheap)
     from parrot.flows.dev_loop.sdd_coder.roster import is_cheap_seat
     from uuid import uuid4
-    
+
     cheap_only_seats = [
         RosterSeat(label="cheap1", backend="nova", model="cheap-model"),
         RosterSeat(label="cheap2", backend="nova", model="cheap-model2"),
     ]
-    
+
     cheap_only_policy = ComplexityPolicy(
         strong_models=(),
         cheap_models=(
             CheapModelIdentity(canonical_model="cheap1", backend="nova", model="cheap-model"),
             CheapModelIdentity(canonical_model="cheap2", backend="nova", model="cheap-model2"),
-        )
+        ),
     )
-    
+
     roster_cheap_only = RosterConfig(seats=cheap_only_seats, complexity=cheap_only_policy)
     pool_cheap_only = ExecutionPool(
         execution_id=str(uuid4()),
@@ -513,26 +512,22 @@ async def test_missing_identities_and_capacity_warnings(
         suspension_store=mock_suspension_store,
         initial_exclusions=[],
     )
-    
+
     cheap_warnings = pool_cheap_only.view().roster_warnings
     assert any("only cheap non-strong seats" in warning for warning in cheap_warnings)
-    
+
     # Test mixed capacity (both strong and cheap available)
     mixed_seats = [
         RosterSeat(label="strong1", backend="codex", model="gpt-strong"),
         RosterSeat(label="cheap1", backend="nova", model="cheap-model"),
         RosterSeat(label="plain1", backend="nova", model="plain-model"),
     ]
-    
+
     mixed_policy = ComplexityPolicy(
-        strong_models=(
-            StrongModelIdentity(canonical_model="strong1", backend="codex", model="gpt-strong"),
-        ),
-        cheap_models=(
-            CheapModelIdentity(canonical_model="cheap1", backend="nova", model="cheap-model"),
-        )
+        strong_models=(StrongModelIdentity(canonical_model="strong1", backend="codex", model="gpt-strong"),),
+        cheap_models=(CheapModelIdentity(canonical_model="cheap1", backend="nova", model="cheap-model"),),
     )
-    
+
     roster_mixed = RosterConfig(seats=mixed_seats, complexity=mixed_policy)
     pool_mixed = ExecutionPool(
         execution_id=str(uuid4()),
@@ -543,7 +538,7 @@ async def test_missing_identities_and_capacity_warnings(
         suspension_store=mock_suspension_store,
         initial_exclusions=[],
     )
-    
+
     mixed_warnings = pool_mixed.view().roster_warnings
     # Should have no warnings about missing capacity since both strong and plain seats are available
     assert not any("only cheap non-strong seats" in warning for warning in mixed_warnings)

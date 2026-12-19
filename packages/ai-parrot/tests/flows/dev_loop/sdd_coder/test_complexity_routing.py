@@ -413,12 +413,8 @@ async def test_zero_override_with_missing_metrics(
     )
 
     metrics: Dict[str, MetricEvidence] = {
-        "cyclomatic_max": MetricEvidence(
-            state="ok", value=0, reason="test metric", source="test"
-        ),
-        "missing_metric": MetricEvidence(
-            state="not_applicable", value=None, reason="not applicable", source="test"
-        ),
+        "cyclomatic_max": MetricEvidence(state="ok", value=0, reason="test metric", source="test"),
+        "missing_metric": MetricEvidence(state="not_applicable", value=None, reason="not applicable", source="test"),
     }
 
     evidence = ComplexityEvidence(
@@ -470,9 +466,7 @@ async def test_zero_override_with_missing_metrics(
     assert len(task_chunks) == 1
 
 
-async def test_alias_matching_and_hard_limits(
-    git_sandbox_feature, weak_roster, noop_probe, strong_policy, monkeypatch
-):
+async def test_alias_matching_and_hard_limits(git_sandbox_feature, weak_roster, noop_probe, strong_policy, monkeypatch):
     """Test alias matching and hard limits in complexity assessment."""
     worktree, feature_branch, base_path, index_path = git_sandbox_feature
 
@@ -484,9 +478,7 @@ async def test_alias_matching_and_hard_limits(
     )
 
     metrics: Dict[str, MetricEvidence] = {
-        "cyclomatic_max": MetricEvidence(
-            state="ok", value=25, reason="test metric", source="test"
-        ),
+        "cyclomatic_max": MetricEvidence(state="ok", value=25, reason="test metric", source="test"),
     }
 
     evidence = ComplexityEvidence(
