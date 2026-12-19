@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1058 — AgentTalk outcomes, session identity and journal ingress
 **Spec**: `sdd/specs/handlers-agent-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6677
@@ -101,3 +101,17 @@ Keep the public signature and decorators. Extract the existing turn body into a 
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6678
+- Feature: handlers-agent-tech-debt
+- Implementation SHA: 1f43ab9b063dacf4016e4e3f6a20e8a324f56af7
+- Closed at (UTC): 2026-12-19T23:37:07+00:00
+- Fix commits: 42412a62e0b9e6c19d85b0c662c02f8c67183b17
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 250s · Tokens: n/a. Review retargeted test_linked_surface_lifting.py and test_suggestion_stream_deferred.py to _ask_stream_in_scope. |
