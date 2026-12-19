@@ -32,7 +32,8 @@ docs:
 
 ### Problem Statement
 
-Paths are under `packages/ai-parrot/src/parrot/` unless stated. Three tests are red on `origin/dev` @ `548a164d2d`
+Paths are under `packages/ai-parrot/src/parrot/` unless stated; `agents/` (the company example) and `tests/` are
+repo-root trees. Three tests are red on `origin/dev` @ `548a164d2d`
 (run in the main checkout; client-package tests from their package directory). Each root cause was traced before the
 fix was chosen.
 
@@ -147,7 +148,7 @@ a `FILTER (WHERE …)` clause adds no function node.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:8dff669de5da7a8170749ba24ffc2f476137d6f7da4b2990e20b428cca9dbdaa evaluation_digest=sha256:73c837dccc871fe078e44df6d04ffdddc6cb3456a8e25603f41ec274dfbb2910 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:9eaca7799a364abc9335500e82b80c2fa7bb8a66a570bd6a63d523aea7d06b3d evaluation_digest=sha256:b243fa286004db5192af4b79a85aa2b469ca2c0e03962312a8b2d8979d023441 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -246,7 +247,7 @@ across all message contents.
 - `readonly_sql` returns `NamedGuard(arguments=_check, result=_check_finance_rows)`. `_check_finance_rows(kwargs, result)`:
   an error envelope (a dict with an `"error"` key) passes unchanged; a non-dict raises; `result["shape"]["rows"]` above
   `max_rows` raises; for every row of `data` (or `sample_rows` when `complete` is false), a row that is not a dict, a
-  `tenant_id` different from `principal.tenant_id`, or any `list` / `dict` cell value (a row-packed payload) raises
+  `tenant_id` value different from `principal.tenant_id` (a row without that column, such as an aggregate, passes), or any `list` / `dict` cell value (a row-packed payload) raises
   `PermissionError` with a short reason.
 - New named guard `workforce_scope` (factory in `company_guard_factories`, `max_rows = max(policy.max_rows …, default=1)`)
   returns `NamedGuard(result=_check_workforce)`. The records are the result, or `[result]` for a dict. Each must be a dict
@@ -564,7 +565,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:8dff669de5da7a8170749ba24ffc2f476137d6f7da4b2990e20b428cca9dbdaa evaluation_digest=sha256:73c837dccc871fe078e44df6d04ffdddc6cb3456a8e25603f41ec274dfbb2910 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:9eaca7799a364abc9335500e82b80c2fa7bb8a66a570bd6a63d523aea7d06b3d evaluation_digest=sha256:b243fa286004db5192af4b79a85aa2b469ca2c0e03962312a8b2d8979d023441 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -613,7 +614,7 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:73c837dccc871fe078e44df6d04ffdddc6cb3456a8e25603f41ec274dfbb2910",
+  "evaluation_digest": "sha256:b243fa286004db5192af4b79a85aa2b469ca2c0e03962312a8b2d8979d023441",
   "exit_code": 0,
   "findings": [
     {
@@ -634,7 +635,7 @@ Coverage:
       "waived_by": null
     }
   ],
-  "input_digest": "sha256:8dff669de5da7a8170749ba24ffc2f476137d6f7da4b2990e20b428cca9dbdaa",
+  "input_digest": "sha256:9eaca7799a364abc9335500e82b80c2fa7bb8a66a570bd6a63d523aea7d06b3d",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -677,3 +678,4 @@ The tool-efficiency rename touches no wiki page (grep found none).
 |---|---|---|---|
 | 0.1 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | Initial spec from `fixgroup:6ed760e8b3e8` |
 | 0.2 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | /sdd-task probes: the function check skips `exp.Connector` (AND/OR are `Func` nodes); all allowlisted classes exist; `test_company_named_guards` follows the `NamedGuard` return |
+| 0.3 | 2026-12-19 | /sdd-fix (agent:sdd-fix:650a5e44) | `agents/` and `tests/` named as repo-root trees; a finance row without a `tenant_id` column passes the tenant check |
