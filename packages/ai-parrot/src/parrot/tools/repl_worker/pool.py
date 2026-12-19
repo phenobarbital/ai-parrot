@@ -577,10 +577,17 @@ class WorkerPool:
         """Absolute deadline of a retirement starting now."""
         return time.monotonic() + self._config.drain_timeout_seconds
 
-    async def _spawn_handle(self) -> WorkerHandle:
-        handle = WorkerHandle(
+    def _new_handle(self) -> WorkerHandle:
+        """Build the (not yet started) handle of one pool worker."""
+        return WorkerHandle(
             self._config, output_dir=self._output_dir, repl_kwargs=self._repl_kwargs, executor=self._executor
         )
+
+    def _discard_handle(self, handle: WorkerHandle) -> None:
+        """Release what :meth:`_new_handle` set up for a handle that never started."""
+
+    async def _spawn_handle(self) -> WorkerHandle:
+        handle = self._new_handle()
         started = time.monotonic()
         try:
             await handle.start()
@@ -590,6 +597,7 @@ class WorkerPool:
             # and reaps it, so the caller's slot is returned only after that.
             with contextlib.suppress(Exception):
                 await asyncio.shield(handle.kill())
+            self._discard_handle(handle)
             raise
         _telemetry.observe("readiness", time.monotonic() - started, self._telemetry_agent, self._telemetry_scope)
         return handle

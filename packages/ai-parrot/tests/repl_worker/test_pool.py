@@ -1892,6 +1892,40 @@ class TestLeaseRetirement:
         finally:
             await registry.shutdown()
 
+    async def test_revocation_during_spawn_leaves_no_worker(self, report_dir):
+        """A login revoked while its first worker spawns keeps no worker and no slot."""
+        registry = ReplPoolRegistry()
+        config = WorkerConfig(deadline_ms=5_000, max_workers=2, idle_ttl_seconds=60, prewarm_pool_size=0)
+        await registry.register("analyst", config)
+        pool = registry._pools["analyst"]
+        real_spawn, spawning, proceed = pool._spawn_handle, asyncio.Event(), asyncio.Event()
+
+        async def gated_spawn():
+            spawning.set()
+            await proceed.wait()
+            return await real_spawn()
+
+        pool._spawn_handle = gated_spawn
+        key = registry_module.ReplSessionKey(
+            agent="analyst", tenant="t", principal="p", login="l", conversation="c"
+        )
+
+        async def turn() -> None:
+            async with registry.lease(key, "revision"):
+                pass
+
+        try:
+            task = asyncio.create_task(turn())
+            await asyncio.wait_for(spawning.wait(), 5)
+            await registry.invalidate("t", "p", "l")
+            proceed.set()
+            with pytest.raises(RuntimeError, match="revoked"):
+                await task
+            assert not pool._sessions
+            assert pool._local_budget.in_use == 0
+        finally:
+            await registry.shutdown()
+
     async def test_invalidate_still_kills_immediately(self, report_dir):
         """Revocation remains the forced-kill path, never a graceful lease exit."""
         registry = await _registry()

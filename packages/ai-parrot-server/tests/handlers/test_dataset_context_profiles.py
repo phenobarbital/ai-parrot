@@ -1538,6 +1538,7 @@ def _trusted_repl_talk(
     tenant: str | None,
     permission_context: PermissionContext | None,
     registered: bool = True,
+    authenticated_user: str = "user-1",
 ) -> tuple[AgentTalk, SimpleNamespace]:
     """Configure an AgentTalk instance with trusted identity resolvers and a recording registry."""
     talk = _post_talk(monkeypatch)
@@ -1548,6 +1549,7 @@ def _trusted_repl_talk(
     talk._request.app["repl_pool_registry"] = registry
     agent._repl_pool_scope = "agent"
     monkeypatch.setattr(agent_module, "resolve_request_tenant", AsyncMock(return_value=tenant))
+    monkeypatch.setattr(agent_module, "resolve_user_id", lambda request, session=None: authenticated_user)
     monkeypatch.setattr(
         agent_module,
         "get_scope_resolver",
@@ -1602,7 +1604,8 @@ async def test_spoofed_body_identity_never_reaches_the_key(monkeypatch: pytest.M
     """Body identity fields cannot replace the server-resolved REPL key dimensions."""
     agent = _pandas_agent()
     talk, registry = _trusted_repl_talk(
-        monkeypatch, agent, tenant="trusted-tenant", permission_context=_permission_context("trusted-tenant", "reader")
+        monkeypatch, agent, tenant="trusted-tenant", permission_context=_permission_context("trusted-tenant", "reader"),
+        authenticated_user="trusted-user",
     )
 
     async def ask(**_: Any) -> SimpleNamespace:
@@ -1764,3 +1767,37 @@ async def test_two_tenants_sharing_a_conversation_id_get_distinct_keys(monkeypat
 
     assert keys[0] != keys[1]
     assert {key.tenant for key in keys} == {"tenant-1", "tenant-2"}
+
+
+@pytest.mark.asyncio
+async def test_impersonated_turn_never_leases_a_shared_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A superuser acting as another user keeps a private REPL: logout could not invalidate a lease."""
+    agent = _pandas_agent()
+    talk, registry = _trusted_repl_talk(
+        monkeypatch,
+        agent,
+        tenant="tenant-1",
+        permission_context=_permission_context("tenant-1", "analyst"),
+        authenticated_user="superuser",
+    )
+    providers: list[Any] = []
+
+    async def ask(**_: Any) -> SimpleNamespace:
+        providers.append(getattr(_bound_clone(agent), "_repl_lease_provider", None))
+        return SimpleNamespace(response="done")
+
+    agent.ask = AsyncMock(side_effect=ask)
+    await talk._post_with_agent(
+        agent,
+        data={"query": "total"},
+        attachments={},
+        qs={},
+        method_name=None,
+        user_id="impersonated-user",
+        user_session="conversation-1",
+        request_session=_TrustedSession("login-1"),
+        is_user_bot=True,
+    )
+
+    assert providers == [None]
+

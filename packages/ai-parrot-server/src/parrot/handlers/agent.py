@@ -2664,7 +2664,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
 
         repl_key = None
         login = getattr(request_session, "session_id", None)
-        if tenant and user_id and login and user_session:
+        # Only the authenticated caller's own turn may lease: logout invalidates by that identity,
+        # so an impersonated (or host-overridden) user_id keeps a private REPL.
+        own_identity = bool(user_id) and str(user_id) == str(resolve_user_id(self.request, request_session))
+        if tenant and own_identity and login and user_session:
             from parrot.tools.repl_worker.registry import ReplSessionKey  # noqa: PLC0415
 
             try:

@@ -134,21 +134,17 @@ class _RegistryPool(WorkerPool):
         if self.active_leases == 0:
             self.no_leases.set()
 
-    async def _spawn_handle(self) -> WorkerHandle:
+    def _new_handle(self) -> WorkerHandle:
         directory = self.root / secrets.token_hex(16)
         directory.mkdir(mode=0o700)
         handle = _RegistryHandle(
             self._config, output_dir=str(directory), repl_kwargs=self._repl_kwargs, executor=self._executor
         )
         self._directories[handle] = directory
-        try:
-            await handle.start()
-        except BaseException:
-            with contextlib.suppress(Exception):
-                await asyncio.shield(handle.kill())
-            self._remove_directory(handle)
-            raise
         return handle
+
+    def _discard_handle(self, handle: WorkerHandle) -> None:
+        self._remove_directory(handle)
 
     def _remove_directory(self, handle: WorkerHandle) -> None:
         """Remove the private output area of a worker whose exit is confirmed."""
@@ -438,12 +434,19 @@ class ReplPoolRegistry:
     async def _discard(
         self, key: ReplSessionKey, assignment: _Assignment, generation: str | None = None, *, graceful: bool = True
     ) -> None:
-        """Detach one matching assignment, then retire or kill its exact worker."""
+        """Detach one matching assignment, then retire or kill its exact worker.
+
+        An assignment that was already detached (revoked while its worker was
+        still spawning) has its worker killed: the token belongs to it alone, so
+        this can never touch a replacement.
+        """
         async with self._lock:
-            current = self._assignments.get(key)
-            if current is not assignment or (generation is not None and current.generation != generation):
+            if self._assignments.get(key) is not assignment:
+                graceful = False
+            elif None not in (generation, assignment.generation) and assignment.generation != generation:
                 return
-            del self._assignments[key]
+            else:
+                del self._assignments[key]
         try:
             handle = assignment.pool._sessions.get(assignment.token)
             graceful = graceful and handle is not None and handle.is_alive
