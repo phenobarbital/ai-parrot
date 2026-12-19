@@ -1590,16 +1590,12 @@ async def test_spoofed_body_identity_never_reaches_the_key(monkeypatch: pytest.M
 
 @pytest.mark.parametrize("missing", ["tenant", "principal", "login", "conversation", "revision"])
 @pytest.mark.asyncio
-async def test_missing_identity_or_revision_keeps_turn_scope(
-    monkeypatch: pytest.MonkeyPatch, missing: str
-) -> None:
+async def test_missing_identity_or_revision_keeps_turn_scope(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
     """Every missing trusted key dimension or permission context leaves the clone on private turn scope."""
     agent = _pandas_agent()
     tenant = None if missing == "tenant" else "tenant-1"
     permission_context = None if missing == "revision" else _permission_context("tenant-1", "reader")
-    talk, registry = _trusted_repl_talk(
-        monkeypatch, agent, tenant=tenant, permission_context=permission_context
-    )
+    talk, registry = _trusted_repl_talk(monkeypatch, agent, tenant=tenant, permission_context=permission_context)
     request_session: _Session = _Session() if missing == "login" else _TrustedSession("login-1")
 
     async def ask(**_: Any) -> SimpleNamespace:
@@ -1632,9 +1628,9 @@ async def test_changed_permissions_change_the_revision() -> None:
     assert base is not None
     assert agent_module._repl_access_revision(_permission_context("tenant-1", "admin"), "sales", datasets) != base
     assert agent_module._repl_access_revision(_permission_context("tenant-1", "reader"), "finance", datasets) != base
-    assert agent_module._repl_access_revision(
-        _permission_context("tenant-1", "reader"), "sales", extra_datasets
-    ) != base
+    assert (
+        agent_module._repl_access_revision(_permission_context("tenant-1", "reader"), "sales", extra_datasets) != base
+    )
 
 
 @pytest.mark.parametrize(("execution_mode", "registered"), [("worker", False), ("inprocess", True)])
