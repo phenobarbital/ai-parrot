@@ -1584,7 +1584,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         agent: AbstractBot,
         request_session: Any,
         dataset_context: Optional[str],
-        turn_scope: contextlib.ExitStack,
+        turn_scope: contextlib.AsyncExitStack,
         *,
         evict_tables: bool = True,
     ) -> None:
@@ -1596,7 +1596,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             agent: Agent receiving the turn.
             request_session: Request-scoped session storage.
             dataset_context: Effective dataset context, or ``None`` for the default catalog.
-            turn_scope: Exit stack that unbinds the catalog and restores the REPL tool.
+            turn_scope: Async exit stack that unbinds the catalog, restores the REPL tool and closes its clone.
             evict_tables: Drop table frames left by the previous turn; ``False`` when resuming a turn.
         """
         # Import PandasAgent here to avoid circular imports
@@ -1639,9 +1639,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
         original_pandas_tool = agent._get_python_pandas_tool()
         if original_pandas_tool:
             dm = user_dataset_manager or getattr(agent, "_dataset_manager", None)
-            session_pandas_tool = original_pandas_tool.create_session_clone(
-                dataset_manager=dm,
-            )
+            from parrot.tools.pythonpandas import ReplTurn  # noqa: PLC0415 - same lazy pattern as PandasAgent above
+
+            # The turn owns its clone: turn_scope closes it and clears only the hooks installed below.
+            turn = ReplTurn(original_pandas_tool, dm)
+            session_pandas_tool = await turn_scope.enter_async_context(turn)
             # Bound to this request only; turn_scope unbinds it. The shared registry is never written.
             turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
             if not getattr(agent, "_dataset_router_enabled", False):
@@ -1650,8 +1652,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 turn_scope.enter_context(original_pandas_tool.redirect_to(session_pandas_tool))
             # Point the sync callback and repl_locals at the session tool
             if dm:
-                dm.set_on_change(lambda: self._sync_session_pandas(session_pandas_tool, dm))
-                dm.set_repl_locals_getter(session_pandas_tool.snapshot)
+                turn._install_hooks(lambda: self._sync_session_pandas(session_pandas_tool, dm))
             self.logger.debug(
                 "Created session-isolated PythonPandasTool for agent '%s'.",
                 agent.name,
@@ -2751,7 +2752,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
         original_enable_tools = agent.enable_tools
         upload_errors = None
         turn_auth = None
-        turn_scope = contextlib.ExitStack()
+        turn_scope = contextlib.AsyncExitStack()
         try:
             # --- WebSearchAgent-specific flags ---
             if isinstance(agent, WebSearchAgent):
@@ -3043,7 +3044,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             try:
                 reset_current_web_session(_hitl_token)
             finally:
-                turn_scope.close()
+                await turn_scope.aclose()
         response_time_ms = int((time.perf_counter() - start_time) * 1000)
 
         # Notify WebSocket channel if requested
