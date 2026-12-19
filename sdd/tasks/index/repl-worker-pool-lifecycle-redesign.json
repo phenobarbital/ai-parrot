@@ -80,7 +80,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -90,8 +90,9 @@
       "parallelism_notes": "needs the bounded WorkerPool.shutdown and drain_timeout_seconds from TASK-6579 (pool.py, protocol.py) for PythonREPLTool.aclose; both modify test_pool.py",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6580-repl-turn-clone-ownership.md"
+      "completed_at": "2026-12-19T03:36:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6580-repl-turn-clone-ownership.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6581",
