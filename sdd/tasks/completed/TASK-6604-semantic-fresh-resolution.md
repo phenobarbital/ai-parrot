@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -118,4 +118,9 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+- Implementation: d7266e79df, merged as cb6435d5a4. Review: faithful to the blueprint, no corrections.
+- Validation: merge tier green on eb9aba9c0e.
+- Closed with `scripts/sdd/close_task.sh`, not `parrot sdd task finalize`: the review was recorded after the
+  TASK-6603 review-fix commit, so its `head_sha` is not an ancestor of this task's commit and `finalize` refuses it.
+  Review record: coder-review:2b73b278a3256e6c8f04ffd5.
+- Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 192.298s · Tokens: 1728660/7841
