@@ -660,6 +660,7 @@ class ValidationSupervisor:
                 )
                 return registration
 
+            launched_keys = await asyncio.to_thread(green_cache.target_keys, worktree, plan)
             first, *rest = plan.invocations
             await asyncio.to_thread(self._append_log, log_path, self._selection_header(plan))
             first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0)
@@ -698,6 +699,7 @@ class ValidationSupervisor:
                 deadline=deadline,
                 invocation_deadline=first_deadline,
                 remaining_invocations=list(rest),
+                launched_keys=launched_keys,
                 first_invocation=first,
                 plan=plan,
                 worktree=worktree,
@@ -971,6 +973,7 @@ class ValidationSupervisor:
         base_ref: str = _DEFAULT_BASE_REF,
         cache_namespace: str = "",
         first_report_path: Optional[Path] = None,
+        launched_keys: Optional[dict[str, str]] = None,
         runner_registry: RunnerRegistry,
     ) -> None:
         """Run every invocation with its own deadline under the overall cap, then settle."""
@@ -1081,6 +1084,7 @@ class ValidationSupervisor:
                         plan=plan,
                         invocation=invocation,
                         result=result,
+                        launched_keys=launched_keys,
                     )
 
         outcome: Literal["completed", "failed", "timed_out"]
@@ -1390,6 +1394,7 @@ class ValidationSupervisor:
         plan: "ScopePlan",
         invocation: "Invocation",
         result: Optional[test_report.SuiteResult],
+        launched_keys: Optional[dict[str, str]] = None,
     ) -> None:
         """Record one invocation's node evidence without letting cache I/O affect the gate."""
         if result is None:
@@ -1404,6 +1409,7 @@ class ValidationSupervisor:
             nodes=result.nodes,
             unmapped=result.unmapped,
             baseline_reds=baseline_reds,
+            launched=launched_keys,
         )
 
     @staticmethod
