@@ -24,6 +24,65 @@ _KEY_RULES: Dict[str, tuple[str, ...]] = {
     "google_antigravity": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
 }
 _CLI_RULES: Dict[str, str] = {"codex": "codex", "google_coding": "agy"}
+_LOGGER = logging.getLogger(__name__)
+_SMOKE_HTTP_TIMEOUT_S = 4.0
+"""Bound of the nova smoke POST (FEAT-1050 M8); below RosterConfig.smoke_timeout_s's minimum (5 s)."""
+_UNKNOWN_MODEL_MARKERS: tuple[str, ...] = (
+    "isn't supported",
+    "not supported",
+    "unsupported",
+    "does not exist",
+    "not found",
+    "unknown model",
+    "invalid model",
+)
+
+
+async def default_smoke(seat: RosterSeat, model: str) -> bool:
+    """Engine default ``SmokeFn`` (FEAT-1050 M8): does the seat's endpoint serve *model*?
+
+    Args:
+        seat: The roster seat to smoke-check.
+        model: The model ID to verify.
+
+    Returns:
+        True when the endpoint is reachable and serves the model (2xx, transient errors).
+        False when the model is unknown/unsupported (404, 401, 403, 400 with model name in body).
+        False when the API key or base URL cannot be resolved.
+    """
+    if (seat.backend or "") != "nova":
+        return True
+    import aiohttp  # noqa: PLC0415 — lazy, like the dev_loop HTTP nodes
+
+    from parrot.flows.dev_loop.dispatchers.nova import NovaCodeDispatcher  # noqa: PLC0415 — like agy in _probe_one
+    from parrot.flows.dev_loop.models.nova import bare_model_id  # noqa: PLC0415
+
+    try:
+        api_key = NovaCodeDispatcher._resolve_bedrock_api_key()
+        base_url = NovaCodeDispatcher._resolve_base_url(model)
+    except Exception as exc:  # noqa: BLE001 — an unresolvable key or endpoint makes the seat unusable
+        _LOGGER.warning("nova smoke: cannot resolve the endpoint for %r: %s", model, exc)
+        return False
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    payload = {"model": model, "messages": [{"role": "user", "content": "ping"}], "max_tokens": 1}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=_SMOKE_HTTP_TIMEOUT_S)) as session:
+            async with session.post(url, json=payload, headers=headers) as resp:
+                status = resp.status
+                body = (await resp.text(errors="replace"))[:4000] if status == 400 else ""
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        _LOGGER.warning("nova smoke: %s for %r failed (%s); transient, seat kept", url, model, type(exc).__name__)
+        return True
+    if 200 <= status < 300:
+        return True
+    text = body.lower()
+    names_model = model.lower() in text or bare_model_id(model).lower() in text
+    if status in (401, 403, 404) or (status == 400 and names_model and any(m in text for m in _UNKNOWN_MODEL_MARKERS)):
+        _LOGGER.warning("nova smoke: %s answered HTTP %s for %r; seat unavailable", url, status, model)
+        return False
+    _LOGGER.warning("nova smoke: %s answered HTTP %s for %r; transient, seat kept", url, status, model)
+    return True
 
 
 class RosterProbe:
