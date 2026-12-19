@@ -24,7 +24,7 @@ Preserve routing_band in full and compact plan and attempt responses in the exis
 
 | File | Action | Description |
 |---|---|---|
-| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py` | MODIFY | Keep routing bands visible in bounded worker responses |
+| `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/views.py` | MODIFY | Keep routing bands visible in bounded worker responses (target corrected at review: `toolkit._project` delegates to `views.project_response`) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -53,7 +53,7 @@ No guaranteed compact band field. Do not extend the public projection API.
   "schema_version": 1,
   "targets": [
     {
-      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py",
+      "path": "packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/views.py",
       "action": "MODIFY"
     }
   ],
