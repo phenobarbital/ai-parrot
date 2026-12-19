@@ -1285,6 +1285,34 @@ class TestComplexityDispatchAdmission:
         assert seat.startswith("strong")
         assert (seat == held_seat) == (decision == "repair")
 
+    async def test_reviewed_route_labels_match_dispatchable_seats(self, git_sandbox_feature, noop_probe):
+        """FEAT-1050: a plain repair is allowed with strong models set; labels never cross MCP/native kinds."""
+        import uuid
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        roster = self._escalation_roster()
+        roster.seats.append(RosterSeat(label="native-strong", kind="native", model="gpt-5.6-sol"))
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({}),
+        )
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        pool = engine._executions[exec_id]  # noqa: SLF001
+
+        async def labels(decision, original):
+            return await engine._reviewed_route_labels(  # noqa: SLF001
+                ctx, "TASK-0001", decision, original, pool, exec_id
+            )
+
+        assert await labels("repair", "plain-a") == {"plain-a"}
+        assert await labels("repair", "native-strong") == set()
+        assert await labels("redispatch", "plain-a") == {"strong"}
+
     async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""
         worktree, _fb, base_path, _ix = git_sandbox_feature
@@ -2514,6 +2542,8 @@ async def test_cancelled_escalated_attempt_keeps_escalated_from(git_sandbox_feat
     assert record.error_class == "CancelledError"
     assert record.escalated_from in {"plain-a", "plain-b"}
     assert record.assessment_id
+
+
 class _CancellingSink:
     """A telemetry sink whose attempt-row write raises CancelledError (a cancel after the dispatch finished)."""
 

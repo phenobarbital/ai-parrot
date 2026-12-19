@@ -2605,12 +2605,11 @@ class SddCoderEngine:
         Returns:
             The attempt number to use.
         """
-        if requested > _MAX_ATTEMPT_NUMBER or requested not in await self._taken_attempt_numbers(
-            ctx, task_id, execution_id
-        ):
+        if requested > _MAX_ATTEMPT_NUMBER:
             return requested
-        # `requested` is taken, so `used` is never empty.
-        used = sorted(await self._taken_attempt_numbers(ctx, task_id, execution_id))
+        used = await self._taken_attempt_numbers(ctx, task_id, execution_id)
+        if requested not in used:
+            return requested
         free = max(used) + 1
         if free <= _MAX_ATTEMPT_NUMBER:
             self.logger.info(
@@ -4128,6 +4127,10 @@ class SddCoderEngine:
                 example=_CONTRACT_EXAMPLE,
             )
 
+    async def _pending_uids(self, task_id: str) -> List[str]:
+        """Attempts of *task_id* still awaiting review or transfer, sorted."""
+        return sorted(u for u, t in (await self._recovery.pending_attempts()).items() if t == task_id)
+
     async def _require_no_pending_recovery(self, task_id: str) -> None:
         """Block a replacement attempt while an earlier attempt of *task_id* awaits review or transfer.
 
@@ -4236,7 +4239,11 @@ class SddCoderEngine:
             )
             if replay is not None:
                 return replay
-            if resolution.decision != "discard":
+            _ctx, classify, _context = await self._recovery_target(
+                ctx.feature, ctx.worktree, task_id, execution_id, attempt_uid
+            )
+            recorded = await asyncio.to_thread(self._recovery.is_recorded, attempt_uid, resolution)
+            if resolution.decision != "discard" and not recorded:
                 # FEAT-1050 AC5: refuse a decision whose route cannot run BEFORE any receipt exists.
                 if len(await self._taken_attempt_numbers(ctx, task_id, execution_id)) >= _MAX_ATTEMPT_NUMBER:
                     raise CoderFailure(
@@ -4246,9 +4253,8 @@ class SddCoderEngine:
                     )
                 if resolution.decision in ("repair", "redispatch"):
                     pool = self._executions.get(execution_id)
-                    original_seat = self._recovery_meta.get(attempt_uid, {}).get("seat_label", "") or (
-                        (self._recovery.hold_record(attempt_uid) or {}).get("meta", {}).get("seat_label", "")
-                    )
+                    held = await asyncio.to_thread(self._recovery.hold_record, attempt_uid)
+                    original_seat = (held or {}).get("meta", {}).get("seat_label", "")
                     labels = (
                         await self._reviewed_route_labels(
                             ctx, task_id, resolution.decision, original_seat, pool, execution_id
@@ -4262,9 +4268,6 @@ class SddCoderEngine:
                             f"no eligible seat can run this {resolution.decision} decision",
                             attempt_uid=attempt_uid,
                         )
-            _ctx, classify, _context = await self._recovery_target(
-                ctx.feature, ctx.worktree, task_id, execution_id, attempt_uid
-            )
             receipt, is_new = await self._recovery.resolve(attempt_uid, execution_id, resolution, classify=classify)
         except RecoveryReviewError as exc:
             raise CoderFailure(exc.code, exc.message, attempt_uid=attempt_uid) from exc
@@ -4304,12 +4307,31 @@ class SddCoderEngine:
         pool: "ExecutionPool",
         execution_id: Optional[str],
     ) -> Set[str]:
-        """Eligible seat labels for a reviewed repair (original seat) or redispatch (any other seat)."""
+        """Seat labels that can actually dispatch a reviewed repair (original seat) or redispatch (any other).
+
+        Labels are limited to the kind the plan dispatches the task on (MCP or native). A repair of a standard
+        task may return to the plain seat that ran it, even with strong models set; a native standard task never
+        goes to a strong seat, since `prepare_native` has no escalation path. Empty means no dispatch can run it.
+        """
+        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+        assessment = plan.assessments.get(task_id)
+        if assessment is None:
+            return set()
+        standard = assessment.classification == "standard"
+        planned = next((t for c in plan.chunks for t in c.tasks if t.task_id == task_id), None)
+        original = next((s for s in pool.seats if s.label == original_seat), None)
+        if planned is None and original is None:
+            return set()
+        native = planned.native if planned is not None else original.backend is None
         allowed = await self._eligible_retry_labels_for_id(ctx, task_id, execution_id=execution_id)
+        repair = decision == "repair"
         return {
             s.label
             for s in pool.seats
-            if (s.label == original_seat) == (decision == "repair") and (allowed is None or s.label in allowed)
+            if (s.label == original_seat) == repair
+            and (s.backend is None) == native
+            and ((repair and standard) or allowed is None or s.label in allowed)
+            and not (native and standard and is_strong_seat(s, self.roster.complexity))
         }
 
     async def _reviewed_seat(
@@ -5614,9 +5636,7 @@ class SddCoderEngine:
         if attempts and attempts[-1].attempt_uid == rec.attempt_uid:
             attempts[-1] = rec
         else:
-            # `extend`, not the plain list-append spelling: AC-1 greps that exact text to prove the
-            # three caller appends are gone; this helper is the one owner of appending.
-            attempts.extend([rec])
+            attempts.append(rec)
 
     async def _run_task(
         self,
@@ -5780,11 +5800,7 @@ class SddCoderEngine:
                 outcome_label = "validation_failed" if validation_red else "failed"
                 await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=outcome_label)
                 self._latest_attempt[task.task_id] = rec
-                siblings = sorted(
-                    u
-                    for u, t in (await self._recovery.pending_attempts()).items()
-                    if t == task.task_id and u != rec.attempt_uid
-                )
+                siblings = [u for u in await self._pending_uids(task.task_id) if u != rec.attempt_uid]
                 held_note = (
                     f"\nrecovery_held: attempt {rec.attempt_uid} left work that was retained for review "
                     f"({recovery_state}); it was not retried"

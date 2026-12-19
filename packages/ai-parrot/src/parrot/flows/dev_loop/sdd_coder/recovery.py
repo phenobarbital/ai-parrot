@@ -31,7 +31,7 @@ import stat
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from parrot.flows.dev_loop.procs import git_env
 from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
@@ -898,6 +898,14 @@ class RecoveryStore:
         data.update(context)
         return data
 
+    def is_recorded(self, attempt_uid: str, res: RecoveryResolution) -> bool:
+        """Whether exactly this decision is already on disk, so its route and budget were accepted before."""
+        if self.root is None or not _ATTEMPT_UID_RE.fullmatch(attempt_uid):
+            return False
+        stored = self._read_json(self._attempt_dir(attempt_uid) / "decision.json")
+        digest = hashlib.sha256(_canonical(_resolution_payload(res))).hexdigest()
+        return bool(stored) and stored.get("payload_digest") == digest
+
     def completed_resolution(
         self, attempt_uid: str, execution_id: str, worktree: str, task_id: str, res: RecoveryResolution
     ) -> Optional[Dict[str, Any]]:
@@ -1347,35 +1355,31 @@ class RecoveryStore:
         FEAT-1050 (issue:fef87537cbce): a task may carry at most one reviewed handoff; a second one would make
         pending_seed ambiguous forever.
         """
-        task_id = record.get("task_id")
         worktree = record.get("meta", {}).get("feature_worktree")
+        handoffs = self._unspent_handoffs(execution_id, record.get("task_id"), worktree)
+        return next((uid for uid, _hold, _directory, _receipt in handoffs if uid != attempt_uid), "")
+
+    def _unspent_handoffs(
+        self, execution_id: str, task_id: Optional[str], worktree: Optional[str]
+    ) -> Iterator[Tuple[str, Dict[str, Any], Path, Dict[str, Any]]]:
+        """Yield (uid, hold, directory, receipt) of each non-discard decision of the task not yet seeded."""
         for uid, hold in sorted(self._inventory_sync().items()):
-            if uid == attempt_uid or not self.owned_by(hold, execution_id):
+            if not self.owned_by(hold, execution_id):
                 continue
             if hold.get("task_id") != task_id or hold.get("meta", {}).get("feature_worktree") != worktree:
                 continue
             directory = self._attempt_dir(uid)
-            stored = self._read_json(directory / "decision.json")
-            if stored and stored.get("decision") != "discard" and not (directory / "seeded.json").exists():
-                return uid
-        return ""
+            receipt = self._read_json(directory / "decision.json")
+            if receipt and receipt.get("decision") != "discard" and not (directory / "seeded.json").exists():
+                yield uid, hold, directory, receipt
 
     def pending_seed(self, execution_id: str, task_id: str, worktree: str) -> Optional[Dict[str, Any]]:
         """Find the verified handoff for the next authorized attempt, including after restart."""
         if not execution_id:
             return None
         found = None
-        for uid, hold in self._inventory_sync().items():
-            if (
-                hold["state"] != "released"
-                or not self.owned_by(hold, execution_id)
-                or hold.get("task_id") != task_id
-                or hold.get("meta", {}).get("feature_worktree") != worktree
-            ):
-                continue
-            directory = self._attempt_dir(uid)
-            receipt = self._read_json(directory / "decision.json")
-            if not receipt or receipt["decision"] == "discard" or (directory / "seeded.json").exists():
+        for uid, hold, directory, receipt in self._unspent_handoffs(execution_id, task_id, worktree):
+            if hold["state"] != "released":
                 continue
             digest = receipt["payload_digest"]
             evidence = self._read_json(directory / f"review-{digest}.json")
@@ -1395,11 +1399,14 @@ class RecoveryStore:
                     f"ambiguous or unverifiable recovery handoff for {task_id}: attempt {uid}"
                     + (f" and attempt {found['uid']}" if found is not None else ""),
                 )
+            notes = "".join(
+                f"\n{key}: {evidence[key]}" for key in ("remaining_work", "repair_unsuitable") if evidence.get(key)
+            )
             found = {
                 "uid": uid,
                 "seat": hold["meta"].get("seat_label", ""),
                 "decision": evidence["decision"],
-                "brief": f"Reviewed {evidence['decision']}: {evidence['reason']}\n{evidence['review_evidence']}",
+                "brief": f"Reviewed {evidence['decision']}: {evidence['reason']}\n{evidence['review_evidence']}{notes}",
                 "transfer": transfer,
             }
         return found

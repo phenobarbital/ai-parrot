@@ -288,10 +288,14 @@ def _resolve_task_md(active_matches: list[Path], completed_matches: list[Path]) 
 
 
 def _collect_changed_files(repo_root: Path, implementation_sha: str, fix_commits: Iterable[str]) -> list[str]:
-    """Union of files changed by `implementation_sha` and every fix commit."""
+    """Union of files changed by `implementation_sha` and every fix commit.
+
+    A merge commit is compared with its first parent: a plain tree diff prints nothing for it, which would
+    make the scope check pass without inspecting anything.
+    """
     changed: set[str] = set()
     for sha in (implementation_sha, *fix_commits):
-        out = _run_git(["diff-tree", "--no-commit-id", "--name-only", "-r", sha], cwd=repo_root).stdout
+        out = _run_git(["show", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", sha], cwd=repo_root).stdout
         changed.update(line.strip() for line in out.splitlines() if line.strip())
     return sorted(changed)
 
