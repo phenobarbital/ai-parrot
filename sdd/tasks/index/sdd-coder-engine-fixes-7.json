@@ -44,7 +44,7 @@
       "feature_id": "FEAT-1055",
       "feature": "sdd-coder-engine-fixes-7",
       "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -52,8 +52,9 @@
       "parallelism_notes": "no dependency: first task; owns pool.py is_dispatchable/select_free_seat and engine.py _reviewed_route_labels/_require_no_pending_recovery, and adds the _suspend_seat helper to test_delivery_recovery.py",
       "assigned_to": null,
       "started_at": "2026-12-19T18:55:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6662-reviewed-route-dispatchability.md"
+      "completed_at": "2026-12-19T19:08:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6662-reviewed-route-dispatchability.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6663",
