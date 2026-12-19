@@ -175,9 +175,9 @@ class DatasetManagerConfig(BaseModel):
     auto_detect_types: bool = True
     usage_rules: str | None = None
     # Semantic requirements are accepted here only: DatasourceSpec and ``contexts`` stay physical.
-    datasources: list[
-        Annotated[Union[DatasourceSpec, SemanticRequirement], Field(discriminator="kind")]
-    ] = Field(default_factory=list)
+    datasources: list[Annotated[Union[DatasourceSpec, SemanticRequirement], Field(discriminator="kind")]] = Field(
+        default_factory=list
+    )
     # FEAT-949: named dataset contexts; each is activated per user session, never replayed at build time.
     contexts: dict[str, list[DatasourceSpec]] = Field(default_factory=dict)
     # FEAT-988: declarative catalog grant resolved per caller on the session-owned manager.

@@ -807,7 +807,9 @@ async def test_session_provenance_keyed_only_store(monkeypatch: pytest.MonkeyPat
 def _semantic_caller(user_id: str = "analyst-1") -> CallerScope:
     """Build an authenticated caller whose permission context belongs to the same subject."""
     session = UserSession(user_id=user_id, tenant_id="acme", roles=frozenset({"analyst"}))
-    return CallerScope(user_id=user_id, tenants=frozenset({"acme"}), permission_context=PermissionContext(session=session))
+    return CallerScope(
+        user_id=user_id, tenants=frozenset({"acme"}), permission_context=PermissionContext(session=session)
+    )
 
 
 async def _semantic_store() -> tuple[InMemoryCatalogStore, dict[str, str]]:

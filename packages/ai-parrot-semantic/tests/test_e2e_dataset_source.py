@@ -428,9 +428,7 @@ async def test_semantic_catalog_access(
         assert "dim.customers" not in str(denied)
         # A bound result never leaves a handle behind.
         source = session._semantic_bindings["alias"]
-        result = await toolkit._run_governed(
-            SemanticQuery(model="orders", **_Q), execute=True, binding=source._binding
-        )
+        result = await toolkit._run_governed(SemanticQuery(model="orders", **_Q), execute=True, binding=source._binding)
         assert result.result_id is None
     async with _acting_as(second):
         session = await open_session(shared, second, "direct")
