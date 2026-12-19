@@ -23,6 +23,8 @@ provider APIs and existing event keys unchanged. No external data or live client
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | BaseBot.ask_stream |
+| `packages/ai-parrot/tests/bots/test_linked_surface_lifting.py` | MODIFY | Added at review: reads the moved ask_stream body |
+| `packages/ai-parrot/tests/bots/test_suggestion_stream_deferred.py` | MODIFY | Added at review: reads the moved ask_stream body |
 
 ## Codebase Contract
 
@@ -47,6 +49,14 @@ The private scoped method in the blueprint is new. Do not assume a superclass im
   "targets": [
     {
       "path": "packages/ai-parrot/src/parrot/bots/base.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/tests/bots/test_linked_surface_lifting.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot/tests/bots/test_suggestion_stream_deferred.py",
       "action": "MODIFY"
     }
   ],
