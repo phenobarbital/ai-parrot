@@ -8,7 +8,7 @@ import inspect
 import time
 from typing import Any, Awaitable, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from parrot.tools.toolkit import AbstractToolkit  # verified: parrot/tools/toolkit.py:206
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
@@ -81,6 +81,22 @@ def _summarize_errors(exc: ValidationError, limit: int = 5) -> str:
 EXCLUSIVE_WAIT_S: float = 300.0
 
 
+def _check_nonblank(v: str) -> str:
+    """Reject an empty or whitespace-only attempt identity (TASK-6637)."""
+    if not v.strip():
+        raise ValueError("attempt_uid must be nonblank")
+    return v
+
+
+class _RetryNativeArgs(CoderPrepareNativeArgs):
+    """Require the identity issued by native preparation."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    attempt_uid: str = Field(min_length=1)
+    _uid = field_validator("attempt_uid")(_check_nonblank)
+
+
 class SddCoderToolkit(AbstractToolkit):
     """Orchestration and correction feedback for sdd-worker; every result is a CoderResult."""
 
@@ -90,6 +106,8 @@ class SddCoderToolkit(AbstractToolkit):
         "coder_plan": CoderPlanRequestArgs,
         "coder_run_chunk": CoderRunChunkArgs,
         "coder_prepare_native": CoderPrepareNativeArgs,
+        # FEAT-1047 M2: scoped native retry after a verified terminal failure.
+        "coder_retry_native": _RetryNativeArgs,
         "coder_merge": CoderMergeArgs,
         "coder_wait": CoderWaitArgs,
         "coder_status": CoderStatusArgs,
@@ -349,6 +367,16 @@ class SddCoderToolkit(AbstractToolkit):
         return await self._run(
             "coder_prepare_native",
             self._engine.prepare_native(feature, worktree, task_id, execution_id=execution_id),
+            exclusive=True,
+        )
+
+    async def coder_retry_native(
+        self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
+    ) -> CoderResult:
+        """Resume once after verified native failure. Reject foreign, live or stale UIDs before mutation."""
+        return await self._run(
+            "coder_retry_native",
+            self._engine._retry_native(feature, worktree, task_id, execution_id, attempt_uid),
             exclusive=True,
         )
 
