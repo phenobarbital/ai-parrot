@@ -316,7 +316,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -328,8 +328,9 @@
       "parallelism_notes": "reads _enable_repl_retirement_tool from TASK-6586 (bots/data.py, same file); calls lease-aware end_session from TASK-6590 (pythonrepl.py); modifies test_dataset_context_profiles.py after TASK-6588",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6591-end-repl-session-tool.md"
+      "completed_at": "2026-12-19T12:16:36+00:00",
+      "file": "sdd/tasks/completed/TASK-6591-end-repl-session-tool.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6592",
