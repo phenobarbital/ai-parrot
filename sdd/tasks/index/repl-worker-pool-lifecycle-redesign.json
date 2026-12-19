@@ -273,7 +273,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -283,8 +283,9 @@
       "parallelism_notes": "instruments ReplPoolRegistry from TASK-6585 (repl_worker/registry.py, same file) and pool.py/test_pool.py after it",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6589-repl-pool-telemetry.md"
+      "completed_at": "2026-12-19T11:30:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6589-repl-pool-telemetry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6590",
