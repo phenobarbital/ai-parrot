@@ -185,7 +185,7 @@
       "feature_id": "FEAT-1049",
       "feature": "semantic-data-access-integration",
       "spec": "sdd/specs/semantic-data-access-integration.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -195,8 +195,9 @@
       "parallelism_notes": "Consumes SemanticBinding and publication validator from TASK-6609 (dataset_source.py).",
       "assigned_to": null,
       "started_at": "2026-12-19T01:35:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6610-semantic-checked-dispatch.md"
+      "completed_at": "2026-12-19T02:25:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6610-semantic-checked-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6611",
