@@ -1399,3 +1399,190 @@ async def test_hold_cause_reads_memory_then_durable_hold(tmp_path) -> None:
     # After a restart (empty memory) the cause is read back from hold.json.
     restarted = RecoveryStore(tmp_path / "durable")
     assert restarted.hold_cause(uid) == "infrastructure"
+
+
+# --------------------------------------------------------------------------- recovery hardening (TASK-6597)
+
+
+def test_unsafe_reason_rejects_pathspec_magic() -> None:
+    """ ":!x", ":(exclude)x" and ":x" are refused; "a:b" is allowed. Fails on dev."""
+    for rel in (":!x", ":(exclude)x", ":x"):
+        assert RecoveryStore._unsafe_reason(rel) == "reserved or pattern path"
+    assert RecoveryStore._unsafe_reason("a:b") == ""
+
+
+async def test_quoted_non_ascii_path_transfers(tmp_path: Path) -> None:
+    """core.quotePath true: staged "é.txt" and unstaged "a b.txt" preview by real name and transfer. Fails on dev."""
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "é.txt").write_text("base\n")
+    (repo / "a b.txt").write_text("base\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "é.txt").write_text("staged\n")
+    _git("add", "é.txt", cwd=repo)
+    (repo / "a b.txt").write_text("unstaged\n")
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+
+    items, _last = await _read_all(store)
+    previewed = {(i["path"], i["layer"]) for i in items}
+    assert ("é.txt", "staged") in previewed
+    assert ("a b.txt", "unstaged") in previewed
+
+    res = await _decide(store, {("é.txt", "staged"), ("a b.txt", "unstaged")})
+    transfer = await store.transfer(UID, OWNER, res, base_cwd=str(repo), current_ref="HEAD")
+    assert _tree_bytes(Path(transfer["candidate_dir"])) == {"é.txt": b"staged\n", "a b.txt": b"unstaged\n"}
+
+
+async def test_materialize_bad_base_ref_is_refused(tmp_path: Path) -> None:
+    """Staged new file, base_ref "0" * 40: recovery_stale, nothing written; the real base writes it. Fails on dev."""
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "seed.txt").write_text("seed\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "new.txt").write_text("created\n")
+    _git("add", "new.txt", cwd=repo)
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    snapshot = await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    directory = store.snapshot_dir(UID, snapshot.digest)
+    cand = tmp_path / "candidate"
+
+    bad = snapshot.model_copy(update={"base_ref": "0" * 40})
+    with pytest.raises(RecoveryReviewError) as refused:
+        await store._materialize(bad, directory, cand, "staged", "new.txt", str(repo))
+    assert refused.value.code == "recovery_stale"
+    assert list(cand.iterdir()) == []
+
+    await store._materialize(snapshot, directory, cand, "staged", "new.txt", str(repo))
+    assert (cand / "new.txt").read_text() == "created\n"
+
+
+async def test_outside_symlink_never_materialized_outside_candidate(tmp_path: Path) -> None:
+    """Reusing an outside-root symlink is refused, outside dir unchanged; excluding it transfers the file. Green on dev."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("outside\n")
+    before = _tree_bytes(outside)
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / "keep.txt").write_text("base\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / "keep.txt").write_text("changed\n")
+    os.symlink(outside, repo / "link", target_is_directory=True)
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    snapshot = await store.capture(
+        attempt_uid=UID, task_id="TASK-1", branch="b", path=str(repo), base_ref=base, declared=[], execution_id=OWNER
+    )
+    assert any(b.kind == "symlink" and b.path == "link" for b in snapshot.blobs)
+
+    items, last = await _read_all(store)
+    assert next(i for i in items if i["path"] == "link")["unavailable_reason"] == "symlink"
+    link_only = _resolution(
+        items,
+        last,
+        request_id="req-symlink-1",
+        paths=[
+            RecoveryPathDisposition(
+                path=i["path"],
+                layer=i["layer"],
+                action="reuse" if i["path"] == "link" else "exclude",
+                reason="reviewed",
+            )
+            for i in items
+        ],
+    )
+    await store.resolve(UID, OWNER, link_only, classify=_classify)
+    with pytest.raises(RecoveryReviewError) as refused:
+        await store.transfer(UID, OWNER, link_only, base_cwd=str(repo), current_ref="HEAD")
+    assert refused.value.code == "recovery_scope_mismatch", refused.value.message
+    assert _tree_bytes(outside) == before
+    assert not list(store._attempt_dir(UID).glob("candidate-*"))
+
+    # Excluding the symlink transfers the regular file and still leaves the outside directory untouched.
+    items, last = await _read_all(store)
+    selected = _resolution(
+        items,
+        last,
+        request_id="req-symlink-2",
+        paths=[
+            RecoveryPathDisposition(
+                path=i["path"],
+                layer=i["layer"],
+                action="exclude" if i["path"] == "link" else "reuse",
+                reason="reviewed",
+            )
+            for i in items
+        ],
+    )
+    await store.resolve(UID, OWNER, selected, classify=_classify)
+    transfer = await store.transfer(UID, OWNER, selected, base_cwd=str(repo), current_ref="HEAD")
+    assert _tree_bytes(Path(transfer["candidate_dir"])) == {"keep.txt": b"changed\n"}
+    assert _tree_bytes(outside) == before
+
+
+async def test_literal_pathspecs_scoped_to_seat_paths(tmp_path: Path, monkeypatch) -> None:
+    """Spy _git_bytes: ls-files --ignored / diff --name-only carry GIT_LITERAL_PATHSPECS; filter diffs do not. Fails on dev."""
+    calls = []
+    real = recovery_mod._git_bytes
+
+    async def _spy(args, cwd, *, cap=recovery_mod.MAX_BLOB_BYTES, env_extra=None):
+        calls.append((list(args), dict(env_extra) if env_extra else None))
+        return await real(args, cwd, cap=cap, env_extra=env_extra)
+
+    monkeypatch.setattr(recovery_mod, "_git_bytes", _spy)
+
+    # Capture: declared ignored paths use literal pathspecs, credential filters keep their magic.
+    repo = _init_repo(tmp_path / "attempt")
+    (repo / ".gitignore").write_text("out/\n")
+    (repo / ".env").write_text("private-base")
+    (repo / "a.txt").write_text("base\n")
+    _git("add", "-A", cwd=repo)
+    _git("commit", "-m", "base", cwd=repo)
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    (repo / ".env").write_text("private-change")
+    (repo / "a.txt").write_text("staged\n")
+    _git("add", "a.txt", cwd=repo)
+    (repo / "out").mkdir()
+    (repo / "out" / "ignored.txt").write_text("ignored\n")
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold(UID, task_id="TASK-1", branch="b", path=str(repo), execution_id=OWNER)
+    await store.capture(
+        attempt_uid=UID,
+        task_id="TASK-1",
+        branch="b",
+        path=str(repo),
+        base_ref=base,
+        declared=["out/ignored.txt"],
+        execution_id=OWNER,
+    )
+    literal = [args for args, env in calls if env == {"GIT_LITERAL_PATHSPECS": "1"}]
+    assert any("--ignored" in args for args in literal)
+    filter_calls = [(args, env) for args, env in calls if any(a.startswith(":(top,exclude,literal)") for a in args)]
+    assert filter_calls, "capture must still use its magic credential filters"
+    assert all(env is None for _args, env in filter_calls)
+
+    # Transfer + seed: the two base-drift diffs are literal too; merge-base is untouched.
+    calls.clear()
+    clean_repo, clean_store = await _patch_attempt(tmp_path / "clean")
+    res = await _decide(clean_store, {("a.txt", "staged")})
+    transfer = await clean_store.transfer(UID, OWNER, res, base_cwd=str(clean_repo), current_ref="HEAD")
+    dest = tmp_path / "dest"
+    _git("worktree", "add", str(dest), "-b", "seeded", cwd=clean_repo)
+    await clean_store.seed_attempt({"uid": UID, "transfer": transfer, "brief": "b"}, str(dest), "s" * 32)
+    assert (dest / "a.txt").read_text() == "one\nTWO\n"
+
+    name_only = [(args, env) for args, env in calls if "--name-only" in args]
+    assert len(name_only) >= 2
+    assert all(env == {"GIT_LITERAL_PATHSPECS": "1"} for _args, env in name_only)
+    merge_base = [(args, env) for args, env in calls if "merge-base" in args]
+    assert merge_base and all(env is None for _args, env in merge_base)
