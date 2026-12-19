@@ -44,8 +44,12 @@ a worker whose context fills with text that a light model could have produced.
 - Asymmetric exclusivity: cheap seats are **preferred** for trivial tasks and still
   serve standard ones; strong seats stay exclusive (FEAT-987 unchanged).
 - Complexity ceiling: a cheap seat never takes a standard task above
-  `cheap_max_points` (policy default 1, optional per-model `max_points` override),
-  nor one with any metric in its 2-point tier.
+  `cheap_max_points` (optional per-model `max_points` override), nor one with any
+  metric in its 2-point tier. The shipped default is **0** (cheap seats take trivial
+  tasks only); it is raised by configuration once telemetry supports it, never guessed.
+- Measure before routing: today's telemetry cannot calibrate the ceiling (22 attempts
+  across 9 features, no score recorded, native seats absent), so spec 1 ships
+  measurement first.
 - Never block: a trivial task with no cheap seat available or free goes to a plain
   seat in the same round.
 - Failure ladder cheap → plain → strong (extends FEAT-1040; at most three attempts).
@@ -56,10 +60,12 @@ a worker whose context fills with text that a light model could have produced.
   no authority over merge, retry or close. One attempt; on invalid output the worker
   does the work itself and the fallback is recorded. It must never cost more than today.
 - The worker records the non-code actions it still performs itself, so the closed
-  operation list can grow from evidence.
+  operation list grows from evidence. Candidate recording ships **before** the
+  operations; the only operation fixed up front is condensing a validation log.
 - Success metrics: (a) share of trivial tasks completed on a cheap seat at the first
   attempt; (b) Sonnet tokens spent by the sdd-worker per feature.
-- One brainstorm, two specs: cheap routing first, utility seat second.
+- One brainstorm, two specs: cheap routing first, utility seat second. Each spec is
+  phased: measurement / recording first, behavior change second.
 
 ---
 
@@ -190,7 +196,11 @@ The utility seat is independent of A/B/C and is described below as the second sp
 
 ### User-Facing Behavior
 
-**Spec 1 — cheap routing.** The operator adds a `cheap_models` list next to
+**Spec 1 — cheap routing.** Phase 1 changes no routing: every attempt's telemetry row
+gains the task's score, per-metric points and routing band (native seats included),
+and `scripts/analyze_sdd_coder_usage.py` reports first-attempt success by model and
+score, recommending a ceiling only for segments with at least `MIN_SAMPLES` (12)
+attempts. Phase 2 turns routing on. The operator adds a `cheap_models` list next to
 `strong_models` in the roster yaml, optionally with `max_points` per entry, and
 `cheap_max_points` in the policy. `coder_plan` shows, per task, its routing band
 (`trivial`, `cheap_eligible`, `plain_only`, or none for complex/unknown). Reports
@@ -198,11 +208,11 @@ show how many trivial tasks finished on a cheap seat at the first attempt, and w
 escalated. With no `cheap_models` configured, behavior is exactly today's.
 
 **Spec 2 — utility seat.** The sdd-worker gets MCP tools for a closed set of
-operations (initially: summarize text, draft a Completion Note from a delivery
-report, condense a validation log). It calls them instead of writing that text
-itself. It also records each non-code action it still performed itself, and
-`coder_feedback_report` (or a sibling report) lists them by frequency so the owner
-can decide which become operations.
+operations and calls them instead of writing that text itself. Phase 1 ships only
+candidate recording plus one operation (condense a validation log): the worker
+records each non-code action it performed itself, and a report lists them by
+frequency. Phase 2 adds the operations that two or three real features justify
+(likely candidates: summarize text, draft a Completion Note from a delivery report).
 
 ### Internal Behavior
 
@@ -238,7 +248,9 @@ can decide which become operations.
 - One attempt. Failure, timeout or a failed output check returns a structured
   "fallback" result; the worker then does the work itself.
 - Every call records operation, model, tokens and outcome; every worker fallback and
-  every self-performed non-code action is recorded as a candidate.
+  every self-performed non-code action is recorded as a candidate. Candidates are
+  their own record type on the ledger store `CoderFeedbackStore` already uses, shown
+  in the same report — not a `CoderFeedback` row.
 - The worker prompt (`sdd-worker.md` and its shipped copies) names the operations and
   the rule "utility output is text, never a decision".
 
@@ -262,6 +274,9 @@ can decide which become operations.
 ## Capabilities
 
 ### New Capabilities
+- `sdd-coder-score-telemetry`: score, per-metric points and band on every attempt
+  row (MCP and native), plus success-by-score analysis. *If not built*: the ceiling
+  stays a guess and metric (a) cannot be computed.
 - `sdd-coder-cheap-routing`: `cheap_models` policy, routing band, preferred
   assignment, per-seat ceiling, three-rung retry ladder, band reporting.
   *If not built*: trivial tasks keep landing on sonnet / gpt-5.6-terra at random.
@@ -299,7 +314,8 @@ can decide which become operations.
 | `mcp/_toolkit_templates/sdd-coder.yaml`, `examples/sdd-coder-mcp.yaml` | modifies | ship `cheap_models` |
 | `.claude/agents/sdd-worker.md` + `.agents/` + `_assets` copies | modifies | utility operations and candidate recording (spec 2) |
 | `wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md` | modifies | roster roles, routing table |
-| `scripts/analyze_sdd_coder_usage.py` | extends | success by (model, points) to calibrate the ceiling |
+| `sdd_coder/telemetry.py` | extends | score, component points and band per attempt; native seats write rows too |
+| `scripts/analyze_sdd_coder_usage.py` | extends | first-attempt success by (model, points); ceiling recommendation gated by `MIN_SAMPLES` |
 | `scripts/sdd/token_audit.py` | depends on | measures worker Sonnet tokens per feature (metric b) |
 
 No new dependency. No breaking change: both additions are inert until configured.
@@ -397,6 +413,10 @@ from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback           
 - Shipped roster and `strong_models`: `packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml:25-54`.
 - `TargetedWriterToolkit.writer_generate`: `packages/ai-parrot-tools/src/parrot_tools/tool_optimizations/writer.py`
   — precedent for a no-tools, no-history model call behind an MCP tool.
+- Telemetry attempt rows (`sdd_coder/telemetry.py`, `seat_label` at line 53, `terminal` at line 59)
+  carry seat, models, tokens, turns and outcome — no score, classification or band.
+  Dataset: `artifacts/logs/sdd-coder-usage/<feature_id>.jsonl`.
+- `scripts/analyze_sdd_coder_usage.py`: `MIN_SAMPLES: int = 12`, `recommend(df, *, max_tokens)` groups by (seat_label, bucket).
 - Worker tool allowlist: `.claude/agents/sdd-worker.md:27` (new utility tools must be added there).
 
 ### Does NOT Exist (Anti-Hallucination)
@@ -408,6 +428,8 @@ from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback           
 - ~~`CoderFeedback.source = "utility_candidate"`~~ — `CoderFeedback` describes a defect in
   a coder delivery (needs `task_id`, `attempt_uid`, `files`, `defect`…); candidates need
   their own record type on the same store, not a new `source` value.
+- ~~`total_points` / `classification` / band in telemetry rows~~ — not recorded today.
+- ~~Telemetry rows for native seats~~ — none in the current dataset.
 - ~~Any utility / summarize tool on `SddCoderToolkit`~~ — every existing `coder_*` tool
   is about dispatch, merge, validation or reporting.
 
@@ -441,7 +463,9 @@ from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback           
 - [x] How to grow the operation list — *Owner: Jesus Lara*: the worker records its own non-code actions through the feedback channel.
 - [x] Success metrics — *Owner: Jesus Lara*: trivial tasks resolved on a cheap seat; Sonnet tokens in the worker.
 - [x] One feature or two — *Owner: Jesus Lara*: one brainstorm, two specs.
-- [ ] Default `cheap_max_points` (proposed 1) — needs first-attempt success by (model, points) from telemetry — *Owner: Jesus Lara*
-- [ ] Is "trivial" a routing band (Option B) or a fourth classification (Option A)? The discussion used the word "classification"; B is recommended — *Owner: Jesus Lara*
-- [ ] Candidate recording needs its own record type (`CoderFeedback` cannot hold it); confirm it lives on the same ledger store and report — *Owner: Jesus Lara*
-- [ ] Initial closed operation list and their size bounds — *Owner: Jesus Lara*
+- [x] Default `cheap_max_points` — *Owner: Jesus Lara*: measure first; ship 0 (trivial only) and raise it by configuration when a segment has at least 12 samples.
+- [x] Is "trivial" a routing band (Option B) or a fourth classification (Option A)? — *Owner: Jesus Lara*: routing band (Option B).
+- [x] Record type for utility candidates — *Owner: Jesus Lara*: its own record type on the same ledger store and report.
+- [x] Initial closed operation list — *Owner: Jesus Lara*: not decided up front; ship candidate recording plus "condense a validation log", choose the rest from recorded evidence.
+- [ ] Size bounds (input and output) for utility operations — *Owner: Jesus Lara*
+- [ ] How native seats write telemetry rows (the worker dispatches them, not the engine) — *Owner: spec author*
