@@ -106,7 +106,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -116,8 +116,9 @@
       "parallelism_notes": "needs RecoveryStore.hold_record from TASK-6595 (recovery.py) for hold_cause; also edits ERROR_CODES (models.py) after TASK-6595's two codes",
       "assigned_to": null,
       "started_at": "2026-12-19T01:21:45+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6596-recovery-metrics-feedback-gate.md"
+      "completed_at": "2026-12-19T01:49:32+00:00",
+      "file": "sdd/tasks/completed/TASK-6596-recovery-metrics-feedback-gate.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6597",
