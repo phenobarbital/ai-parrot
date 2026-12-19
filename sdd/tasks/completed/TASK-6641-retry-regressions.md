@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6630, TASK-6638
@@ -190,4 +190,15 @@ TASK-6630 supplies test_native_observations.py. TASK-6638 supplies compact proje
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6641
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: 45cba49c98153744d985b1660121347a8640665a
+- Closed at (UTC): 2026-12-19T06:38:27+00:00
+- Fix commits: 45cba49c98153744d985b1660121347a8640665a
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: glm5 · Backend: nova · Model: zai.glm-5 · Attempts: 3 · Duration: 2469 · Tokens: 9604670 in / 33962 out |
