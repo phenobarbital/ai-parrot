@@ -37,7 +37,7 @@ Rotation gives a fully measured rename the same access to expensive plain seats 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:eed21e2608818da85820291ad07ca899034f3ec7938aa01dae1e2dd00c300814 evaluation_digest=sha256:a35e00ab1dc891f2191f10f987edc6ab0249fac52e232b897b11d01d9cc18ef4 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d1ba498480a689052ac187f83f36331b2e4ed34b9ce90ebcf54ccf7016b25f91 evaluation_digest=sha256:1923a338b3b68fae145550d9479d15b09574e6f6167e30d76ba5e2f84ba72188 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -220,6 +220,7 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_native_observations.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py
+markers: none
 
 ### Test Data / Fixtures
 
@@ -314,7 +315,7 @@ No exclusive resources.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:eed21e2608818da85820291ad07ca899034f3ec7938aa01dae1e2dd00c300814 evaluation_digest=sha256:a35e00ab1dc891f2191f10f987edc6ab0249fac52e232b897b11d01d9cc18ef4 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d1ba498480a689052ac187f83f36331b2e4ed34b9ce90ebcf54ccf7016b25f91 evaluation_digest=sha256:1923a338b3b68fae145550d9479d15b09574e6f6167e30d76ba5e2f84ba72188 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -370,10 +371,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:a35e00ab1dc891f2191f10f987edc6ab0249fac52e232b897b11d01d9cc18ef4",
+  "evaluation_digest": "sha256:1923a338b3b68fae145550d9479d15b09574e6f6167e30d76ba5e2f84ba72188",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:eed21e2608818da85820291ad07ca899034f3ec7938aa01dae1e2dd00c300814",
+  "input_digest": "sha256:d1ba498480a689052ac187f83f36331b2e4ed34b9ce90ebcf54ccf7016b25f91",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
