@@ -338,7 +338,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -348,8 +348,9 @@
       "parallelism_notes": "TASK-6635 supplies engine.py bounded transition and retry selection",
       "assigned_to": null,
       "started_at": "2026-12-19T01:50:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6636-native-retry-resume.md"
+      "completed_at": "2026-12-19T05:16:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6636-native-retry-resume.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6637",
