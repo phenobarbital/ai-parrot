@@ -2817,7 +2817,9 @@ class SddCoderEngine:
         stage = self._stage_transition(failed_seat)
         if stage is None:
             return set()
-        stage_labels = self._stage_labels(eligible, stage)
+        # `eligible_seats` never offers a strong seat to a standard task, so the
+        # strong rung is read from the full seat list.
+        stage_labels = self._stage_labels(seats if stage == "strong" else eligible, stage)
         if stage == "plain" and not stage_labels:
             # AC4: missing plain capacity skips straight to strong.
             return self._stage_labels(seats, "strong")
