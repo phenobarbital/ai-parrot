@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1046 — REPL worker pool lifecycle and session isolation
 **Spec**: `sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6580
@@ -236,10 +236,16 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6581
+- Feature: repl-worker-pool-lifecycle-redesign
+- Implementation SHA: 771144fb6b3bcb4745e8fb707b1d7ecf72f13440
+- Closed at (UTC): 2026-12-19T03:59:55+00:00
+- Fix commits: 771144fb6b3bcb4745e8fb707b1d7ecf72f13440
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 499.5s · Tokens: 1884189 in / 7566 out |
+| validation_caveat | Engine run at this commit was fully cached (issue:4653ba25864e). Direct pytest of the router file: 36 passed. |

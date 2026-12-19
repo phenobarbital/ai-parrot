@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1046 — REPL worker pool lifecycle and session isolation
 **Spec**: `sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6579, TASK-6580, TASK-6583, TASK-6584, TASK-6585, TASK-6586, TASK-6587, TASK-6588, TASK-6589, TASK-6590, TASK-6591
@@ -202,10 +202,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6592
+- Feature: repl-worker-pool-lifecycle-redesign
+- Implementation SHA: 727cf1efff1e8b69b744b870ef8d4569389362a7
+- Closed at (UTC): 2026-12-19T12:22:36+00:00
+- Fix commits: 727cf1efff1e8b69b744b870ef8d4569389362a7
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 2 · Duration: 213.9s · Tokens: 4459003/11818 |

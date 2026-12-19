@@ -363,6 +363,8 @@ def serve(
     """
     _stage("building namespace (importing parrot.tools.pythonrepl + REPL bootstrap)")
     namespace = WorkerNamespace(output_dir=output_dir, repl_kwargs=repl_kwargs)
+    if config.chdir_to_output and output_dir:
+        os.chdir(output_dir)
     # FEAT-500 (G1): announce readiness as the very FIRST frame on the control
     # pipe, once the namespace (framework + pandas import + REPL bootstrap) is
     # fully built. The host refuses to write any request before it has read
