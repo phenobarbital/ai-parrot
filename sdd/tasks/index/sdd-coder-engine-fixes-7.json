@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-19T18:45:57Z",
-  "completed_at": null,
+  "completed_at": "2026-12-19T19:40:45+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -84,7 +84,7 @@
       "feature_id": "FEAT-1055",
       "feature": "sdd-coder-engine-fixes-7",
       "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "needs TASK-6662 (_reviewed_route_labels returns an empty route for an undispatchable seat; _suspend_seat test helper; both modify engine.py) and TASK-6663 (RecoveryStore.return_to_review and unspent_handoff_branches in recovery.py; both modify test_delivery_recovery.py)",
       "assigned_to": null,
       "started_at": "2026-12-19T18:55:29+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6664-dispatch-returns-handoff-to-review.md"
+      "completed_at": "2026-12-19T19:40:45+00:00",
+      "file": "sdd/tasks/completed/TASK-6664-dispatch-returns-handoff-to-review.md",
+      "verification": "verified"
     }
   ]
 }
