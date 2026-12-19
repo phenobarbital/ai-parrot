@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6608, TASK-6613
@@ -123,8 +123,20 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
 
+- Task: TASK-6616
+- Feature: semantic-data-access-integration
+- Implementation SHA: e1f8cff5d0a68793674055ad2acdc3ecfffaef81
+- Closed at (UTC): 2026-12-19T09:07:14+00:00
+- Fix commits: e1f8cff5d0a68793674055ad2acdc3ecfffaef81
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:b421ee3bc64ca4f9bf0bf2e9 |
+| review | Deleted def line restored; session now mirrors agent declarations. Handler probe: revocation, unpublish, undeclare, user-named dataset pass. 112 server tests pass; test_session_catalog_from_data_catalog fails on the missing DataCatalog._row_cache, also absent on dev. Frames are revalidated at read boundaries, not by an extra pass in the handler. Ledger issue:b3136d2e63e1 stays open. |
+| seat_summary | Seat: glm5 · Backend: nova · Model: zai.glm-5 · Attempts: 1 · Duration: 446.683s · Tokens: 1948771 in / 6194 out · finished by sdd-worker with owner approval |
 ## Blocked (worker note, execution 90488c88-fa53-4c04-9bf8-2ed817b3ebd3)
 
 Attempt 5f9f0e5796ba45d9990220155f261f7f (glm5) is reviewed with decision `repair`; its candidate is

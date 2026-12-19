@@ -314,7 +314,7 @@
       "feature_id": "FEAT-1049",
       "feature": "semantic-data-access-integration",
       "spec": "sdd/specs/semantic-data-access-integration.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -325,8 +325,9 @@
       "parallelism_notes": "Consumes file and inline intake from TASK-6608 (tools.py). Consumes frame validation and invalidation helpers from TASK-6613 (tool.py).",
       "assigned_to": null,
       "started_at": "2026-12-19T01:35:42+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6616-semantic-server-sessions.md"
+      "completed_at": "2026-12-19T09:07:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6616-semantic-server-sessions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6617",
