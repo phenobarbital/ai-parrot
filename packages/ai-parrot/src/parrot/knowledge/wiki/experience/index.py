@@ -9,6 +9,7 @@ import html
 import json
 import logging
 import os
+import re
 import stat
 import tempfile
 import time
@@ -16,7 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from parrot.knowledge.wiki.experience.fastpath import safe_open
+from parrot.knowledge.wiki.experience.fastpath import _MAX_HOOK_TRIGGER_BYTES, safe_open
 from parrot.knowledge.wiki.experience.models import ExperienceConfig, validate_event
 from parrot.knowledge.wiki.experience.reducer import reduce_events
 from parrot.knowledge.wiki.project import find_shared_root
@@ -34,8 +35,41 @@ _MAX_MARKER_BYTES = 64 * 1024
 _MAX_SOURCE_BYTES = 8 * 1024 * 1024
 _LOCK_TIMEOUT_SECONDS = 1.0
 _LOCK_POLL_SECONDS = 0.02
+_GENERATION_NAME = re.compile(r"^generation-[0-9a-f]{32}$")
+_HOOK_STATES = ("candidate", "confirmed")
 
 logger = logging.getLogger(__name__)
+
+
+def published_generation_dir(plane_dir: Path) -> Path | None:
+    """Resolve the generation directory selected by the published marker.
+
+    The marker is trusted only when it names a well-formed generation whose
+    directory and ``wiki.db`` are real, non-symlink filesystem entries.
+
+    Args:
+        plane_dir: Shared repository ``.parrot/experience`` directory.
+
+    Returns:
+        The selected generation directory, or ``None`` when the marker is
+        absent, malformed, oversized, untrusted, or its database is missing.
+    """
+    plane_dir = Path(plane_dir)
+    marker = ExperienceIndex._read_json(plane_dir / _MARKER_FILE, _MAX_MARKER_BYTES)
+    if not isinstance(marker, dict):
+        return None
+    generation = marker.get("generation")
+    if not isinstance(generation, str) or not _GENERATION_NAME.fullmatch(generation):
+        return None
+    generation_dir = plane_dir / _GENERATIONS_DIR / generation
+    try:
+        if not stat.S_ISDIR(generation_dir.lstat().st_mode):
+            return None
+    except OSError:
+        return None
+    if not ExperienceIndex._regular_file(generation_dir / "wiki.db"):
+        return None
+    return generation_dir
 
 
 class ExperienceIndex:
@@ -127,20 +161,21 @@ class ExperienceIndex:
                 previous_generation = ""
             lessons = reduce_events(events, self.config)
             recording_sessions = self._recording_sessions(events, lessons)
+            max_bytes = min(self.config.max_triggers_bytes, _MAX_HOOK_TRIGGER_BYTES)
             generation = f"generation-{uuid.uuid4().hex}"
             generation_dir = self.plane_dir / _GENERATIONS_DIR / generation
 
+            published = False
             try:
                 generation_dir.mkdir(parents=True, exist_ok=False)
                 await self._write_store(generation_dir, lessons, recording_sessions)
-                triggers = self._triggers(lessons, recording_sessions)
+                triggers, stats = self._bounded_triggers(lessons, recording_sessions, max_bytes)
                 trigger_payload = self._json_bytes(triggers)
-                if len(trigger_payload) > self.config.max_triggers_bytes:
-                    return -1
                 metadata = {
                     "generation": generation,
                     "sources": source_snapshots,
                     "runtime": self.config.model_dump(mode="json"),
+                    "triggers": stats,
                 }
                 self._atomic_write(generation_dir / _TRIGGERS_FILE, trigger_payload)
                 self._atomic_write(generation_dir / _METADATA_FILE, self._json_bytes(metadata))
@@ -155,7 +190,7 @@ class ExperienceIndex:
                         {
                             "generation": generation,
                             "inject_min_score": self.config.inject_min_score,
-                            "max_triggers_bytes": self.config.max_triggers_bytes,
+                            "max_triggers_bytes": max_bytes,
                             "advice_cooldown_seconds": self.config.advice_cooldown_seconds,
                             "max_session_pending": self.config.max_session_pending,
                             "max_transcript_tail_bytes": self.config.max_transcript_tail_bytes,
@@ -164,10 +199,21 @@ class ExperienceIndex:
                     ),
                 )
                 self._atomic_write(self.plane_dir / _MARKER_FILE, self._json_bytes(metadata))
+                published = True
                 self._prune_generations({generation, previous_generation})
             except (OSError, TypeError, ValueError):
                 self.logger.debug("experience index generation failed", exc_info=True)
                 return -1
+            finally:
+                if not published:
+                    self._remove_generation(generation_dir)
+            if stats["dropped"] > 0:
+                self.logger.warning(
+                    "experience triggers bounded to %d bytes: published %d stubs, dropped %d",
+                    max_bytes,
+                    stats["published"],
+                    stats["dropped"],
+                )
             return len(lessons)
         finally:
             self._release_lock(lock_descriptor)
@@ -185,14 +231,8 @@ class ExperienceIndex:
         """
         if limit <= 0:
             return []
-        marker = self._marker()
-        if marker is None:
-            return []
-        generation = marker.get("generation")
-        if not isinstance(generation, str) or not generation.startswith("generation-"):
-            return []
-        generation_dir = self.plane_dir / _GENERATIONS_DIR / generation
-        if not self._regular_file(generation_dir / "wiki.db"):
+        generation_dir = published_generation_dir(self.plane_dir)
+        if generation_dir is None:
             return []
         try:
             store = create_wiki_store(generation_dir, wiki_name="experience", read_only=True)
@@ -279,6 +319,61 @@ class ExperienceIndex:
             }
             triggers.setdefault(trigger.executable, []).append(stub)
         return triggers
+
+    def _bounded_triggers(
+        self,
+        lessons: dict[str, Any],
+        recording_sessions: dict[tuple[str, str], str],
+        max_bytes: int,
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
+        """Build the trigger map bounded to ``max_bytes`` by lesson priority.
+
+        Only hook-eligible lessons (``candidate`` or ``confirmed``) take part;
+        the rest are counted as excluded.  When the full eligible map exceeds
+        the cap, the longest priority prefix that still fits is published:
+        ``confirmed`` before ``candidate``, ``repo`` before ``global`` tier,
+        ``recorded_at`` newest first, then ``lesson_id`` ascending.
+
+        Args:
+            lessons: Reduced lessons keyed by lesson id.
+            recording_sessions: Recording session per current revision.
+            max_bytes: Inclusive serialized-size cap for the trigger map.
+
+        Returns:
+            The bounded trigger map and its ``published``/``dropped``/
+            ``excluded`` lesson counts.
+        """
+        eligible: dict[str, Any] = {}
+        excluded = 0
+        for lesson_id in sorted(lessons):
+            if lessons[lesson_id].state in _HOOK_STATES:
+                eligible[lesson_id] = lessons[lesson_id]
+            else:
+                excluded += 1
+        triggers = self._triggers(eligible, recording_sessions)
+        if len(self._json_bytes(triggers)) <= max_bytes:
+            return triggers, {"published": len(eligible), "dropped": 0, "excluded": excluded}
+
+        ordered = sorted(
+            eligible,
+            key=lambda lesson_id: (
+                0 if eligible[lesson_id].state == "confirmed" else 1,
+                0 if eligible[lesson_id].tier == "repo" else 1,
+                tuple(-ord(character) for character in eligible[lesson_id].recorded_at),
+                lesson_id,
+            ),
+        )
+        low, high = 0, len(ordered)
+        while low < high:
+            middle = (low + high + 1) // 2
+            subset = {lesson_id: eligible[lesson_id] for lesson_id in ordered[:middle]}
+            if len(self._json_bytes(self._triggers(subset, recording_sessions))) <= max_bytes:
+                low = middle
+            else:
+                high = middle - 1
+        kept = {lesson_id: eligible[lesson_id] for lesson_id in ordered[:low]}
+        triggers = self._triggers(kept, recording_sessions)
+        return triggers, {"published": low, "dropped": len(ordered) - low, "excluded": excluded}
 
     @staticmethod
     def _recording_sessions(events: list[Any], lessons: dict[str, Any]) -> dict[tuple[str, str], str]:
@@ -382,19 +477,26 @@ class ExperienceIndex:
         for candidate in candidates:
             if candidate.name in keep or not candidate.name.startswith("generation-"):
                 continue
-            try:
-                if not stat.S_ISDIR(candidate.lstat().st_mode):
-                    continue
-                descendants = sorted(candidate.rglob("*"), key=lambda path: len(path.parts), reverse=True)
-                for descendant in descendants:
-                    mode = descendant.lstat().st_mode
-                    if stat.S_ISDIR(mode):
-                        descendant.rmdir()
-                    else:
-                        descendant.unlink()
-                candidate.rmdir()
-            except OSError:
-                self.logger.debug("experience generation pruning failed for %s", candidate, exc_info=True)
+            self._remove_generation(candidate)
+
+    def _remove_generation(self, path: Path) -> None:
+        """Remove one generation directory without following symlinks.
+
+        Best-effort: failures are logged at debug level and never raised.
+        """
+        try:
+            if not stat.S_ISDIR(path.lstat().st_mode):
+                return
+            descendants = sorted(path.rglob("*"), key=lambda descendant: len(descendant.parts), reverse=True)
+            for descendant in descendants:
+                mode = descendant.lstat().st_mode
+                if stat.S_ISDIR(mode):
+                    descendant.rmdir()
+                else:
+                    descendant.unlink()
+            path.rmdir()
+        except OSError:
+            self.logger.debug("experience generation removal failed for %s", path, exc_info=True)
 
     def _marker(self) -> dict[str, Any] | None:
         """Read the selected generation marker without following links."""
