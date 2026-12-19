@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import functools
 import inspect
 import json
 import os
-import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -56,11 +57,11 @@ from .models import (
 )
 
 from parrot.conf import SKILL_EMBEDDING_MODEL
-from parrot.embeddings.registry import EmbeddingRegistry
+from parrot.embeddings.registry import EmbeddingRegistry, SkillEncoderPin
 
 _SYNC_EMBEDDING_CONCURRENCY = 4
-_SYNC_EMBEDDING_GATES: dict[int, tuple[Any, threading.BoundedSemaphore]] = {}
-_SYNC_EMBEDDING_GATES_LOCK = threading.Lock()
+_SKILL_EMBEDDING_EXECUTOR: ThreadPoolExecutor | None = None
+_SKILL_EMBEDDING_EXECUTOR_LOCK = threading.Lock()
 
 
 def _load_skill_encoder(model_name: str) -> Any:
@@ -85,40 +86,27 @@ def _load_skill_encoder(model_name: str) -> Any:
         return module.SentenceTransformer(model_name)
 
 
-def _sync_embedding_gate(model: Any) -> threading.BoundedSemaphore:
-    """Return the process-wide inference gate for an embedding model instance."""
-    model_id = id(model)
-    with _SYNC_EMBEDDING_GATES_LOCK:
-        existing = _SYNC_EMBEDDING_GATES.get(model_id)
-        if existing is None or existing[0] is not model:
-            existing = (model, threading.BoundedSemaphore(_SYNC_EMBEDDING_CONCURRENCY))
-            _SYNC_EMBEDDING_GATES[model_id] = existing
-        return existing[1]
+def _skill_embedding_executor() -> ThreadPoolExecutor:
+    """Process-wide bounded executor for synchronous encoder calls; lazy, lock-guarded, reset in a forked child."""
+    global _SKILL_EMBEDDING_EXECUTOR
+    with _SKILL_EMBEDDING_EXECUTOR_LOCK:
+        if _SKILL_EMBEDDING_EXECUTOR is None:
+            _SKILL_EMBEDDING_EXECUTOR = ThreadPoolExecutor(
+                max_workers=_SYNC_EMBEDDING_CONCURRENCY,
+                thread_name_prefix="skill-embedding",
+            )
+        return _SKILL_EMBEDDING_EXECUTOR
 
 
-def _reclaim_sync_embedding_gates() -> None:
-    """Drop gate entries whose model is no longer referenced anywhere else.
-
-    The gate map holds a strong model reference so a retired id can never be
-    rebound to a different live model; once the only remaining strong
-    reference is the map entry itself (refcount 3: the map slot, the
-    ``(model, gate)`` tuple local to the loop and ``getrefcount``'s own
-    argument), every queued and running worker has drained and the entry is
-    reclaimed.
-    """
-    with _SYNC_EMBEDDING_GATES_LOCK:
-        stale = [model_id for model_id, (model, _gate) in _SYNC_EMBEDDING_GATES.items() if sys.getrefcount(model) <= 3]
-        for model_id in stale:
-            del _SYNC_EMBEDDING_GATES[model_id]
+def _forget_skill_embedding_executor_in_child() -> None:
+    """A forked child has no executor threads: drop the inherited executor and lock."""
+    global _SKILL_EMBEDDING_EXECUTOR, _SKILL_EMBEDDING_EXECUTOR_LOCK
+    _SKILL_EMBEDDING_EXECUTOR = None
+    _SKILL_EMBEDDING_EXECUTOR_LOCK = threading.Lock()
 
 
-def _run_sync_embedding(model: Any, function: Any, *args: Any, **kwargs: Any) -> Any:
-    """Run one synchronous model call while retaining capacity until it finishes."""
-    try:
-        with _sync_embedding_gate(model):
-            return function(*args, **kwargs)
-    finally:
-        _reclaim_sync_embedding_gates()
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_forget_skill_embedding_executor_in_child)
 
 
 def _is_async_callable(function: Any) -> bool:
@@ -301,6 +289,7 @@ class SkillRegistry:
         # the parent's model during inference and never releases it.
         self._encoder_lease: Any | None = None
         self._borrowed_encoder_lease: Any | None = None
+        self._borrowed_from: str | None = None
 
         # Storage
         self.redis_url = redis_url
@@ -504,41 +493,47 @@ class SkillRegistry:
         return embedding
 
     async def _run_gated(self, function: Any, *args: Any, **kwargs: Any) -> Any:
-        """Run one synchronous encoder call under the shared gate and lease pin."""
-        model = self._embedding_model
+        """Run one sync call on the bounded executor; with a lease reserve a pin first and release_if_unclaimed() on any error."""
+        loop = asyncio.get_running_loop()
+        executor = _skill_embedding_executor()
         lease = self._encoder_lease if self._encoder_lease is not None else self._borrowed_encoder_lease
         if lease is None:
-            return await asyncio.to_thread(_run_sync_embedding, model, function, *args, **kwargs)
-        # Reserve the pin before submission; the worker releases it in its
-        # own finally path, so a cancelled awaiter cannot free busy weights.
-        pin = lease.use()
+            return await loop.run_in_executor(executor, functools.partial(function, *args, **kwargs))
         try:
-            return await asyncio.to_thread(self._run_pinned_sync, pin, model, function, args, kwargs)
+            pin = lease.use()
+        except RuntimeError as exc:
+            if self._encoder_lease is None:
+                raise RuntimeError(
+                    f"Skill store {self.namespace!r} cannot embed: "
+                    f"the shared encoder borrowed from {self._borrowed_from!r} was released"
+                ) from exc
+            raise RuntimeError(
+                f"Skill store {self.namespace!r} cannot embed: its encoder lease was released by cleanup()"
+            ) from exc
+        try:
+            return await loop.run_in_executor(executor, self._run_pinned_sync, pin, function, args, kwargs)
         except BaseException:
             # Submission failed or the awaiter was cancelled before the
-            # worker started: release the reservation here.  Once the worker
-            # has started it owns the pin and this release is a no-op.
-            self._release_pin_if_idle(pin)
+            # worker claimed the pin: release the reservation here.  Once the
+            # worker has claimed it, the worker owns the release and this is
+            # a no-op.
+            pin.release_if_unclaimed()
             raise
 
     @staticmethod
-    def _run_pinned_sync(pin: Any, model: Any, function: Any, args: tuple, kwargs: dict) -> Any:
-        """Worker body: hold the lease pin for the whole gated call."""
-        # Mark ownership BEFORE running: from here on the worker holds the pin
-        # and a cancelled awaiter must never release it mid-inference.
-        pin._skill_worker_started = True
-        with pin:
-            return _run_sync_embedding(model, function, *args, **kwargs)
-
-    @staticmethod
-    def _release_pin_if_idle(pin: Any) -> None:
-        """Release a reserved pin only when no worker has started it yet."""
-        if getattr(pin, "_skill_worker_started", False):
-            return
+    def _run_pinned_sync(pin: SkillEncoderPin, function: Any, args: tuple, kwargs: dict) -> Any:
+        """Worker body: claim() or raise RuntimeError; release() in finally."""
+        if not pin.claim():
+            raise RuntimeError("skill embedding cancelled before start")
         try:
-            pin.__exit__(None, None, None)
-        except Exception:
-            pass
+            return function(*args, **kwargs)
+        finally:
+            pin.release()
+
+    def borrow_encoder_from(self, parent: "SkillRegistry") -> None:
+        """Pin the parent's owned lease during this store's inference without owning it; record parent.namespace."""
+        self._borrowed_encoder_lease = parent._encoder_lease
+        self._borrowed_from = parent.namespace if parent._encoder_lease is not None else None
 
     async def embed_text(self, text: str) -> np.ndarray:
         """Return a normalized embedding without blocking the event loop."""
@@ -1242,10 +1237,6 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
                     await lease.release()
                 except Exception:
                     self.logger.warning("Failed to release shared skill encoder lease", exc_info=True)
-            # Drop our references, then reclaim gate entries whose model has
-            # fully drained so the gate map never outlives the last owner.
-            lease = None
-            _reclaim_sync_embedding_gates()
 
 
 def create_skill_registry(
