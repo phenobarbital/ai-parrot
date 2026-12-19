@@ -2410,6 +2410,11 @@ class DatasetManager(AbstractToolkit):
                 self._drop_semantic_alias(alias)
                 continue
             owner = entry._owner()
+            # Other roles or programs change the subject digest, but a kept worker still holds the old rows.
+            stale = [key for key in self._semantic_fingerprints if key[0] == alias and key[1] != owner]
+            for key in stale:
+                del self._semantic_fingerprints[key]
+                self._semantic_worker_dirty = True
             previous = self._semantic_fingerprints.get((alias, owner))
             if previous is not None and previous != authority:
                 self._invalidate_semantic_frames({alias})

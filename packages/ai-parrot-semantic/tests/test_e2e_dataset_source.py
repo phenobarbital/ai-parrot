@@ -786,3 +786,49 @@ async def test_semantic_catalog_rejected_fetch_keeps_the_one_in_flight(
         assert rejected.get("error_code") == "invalid_semantic_query"
         hold.pop("release").set()
         assert (await valid).get("error") is None
+
+
+@pytest.mark.asyncio
+async def test_semantic_drop_during_reset_after_execution_stays_dirty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reset that follows a discarded output does not clear a drop that lands while it runs."""
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    repl, manager = PythonPandasTool(), DatasetManager()
+    repl._dataset_manager = manager
+
+    async def reset_with_drop() -> bool:
+        manager._semantic_worker_dirty = True  # a dataset tool drops an alias mid-reset
+        return True
+
+    async def fake(self, code: str, debug: bool = False, **kwargs) -> str:
+        manager._semantic_worker_dirty = True  # revoked while the code runs
+        return code
+
+    monkeypatch.setattr(repl, "_reset_semantic_worker", reset_with_drop)
+    monkeypatch.setattr(PythonPandasTool.__mro__[1], "_execute", fake)
+    result = await repl._execute_semantic("a", False)
+    assert result["status"] == "error"
+    assert manager._semantic_worker_dirty
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_rows_leave_worker_when_subject_attributes_change(
+    models_dir: Path, duckdb_warehouse: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The same user under another program cannot read the rows left by the previous one."""
+    from parrot.bots.data import PandasAgent
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    repl = PythonPandasTool()
+    toolkit = _toolkit(models_dir, duckdb_warehouse, monkeypatch)
+    monkeypatch.setenv("SEMANTIC_E2E_DSN", str(duckdb_warehouse))
+    store, _publication = await _declared_catalog(toolkit)
+    shared = _agent_manager(store, toolkit, _declarations("inline", tmp_path / "assets"))
+    async with _acting_as(_context("first", "eu")):
+        session = await PandasAgent._build_direct_mirror(None, shared)
+        repl._dataset_manager = session
+        assert (await session.fetch_dataset("alias", conditions=_Q)).get("error") is None
+        assert "12.500" in str(await repl._execute("print(alias.to_dict('records'))"))
+    async with _acting_as(_context("first", "us")):
+        await repl._execute("print(1)")  # the call that observes the change
+        assert "12.500" not in str(await repl._execute("print(alias.to_dict('records'))"))
