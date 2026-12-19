@@ -2140,8 +2140,11 @@ class SddCoderEngine:
                 diagnostics=row.error if row is not None else "",
             )
 
+        fallback: Set[str] = set()
+        if ladder and failed_seat is not None and self._retry_stage_of(failed_seat) == "cheap":
+            fallback = self._stage_labels(pool.seats, "strong")
         if not any(
-            seat.kind == "mcp" and seat.label not in tried and (labels is None or seat.label in labels)
+            seat.kind == "mcp" and seat.label not in tried and (labels is None or seat.label in labels | fallback)
             for seat in pool.seats
         ):
             return failed(
@@ -2155,6 +2158,8 @@ class SddCoderEngine:
 
         async def continuation(tid: str, job_id: str) -> TaskResult:
             seat = await self._select_retry_seat(pool, failed_label, tried, eligible_labels=labels)
+            if seat is None and fallback:
+                seat = await self._select_retry_seat(pool, failed_label, tried, eligible_labels=fallback)
             if seat is None:
                 return TaskResult(
                     task_id=tid,
@@ -3099,7 +3104,9 @@ class SddCoderEngine:
                 )
             model = seat.model or "haiku"
 
-        if pool is not None and (execution_id or "", task_id) not in self._native_reservations:
+        scope = (execution_id or "", task_id)
+        # A pending same-seat repair stays on its own seat: admission reports `seat_busy` instead.
+        if pool is not None and scope not in self._native_reservations and scope not in self._validation_reds:
             # FEAT-1047 AC4: a busy native model never delays a task that a free seat could run now.
             if pool.is_busy(seat):
                 same = await self._revalidated_chunk_seat(ctx, planned, seat, pool, execution_id)
@@ -6648,7 +6655,7 @@ class SddCoderEngine:
         # when no allowed seat is free do we keep the planned seat and let
         # `_run_attempt`'s `pool.admit(wait=True)` block on exhaustion.
         assigned: Dict[str, RosterSeat] = {}
-        taken = {first[tid].seat_label for tid in task_ids}
+        taken = {planned.seat_label for planned in first.values()}
         moved: List[str] = []
         for tid in task_ids:
             planned_task = first[tid]

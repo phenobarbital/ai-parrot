@@ -13,6 +13,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_models import (
 )
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
+from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
 
 from .test_engine_dispatch import fake_builder_factory
 from .test_engine_validation_gate import FakeSupervisor, _engine, _run_one
@@ -127,3 +128,53 @@ async def test_cheap_seat_gets_the_same_seat_repair_on_a_validation_red(git_sand
 
     assert task.outcome == "merged", task.diagnostics
     assert [a.seat_label for a in task.attempts] == ["cheap", "cheap"]
+
+
+async def test_native_retry_waits_for_a_busy_strong_seat(git_sandbox_feature, noop_probe):
+    """AC4: with plain capacity suspended, a busy strong seat is waited for, not reported as unavailable."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = SddCoderEngine(
+        roster=_roster(),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_builder_factory({}),
+    )
+    execution_id, attempt_uid = await _failed_native(engine, worktree)
+    pool = engine._executions[execution_id]  # noqa: SLF001
+    pool._seat_views[ModelKey(backend="codex", model="plain-model")].suspended = True  # noqa: SLF001
+    holder = await pool.admit("TASK-OTHER", ModelKey(backend="google-compat", model="strong-model"))
+
+    retry = await engine._retry_native("demo", str(worktree), "TASK-0001", execution_id, attempt_uid)  # noqa: SLF001
+    assert retry.outcome == "retry_dispatched", retry.diagnostics
+    await pool.release(holder)
+
+    result = (await engine.wait(retry.job_id, 10)).tasks[0]
+    assert result.outcome == "merged", result.diagnostics
+    assert [a.seat_label for a in result.attempts] == ["cheap", "strong"]
+
+
+async def test_pending_repair_is_not_moved_to_another_native_seat(git_sandbox_feature, noop_probe):
+    """A red attempt is repaired on its own seat: a busy seat is reported, never substituted."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="n1", kind="native", model="sonnet"),
+            RosterSeat(label="n2", kind="native", model="opus"),
+        ]
+    )
+    engine = SddCoderEngine(
+        roster=roster, probe=noop_probe, worktree_base_path=str(base_path), dispatcher_builder=fake_builder_factory({})
+    )
+    execution_id = str(uuid.uuid4())
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    await engine.plan("demo", str(worktree), execution_id=execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id=execution_id)
+    await engine.merge("demo", str(worktree), "TASK-0001", execution_id=execution_id)
+    engine._validation_reds[(execution_id, "TASK-0001")] = (prep.branch, 1, "tests red")  # noqa: SLF001
+    await engine._executions[execution_id].admit(  # noqa: SLF001
+        "TASK-OTHER", ModelKey(backend="native", model=prep.model)
+    )
+
+    with pytest.raises(CoderFailure) as excinfo:
+        await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id=execution_id)
+    assert excinfo.value.code == "seat_busy"
