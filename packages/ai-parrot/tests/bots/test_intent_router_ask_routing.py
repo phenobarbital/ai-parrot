@@ -179,165 +179,122 @@ async def test_ask_stream_direct_reply_skips_llm() -> None:
     assert events == []
 
 
-@pytest.mark.asyncio
-async def test_router_clarification_history() -> None:
-    """Check that the direct response reaches the normal persistence boundary once."""
+async def _run_turn(bot: BaseBot, stream: bool, **kwargs: Any) -> list:
+    """Run one turn through the chosen entry point and return what the caller received."""
+    if stream:
+        return [item async for item in bot.ask_stream("q", **kwargs)]
+    return [await bot.ask("q", **kwargs)]
+
+
+def _clarifying_bot() -> tuple[BaseBot, _RecordingClient, AsyncMock]:
+    """A bot whose router answers directly, with a spy on the persistence boundary."""
     bot, client = _bot()
-    events = _record(bot)
     bot._resolve_routed_context = AsyncMock(return_value=_routed(direct_reply="Which one?"))
     save = AsyncMock(wraps=bot._persist_finalized_turn)
     bot._persist_finalized_turn = save
+    return bot, client, save
 
-    # Test with explicit user, session and turn IDs
-    user_id = "test-user"
-    session_id = "test-session"
 
-    response = await bot.ask("q", user_id=user_id, session_id=session_id, **_KWARGS)
+async def _turns(bot: BaseBot) -> list:
+    """The stored turns of the test identity; empty when nothing was written."""
+    history = await bot.conversation_memory.get_history("u", "s", chatbot_id=bot.memory_key_id)
+    return [] if history is None else list(history.turns)
 
-    # Verify the response structure
-    assert response.provider == "intent-router"
-    assert response.usage.total_tokens == 0
-    assert response.output == "Which one?"
-    assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
 
-    # Verify persistence was called with correct parameters
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_history(stream: bool) -> None:
+    """The clarification is stored once with its identity, and no provider or invoke event is involved."""
+    bot, client, save = _clarifying_bot()
+    events = _record(bot)
+
+    items = await _run_turn(
+        bot, stream, user_id="u", session_id="s", turn_id="t-1", use_conversation_history=True, use_tools=False
+    )
+
+    response = items[-1]
+    assert isinstance(response, AIMessage)
+    assert items[:-1] == (["Which one?"] if stream else [])
     assert save.await_count == 1
-    call_args = save.await_args
-    assert call_args[1]["user_id"] == user_id
-    assert call_args[1]["session_id"] == session_id
-    assert call_args[1]["assistant_text"] == "Which one?"
-
-    # Verify no invoke events were emitted
+    assert save.await_args.args[0].metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+    (turn,) = await _turns(bot)
+    assert (turn.turn_id, turn.user_id, turn.user_message, turn.assistant_response) == ("t-1", "u", "q", "Which one?")
+    assert client.system_prompts == []
     assert events == []
 
 
 @pytest.mark.asyncio
-async def test_router_clarification_history_stream() -> None:
-    """Check that the direct response reaches the normal persistence boundary once for stream."""
-    bot, client = _bot()
-    events = _record(bot)
-    bot._resolve_routed_context = AsyncMock(return_value=_routed(direct_reply="Which one?"))
-    save = AsyncMock(wraps=bot._persist_finalized_turn)
-    bot._persist_finalized_turn = save
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_history_disabled(stream: bool) -> None:
+    """With history off nothing is written to conversation memory."""
+    bot, _client, save = _clarifying_bot()
 
-    # Test with explicit user, session and turn IDs
-    user_id = "test-user"
-    session_id = "test-session"
+    await _run_turn(bot, stream, user_id="u", session_id="s", **_KWARGS)
 
-    items = [item async for item in bot.ask_stream("q", user_id=user_id, session_id=session_id, **_KWARGS)]
-
-    # Verify the stream structure
-    assert items[0] == "Which one?"
-    assert isinstance(items[1], AIMessage)
-    response = items[1]
-
-    # Verify the response structure
-    assert response.provider == "intent-router"
-    assert response.usage.total_tokens == 0
-    assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
-
-    # Verify persistence was called with correct parameters
     assert save.await_count == 1
-    call_args = save.await_args
-    assert call_args[1]["user_id"] == user_id
-    assert call_args[1]["session_id"] == session_id
-    assert call_args[1]["assistant_text"] == "Which one?"
+    assert save.await_args.kwargs["use_history"] is False
+    assert await _turns(bot) == []
 
-    # Verify no invoke events were emitted
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_persist_turn_opt_out(stream: bool) -> None:
+    """persist_turn=False skips both history and publication."""
+    bot, _client, save = _clarifying_bot()
+
+    await _run_turn(
+        bot, stream, user_id="u", session_id="s", persist_turn=False, use_conversation_history=True, use_tools=False
+    )
+
+    save.assert_not_awaited()
+    assert await _turns(bot) == []
+
+
+@pytest.mark.asyncio
+async def test_router_clarification_survives_early_stream_close() -> None:
+    """A consumer that stops after the text still leaves the clarification in history."""
+    bot, _client, _save = _clarifying_bot()
+    events = _record(bot)
+    stream = bot.ask_stream("q", user_id="u", session_id="s", use_conversation_history=True, use_tools=False)
+
+    assert await anext(stream) == "Which one?"
+    await stream.aclose()
+
+    assert [turn.assistant_response for turn in await _turns(bot)] == ["Which one?"]
     assert events == []
 
 
 @pytest.mark.asyncio
-async def test_router_failure_before_invoke() -> None:
-    """Test that router failures before invoke propagate correctly and emit no events."""
-    bot, client = _bot()
+@pytest.mark.parametrize("error", [RuntimeError("route"), asyncio.CancelledError()], ids=["error", "cancel"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_failure_before_invoke(stream: bool, error: BaseException) -> None:
+    """A routing failure propagates without any invoke event."""
+    bot, _client = _bot()
     events = _record(bot)
+    bot._resolve_routed_context = AsyncMock(side_effect=error)
 
-    # Test exception propagation
-    bot._resolve_routed_context = AsyncMock(side_effect=RuntimeError("route"))
+    with pytest.raises(type(error)):
+        await _run_turn(bot, stream, **_KWARGS)
 
-    with pytest.raises(RuntimeError, match="route"):
-        await bot.ask("q", **_KWARGS)
-
-    # Verify no invoke events were emitted (failure before invoke)
     assert events == []
 
 
 @pytest.mark.asyncio
-async def test_router_failure_before_invoke_stream() -> None:
-    """Test that router failures before invoke propagate correctly for stream."""
-    bot, client = _bot()
+@pytest.mark.parametrize("error", [RuntimeError("provider"), asyncio.CancelledError()], ids=["error", "cancel"])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_failure_after_start(stream: bool, error: BaseException) -> None:
+    """A started call that fails emits exactly one failed terminal event."""
+    bot, _client = _bot()
     events = _record(bot)
-
-    # Test exception propagation
-    bot._resolve_routed_context = AsyncMock(side_effect=RuntimeError("route"))
-
-    with pytest.raises(RuntimeError, match="route"):
-        items = [item async for item in bot.ask_stream("q", **_KWARGS)]
-
-    # Verify no invoke events were emitted (failure before invoke)
-    assert events == []
-
-
-@pytest.mark.asyncio
-async def test_router_cancellation_before_invoke() -> None:
-    """Test that router cancellation before invoke propagates correctly."""
-    bot, client = _bot()
-    events = _record(bot)
-
-    bot._resolve_routed_context = AsyncMock(side_effect=asyncio.CancelledError())
-
-    with pytest.raises(asyncio.CancelledError):
-        await bot.ask("q", **_KWARGS)
-
-    # Verify no invoke events were emitted (cancellation before invoke)
-    assert events == []
-
-
-@pytest.mark.asyncio
-async def test_router_failure_after_start() -> None:
-    """Test that router failures after the start event emit terminal events."""
-    bot, client = _bot()
-    events = _record(bot)
-
-    # Mock the client to fail after routing
-    client.ask = AsyncMock(side_effect=RuntimeError("provider failure"))
     bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
 
-    with pytest.raises(RuntimeError, match="provider failure"):
-        await bot.ask("q", **_KWARGS)
+    # Fail while building the prompt: ask_stream() absorbs provider errors into a fallback reply.
+    bot.create_system_prompt = AsyncMock(side_effect=error)
 
-    # Verify that BeforeInvokeEvent was emitted and InvokeFailedEvent
-    invoke_events = [e for e in events if isinstance(e, (BeforeInvokeEvent, AfterInvokeEvent, InvokeFailedEvent))]
-    assert len(invoke_events) == 2  # BeforeInvokeEvent and InvokeFailedEvent
-    assert isinstance(invoke_events[0], BeforeInvokeEvent)
-    assert isinstance(invoke_events[1], InvokeFailedEvent)
+    with pytest.raises(type(error)):
+        await _run_turn(bot, stream, **_KWARGS)
 
-
-@pytest.mark.asyncio
-async def test_router_failure_after_start_stream() -> None:
-    """Test that router failures after the start event emit terminal events for stream."""
-    bot, client = _bot()
-    events = _record(bot)
-
-    # For stream, we need to mock the actual generator behavior
-    # Let's test that routing happens and then the stream would fail
-    bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
-
-    # Test that routing is called and BeforeInvokeEvent is emitted
-    try:
-        items = [item async for item in bot.ask_stream("q", **_KWARGS)]
-        # If we get here, the stream completed successfully
-        assert len(items) > 0
-    except Exception:
-        # If there's an error, verify events were emitted
-        pass
-
-    # Verify that BeforeInvokeEvent was emitted (routing happened)
-    invoke_events = [e for e in events if isinstance(e, (BeforeInvokeEvent, AfterInvokeEvent, InvokeFailedEvent))]
-    assert len(invoke_events) >= 1  # At least BeforeInvokeEvent
-    if len(invoke_events) >= 2:
-        assert isinstance(invoke_events[0], BeforeInvokeEvent)
+    assert [type(event) for event in events] == [BeforeInvokeEvent, InvokeFailedEvent]
 
 
 @pytest.mark.asyncio
