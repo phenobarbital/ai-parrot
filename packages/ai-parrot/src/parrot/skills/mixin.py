@@ -48,6 +48,9 @@ GLOBAL_SKILLS_LAYER = "available_skills"
 TENANT_SKILLS_LAYER_PREFIX = "available_skills:"
 """Prompt layer name prefix of the per-tenant ``<available_skills>`` blocks (FEAT-707)."""
 
+_MISSING = object()
+"""Private sentinel distinguishing "no _embedding_model attribute" from "attribute is None"."""
+
 
 class SkillRegistryMixin:
     """Mixin to add skill registry capabilities to AbstractBot.
@@ -214,15 +217,29 @@ class SkillRegistryMixin:
 
     async def _rebuild_skill_routing_indexes(self) -> None:
         """Rebuild indexes from effective views, disabling routing on a failure."""
+        # Drop the cached resolver AND the live indexes up front: a resolve that
+        # lands mid-rebuild must build a router-less resolver (fail-open) rather
+        # than route against stale indexes or block on the rebuild's embed.
         self.__dict__.pop("_skill_turn_resolver", None)
+        self.__dict__["_skill_routing_indexes"] = {}
         if not self.skill_registry_inject_context:
-            self.__dict__["_skill_routing_indexes"] = {}
             return
 
         registry = self.__dict__.get("_skill_registry")
         global_view = self.__dict__.get("_global_view")
         if registry is None or global_view is None:
             self.__dict__["_skill_routing_indexes"] = {}
+            return
+
+        if getattr(registry, "_embedding_model", _MISSING) is None:
+            # A real SkillRegistry always has the attribute; a test double
+            # without it keeps routing (its embed_text is self-contained).
+            self.__dict__["_skill_routing_indexes"] = {}
+            warned = self.__dict__.setdefault("_warned_flags", set())
+            if "skill_routing_unavailable" not in warned:
+                warned.add("skill_routing_unavailable")
+                self._skill_logger().warning("Skill routing disabled: no embedding model configured")
+            self.__dict__.pop("_skill_turn_resolver", None)
             return
 
         try:
@@ -237,9 +254,11 @@ class SkillRegistryMixin:
             if "skill_routing_unavailable" not in warned:
                 warned.add("skill_routing_unavailable")
                 self._skill_logger().warning("Skill routing disabled: %s", exc)
+            self.__dict__.pop("_skill_turn_resolver", None)
             return
 
         self.__dict__["_skill_routing_indexes"] = indexes
+        self.__dict__.pop("_skill_turn_resolver", None)
 
     def _current_routing_index(self) -> Optional[SkillRoutingIndex]:
         """Index of the current tenant; unknown tenants use the global one, as the view does."""
@@ -264,7 +283,7 @@ class SkillRegistryMixin:
                 router = SkillRouter(
                     embed=registry.embed_text,
                     index_provider=self._current_routing_index,
-                    registry_provider=lambda: self._current_store_registry(),
+                    registry_provider=self._routing_store_registries,
                     max_skills=self.skill_registry_max_context_skills,
                     max_tokens=self.skill_registry_max_context_tokens,
                     threshold=self.skill_routing_threshold,
@@ -663,6 +682,18 @@ class SkillRegistryMixin:
             return self._skill_registry
         resolved = self._resolve_tenant(tenant)
         return self.__dict__.get("_tenant_store_registries", {}).get(resolved, self._skill_registry)
+
+    def _routing_store_registries(self) -> List[SkillRegistry]:
+        """[global] or [global, tenant store] for the resolved tenant; [] without a store."""
+        global_registry = self.__dict__.get("_skill_registry")
+        if global_registry is None:
+            return []
+        registries: List[SkillRegistry] = [global_registry]
+        if self.tenant_based:
+            tenant_registry = self.__dict__.get("_tenant_store_registries", {}).get(self._resolve_tenant())
+            if tenant_registry is not None and tenant_registry is not global_registry:
+                registries.append(tenant_registry)
+        return registries
 
     async def _configure_skill_file_registry(self) -> None:
         """Configure file-based skill registry and trigger middleware.
