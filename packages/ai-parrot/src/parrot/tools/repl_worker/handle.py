@@ -37,6 +37,7 @@ from typing import Any, BinaryIO, Optional
 
 from .observer import ProcessObserver, read_proc_cpu_seconds, read_proc_status, read_proc_wchan
 from .protocol import (
+    ErrorResponse,
     ExecRequest,
     ExecResult,
     GetVarRequest,
@@ -925,6 +926,22 @@ class WorkerHandle:
             return False
         return True
 
+    def kill_now(self) -> bool:
+        """Kill and reap without an event loop, for a worker whose owning loop is already closed.
+
+        Returns:
+            ``True`` once no child process is left.
+        """
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return True
+        proc.kill()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+
     async def _kill_process(self) -> None:
         """SIGKILL the worker (POSIX) / TerminateProcess (Windows, AC16).
 
@@ -1298,7 +1315,9 @@ class WorkerHandle:
 
     async def reset(self) -> None:
         """Reset the worker's REPL environment (equivalent to `reset_environment()`)."""
-        await self._send(ResetRequest(), self._namespace_timeout_s)
+        response = await self._send(ResetRequest(), self._namespace_timeout_s)
+        if isinstance(response, ErrorResponse):
+            raise RuntimeError(f"REPL worker reset refused: {response.message}")
         self.known_vars = []
 
     async def ping(self, timeout_s: float = 10.0) -> bool:

@@ -712,10 +712,10 @@ class TestSupervisedShutdown:
         calls = 0
         real_shutdown_once = pool._shutdown_once
 
-        async def counting_shutdown_once():
+        async def counting_shutdown_once(deadline=None):
             nonlocal calls
             calls += 1
-            await real_shutdown_once()
+            await real_shutdown_once(deadline)
 
         pool._shutdown_once = counting_shutdown_once
         try:
@@ -1575,14 +1575,17 @@ class TestReplPoolRegistry:
                 changed = handle._proc.pid
             async with registry.lease(keys[0], "r2") as handle:
                 assert handle._proc.pid == changed
-                await handle.execute("secret = 1")  # reset safety after user code is not provable
+                await handle.execute("secret = 1")
                 output_dir = handle._output_dir
-            assert not handle.is_alive
-            await _wait_until(lambda: not os.path.exists(output_dir))
-            async with registry.lease(keys[0], "r2") as handle:
-                assert handle._proc.pid != changed
+            async with registry.lease(keys[0], "r2") as handle:  # the reset clears what user code bound
+                assert handle._proc.pid == changed
                 result = await handle.execute("print(secret)")
                 assert result["status"] == "done_with_errors"
+                await handle.execute("pd.stash = 1")  # state the reset cannot clear
+            async with registry.lease(keys[0], "r2") as replacement:  # the refused reset replaces it
+                assert replacement._proc.pid != changed
+            assert not handle.is_alive
+            await _wait_until(lambda: not os.path.exists(output_dir))
         finally:
             await registry.shutdown()
 
@@ -1726,7 +1729,7 @@ class TestReplPoolRegistry:
             assert (await again._execute("print(sales['a'].sum())")).startswith("3")
             assert await again._get_worker_handle() is handle
             await again.aclose()
-            assert not handle.is_alive and len(entries) == 2
+            assert handle.is_alive and len(entries) == 2  # the reset on the next lease clears the code
 
             unused = source.create_session_clone()
             unused._repl_lease_provider = provider
@@ -1735,6 +1738,122 @@ class TestReplPoolRegistry:
         finally:
             await source.aclose()
             await registry.shutdown()
+
+
+class TestRegistryHardening:
+    """FEAT-1046 ledger fixes: warm reuse, private cwd, revocation, expiry, settings and capacity."""
+
+    async def test_six_turns_running_code_reuse_one_worker(self, report_dir):
+        registry = await _registry()
+        try:
+            pids = set()
+            for turn in range(6):
+                async with registry.lease(_session_key(), "r1") as handle:
+                    await handle.inject_dataframe("sales", pd.DataFrame({"a": [turn, 1]}))
+                    assert "leftover" not in await handle.list_vars()
+                    assert str(await handle.execute("leftover = 1\nprint(sales['a'].sum())")).startswith(str(turn + 1))
+                    pids.add(handle._proc.pid)
+            assert len(pids) == 1
+        finally:
+            await registry.shutdown()
+
+    async def test_shared_workers_run_in_their_private_directory(self, report_dir):
+        registry = await _registry()
+        try:
+            async with registry.lease(_session_key(), "r1") as handle:
+                assert os.readlink(f"/proc/{handle._proc.pid}/cwd") == os.path.realpath(handle._output_dir)
+        finally:
+            await registry.shutdown()
+
+    async def test_logout_refuses_a_turn_that_has_not_leased_yet(self, report_dir):
+        registry = await _registry()
+        key = _session_key()
+        try:
+            ticket = registry.ticket()
+            await registry.invalidate(key.tenant, key.principal, key.login)
+            with pytest.raises(RuntimeError, match="revoked"):
+                async with registry.lease(key, "r1", ticket):
+                    pytest.fail("a revoked turn must not get a worker")
+            async with registry.lease(key, "r1", registry.ticket()) as handle:  # authenticated afterwards
+                assert handle.is_alive
+        finally:
+            await registry.shutdown()
+
+    async def test_known_expiry_invalidates_and_renewal_replaces_it(self, report_dir):
+        registry = await _registry()
+        key = _session_key()
+        try:
+            async with registry.lease(key, "r1") as handle:
+                pass
+            registry.schedule_expiry(key, time.time() + 600)
+            registry.schedule_expiry(key, time.time() + 0.2)
+            assert len(registry._expiries) == 1
+            await _wait_until(lambda: not handle.is_alive)
+            assert registry._assignments == {} and registry._expiries == {}
+        finally:
+            await registry.shutdown()
+
+    async def test_setup_code_reaches_shared_workers_and_must_match(self, report_dir):
+        registry = ReplPoolRegistry()
+        config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+        kwargs = {"setup_code": "marker_value = 41"}
+        try:
+            await registry.register("analyst", config, kwargs)
+            for _ in range(2):
+                async with registry.lease(_session_key(), "r1") as handle:
+                    assert await handle.get_var("marker_value") == 41
+            assert registry._accepts("analyst", config, kwargs)
+            assert not registry._accepts("analyst", config, {"setup_code": "marker_value = 1"})
+            assert not registry._accepts("analyst", config.model_copy(update={"max_workers": 2}), kwargs)
+            with pytest.raises(ValueError, match="different REPL configuration"):
+                await registry.register("analyst", config)
+        finally:
+            await registry.shutdown()
+
+    async def test_drain_uses_one_budget(self, report_dir):
+        registry = await _registry(drain_timeout_seconds=5.0)
+        pool = registry._pools["analyst"]
+        deadlines = []
+        real_shutdown = pool.shutdown
+
+        async def recording_shutdown(*, deadline=None):
+            deadlines.append(deadline)
+            await real_shutdown(deadline=deadline)
+
+        pool.shutdown = recording_shutdown
+        started = time.monotonic()
+        await registry.shutdown()
+        assert deadlines and deadlines[0] <= started + 5.5
+
+    def test_pool_of_a_closed_loop_gives_its_slot_back(self, report_dir, monkeypatch):
+        from parrot import conf
+
+        monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 1)
+        config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+
+        async def take(pool):
+            handle = await pool.acquire("s")
+            await pool.release("s")
+            return handle
+
+        abandoned = WorkerPool(config=config, output_dir=str(report_dir))
+        loop = asyncio.new_event_loop()
+        orphan = loop.run_until_complete(take(abandoned))
+        for task in asyncio.all_tasks(loop):
+            task.cancel()
+        loop.run_until_complete(asyncio.sleep(0.1))
+        loop.close()
+        assert orphan.is_alive
+
+        async def replacement():
+            pool = WorkerPool(config=config, output_dir=str(report_dir))
+            try:
+                assert (await take(pool)).is_alive
+            finally:
+                await pool.shutdown()
+
+        asyncio.run(replacement())
+        assert not orphan.is_alive
 
 
 class TestLeaseRetirement:

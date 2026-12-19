@@ -786,7 +786,9 @@ A worker holds one slot from the moment it starts until its exit is confirmed,
 whether it is starting, a virgin spare, assigned or retiring. Each spawn takes a
 slot in its pool and one in the process-wide `ReplWorkerBudget`, or neither. At
 either ceiling `WorkerPoolExhaustedError` is raised immediately, in both modes;
-there is no queue. A shared pool keeps at most one virgin spare.
+there is no queue. A shared pool keeps at most one virgin spare. Before refusing
+on the process ceiling, the pool kills the workers of pools whose event loop
+closed without `shutdown()` and takes their slots back.
 
 ### 7.4 Identity requirements (stage B)
 
@@ -796,10 +798,17 @@ name), `tenant` (server resolver), `principal` (authenticated user), `login`
 resolved by the server, never taken from the request. The conversation id is
 supplied by the caller and only separates sessions within those three.
 
-AgentTalk computes an access revision from the tenant, roles, dataset context
-and loaded dataset names. Without every key part and a revision, the turn stays
-private (A). The provider is attached only for a registered, agent-scoped,
-worker-mode agent. A changed revision retires the old worker.
+AgentTalk computes an access revision from the tenant, roles, groups, programs,
+dataset context and loaded dataset names. Without every key part and a revision, the turn stays
+private (A). The provider is attached only for a worker-mode agent whose limits
+and `setup_code` match the registration under its name. A changed revision
+retires the old worker.
+
+A returning worker is reset before the next turn: every variable is cleared and
+the environment is set up again. The reset is refused, and the worker replaced,
+when a thread, the working directory, a pandas or numpy setting, or an attribute
+of `pandas`, `numpy`, `DataFrame` or `Series` changed. Other module state is not
+inspected; it can only reach the same identity with the same access revision.
 
 Direct `PandasAgent.ask()` calls and non-HTTP channels have no trusted login
 identity or revision here, so they stay on A.
@@ -809,11 +818,12 @@ identity or revision here, so they stay on A.
 The middleware on the `api_logout` route invalidates the session after a
 successful logout. Other producers can call
 `BotManager.invalidate_repl_session(tenant=..., principal=..., login=...)`.
-Invalidation kills the affected workers and rejects queued turns.
+Invalidation kills the affected workers, rejects queued turns and refuses a
+worker to any turn authenticated before it. When a session exposes its creation
+time and maximum age, invalidation is also scheduled at that expiry.
 
 It is **process-local**. Deployments that need immediate revocation across
-processes must keep A. Nothing is scheduled at a known session expiry; silent
-expiry is bounded by the idle TTL.
+processes must keep A. Silent expiry is bounded by the idle TTL.
 
 ### 7.6 Failure semantics
 
@@ -848,8 +858,8 @@ budget and kills at the deadline. Outcomes: `graceful` (clean exit, code 0),
 
 Revocation, memory pressure and doubtful state keep the immediate kill.
 System code retires through `WorkerPool.retire_session()` or
-`PythonREPLTool.end_session()`. A registry drain can currently take up to two
-drain budgets: one for active turns, one for the pool shutdown.
+`PythonREPLTool.end_session()`. A registry drain spends one drain budget across
+active turns and the pool shutdown.
 
 ### 7.9 The opt-in model tool
 
@@ -860,10 +870,10 @@ variables are lost. It ends a worker; it does not log the user out.
 
 ### 7.10 Before enabling stage B
 
-- Workers share the host process's working directory, so output separation
-  between sessions is not enforced by the operating system.
-- A turn that ran code does not hand its worker to a later turn, because a
-  reset keeps variables. Warm reuse is therefore limited.
+- Separation between sessions is not enforced by the operating system. The code
+  gate denies data-IO from user code (`open`, `read_csv`, `to_csv`, …) and each
+  shared worker runs inside its own output directory, but every worker has the
+  host process's file permissions.
 
 ### 7.11 Staging procedure and rollback
 

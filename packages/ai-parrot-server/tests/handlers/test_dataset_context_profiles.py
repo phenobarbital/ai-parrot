@@ -1543,7 +1543,9 @@ def _trusted_repl_talk(
     """Configure an AgentTalk instance with trusted identity resolvers and a recording registry."""
     talk = _post_talk(monkeypatch)
     registry = SimpleNamespace(
-        _is_registered=MagicMock(return_value=registered),
+        _accepts=MagicMock(return_value=registered),
+        ticket=MagicMock(return_value=0),
+        schedule_expiry=MagicMock(),
         lease=MagicMock(return_value=object()),
     )
     talk._request.app["repl_pool_registry"] = registry
@@ -1572,7 +1574,7 @@ async def test_agent_scope_turn_attaches_lease_with_trusted_identity(monkeypatch
         provider = getattr(_bound_clone(agent), "_repl_lease_provider", None)
         assert provider is not None
         provider()
-        captured.append(registry.lease.call_args.args)
+        captured.append(registry.lease.call_args.args[:2])
         return SimpleNamespace(response="done")
 
     agent.ask = AsyncMock(side_effect=ask)
@@ -1801,3 +1803,16 @@ async def test_impersonated_turn_never_leases_a_shared_worker(monkeypatch: pytes
 
     assert providers == [None]
 
+
+
+def test_repl_access_revision_changes_with_groups_and_programs() -> None:
+    """A narrowed membership must not keep the previous turn's worker."""
+
+    def revision(**metadata: Any) -> str | None:
+        session = SimpleNamespace(tenant_id="t", roles=frozenset({"analyst"}), metadata=metadata)
+        return agent_module._repl_access_revision(SimpleNamespace(session=session), None, None)
+
+    base = revision(groups=["a", "b"], programs=["p"])
+    assert base == revision(groups=["b", "a"], programs=["p"])
+    assert base != revision(groups=["a"], programs=["p"])
+    assert base != revision(groups=["a", "b"], programs=[])

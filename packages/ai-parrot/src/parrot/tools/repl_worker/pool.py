@@ -285,6 +285,21 @@ class WorkerPoolExhaustedError(RuntimeError):
     """
 
 
+#: Pools holding process slots; kept so a pool whose loop closed cannot hold them forever.
+_slot_owners: set["WorkerPool"] = set()
+
+
+def _reclaim_closed_loops() -> None:
+    """Kill the workers of pools whose event loop closed without ``shutdown()`` and free their slots."""
+    for pool in list(_slot_owners):
+        if pool._loop is None or not pool._loop.is_closed():
+            continue
+        for handle in list(pool._slots):
+            if handle.kill_now():
+                logger.warning("WorkerPool: reclaimed the worker of a pool whose event loop closed")
+                pool._release_slot(handle)
+
+
 def _process_budget() -> "ReplWorkerBudget":
     """Return the process-wide budget (lazy: registry.py imports this module)."""
     from .registry import _PROCESS_BUDGET  # noqa: PLC0415
@@ -385,6 +400,8 @@ class WorkerPool:
         #: FEAT-1046: set once by shutdown(); acquire() then rejects, and later shutdown() calls join the same task.
         self._closed = False
         self._shutdown_task: Optional[asyncio.Task] = None
+        #: Loop the pool runs on; once it is closed its workers can only be reclaimed from outside.
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         #: FEAT-1046 M4 telemetry dimensions (private; the registry sets them
         #: on the pools it owns at register()). Never a user or session id.
         self._telemetry_agent = "unregistered"
@@ -455,7 +472,7 @@ class WorkerPool:
         self._started = True
         self._counted_live = True
         _telemetry.count("pools", self._telemetry_agent, self._telemetry_scope)
-        loop = asyncio.get_event_loop()
+        loop = self._loop = asyncio.get_running_loop()
         # FEAT-1046 (spec §2 A): pool background work must never capture the
         # caller's contextvars — a request-scoped ContextVar set by whichever
         # acquire() started the pool would otherwise live for the whole
@@ -491,6 +508,8 @@ class WorkerPool:
             ) from None
         budget = _process_budget()
         try:
+            if budget.in_use >= self._process_limit:
+                _reclaim_closed_loops()
             budget.reserve(self._process_limit)
         except WorkerPoolExhaustedError:
             self._local_budget.release()
@@ -498,12 +517,15 @@ class WorkerPool:
                 f"Process-wide REPL worker limit reached ({self._process_limit} workers); raise "
                 "PYTHON_REPL_MAX_WORKERS to allow more concurrent sessions."
             ) from None
+        _slot_owners.add(self)
         return budget
 
     def _unreserve(self, budget: "ReplWorkerBudget") -> None:
         """Return one pool slot and the matching process slot."""
         budget.release()
         self._local_budget.release()
+        if self._local_budget.in_use == 0:
+            _slot_owners.discard(self)
 
     def _release_slot(self, handle: WorkerHandle) -> None:
         """Return the slot of a worker whose exit is confirmed (at most once)."""
@@ -572,6 +594,13 @@ class WorkerPool:
         handle = self._sessions.get(session_id)
         if handle is not None and getattr(handle, "_close_reason", None) is None:
             handle._close_reason = reason
+
+    def _detach(self, session_id: str) -> Optional[WorkerHandle]:
+        """Forget everything recorded for ``session_id`` and return its worker. Called under ``self._lock``."""
+        self._last_active.pop(session_id, None)
+        self._retire_on_release.pop(session_id, None)
+        self._restarts.pop(session_id, None)
+        return self._sessions.pop(session_id, None)
 
     def _drain_deadline(self) -> float:
         """Absolute deadline of a retirement starting now."""
@@ -775,13 +804,10 @@ class WorkerPool:
             deadline = self._drain_deadline()
             for session_id, last in list(self._last_active.items()):
                 if now - last > self._config.idle_ttl_seconds and not self._borrows.get(session_id):
-                    handle = self._sessions.pop(session_id, None)
-                    self._last_active.pop(session_id, None)
-                    self._retire_on_release.pop(session_id, None)
                     # The session is gone; its restart history goes with it
                     # (FEAT-500) so a later session reusing the same id
                     # starts from a clean slate.
-                    self._restarts.pop(session_id, None)
+                    handle = self._detach(session_id)
                     if handle is not None:
                         logger.info("WorkerPool: evicting an idle session (TTL exceeded)")
                         handle._close_reason = "idle_ttl"
@@ -832,10 +858,7 @@ class WorkerPool:
                 if not idle:
                     return
                 session_id = min(idle, key=lambda key: self._last_active.get(key, 0.0))
-                handle = self._sessions.pop(session_id)
-                self._last_active.pop(session_id, None)
-                self._retire_on_release.pop(session_id, None)
-                self._restarts.pop(session_id, None)
+                handle = self._detach(session_id)
                 logger.info("WorkerPool: evicting an idle session (host memory pressure)")
                 handle._close_reason = "pressure"
                 task = self._begin_retire(handle, self._drain_deadline())
@@ -1123,10 +1146,7 @@ class WorkerPool:
             if self._borrows.get(session_id, 0) > 0:
                 self._retire_on_release[session_id] = handle.generation
                 return "scheduled"
-            self._sessions.pop(session_id, None)
-            self._last_active.pop(session_id, None)
-            self._retire_on_release.pop(session_id, None)
-            self._restarts.pop(session_id, None)
+            self._detach(session_id)
             task = self._begin_retire(handle, self._drain_deadline())
         await asyncio.shield(task)
         return "retired"
@@ -1171,16 +1191,14 @@ class WorkerPool:
                 current = self._sessions.get(session_id)
                 # Identity check: never detach a replacement generation.
                 if marked is not None and current is not None and current.generation == marked:
-                    self._sessions.pop(session_id, None)
-                    self._last_active.pop(session_id, None)
-                    self._restarts.pop(session_id, None)
+                    self._detach(session_id)
                     targets.append(current)
                 deadline = self._drain_deadline()
                 tasks = [self._begin_retire(handle, deadline) for handle in targets]
         if tasks:
             await asyncio.wait(tasks)
 
-    async def shutdown(self) -> None:
+    async def shutdown(self, *, deadline: Optional[float] = None) -> None:
         """Fence admission, retire healthy workers via EOF, escalate on deadline and join cleanup once.
 
         Leaves zero live workers behind, on any platform (AC12). The first
@@ -1190,6 +1208,11 @@ class WorkerPool:
         sweep. The `_started = False` guard against in-flight top-ups stays:
         a top-up cancelled mid-spawn observes it and kills its own worker
         rather than resurrecting it into an already-closed pool.
+
+        Args:
+            deadline: Absolute ``time.monotonic()`` drain deadline already
+                running for the caller; defaults to a full budget from now.
+                Only the first call's deadline applies.
         """
         # Admission is fenced synchronously, before the first await, so no
         # new session can start once shutdown has been observed.
@@ -1197,11 +1220,11 @@ class WorkerPool:
         self._started = False
         if self._shutdown_task is None:
             self._shutdown_task = asyncio.get_event_loop().create_task(
-                self._shutdown_once(), context=contextvars.Context()
+                self._shutdown_once(deadline), context=contextvars.Context()
             )
         await asyncio.shield(self._shutdown_task)
 
-    async def _shutdown_once(self) -> None:
+    async def _shutdown_once(self, deadline: Optional[float] = None) -> None:
         """Stop maintenance and refills, then retire every worker within the drain budget.
 
         One monotonic ``drain_timeout_seconds`` budget covers the whole
@@ -1212,7 +1235,8 @@ class WorkerPool:
         handle has been processed — bounded by AC6 (zero owned workers, no
         masked errors).
         """
-        deadline = time.monotonic() + self._config.drain_timeout_seconds
+        if deadline is None:
+            deadline = self._drain_deadline()
         failures: list[Exception] = []
 
         if self._maintenance_task is not None:

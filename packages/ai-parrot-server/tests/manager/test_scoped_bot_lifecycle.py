@@ -810,6 +810,7 @@ def _repl_agent(name: str = "agent", *, scope: str = "agent") -> PandasAgent:
     agent.chatbot_id = name
     agent._repl_pool_scope = scope
     agent._repl_worker_config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+    agent._get_python_pandas_tool = lambda: None
     return agent
 
 

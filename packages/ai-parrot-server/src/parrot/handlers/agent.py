@@ -388,9 +388,12 @@ def _repl_access_revision(
         return None
     try:
         session = permission_context.session
+        claims = session.metadata or {}
         payload = {
             "tenant": session.tenant_id,
             "roles": sorted(session.roles),
+            "groups": sorted(claims.get("groups") or []),
+            "programs": sorted(claims.get("programs") or []),
             "context": dataset_context,
             "sources": sorted(dataset_manager.list_dataframes()) if dataset_manager else [],
         }
@@ -1676,9 +1679,15 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 if (
                     revision is not None
                     and session_pandas_tool.execution_mode == "worker"
-                    and registry._is_registered(repl_key.agent)
+                    and registry._accepts(
+                        repl_key.agent,
+                        agent._repl_worker_config,
+                        getattr(original_pandas_tool, "_worker_repl_kwargs", None),
+                    )
                 ):
-                    session_pandas_tool._repl_lease_provider = lambda: registry.lease(repl_key, revision)
+                    self._schedule_repl_expiry(registry, repl_key, request_session)
+                    ticket = getattr(self, "_repl_ticket", None)
+                    session_pandas_tool._repl_lease_provider = lambda: registry.lease(repl_key, revision, ticket)
             # Bound to this request only; turn_scope unbinds it. The shared registry is never written.
             turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
             if not getattr(agent, "_dataset_router_enabled", False):
@@ -1701,6 +1710,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 # No REPL: re-point the DatasetManager's callbacks away from the previous turn's clone.
                 user_dataset_manager.set_on_change(agent._sync_dataframes_from_dm)
                 user_dataset_manager.set_repl_locals_getter(agent._get_repl_locals)
+
+    @staticmethod
+    def _schedule_repl_expiry(registry: Any, repl_key: Any, request_session: Any) -> None:
+        """Invalidate shared REPL workers when the session says it expires; silent expiry stays with the idle TTL."""
+        created = getattr(request_session, "created", None)
+        max_age = getattr(request_session, "max_age", None)
+        if isinstance(created, (int, float)) and isinstance(max_age, (int, float)) and max_age > 0:
+            registry.schedule_expiry(repl_key, created + max_age)
 
     async def _setup_agent_tools(
         self, agent: AbstractBot, data: Dict[str, Any], request_session: Any
@@ -2356,6 +2373,10 @@ class AgentTalk(SafeUploadMixin, BaseView):
           chunk, tool_event, message, auth_required, suggestions, done / error; the body field wins; any other
           value → HTTP 400.
         """
+        # Ordered before any await: a logout from here on refuses this turn a shared REPL worker.
+        repl_registry = getattr(self.request, "app", {}).get("repl_pool_registry")
+        self._repl_ticket = repl_registry.ticket() if repl_registry is not None else None
+
         qs = self.query_parameters(self.request)
         method_name = self.request.match_info.get("method_name", None)
 

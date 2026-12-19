@@ -22,11 +22,13 @@ owns the child side of the control channel.
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import os
 import signal
 import sys
+import threading
 import time
 import types
 from typing import Any, BinaryIO, Optional
@@ -180,6 +182,31 @@ class WorkerNamespace:
             **(repl_kwargs or {}),
         )
 
+    def mark_clean(self) -> None:
+        """Remember the process state user code could leave behind outside the namespace."""
+        self._clean_state = self._process_state()
+
+    @staticmethod
+    def _process_state() -> dict[str, Any]:
+        """Threads, working directory, library settings and attributes of the shared data libraries."""
+        import numpy as np
+        import pandas as pd
+
+        state: dict[str, Any] = {
+            "threads": threading.active_count(),
+            "cwd": os.getcwd(),
+            "pandas options": repr(pd._config.config._global_config),
+            "numpy print options": repr(np.get_printoptions()),
+            "numpy error handling": repr(np.geterr()),
+        }
+        for label, owner in (("pandas", pd), ("numpy", np), ("DataFrame", pd.DataFrame), ("Series", pd.Series)):
+            state[f"{label} attributes"] = {
+                name: id(value)
+                for name, value in list(vars(owner).items())
+                if not name.startswith("_") and not isinstance(value, types.ModuleType)
+            }
+        return state
+
     def exec(self, request: ExecRequest) -> ExecResult:
         """Run one code snippet through the tool's real gate + execution engine.
 
@@ -243,8 +270,34 @@ class WorkerNamespace:
         }
 
     def reset(self) -> None:
-        """Reset the REPL environment (equivalent to ``reset_environment()``)."""
-        self._tool.reset_environment()
+        """Clear every namespace binding and rebuild the virgin environment.
+
+        ``reset_environment()`` on the tool keeps user variables, so the two
+        namespaces are emptied here before the environment is set up again.
+
+        Raises:
+            RuntimeError: State outside the namespace (a live thread, a changed
+                library setting or attribute) survived; the host must not reuse
+                this worker.
+        """
+        tool = self._tool
+        tool.locals.clear()
+        tool.globals.clear()
+        tool._setup_environment()
+        type(tool)._bootstrapped = False
+        tool._bootstrap()
+        pyplot = sys.modules.get("matplotlib.pyplot")
+        if pyplot is not None:
+            pyplot.close("all")
+        gc.collect()
+        clean = getattr(self, "_clean_state", None)
+        if clean is None:
+            return
+        os.chdir(clean["cwd"])
+        current = self._process_state()
+        dirty = [label for label, before in clean.items() if current[label] != before]
+        if dirty:
+            raise RuntimeError(f"REPL state survived the reset: {', '.join(dirty)}")
 
 
 def _dispatch(namespace: WorkerNamespace, message: Any) -> Any:
@@ -363,6 +416,9 @@ def serve(
     """
     _stage("building namespace (importing parrot.tools.pythonrepl + REPL bootstrap)")
     namespace = WorkerNamespace(output_dir=output_dir, repl_kwargs=repl_kwargs)
+    if config.chdir_to_output and output_dir:
+        os.chdir(output_dir)
+    namespace.mark_clean()
     # FEAT-500 (G1): announce readiness as the very FIRST frame on the control
     # pipe, once the namespace (framework + pandas import + REPL bootstrap) is
     # fully built. The host refuses to write any request before it has read
