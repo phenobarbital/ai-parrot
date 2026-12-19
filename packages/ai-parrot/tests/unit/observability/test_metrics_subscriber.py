@@ -5,6 +5,8 @@ FEAT-177 TASK-1231.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -139,6 +141,7 @@ def test_custom_buckets_stored() -> None:
 
 from parrot.observability.turn import (  # noqa: E402
     TurnPerformanceRecorder,
+    bind_turn_recorder,
     capture_turn_performance,
     current_turn_recorder,
     server_timing_header,
@@ -331,3 +334,64 @@ def test_turn_event_has_no_identity_fields() -> None:
     names = {f.name for f in dataclasses.fields(TurnPerformanceEvent)}
     for forbidden in ("user_id", "session_id", "tenant", "question", "response"):
         assert forbidden not in names
+
+
+def test_turn_event_typed_payload_accepts_mapping_and_json() -> None:
+    """FEAT-1057: the event validates mapping input but keeps its JSON wire contract."""
+    import json
+
+    summary = TurnPerformanceMetrics(
+        boundary="agent_talk",
+        streaming=True,
+        status="success",
+        coverage="complete",
+        total_ms=12.5,
+        first_chunk_ms=1.25,
+    )
+    from_model = TurnPerformanceEvent(trace_context=TraceContext.new_root(), agent_name="a", performance=summary)
+    from_mapping = TurnPerformanceEvent(
+        trace_context=TraceContext.new_root(), agent_name="a", performance=summary.model_dump()
+    )
+
+    assert from_model.performance is summary
+    assert isinstance(from_mapping.performance, TurnPerformanceMetrics)
+    assert from_mapping.performance == summary
+
+    wire = from_model.to_dict()
+    assert set(wire["performance"]) == set(summary.model_dump())
+    assert wire["performance"]["first_chunk_ms"] == 1.25
+    assert json.loads(json.dumps(wire))["performance"] == summary.model_dump()
+
+
+def test_bind_turn_recorder_restores_on_exit_and_cancellation() -> None:
+    """FEAT-1057: rebinding an existing recorder is token-scoped and never finishes it."""
+    outer = TurnPerformanceRecorder(boundary="agent_talk", streaming=True)
+    inner = TurnPerformanceRecorder(boundary="direct", streaming=False)
+
+    with bind_turn_recorder(outer):
+        assert current_turn_recorder() is outer
+        with bind_turn_recorder(inner):
+            assert current_turn_recorder() is inner
+        assert current_turn_recorder() is outer
+        with pytest.raises(asyncio.CancelledError):
+            with bind_turn_recorder(inner):
+                raise asyncio.CancelledError
+        assert current_turn_recorder() is outer
+        assert not inner.finished
+
+    assert current_turn_recorder() is None
+    assert not outer.finished
+
+
+def test_mark_first_chunk_uses_recorder_clock_and_keeps_first(monkeypatch) -> None:
+    """FEAT-1057: first-chunk timing starts with the recorder; later calls are no-ops."""
+    import parrot.observability.turn as turn_mod
+
+    ticks = iter([1_000_000_000, 1_250_000_000, 9_000_000_000])
+    monkeypatch.setattr(turn_mod.time, "perf_counter_ns", lambda: next(ticks))
+    recorder = TurnPerformanceRecorder(boundary="agent_talk", streaming=True)
+    recorder.mark_first_chunk()
+    recorder.mark_first_chunk()
+
+    summary = recorder.finish("success")
+    assert summary.first_chunk_ms == 250.0

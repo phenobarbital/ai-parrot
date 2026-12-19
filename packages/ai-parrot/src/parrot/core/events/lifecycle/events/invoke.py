@@ -4,10 +4,18 @@ FEAT-176 — Lifecycle Events System.
 
 Covers: before/after/failed agent invocations (ask, ask_stream, conversation).
 """
-from dataclasses import dataclass
-from typing import Optional
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, fields
+from datetime import datetime
+from typing import TYPE_CHECKING, Optional
 
 from navigator_eventbus.lifecycle.base import LifecycleEvent
+from navigator_eventbus.lifecycle.trace import TraceContext
+
+if TYPE_CHECKING:
+    from parrot.observability.turn import TurnPerformanceMetrics
 
 
 @dataclass(frozen=True)
@@ -108,8 +116,45 @@ class TurnPerformanceEvent(LifecycleEvent):
 
     Attributes:
         agent_name: Name of the agent that owned the turn.
-        performance: ``TurnPerformanceMetrics.model_dump()`` — the frozen per-turn summary.
+        performance: The frozen per-turn summary. Mapping input is validated into
+            :class:`TurnPerformanceMetrics`; ``None`` means no summary was available.
     """
 
     agent_name: str = ""
-    performance: Optional[dict] = None
+    performance: Optional[TurnPerformanceMetrics] = None
+
+    def __post_init__(self) -> None:
+        """Validate mapping input into the frozen summary without importing at module load."""
+        from parrot.observability.turn import TurnPerformanceMetrics
+
+        if self.performance is None or isinstance(self.performance, TurnPerformanceMetrics):
+            return
+        object.__setattr__(self, "performance", TurnPerformanceMetrics.model_validate(self.performance))
+
+    def to_dict(self) -> dict:
+        """Serialize like :class:`LifecycleEvent`, projecting the typed summary as a mapping.
+
+        The key set and JSON representation are unchanged from the previous mapping payload,
+        including ``event_class`` and the strict JSON validation pass.
+        """
+        out: dict = {}
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if isinstance(value, TraceContext):
+                value = value.to_dict()
+            elif isinstance(value, datetime):
+                value = value.isoformat()
+            elif isinstance(value, tuple):
+                value = list(value)
+            elif f.name == "performance" and value is not None:
+                value = value.model_dump()
+            out[f.name] = value
+
+        out["event_class"] = type(self).__name__
+        try:
+            json.dumps(out)
+        except TypeError as exc:
+            raise TypeError(
+                f"{type(self).__name__}.to_dict() produced a " f"non-JSON-serializable value: {exc}"
+            ) from exc
+        return out

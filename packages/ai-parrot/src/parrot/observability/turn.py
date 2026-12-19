@@ -174,6 +174,15 @@ class TurnPerformanceRecorder:
             return
         self._values[field] = self._values.get(field, 0) + value
 
+    def mark_first_chunk(self) -> None:
+        """Record the first nonempty user-visible output once, timed from this recorder's start.
+
+        ``add`` keeps the first sample, so repeated calls are harmless no-ops and do not read the clock.
+        """
+        if self.finished or "first_chunk_ms" in self._values:
+            return
+        self.add("first_chunk_ms", (time.perf_counter_ns() - self._started_ns) / 1_000_000)
+
     def record_encoder(self, reused: bool | None) -> None:
         """Record a known acquisition once. Prefer a cold load over a hit if both occur."""
         if self.finished or reused is None:
@@ -218,6 +227,21 @@ def current_turn_recorder() -> TurnPerformanceRecorder | None:
     """Return the active, unfinished recorder or None (the disabled path costs one ContextVar read)."""
     recorder = _current_recorder.get()
     return recorder if recorder is not None and not recorder.finished else None
+
+
+@contextlib.contextmanager
+def bind_turn_recorder(recorder: TurnPerformanceRecorder) -> Iterator[TurnPerformanceRecorder]:
+    """Bind an existing recorder as current for the block, restoring the previous one in ``finally``.
+
+    Unlike :func:`capture_turn_performance`, this never creates or finishes a recorder. It is for
+    boundaries that already own a recorder (AgentTalk) but delegate work to code expecting to find
+    it through :func:`current_turn_recorder`.
+    """
+    token = _current_recorder.set(recorder)
+    try:
+        yield recorder
+    finally:
+        _current_recorder.reset(token)
 
 
 @contextlib.contextmanager

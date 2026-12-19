@@ -382,8 +382,14 @@ class MetricsSubscriber:
     )
 
     async def _on_turn_performance(self, event: TurnPerformanceEvent) -> None:
-        """Record turn and phase durations. Labels: agent_name, boundary, streaming, status, coverage."""
-        perf = event.performance or {}
+        """Record turn and phase durations. Labels: agent_name, boundary, streaming, status, coverage.
+
+        ``event.performance`` is the frozen summary; convert it with ``model_dump`` before reading
+        mapping keys. A missing payload is a no-op.
+        """
+        if event.performance is None:
+            return
+        perf = event.performance.model_dump()
         if "total_ms" not in perf:
             return
         base = {

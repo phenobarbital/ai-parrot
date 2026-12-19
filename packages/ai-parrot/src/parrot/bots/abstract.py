@@ -172,9 +172,9 @@ from parrot.core.events.lifecycle.legacy_bridge import _LegacyEventBridge
 from parrot.observability.turn import (
     TurnPerformanceMetrics,
     TurnPerformanceRecorder,
+    bind_turn_recorder,
     capture_turn_performance,
     current_turn_recorder,
-    _current_recorder as _current_recorder_var,
 )
 
 
@@ -199,34 +199,29 @@ def measured_turn(*, streaming: bool):
                     return
                 recorder = TurnPerformanceRecorder(boundary="direct", streaming=True)
                 stream = func(self, *args, **kwargs)
-                started_ns = time.perf_counter_ns()
-                first_chunk_seen = False
                 status: Optional[str] = None
                 try:
                     while True:
-                        token = _current_recorder_var.set(recorder)
-                        try:
-                            item = await stream.__anext__()
-                        except StopAsyncIteration:
-                            status = "success"
-                            break
-                        except asyncio.CancelledError:
-                            status = "cancelled"
-                            raise
-                        except GeneratorExit:
-                            status = "closed"
-                            raise
-                        except HumanInteractionInterrupt:
-                            status = "paused"
-                            raise
-                        except BaseException:
-                            status = "failed"
-                            raise
-                        finally:
-                            _current_recorder_var.reset(token)
-                        if not first_chunk_seen and isinstance(item, str) and item:
-                            recorder.add("first_chunk_ms", (time.perf_counter_ns() - started_ns) / 1_000_000)
-                            first_chunk_seen = True
+                        with bind_turn_recorder(recorder):
+                            try:
+                                item = await stream.__anext__()
+                            except StopAsyncIteration:
+                                status = "success"
+                                break
+                            except asyncio.CancelledError:
+                                status = "cancelled"
+                                raise
+                            except GeneratorExit:
+                                status = "closed"
+                                raise
+                            except HumanInteractionInterrupt:
+                                status = "paused"
+                                raise
+                            except BaseException:
+                                status = "failed"
+                                raise
+                        if isinstance(item, str) and item:
+                            recorder.mark_first_chunk()
                         yield item
                 finally:
                     if status is None:
@@ -237,11 +232,8 @@ def measured_turn(*, streaming: bool):
                     try:
                         await self._emit_turn_performance(summary)
                     finally:
-                        token = _current_recorder_var.set(recorder)
-                        try:
+                        with bind_turn_recorder(recorder):
                             await stream.aclose()
-                        finally:
-                            _current_recorder_var.reset(token)
 
             return stream_wrapper
 
@@ -2132,7 +2124,7 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
                 agent_name=self.name,
                 source_type="agent",
                 source_name=self.name,
-                performance=performance.model_dump(),
+                performance=performance,
             )
             await _emit_terminal(self.events, event)
         except asyncio.CancelledError:
