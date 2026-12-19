@@ -349,14 +349,13 @@ def eligible_seats(
     unmeasured task may well be a complex one, so it is routed conservatively
     rather than defaulting to the full roster.
 
-    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s
-    dispatch-time admission check, which rejects BOTH classifications on a
-    non-strong seat. While this function was the looser of the two, `plan()`
-    handed every `unknown` task to a standard MCP seat that dispatch then
-    refused with `complex_model_unavailable`, and `_eligible_retry_labels` --
-    which derives its restricted retry set from right here -- resolved to the
-    full roster, so the retry ladder rotated through the same ineligible seats
-    and never reached a strong one. Such tasks were permanently undispatchable.
+    This restriction MUST stay in step with `SddCoderEngine._run_attempt`'s admission check: complex/unknown on a
+    non-strong seat is refused (`complex_model_unavailable`), and so is a standard task on a strong seat
+    (`standard_seat_unavailable`, FEAT-987) unless the attempt is a FEAT-1040 escalation (`escalated_from`). While this
+    function was the looser of the two, every `unknown` task was planned onto a seat that dispatch refused.
+
+    Retries use this filter only when `policy.strong_models` is empty. Otherwise `_eligible_retry_labels` returns the
+    strong seats for every classification (FEAT-1040), so a failed standard task escalates to a strong seat.
 
     Never matches a seat nickname or an inferred alias, and never overrides
     seat availability or suspension: `seats` is expected to already be the
