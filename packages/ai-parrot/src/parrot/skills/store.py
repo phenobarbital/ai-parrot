@@ -21,6 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from collections.abc import Collection
 from typing import Any
 
 import numpy as np
@@ -344,6 +345,8 @@ class SkillRegistry:
             return
 
         self.logger.info("Configuring SkillRegistry...")
+        self._setup_failed = False
+        previous_model = self._embedding_model
 
         try:
             # Initialize embedding model.  An injected object is resolved
@@ -384,7 +387,7 @@ class SkillRegistry:
                         except ImportError:
                             self.logger.warning("sentence-transformers not available")
                 if self._embedding_model is not None:
-                    self._validate_model_dimension()
+                    await self._validate_model_dimension()
             finally:
                 self._record_encoder_acquisition(
                     reused=reused,
@@ -394,6 +397,7 @@ class SkillRegistry:
             # Initialize FAISS
             if FAISS_AVAILABLE:
                 self._faiss_index = faiss.IndexFlatIP(self.dimension)
+                self._skill_ids = []
                 self.logger.info(f"FAISS index created, dim={self.dimension}")
 
             # Initialize Redis
@@ -419,6 +423,9 @@ class SkillRegistry:
             # Redis connection; the original error stays visible.  The store
             # is marked so a later cleanup never overwrites persisted files
             # with the empty in-memory state.
+            self._embedding_model = previous_model
+            self._faiss_index = None
+            self._skill_ids = []
             self._setup_failed = True
             await self._release_setup_resources()
             raise
@@ -429,16 +436,21 @@ class SkillRegistry:
         self._configured = True
         self.logger.info(f"SkillRegistry configured: {len(self._skills)} skills loaded")
 
-    def _validate_model_dimension(self) -> None:
-        """Read the actual encoder dimension when supported and require it positive.
-
-        SentenceTransformer-style models report their dimension through
-        ``get_sentence_embedding_dimension()``; plain callables keep the
-        constructor-provided ``dimension`` contract untouched.
-        """
+    async def _validate_model_dimension(self) -> None:
+        """Dimension from get_sentence_embedding_dimension(), else one probe embedding; probe failure keeps the constructor value."""
         get_dimension = getattr(self._embedding_model, "get_sentence_embedding_dimension", None)
         if callable(get_dimension):
             self.dimension = int(get_dimension())
+        else:
+            # Probe the model by embedding a fixed text and measuring the vector length
+            try:
+                probe = await self._embedding_value("dimension probe")
+                # Use numpy's size to handle both 1D vectors and 2D batches
+                self.dimension = np.asarray(probe).size
+            except Exception as e:
+                self.logger.warning(
+                    f"Dimension probe failed for namespace {self.namespace!r}: {e}; keeping constructor dimension {self.dimension}"
+                )
         if not isinstance(self.dimension, int) or self.dimension <= 0:
             raise ValueError(f"Embedding dimension must be a positive integer, got {self.dimension!r}")
 
@@ -773,21 +785,8 @@ class SkillRegistry:
         self.logger.info(f"Created version {new_version_number} for {skill.skill_id} ({name})")
         return skill, version
 
-    async def read_skill(
-        self,
-        skill_id: str,
-        version: int | None = None,
-    ) -> str:
-        """
-        Read skill content, reconstructing from diffs if needed.
-
-        Args:
-            skill_id: Skill to read
-            version: Specific version (None for latest)
-
-        Returns:
-            Reconstructed content
-        """
+    async def _reconstruct_content(self, skill_id: str, version: int | None = None) -> str:
+        """Rebuild a version's content from its diffs without counting an access; KeyError as read_skill."""
         if skill_id not in self._skills:
             raise KeyError(f"Skill not found: {skill_id}")
 
@@ -810,10 +809,12 @@ class SkillRegistry:
             else:
                 content = apply_unified_diff(content, v.content)
 
-        # Update access count
-        skill = self._skills[skill_id]
-        skill.access_count += 1
+        return content
 
+    async def read_skill(self, skill_id: str, version: int | None = None) -> str:
+        """Read skill content, reconstructing from diffs if needed, and count one access."""
+        content = await self._reconstruct_content(skill_id, version)
+        self._skills[skill_id].access_count += 1
         return content
 
     async def search_skills(
@@ -825,6 +826,9 @@ class SkillRegistry:
         max_results: int = 5,
         *,
         query_embedding: np.ndarray | None = None,
+        min_similarity: float | None = None,
+        exclude_names: Collection[str] = (),
+        count_access: bool = True,
     ) -> list[SkillSearchResult]:
         """
         Search for relevant skills.
@@ -882,11 +886,19 @@ class SkillRegistry:
             if tags and not any(t in skill.metadata.tags for t in tags):
                 continue
 
+            # Apply similarity and name filters before reading content
+            similarity = float(distance)
+            if min_similarity is not None and similarity < min_similarity:
+                continue
+            if skill.metadata.name in exclude_names:
+                continue
+
             # Get content
-            content = await self.read_skill(skill_id)
+            content = await self._reconstruct_content(skill_id)
+            if count_access:
+                self._skills[skill_id].access_count += 1
 
             # Calculate relevance
-            similarity = float(distance)
             usefulness = skill.usefulness_score
             relevance = 0.7 * similarity + 0.3 * (usefulness / 10.0)
 
