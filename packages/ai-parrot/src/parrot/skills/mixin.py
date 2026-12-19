@@ -133,7 +133,10 @@ class SkillRegistryMixin:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         tenant_based = kwargs.pop("tenant_based", None)
         tenant_id = kwargs.pop("tenant_id", None)
+        skill_max_tokens = kwargs.pop("skill_max_tokens", None)
         super().__init__(*args, **kwargs)
+        if skill_max_tokens is not None:
+            self.skill_max_tokens = skill_max_tokens
         if tenant_based is not None:
             self.tenant_based = bool(tenant_based)
         default_tenant = tenant_id if tenant_id is not None else type(self).tenant_id
@@ -443,13 +446,31 @@ class SkillRegistryMixin:
         return Path(AGENTS_DIR)
 
     def _skill_agent_id(self) -> str:
-        """Non-blank agent_id, else non-blank name, else "default"."""
+        """The host's validated asset id; without one, non-blank agent_id, else name, else "default".
+
+        Raises:
+            ValueError: The identifier is unsafe to join onto ``agents_dir``.
+        """
+        resolve = getattr(self, "_resolve_assets_agent_id", None)
+        if callable(resolve):
+            return resolve()
+
+        from ..bots.abstract import _validate_safe_agent_id  # noqa: PLC0415
+
         for value in (getattr(self, "agent_id", None), getattr(self, "name", None)):
             if isinstance(value, str) and value.strip():
-                return value
+                return _validate_safe_agent_id(value)
         return "default"
 
     def _legacy_skill_root(self) -> Optional[Path]:
+        """The legacy root, resolved once per instance so every namespace and path agrees until cleanup."""
+        if "_skill_legacy_root_cache" not in self.__dict__:
+            if self._resolve_agents_dir() is None:
+                return None
+            self.__dict__["_skill_legacy_root_cache"] = self._find_legacy_skill_root()
+        return self.__dict__["_skill_legacy_root_cache"]
+
+    def _find_legacy_skill_root(self) -> Optional[Path]:
         """agents_dir / name while only the legacy name-based skill tree exists (one deprecation WARNING); else None."""
         agents_dir = self._resolve_agents_dir()
         if agents_dir is None:
@@ -1169,6 +1190,7 @@ category: {category}
         never leak the shared-encoder lease.  The first failure is
         re-raised after everything drained and a second cleanup is a no-op.
         """
+        self.__dict__.pop("_skill_legacy_root_cache", None)
         children = list(self._tenant_store_registries.values())
         self._tenant_store_registries.clear()
         first_error: Optional[BaseException] = None

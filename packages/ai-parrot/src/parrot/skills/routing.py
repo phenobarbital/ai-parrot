@@ -242,6 +242,20 @@ _SECURITY_NOTE = (
 )
 
 
+def _fence_untrusted(skill_name: str, content: str) -> Tuple[str, str]:
+    """The inert display name and the fenced body of one agent-authored skill."""
+    body = _UNTRUSTED_CLOSE.sub(r"<\\/untrusted_skill", content)
+    name = html.escape(" ".join(skill_name.split()), quote=True)
+    return name, f'<untrusted_skill name="{name}">\n{body}\n</untrusted_skill>'
+
+
+def render_active_skill(skill: SkillDefinition) -> str:
+    """Body of a ``/trigger`` skill; learned (agent-authored) ones are fenced like routed ones."""
+    if getattr(skill, "source", None) != SkillSource.LEARNED:
+        return skill.template_body
+    return f"{_fence_untrusted(skill.name, skill.template_body)[1]}\n\n{_SECURITY_NOTE}"
+
+
 def render_routed_skills(routed: Sequence[RoutedSkill]) -> str:
     """Trusted bodies verbatim; untrusted ones fenced with an escaped closing tag, plus one security note."""
     if not routed:
@@ -250,9 +264,8 @@ def render_routed_skills(routed: Sequence[RoutedSkill]) -> str:
     sections = ["<relevant_skills>"]
     for skill in routed:
         if skill.untrusted:
-            body = _UNTRUSTED_CLOSE.sub(r"<\\/untrusted_skill", skill.content)
-            name = html.escape(" ".join(skill.name.split()), quote=True)
-            sections.extend((f"### {name}", f'<untrusted_skill name="{name}">\n{body}\n</untrusted_skill>'))
+            name, fenced = _fence_untrusted(skill.name, skill.content)
+            sections.extend((f"### {name}", fenced))
         else:
             sections.extend((f"### {skill.name}", skill.content))
     sections.append("</relevant_skills>")

@@ -131,18 +131,25 @@ class _StudioFilesMixin:
         return None
 
     def _agent_skill_max_tokens(self, name: str) -> int | None:
-        """Positive skill_max_tokens of the registered bot class or bot_config; None for the deployment default."""
+        """The registered bot's positive skill_max_tokens, as the runtime applies it; None for the default.
+
+        The configured value is passed to the bot's constructor, so it wins over the class attribute.
+        """
         registry = self._registry()
         meta = registry.get_metadata(name) if registry is not None else None
         if meta is None:
             return None
+        values = [
+            config.get("skill_max_tokens")
+            for config in (
+                getattr(meta, "startup_config", None),
+                meta.bot_config.config if meta.bot_config is not None else None,
+            )
+            if isinstance(config, dict)
+        ]
         if inspect.isclass(meta.factory):
-            value = getattr(meta.factory, "skill_max_tokens", None)
-        else:
-            value = ((meta.bot_config.config if meta.bot_config is not None else None) or {}).get("skill_max_tokens")
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            return None
-        return value
+            values.append(getattr(meta.factory, "skill_max_tokens", None))
+        return next((v for v in values if isinstance(v, int) and not isinstance(v, bool) and v > 0), None)
 
     @staticmethod
     def _validate_skill_content(content: str, *, max_tokens: int | None = None) -> str | None:

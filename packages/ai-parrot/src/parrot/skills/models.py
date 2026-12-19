@@ -278,6 +278,7 @@ class Skill:
         data["created_at"] = datetime.fromisoformat(data["created_at"])
         data["updated_at"] = datetime.fromisoformat(data["updated_at"])
         data.pop("embedding", None)
+        data.pop("embedding_model", None)
         return cls(**data)
 
     @property

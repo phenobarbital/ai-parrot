@@ -184,9 +184,8 @@ async def test_reconfigure_keeps_ids_aligned(tmp_path) -> None:
 
     # Check that the first skill was loaded
     assert len(store._skill_ids) == store._faiss_index.ntotal
-    # Skill.to_dict() does not persist embeddings (known out-of-scope bug), so after cleanup() + configure()
-    # the reloaded skill1 is NOT indexed. Assert len(_skill_ids) == _faiss_index.ntotal == 0 after the second configure.
-    assert store._faiss_index.ntotal == 0
+    # The persisted vector is restored, so skill1 is indexed again
+    assert store._faiss_index.ntotal == 1
 
     # Upload another skill
     skill_result2 = await store.upload_skill(
@@ -200,10 +199,7 @@ async def test_reconfigure_keeps_ids_aligned(tmp_path) -> None:
 
     # Check alignment after second configure
     assert len(store._skill_ids) == store._faiss_index.ntotal
-    # The new skill should be at the last row, so total should be 1
-    assert store._faiss_index.ntotal == 1
-    # _skill_ids should contain only the new skill's id
-    assert store._skill_ids == [skill_result2[0].skill_id]
+    assert store._skill_ids == [skill_result[0].skill_id, skill_result2[0].skill_id]
 
 
 @pytest.mark.asyncio

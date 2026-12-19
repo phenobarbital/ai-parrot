@@ -282,6 +282,7 @@ class SkillRegistry:
         # Embedding
         self._embedding_model_name = embedding_model
         self._embedding_model = None
+        self._model_tag: str | None = None  # trusted model name recorded next to persisted vectors
         self._disk_lock = asyncio.Lock()
         self.dimension = dimension
 
@@ -348,6 +349,9 @@ class SkillRegistry:
         self.logger.info("Configuring SkillRegistry...")
         self._setup_failed = False
         previous_model = self._embedding_model
+
+        named = embedding_model is None and isinstance(self._embedding_model_name, str)
+        self._model_tag = self._embedding_model_name if named else None
 
         try:
             # Initialize embedding model.  An injected object is resolved
@@ -695,7 +699,7 @@ class SkillRegistry:
         )
 
         # Generate embedding
-        embedding = await self._embed(skill.searchable_text + " " + content[:500])
+        embedding = await self._embed(self._embedding_text(skill, content))
         skill.embedding = embedding.tolist()
 
         # Store
@@ -773,14 +777,14 @@ class SkillRegistry:
         skill.updated_at = datetime.now()
 
         # Update embedding
-        embedding = await self._embed(skill.searchable_text + " " + content[:500])
+        embedding = await self._embed(self._embedding_text(skill, content))
         skill.embedding = embedding.tolist()
 
         # Store version
         self._versions[skill.skill_id].append(version)
 
         # Update FAISS (replace embedding)
-        await self._update_faiss_embedding(skill.skill_id, embedding)
+        self._rebuild_faiss_index()
 
         # Persist
         await self._persist_skill(skill)
@@ -1125,22 +1129,27 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
             )
         return skills
 
-    async def _update_faiss_embedding(
-        self,
-        skill_id: str,
-        embedding: np.ndarray,
-    ) -> None:
-        """Update embedding in FAISS (rebuild index for simplicity)."""
+    @staticmethod
+    def _embedding_text(skill: Skill, content: str) -> str:
+        """Text a skill's vector is computed from."""
+        return skill.searchable_text + " " + content[:500]
+
+    def _index_vector(self, skill_id: str, embedding: list[float]) -> None:
+        """Append one normalized row and its id, keeping FAISS rows and ``_skill_ids`` aligned."""
+        row = np.array(embedding, dtype=np.float32).reshape(1, -1)
+        faiss.normalize_L2(row)
+        self._faiss_index.add(row)
+        self._skill_ids.append(skill_id)
+
+    def _rebuild_faiss_index(self) -> None:
+        """Rebuild from the in-memory vectors (a flat index cannot replace a row in place)."""
         if self._faiss_index is None:
             return
-
-        # FAISS doesn't support in-place updates easily
-        # For production, consider using IndexIDMap
-        # For now, we just add (duplicates handled by search filtering)
-        faiss.normalize_L2(embedding.reshape(1, -1))
-        self._faiss_index.add(embedding.reshape(1, -1))
-        if skill_id not in self._skill_ids:
-            self._skill_ids.append(skill_id)
+        self._faiss_index.reset()
+        self._skill_ids = []
+        for skill_id, skill in self._skills.items():
+            if skill.embedding and len(skill.embedding) == self.dimension:
+                self._index_vector(skill_id, skill.embedding)
 
     async def _persist_skill(self, skill: Skill) -> None:
         """Persist skill to storage."""
@@ -1167,7 +1176,13 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
         # One save at a time, snapshotting inside the lock so the newest state wins;
         # the writes run off the event loop.
         async with self._disk_lock:
-            skills_data = {k: v.to_dict() for k, v in self._skills.items()}
+            skills_data = {}
+            for skill_id, skill in self._skills.items():
+                record = skill.to_dict()
+                if skill.embedding:
+                    record["embedding"] = skill.embedding
+                    record["embedding_model"] = self._model_tag
+                skills_data[skill_id] = record
             versions_data = {skill_id: [v.to_dict() for v in versions] for skill_id, versions in self._versions.items()}
             await asyncio.to_thread(_write_json_atomic, self.persistence_path / "skills.json", skills_data)
             await asyncio.to_thread(_write_json_atomic, self.persistence_path / "versions.json", versions_data)
@@ -1178,7 +1193,9 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
         Restore is staged: every persisted non-empty embedding vector is
         validated against the configured dimension *before* any row is added
         to the private index, so a dimension mismatch raises ``ValueError``
-        without publishing partial state.
+        without publishing partial state. Records this store wrote (they carry
+        ``embedding_model``) are re-embedded instead when the model changed,
+        as are skills saved without a vector.
         """
         if not self.persistence_path:
             return
@@ -1201,33 +1218,46 @@ If nothing worth saving, respond with {{"confidence": 0.0}}"""
 
         # Validate every persisted non-empty vector in the raw JSON records
         # before committing anything or touching the private index.
-        staged_rows: list[tuple[str, np.ndarray]] = []
         for skill_id, record in skills_data.items():
             raw_vector = record.get("embedding") if isinstance(record, dict) else None
             if not raw_vector:
+                continue
+            own_record = "embedding_model" in record
+            if own_record and record["embedding_model"] != self._model_tag:
                 continue
             try:
                 embedding = np.asarray(raw_vector, dtype=np.float32)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"Persisted embedding for skill {skill_id!r} is not numeric") from exc
             if embedding.ndim != 1 or embedding.size != self.dimension:
+                if own_record:
+                    continue
                 raise ValueError(
                     f"Persisted embedding dimension mismatch for skill {skill_id!r}: "
                     f"expected {self.dimension}, got {embedding.size if embedding.ndim == 1 else embedding.shape}"
                 )
-            staged_rows.append((skill_id, embedding))
+            staged_skills[skill_id].embedding = embedding.tolist()
 
         # Commit staged state only after every validation passed.
         self._skills = staged_skills
         if versions_file.exists():
             self._versions = staged_versions
 
-        # Rebuild FAISS index
-        if self._faiss_index is not None and staged_rows:
-            for skill_id, embedding in staged_rows:
-                faiss.normalize_L2(embedding.reshape(1, -1))
-                self._faiss_index.add(embedding.reshape(1, -1))
-                self._skill_ids.append(skill_id)
+        await self._embed_missing_skills()
+        self._rebuild_faiss_index()
+
+    async def _embed_missing_skills(self) -> None:
+        """Embed loaded skills that have no usable vector; a failure leaves that skill unindexed."""
+        if self._embedding_model is None or self._faiss_index is None:
+            return
+        for skill_id, skill in self._skills.items():
+            if skill.embedding:
+                continue
+            try:
+                content = await self._reconstruct_content(skill_id)
+                skill.embedding = (await self._embed(self._embedding_text(skill, content))).tolist()
+            except Exception as exc:  # noqa: BLE001 - one bad skill must not fail configure()
+                self.logger.warning("Skill %r left unindexed: %s", skill.metadata.name, exc)
 
     async def cleanup(self) -> None:
         """Cleanup resources.

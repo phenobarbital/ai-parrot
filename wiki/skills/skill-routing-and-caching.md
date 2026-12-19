@@ -92,6 +92,13 @@ body escaped to `<\/untrusted_skill`.
 When routing is enabled but no embedding model is configured, the system
 emits one WARNING and disables routing without attempting to embed.
 
+A learned skill activated by its `/trigger` gets the same fence and security
+note as a routed one.
+
+Registry skills are saved to `skills.json` with their vectors. A skill saved
+without a vector, or with one from a different embedding model, is embedded
+again the next time the store is configured.
+
 ## Usage Examples
 
 The probe agent is deliberately isolated: pass a caller-owned directory, then
