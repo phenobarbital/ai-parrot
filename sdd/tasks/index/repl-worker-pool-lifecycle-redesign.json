@@ -101,7 +101,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -111,8 +111,9 @@
       "parallelism_notes": "imports ReplTurn from TASK-6580 (pythonpandas.py) for the direct-call owner in bots/data.py",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6581-pandasagent-direct-turn-owner.md"
+      "completed_at": "2026-12-19T03:59:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6581-pandasagent-direct-turn-owner.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6582",
