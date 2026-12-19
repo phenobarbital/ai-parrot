@@ -737,7 +737,7 @@ class SddCoderEngine:
         self._recovery = RecoveryStore(durable_root)
         # attempt_uid -> what `capture_attempt` needs to inspect that attempt later.
         self._recovery_meta: Dict[str, Dict[str, str]] = {}
-        self._resolution_locks: Dict[str, asyncio.Lock] = {}
+        self._resolution_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
         if durable_root is not None:
             self._evidence_store = ExecutionEvidenceStore(durable_root)
             self._recovery = RecoveryStore(durable_root, self._evidence_store)
@@ -4056,16 +4056,20 @@ class SddCoderEngine:
         """Block a replacement attempt while an earlier attempt of *task_id* awaits review or transfer.
 
         Raises:
-            CoderFailure: ``recovery_review_required`` naming the pending attempt.
+            CoderFailure: ``recovery_review_required`` naming every pending attempt of the task.
         """
-        for other, other_task in sorted((await self._recovery.pending_attempts()).items()):
-            if other_task == task_id:
-                raise CoderFailure(
-                    "recovery_review_required",
-                    f"{task_id} has unreviewed recovery work in attempt {other}; resolve it with "
-                    "coder_recovery_report / coder_resolve_recovery before replacing it",
-                    attempt_uid=other,
-                )
+        pending = sorted(
+            uid for uid, other_task in (await self._recovery.pending_attempts()).items() if other_task == task_id
+        )
+        if pending:
+            raise CoderFailure(
+                "recovery_review_required",
+                f"{task_id} has unreviewed recovery work in attempt(s) {', '.join(pending)}; review every one with "
+                "coder_recovery_report / coder_resolve_recovery before replacing them -- at most one may hand off "
+                "work, discard the others",
+                attempt_uid=pending[0],
+                attempt_uids=pending,
+            )
 
     async def _recovery_target(
         self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
@@ -4143,7 +4147,7 @@ class SddCoderEngine:
         """
         ctx = await self._resolve_feature(feature, worktree)
         self._require_execution_owns(ctx, execution_id)
-        async with self._resolution_locks.setdefault(attempt_uid, asyncio.Lock()):
+        async with self._resolution_locks.setdefault((execution_id, task_id), asyncio.Lock()):
             return await self._resolve_owned(ctx, task_id, execution_id, attempt_uid, resolution)
 
     async def _resolve_owned(
@@ -5612,15 +5616,27 @@ class SddCoderEngine:
                 outcome_label = "validation_failed" if validation_red else "failed"
                 await self._emit_outcome(ctx, attempt_rec=rec, task_id=task.task_id, outcome=outcome_label)
                 self._latest_attempt[task.task_id] = rec
+                siblings = sorted(
+                    u
+                    for u, t in (await self._recovery.pending_attempts()).items()
+                    if t == task.task_id and u != rec.attempt_uid
+                )
+                held_note = (
+                    f"\nrecovery_held: attempt {rec.attempt_uid} left work that was retained for review "
+                    f"({recovery_state}); it was not retried"
+                )
+                if siblings:
+                    held_note += (
+                        f"; also pending review for {task.task_id}: {', '.join(siblings)}"
+                        " -- review all, at most one may hand off work"
+                    )
                 return TaskResult(
                     task_id=task.task_id,
                     outcome=outcome_label,
                     branch=branch,
                     worktree_path=path,
                     attempts=attempts,
-                    diagnostics="\n".join(a.error for a in attempts if a.error)
-                    + f"\nrecovery_held: attempt {rec.attempt_uid} left work that was retained for review "
-                    f"({recovery_state}); it was not retried",
+                    diagnostics="\n".join(a.error for a in attempts if a.error) + held_note,
                     development_output=out,
                     validation=last_red_validation if validation_red else None,
                     recovery_state=recovery_state,  # type: ignore[arg-type]
