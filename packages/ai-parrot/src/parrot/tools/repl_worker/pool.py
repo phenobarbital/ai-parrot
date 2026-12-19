@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import contextvars
 import logging
 import os
 import time
@@ -169,6 +170,9 @@ class WorkerPool:
         #: such instead of silently consuming spares on a 5 s grid. Pruned to
         #: `_RESTART_WINDOW_S` on every read/write.
         self._restarts: dict[str, list[float]] = {}
+        #: FEAT-1046: set once by shutdown(); acquire() then rejects, and later shutdown() calls join the same task.
+        self._closed = False
+        self._shutdown_task: Optional[asyncio.Task] = None
 
     def _warn_if_executor_undersized(self) -> None:
         """Warn when the shared executor cannot serve every live worker.
@@ -223,16 +227,23 @@ class WorkerPool:
         the FIRST caller into the pool is never made to wait for it. Later
         callers benefit once the background task has had time to finish.
         """
-        if self._started:
+        if self._started or self._closed:
             return
         self._started = True
         loop = asyncio.get_event_loop()
-        self._maintenance_task = loop.create_task(self._maintenance_loop())
+        # FEAT-1046 (spec §2 A): pool background work must never capture the
+        # caller's contextvars — a request-scoped ContextVar set by whichever
+        # acquire() started the pool would otherwise live for the whole
+        # maintenance-task lifetime and keep request objects (and their
+        # weakrefs) alive.
+        self._maintenance_task = loop.create_task(self._maintenance_loop(), context=contextvars.Context())
         self._track_background(self._top_up_prewarmed())
 
     def _track_background(self, coro) -> asyncio.Task:
         """Fire ``coro`` as a background task, tracked for `shutdown()`."""
-        task = asyncio.get_event_loop().create_task(coro)
+        # FEAT-1046 (spec §2 A): run refills in an empty context for the same
+        # reason as the maintenance task — never capture request ContextVars.
+        task = asyncio.get_event_loop().create_task(coro, context=contextvars.Context())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return task
@@ -536,12 +547,19 @@ class WorkerPool:
             A live :class:`WorkerHandle` bound to ``session_id``.
 
         Raises:
+            RuntimeError: The pool has been shut down and admits no sessions.
             WorkerPoolExhaustedError: The concurrency ceiling is reached and
                 ``session_id`` doesn't already have a live worker.
         """
+        if self._closed:
+            raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
         await self._ensure_started()
 
         async with self._lock:
+            # FEAT-1046: an acquire() that was waiting on the lock while
+            # shutdown() cleared the maps must not spawn into a closed pool.
+            if self._closed:
+                raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
             self._last_used = time.monotonic()
             existing = self._sessions.get(session_id)
             if existing is not None:
@@ -599,8 +617,14 @@ class WorkerPool:
             self._sessions[session_id] = handle
             self._last_active[session_id] = time.monotonic()
 
+        # Shutdown may have fenced admission while this spawn was in
+        # flight; the cleanup task owns (and will reap) the handle now.
+        if self._closed:
+            raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
+
         # Top up the prewarmed spares in the background — never block the
-        # caller who just successfully acquired a worker.
+        # caller who just successfully acquired a worker. Never create a
+        # refill task after shutdown has already joined tracked tasks.
         self._track_background(self._top_up_prewarmed())
         return handle
 
@@ -615,35 +639,61 @@ class WorkerPool:
                 self._last_active[session_id] = self._last_used = time.monotonic()
 
     async def shutdown(self) -> None:
-        """Kill every worker (bound and prewarmed) and stop the maintenance loop.
+        """Fence admission, retire healthy workers via EOF, escalate on deadline and join cleanup once.
 
-        Leaves zero live workers behind, on any platform (AC12).
+        Leaves zero live workers behind, on any platform (AC12). The first
+        call creates one retained cleanup task and every caller awaits it
+        through :func:`asyncio.shield`, so a cancelled caller — or a second
+        concurrent/repeated close — can never interrupt or duplicate the
+        sweep. The `_started = False` guard against in-flight top-ups stays:
+        a top-up cancelled mid-spawn observes it and kills its own worker
+        rather than resurrecting it into an already-closed pool.
 
-        Code-review fix: previously, a `_top_up_prewarmed()` background task
-        that was mid-spawn when `shutdown()` ran could finish afterward and
-        append its freshly-spawned worker into `self._prewarmed` — a
-        process this method had already "finished" cleaning up and would
-        never kill. `self._started = False` is now set FIRST (before
-        anything else), so any in-flight top-up observes it (under the
-        lock, both before AND after its own spawn) and kills its own worker
-        instead of resurrecting it into a pool that already reported zero
-        live workers. Tracked background tasks are also cancelled/awaited
-        as a best-effort head start (cancellation can't interrupt a spawn
-        already in flight, hence the belt-and-suspenders `_started` check).
+        Healthy workers are still force-killed here; TASK-6583 swaps the
+        reap for graceful EOF retirement within the same budget.
         """
+        # Admission is fenced synchronously, before the first await, so no
+        # new session can start once shutdown has been observed.
+        self._closed = True
         self._started = False
+        if self._shutdown_task is None:
+            self._shutdown_task = asyncio.get_event_loop().create_task(
+                self._shutdown_once(), context=contextvars.Context()
+            )
+        await asyncio.shield(self._shutdown_task)
+
+    async def _shutdown_once(self) -> None:
+        """Stop maintenance and refills, then reap every worker within the drain budget.
+
+        One monotonic ``drain_timeout_seconds`` budget covers the whole
+        sweep. Reaping is concurrent; once the deadline passes an
+        ``"overdue cleanup"`` WARNING is logged (even if the OS exit is
+        still pending) and every reap is still awaited to confirmed exit.
+        Failures are collected and the first one is raised only after every
+        handle has been processed — bounded by AC6 (zero owned workers, no
+        masked errors).
+        """
+        deadline = time.monotonic() + self._config.drain_timeout_seconds
+        failures: list[Exception] = []
 
         if self._maintenance_task is not None:
             self._maintenance_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            try:
                 await self._maintenance_task
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:  # noqa: BLE001 - cleanup failures are re-raised after the sweep
+                failures.append(exc)
             self._maintenance_task = None
 
         tasks = list(self._background_tasks)
         for task in tasks:
             task.cancel()
         if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                if isinstance(result, Exception) and not isinstance(result, asyncio.CancelledError):
+                    failures.append(result)
 
         async with self._lock:
             handles = list(self._sessions.values()) + list(self._prewarmed)
@@ -652,5 +702,31 @@ class WorkerPool:
             self._prewarmed.clear()
             self._restarts.clear()
 
-        for handle in handles:
+        async def _reap(handle: WorkerHandle) -> None:
+            # Healthy workers are still force-killed here; TASK-6583 swaps
+            # this for graceful EOF retirement.
             await handle.kill()
+
+        reap_tasks = [
+            asyncio.get_event_loop().create_task(_reap(handle), context=contextvars.Context()) for handle in handles
+        ]
+        if reap_tasks:
+            _, pending = await asyncio.wait(reap_tasks, timeout=max(0.0, deadline - time.monotonic()))
+            if pending or time.monotonic() >= deadline:
+                logger.warning(
+                    "WorkerPool: overdue cleanup — %d of %d worker(s) still exiting after the "
+                    "%.3fs drain budget; waiting for confirmed exit",
+                    len(pending),
+                    len(reap_tasks),
+                    self._config.drain_timeout_seconds,
+                )
+            if pending:
+                # Never cancel a reap: an unconfirmed kill can leave a live
+                # child behind. The warning above is advisory; the wait is not.
+                await asyncio.wait(pending)
+            for task in reap_tasks:
+                if not task.cancelled() and task.exception() is not None:
+                    failures.append(task.exception())
+
+        if failures:
+            raise failures[0]

@@ -871,6 +871,9 @@ class WorkerConfig(BaseModel):
     # 30 s by default (spec §7 "Prewarm contention").
     bootstrap_timeout_ms: int = Field(default=30_000, gt=0)
     namespace_timeout_ms: int = Field(default=30_000, gt=0)
+    #: FEAT-1046: one monotonic budget through drain, control-pipe EOF, SIGTERM and the final forced kill of a
+    #: retiring worker; a pool shutdown shares it across every child it drains at once. Host-side only.
+    drain_timeout_seconds: float = Field(default=10.0, gt=0, description="Total budget through final kill escalation.")
 
     # ------------------------------------------------------------------
     # FEAT-521 — observation, interrupt-before-kill, and memory guardrails.
