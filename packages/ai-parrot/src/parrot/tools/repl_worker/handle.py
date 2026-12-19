@@ -64,6 +64,13 @@ from .protocol import (
 
 logger = logging.getLogger(__name__)
 
+#: Fraction of a retirement budget after which a child that ignored EOF gets SIGTERM.
+_RETIRE_TERMINATE_FRACTION = 0.8
+#: How long a forced kill may take to confirm the exit before the retirement is "overdue".
+_RETIRE_OVERDUE_S = 1.0
+#: `SIGKILL` does not exist on Windows.
+_SIGKILL = int(getattr(signal, "SIGKILL", 9))
+
 
 def probe_process_state(pid: int | None) -> str:
     """Best-effort one-line snapshot of a live process from ``/proc`` (Linux).
@@ -313,6 +320,13 @@ class WorkerHandle:
         #: reply a lethal deadline is waiting on, without dispatching a
         #: second read against the control pipe.
         self._inflight_reply: asyncio.Future | None = None
+        #: FEAT-1046 graceful retirement: set once `retire()` began (fences
+        #: `_send()`), the one retained task every caller joins, and the
+        #: recorded result ("graceful" | "terminated" | "killed" | "overdue").
+        self._retiring = False
+        self._retire_task: asyncio.Task | None = None
+        self._retirement_outcome: str | None = None
+        self._retirement_elapsed: float | None = None
 
     @property
     def is_alive(self) -> bool:
@@ -729,7 +743,10 @@ class WorkerHandle:
                 (the worker has been SIGKILLed).
             NamespaceTimeoutError: ``lethal=False`` and the budget expired
                 (the worker is still alive; the reply is parked).
+            RuntimeError: the worker is retiring and admits no new operation.
         """
+        if getattr(self, "_retiring", False):
+            raise RuntimeError("REPL worker is retiring; start a new operation on a fresh worker")
         loop = asyncio.get_event_loop()
         async with self._lock:
             await self.wait_ready()
@@ -1303,6 +1320,127 @@ class WorkerHandle:
         except Exception:  # noqa: BLE001 - any failure means "not healthy"
             return False
         return isinstance(response, PongResponse)
+
+    async def retire(self, *, deadline: float) -> None:
+        """Request EOF when idle, escalate within the owner's monotonic deadline and confirm exit.
+
+        New operations are rejected from this call on. Concurrent and repeated
+        calls join one retained task, so the first caller's deadline applies.
+        A concurrent :meth:`kill` preempts the graceful path.
+
+        Args:
+            deadline: Absolute ``time.monotonic()`` deadline for the forced kill.
+        """
+        task = getattr(self, "_retire_task", None)
+        if task is None:
+            self._retiring = True  # fences _send() for this generation
+            task = self._retire_task = asyncio.get_event_loop().create_task(
+                self._retire_once(time.monotonic(), deadline), context=contextvars.Context()
+            )
+        await asyncio.shield(task)
+
+    async def _retire_once(self, started: float, deadline: float) -> None:
+        """Drain, close the command writer, SIGTERM at 80% of the budget, kill at the deadline, then tear down once.
+
+        Args:
+            started: ``time.monotonic()`` when retirement began.
+            deadline: Absolute deadline shared by drain, EOF and signals.
+        """
+        loop = asyncio.get_event_loop()
+        escalate_at = started + _RETIRE_TERMINATE_FRACTION * max(0.0, deadline - started)
+        term_sent = forced = overdue = False
+        proc = self._proc
+        try:
+            if proc is not None and proc.poll() is None:
+                if await self._close_writer_before(escalate_at):
+                    await self._wait_exit(escalate_at)
+                if proc.poll() is None:
+                    # SIGTERM on POSIX, TerminateProcess elsewhere.
+                    term_sent = True
+                    await loop.run_in_executor(self._lifecycle_executor, proc.terminate)
+                    await self._wait_exit(deadline)
+                if proc.poll() is None:
+                    forced = True
+                    kill_task = loop.create_task(self._kill_process(), context=contextvars.Context())
+                    done, _ = await asyncio.wait({kill_task}, timeout=_RETIRE_OVERDUE_S)
+                    if not done:
+                        overdue = True
+                        logger.warning(
+                            "WorkerHandle: pid=%s overdue cleanup — exit still unconfirmed after the forced kill",
+                            proc.pid,
+                        )
+                    await kill_task
+        finally:
+            await self.kill()
+
+        returncode = proc.returncode if proc is not None else None
+        if overdue:
+            outcome = "overdue"
+        elif forced or returncode == -_SIGKILL:
+            outcome = "killed"
+        elif term_sent:
+            outcome = "terminated"
+        else:
+            outcome = "graceful" if returncode == 0 else "killed"
+        self._retirement_outcome = outcome
+        self._retirement_elapsed = time.monotonic() - started
+        logger.debug("WorkerHandle: retirement %s after %.3fs", outcome, self._retirement_elapsed)
+
+    async def _close_writer_before(self, until: float) -> bool:
+        """Close the command writer once admitted work has drained, giving up at ``until``.
+
+        Args:
+            until: ``time.monotonic()`` moment at which work still active is
+                no longer waited for (EOF is then skipped).
+
+        Returns:
+            ``True`` when the writer was closed. ``False`` when work was still
+            active, or the process exited first (a concurrent :meth:`kill`).
+        """
+
+        async def _close_when_idle() -> bool:
+            # asyncio.Lock is FIFO: every `_send()` admitted before the fence
+            # has finished once this acquires it.
+            async with self._lock:
+                try:
+                    await self._drain_pending_reply(max(0.0, until - time.monotonic()))
+                except NamespaceTimeoutError:
+                    return False
+                if self._to_worker is not None:
+                    with contextlib.suppress(OSError):
+                        self._to_worker.close()
+                return True
+
+        drain = asyncio.get_event_loop().create_task(_close_when_idle(), context=contextvars.Context())
+        try:
+            while not drain.done() and self._proc is not None and self._proc.poll() is None:
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.wait({drain}, timeout=min(remaining, 0.05))
+            # `kill()` cancels a parked reply, which cancels the drain too.
+            return drain.done() and not drain.cancelled() and drain.result()
+        finally:
+            drain.cancel()
+            await asyncio.wait({drain})
+
+    async def _wait_exit(self, until: float) -> None:
+        """Wait on ``_lifecycle_executor`` for the process to exit, no later than ``until``.
+
+        Args:
+            until: Absolute ``time.monotonic()`` bound of the wait.
+        """
+        proc = self._proc
+        remaining = until - time.monotonic()
+        # An exited process may mean `kill()` already shut the executor down.
+        if proc is None or remaining <= 0 or proc.poll() is not None:
+            return
+
+        def _wait() -> None:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=remaining)
+
+        await asyncio.get_event_loop().run_in_executor(self._lifecycle_executor, _wait)
 
     async def kill(self) -> None:
         """Terminate the worker process, its drain task, and the control pipes.

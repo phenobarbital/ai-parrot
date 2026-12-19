@@ -2,7 +2,7 @@
 PythonREPLTool migrated to use AbstractTool framework.
 """
 
-from typing import TYPE_CHECKING, Optional, Dict, Any, List, Union
+from typing import TYPE_CHECKING, Literal, Optional, Dict, Any, List, Union
 import ast
 import os
 import types
@@ -361,6 +361,8 @@ class PythonREPLTool(AbstractTool):
         self._repl_closed = False
         self._owns_repl_executor = True
         self._repl_turn_owned = False
+        #: Set by `end_session()` on a turn-owned clone: no more model execution.
+        self._retire_requested = False
         if self._execution_mode == "inprocess":
             self.logger.warning(
                 "PythonREPLTool %s: execution_mode='inprocess' — generated code runs INSIDE "
@@ -1012,7 +1014,10 @@ print("Use 'execution_results' dict to store intermediate results.")
         if self._pending_worker_reset:
             self._pending_worker_reset = False
             stale = await pool.acquire(self._session_id)
-            await stale.kill()
+            try:
+                await stale.kill()
+            finally:
+                await pool.release(self._session_id)
             # WorkerPool.acquire() below sees the now-dead handle and
             # transparently spawns a fresh one (its own crash-restart path,
             # TASK-1942) — the namespace is intentionally cleared.
@@ -1078,6 +1083,23 @@ print("Use 'execution_results' dict to store intermediate results.")
             self._inprocess_handle = handle
         return handle
 
+    async def end_session(self) -> Literal["retired", "scheduled", "no_worker"]:
+        """Retire the bound worker without allocation. In-process and unused tools return no_worker.
+
+        A turn-owned clone keeps its worker so the host can still read results;
+        it refuses new model execution and ``aclose()`` retires the worker at
+        turn exit. Any other tool delegates to ``WorkerPool.retire_session()``.
+
+        Returns:
+            ``"retired"``, ``"scheduled"`` or ``"no_worker"``.
+        """
+        if self._execution_mode == "inprocess" or self._worker_pool is None:
+            return "no_worker"
+        if getattr(self, "_repl_turn_owned", False):
+            self._retire_requested = True
+            return "scheduled"
+        return await self._worker_pool.retire_session(self._session_id)
+
     @contextlib.asynccontextmanager
     async def _worker_session(self):
         """Acquire this instance's worker for one operation, releasing it after.
@@ -1131,6 +1153,10 @@ print("Use 'execution_results' dict to store intermediate results.")
             failed run as a success. The error text is preserved in
             ``result`` so the LLM still sees it.
         """
+        if getattr(self, "_retire_requested", False):
+            detail = "This REPL session was ended and runs no more code; its variables will be discarded."
+            return {"status": "error", "result": f"ToolError: {detail}", "error": detail}
+
         try:
             self.logger.info(f"Executing Python code: {code[:100]}...")
 
