@@ -146,3 +146,5 @@ while retries are limited to strong seats). The only defect found: the edit remo
 the module parse. Behaviour has not been tested. Candidate:
 `artifacts/logs/sdd-coder-usage/recovery/5f9f0e5796ba45d9990220155f261f7f/candidate-7351131a5610d183`
 (in the main checkout). Waiting for an owner decision.
+
+Resolved: the owner approved sdd-worker finishing the task from this candidate (see the Completion Note).
