@@ -178,7 +178,54 @@ def _require_in_history(label: str, sha: str, expected_head: str, repo_root: Pat
         )
 
 
-def _verify_evidence_refs(durable_root: Path, evidence: TaskCompletionEvidence, repo_root: Path) -> None:
+def _require_review_lineage(
+    review_head: str, implementation_sha: str, expected_head: str, repo_root: Path, ref_path: str
+) -> None:
+    """Bind a review to the task's line of history (issue:801b22685410, issue:ff4409b74c35).
+
+    Accepts *review_head* when it is an ancestor of (or equal to) *implementation_sha* (a later lint commit moved HEAD
+    past the review), or when *implementation_sha* is an ancestor of *review_head* and *review_head* is an ancestor of
+    (or equal to) *expected_head* (the review was recorded after another task's merge or a host commit on the same
+    branch).
+
+    Args:
+        review_head: The review artifact's ``head_sha``.
+        implementation_sha: The commit the evidence attributes to the task.
+        expected_head: The verified worktree HEAD.
+        repo_root: Repository the commits are resolved in.
+        ref_path: The review artifact's relative path; every error ends with it.
+
+    Raises:
+        InvalidEvidenceError: *review_head* is on unrelated history, descends from *implementation_sha* outside
+            *expected_head*'s history, or git cannot compare the commits.
+    """
+
+    def is_ancestor(older: str, newer: str, label: str) -> bool:
+        """``git merge-base --is-ancestor older newer``; any exit other than 0 or 1 is invalid evidence."""
+        lineage = _run_git(["merge-base", "--is-ancestor", older, newer], cwd=repo_root, check=False)
+        if lineage.returncode not in (0, 1):
+            raise InvalidEvidenceError(
+                f"review evidence head_sha {review_head!r} could not be checked against {label} "
+                f"({lineage.stderr.strip() or 'git error'}): {ref_path!r}"
+            )
+        return lineage.returncode == 0
+
+    impl_label = f"implementation_sha {implementation_sha!r}"
+    if is_ancestor(review_head, implementation_sha, impl_label):
+        return
+    if not is_ancestor(implementation_sha, review_head, impl_label):
+        raise InvalidEvidenceError(
+            f"review evidence head_sha {review_head!r} is not an ancestor of implementation_sha "
+            f"{implementation_sha!r} and does not descend from it: {ref_path!r}"
+        )
+    if not is_ancestor(review_head, expected_head, f"expected_head {expected_head!r}"):
+        raise InvalidEvidenceError(
+            f"review evidence head_sha {review_head!r} descends from implementation_sha {implementation_sha!r} "
+            f"but is not an ancestor of expected_head {expected_head!r}: {ref_path!r}"
+        )
+
+
+def _verify_evidence_refs(durable_root: Path, evidence: TaskCompletionEvidence, repo_root: Path, expected_head: str) -> None:
     """Resolve every evidence reference against durable storage; never trust a claim.
 
     Rejects an empty `validation_refs` (no settled validation recorded) and
@@ -186,9 +233,12 @@ def _verify_evidence_refs(durable_root: Path, evidence: TaskCompletionEvidence, 
     hash and size under *durable_root*. `review_evidence` must additionally
     be a `ReviewArtifact` bound to this evidence: same `task_id` and
     `feature_slug`, every reviewer correction in `fix_commits` also listed
-    by the evidence, and a `head_sha` that is an ancestor of (or equal to)
-    `implementation_sha` in *repo_root* (later lint commits may move HEAD
-    past the review, so equality is not required). Validation references
+    by the evidence, and a `head_sha` that `_require_review_lineage` accepts:
+    an ancestor of (or equal to) `implementation_sha` in *repo_root* (later
+    lint commits may move HEAD past the review), or a descendant of
+    `implementation_sha` that is an ancestor of (or equal to) *expected_head*
+    (the review was recorded after another task's merge or a host commit).
+    Validation references
     remain neutral raw evidence: this function does not inspect them or
     require a passing (`outcome == "completed"`) validation.
     """
@@ -220,22 +270,9 @@ def _verify_evidence_refs(durable_root: Path, evidence: TaskCompletionEvidence, 
             f"review evidence fix_commits {missing_fix_commits} are missing from evidence.fix_commits: "
             f"{review_ref.relative_path!r}"
         )
-    lineage = _run_git(
-        ["merge-base", "--is-ancestor", review_artifact.head_sha, evidence.implementation_sha],
-        cwd=repo_root,
-        check=False,
+    _require_review_lineage(
+        review_artifact.head_sha, evidence.implementation_sha, expected_head, repo_root, review_ref.relative_path
     )
-    if lineage.returncode == 1:
-        raise InvalidEvidenceError(
-            f"review evidence head_sha {review_artifact.head_sha!r} is not an ancestor of "
-            f"implementation_sha {evidence.implementation_sha!r}: {review_ref.relative_path!r}"
-        )
-    if lineage.returncode != 0:
-        raise InvalidEvidenceError(
-            f"review evidence head_sha {review_artifact.head_sha!r} could not be checked against "
-            f"implementation_sha {evidence.implementation_sha!r} ({lineage.stderr.strip() or 'git error'}): "
-            f"{review_ref.relative_path!r}"
-        )
 
     for ref in evidence.validation_refs:
         _verify_one_ref(durable_root, ref)
@@ -609,7 +646,7 @@ def finalize_task(*, evidence: TaskCompletionEvidence, worktree: Path, expected_
             return result
 
         # -- validation: never mutates anything below this point until it passes. --
-        _verify_evidence_refs(durable_root, evidence, repo_root)
+        _verify_evidence_refs(durable_root, evidence, repo_root, expected_head)
 
         index_path = repo_root / "sdd" / "tasks" / "index" / f"{evidence.feature_slug}.json"
         if not index_path.is_file():
@@ -625,11 +662,22 @@ def finalize_task(*, evidence: TaskCompletionEvidence, worktree: Path, expected_
         changed_files = _collect_changed_files(repo_root, evidence.implementation_sha, evidence.fix_commits)
         report = check_fidelity(expected_files, changed_files)
         if not report.ok:
-            raise InvalidEvidenceError(
+            message = (
                 f"fidelity check failed for {evidence.task_id}: unexpected={report.unexpected} "
-                f"sdd_touched={report.sdd_touched} (only implementation_sha and fix_commits are diffed; when HEAD "
-                "holds an unrelated commit, name the task's own commit as implementation_sha)"
+                f"sdd_touched={report.sdd_touched} host_protected={report.host_protected} (only implementation_sha "
+                "and fix_commits are diffed, a merge commit against its first parent: name this task's own commit or "
+                "merge commit as implementation_sha, never HEAD when HEAD holds another task's merge or an unrelated "
+                "commit)"
             )
+            if report.host_protected:
+                message += (
+                    "; host_protected paths are host-applied agent configuration that no coder commit may change: "
+                    "leave the host commit out of implementation_sha and fix_commits and name the coder's own commit "
+                    "(a review recorded after the host commit is accepted), or, when the task has no coder commit, "
+                    f"close it from the host with parrot sdd task close {evidence.task_id} {evidence.feature_slug} "
+                    "verified and write its Completion Note by hand"
+                )
+            raise InvalidEvidenceError(message)
 
         closed_at = journal.get("closed_at") if journal and journal.get("operation_key") == operation_key else None
         closed_at = str(closed_at) if closed_at else _utcnow_iso()
