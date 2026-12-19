@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 import importlib
 import logging
 import time
 
 import pytest
+from pydantic import ValidationError
 
 from parrot.tools.repl_worker import pool as pool_module
 from parrot.tools.repl_worker.pool import WorkerPool, WorkerPoolExhaustedError
@@ -678,3 +680,177 @@ class TestMemoryTelemetry:
             assert "memory cause" in caplog.text
         finally:
             await pool.shutdown()
+
+
+class TestSupervisedShutdown:
+    """FEAT-1046 M2: fenced, coalesced, bounded pool shutdown (AC1/AC6)."""
+
+    async def test_concurrent_shutdown_runs_one_cleanup(self, worker_config, report_dir):
+        """Concurrent and repeated shutdown() calls share one retained cleanup task."""
+        pool = WorkerPool(worker_config, output_dir=report_dir)
+        handle = await pool.acquire("a")
+        await handle.wait_ready()
+
+        calls = 0
+        real_shutdown_once = pool._shutdown_once
+
+        async def counting_shutdown_once():
+            nonlocal calls
+            calls += 1
+            await real_shutdown_once()
+
+        pool._shutdown_once = counting_shutdown_once
+        try:
+            await asyncio.gather(pool.shutdown(), pool.shutdown(), pool.shutdown())
+            await pool.shutdown()
+
+            assert calls == 1
+            assert handle.is_alive is False
+            assert pool._sessions == {}
+            assert pool._prewarmed == []
+        finally:
+            await pool.shutdown()
+
+    async def test_cancelled_shutdown_caller_still_reaps(self, worker_config, report_dir):
+        """Cancelling the awaiting caller never interrupts the shielded cleanup."""
+        pool = WorkerPool(worker_config, output_dir=report_dir)
+        handle = await pool.acquire("a")
+        await handle.wait_ready()
+
+        kill_started = asyncio.Event()
+        allow_kill = asyncio.Event()
+        real_kill = handle.kill
+
+        async def gated_kill():
+            kill_started.set()
+            await allow_kill.wait()
+            await real_kill()
+
+        handle.kill = gated_kill
+        try:
+            caller = asyncio.create_task(pool.shutdown())
+            await kill_started.wait()
+            caller.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await caller
+
+            # The caller is gone but the retained cleanup task is still alive.
+            assert handle.is_alive is True
+            assert pool._shutdown_task is not None
+            assert pool._shutdown_task.done() is False
+
+            allow_kill.set()
+            await pool.shutdown()  # joins the SAME retained task
+
+            assert handle.is_alive is False
+            assert pool._sessions == {}
+        finally:
+            allow_kill.set()
+            await pool.shutdown()
+
+    async def test_acquire_after_shutdown_raises_and_spawns_nothing(self, worker_config, report_dir):
+        """A shut-down pool is fenced: acquire() raises and nothing is spawned."""
+        pool = WorkerPool(worker_config, output_dir=report_dir)
+        await pool.shutdown()  # closes before any acquire() ever started it
+
+        async def forbidden_spawn():
+            raise AssertionError("acquire() on a shut-down pool must not spawn a worker")
+
+        pool._spawn_handle = forbidden_spawn
+        with pytest.raises(RuntimeError, match="shut down"):
+            await pool.acquire("a")
+
+        assert pool._sessions == {}
+        assert pool._prewarmed == []
+        assert pool._started is False
+        assert pool._maintenance_task is None
+
+    async def test_maintenance_task_has_empty_context(self, worker_config, report_dir):
+        """Pool background tasks run in an empty context: request ContextVars are absent."""
+        request_var: contextvars.ContextVar[object] = contextvars.ContextVar("request_var", default=None)
+        sentinel = object()
+        token = request_var.set(sentinel)
+        seen: dict[str, object] = {}
+        try:
+            pool = WorkerPool(worker_config, output_dir=report_dir)
+
+            async def probe_maintenance_loop():
+                seen["maintenance"] = request_var.get()
+                await asyncio.sleep(3600)
+
+            pool._maintenance_loop = probe_maintenance_loop
+            await pool._ensure_started()
+
+            async def probe_background():
+                seen["background"] = request_var.get()
+
+            await pool._track_background(probe_background())
+            for _ in range(100):
+                if "maintenance" in seen:
+                    break
+                await asyncio.sleep(0.01)
+            await pool.shutdown()
+        finally:
+            request_var.reset(token)
+
+        assert seen["maintenance"] is None
+        assert seen["background"] is None
+        assert sentinel is not None  # the sentinel was set in the caller's context
+
+    def test_drain_timeout_must_be_positive(self):
+        """The drain budget is one positive value; 0/negative are rejected."""
+        assert WorkerConfig().drain_timeout_seconds == 10.0
+        with pytest.raises(ValidationError):
+            WorkerConfig(drain_timeout_seconds=0)
+        with pytest.raises(ValidationError):
+            WorkerConfig(drain_timeout_seconds=-1)
+
+    async def test_overdue_cleanup_warns_and_still_reaps(self, report_dir, caplog):
+        """Past the drain budget: WARNING, then keep awaiting every reap."""
+        caplog.set_level(logging.WARNING, logger="parrot.tools.repl_worker.pool")
+        config = WorkerConfig(
+            deadline_ms=5_000,
+            max_workers=2,
+            idle_ttl_seconds=30,
+            prewarm_pool_size=0,
+            drain_timeout_seconds=0.01,
+        )
+        pool = WorkerPool(config, output_dir=report_dir)
+        reaped: list[str] = []
+
+        class SlowHandle:
+            def __init__(self, name: str) -> None:
+                self._name = name
+
+            async def kill(self) -> None:
+                await asyncio.sleep(0.05)
+                reaped.append(self._name)
+
+        pool._sessions["a"] = SlowHandle("a")
+        pool._sessions["b"] = SlowHandle("b")
+        await pool.shutdown()
+
+        assert sorted(reaped) == ["a", "b"]
+        assert "overdue cleanup" in caplog.text
+
+    async def test_shutdown_raises_first_failure_after_all_reaped(self, report_dir):
+        """A failing reap is raised only once every handle was processed."""
+        pool = WorkerPool(WorkerConfig(max_workers=2, prewarm_pool_size=0), output_dir=report_dir)
+        reaped: list[str] = []
+
+        class FlakyHandle:
+            def __init__(self, name: str, fail: bool) -> None:
+                self._name = name
+                self._fail = fail
+
+            async def kill(self) -> None:
+                reaped.append(self._name)
+                if self._fail:
+                    raise OSError(f"{self._name} would not die")
+
+        pool._sessions["bad"] = FlakyHandle("bad", fail=True)
+        pool._sessions["good"] = FlakyHandle("good", fail=False)
+        with pytest.raises(OSError, match="bad would not die"):
+            await pool.shutdown()
+
+        assert sorted(reaped) == ["bad", "good"]
