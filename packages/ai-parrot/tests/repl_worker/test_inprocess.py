@@ -262,3 +262,14 @@ async def test_pandas_clone_helpers_are_rebound_to_the_clone(report_dir):
     assert clone.locals["k"] == 123
     assert "k" not in source.locals
     assert "k" not in source.locals["execution_results"]
+
+
+async def test_inprocess_ignores_lease_provider(inprocess_tool):
+    """FEAT-1046 M3: in-process selection never enters a session lease."""
+    entered = []
+    inprocess_tool._repl_lease_provider = lambda: entered.append(True)
+    handle = await inprocess_tool._get_worker_handle()
+    assert isinstance(handle, InProcessHandle)
+    await inprocess_tool._execute("x = 1")
+    await inprocess_tool.aclose()
+    assert entered == []
