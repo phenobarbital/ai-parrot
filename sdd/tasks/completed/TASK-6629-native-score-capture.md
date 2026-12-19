@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6628
@@ -129,4 +129,15 @@ Replay the same finished event twice, merge twice and inject a sink failure. Che
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6629
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: a47cdf911fa3084a848b262f3fee1a8099d7d108
+- Closed at (UTC): 2026-12-19T03:34:51+00:00
+- Fix commits: a47cdf911fa3084a848b262f3fee1a8099d7d108
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 2 · Duration: 494 · Tokens: 2805791 in / 10403 out |
