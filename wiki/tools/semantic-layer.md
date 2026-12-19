@@ -65,6 +65,64 @@ fixed `mcp-local` channel; every call is logged and audited. Invalid factories,
 missing evaluator modules, malformed subjects, and policy-load errors fail
 startup closed.
 
+## Configuration & Parameters
+
+### Host setup
+
+Before agents can use semantic datasets, the host binds a toolkit and a connection mapping. This is
+done through the `DatasetManager.set_semantic_toolkit` method, which accepts a `SemanticLayerToolkit`
+and a dictionary mapping model connection names to catalog environment variable names:
+
+```python
+from parrot.semantic import SemanticLayerToolkit
+from parrot.tools.dataset_manager import DatasetManager
+
+toolkit = SemanticLayerToolkit(models_dir="/path/to/models", dialect="duckdb")
+manager = DatasetManager(generate_guide=False, data_catalog=catalog)
+manager.set_semantic_toolkit(
+    toolkit,
+    connections={"warehouse": "WAREHOUSE_DSN"}
+)
+```
+
+The connection mapping ensures that model connection names resolve to catalog-managed DSNs, not
+inline credentials. The host must supply this mapping; agents cannot override it.
+
+### Agent-facing declaration
+
+Agents declare semantic datasets as requirements, not as physical datasources. The requirement
+includes a local alias, a catalog reference, and an optional default query:
+
+```yaml
+datasources:
+  - kind: semantic
+    name: regional_sales
+    catalog_ref: sales_analytics
+    default_query:
+      metrics: [revenue]
+      dimensions: [region]
+```
+
+Or inline in Python:
+
+```python
+from parrot.tools.dataset_manager.config import SemanticRequirement
+
+requirement = SemanticRequirement(
+    kind="semantic",
+    name="regional_sales",
+    catalog_ref="sales_analytics",
+    default_query={"metrics": ["revenue"], "dimensions": ["region"]}
+)
+```
+
+**Validation rules:**
+- `name` and `catalog_ref` must be lowercase identifiers without dots.
+- `default_query` keys are limited to `metrics`, `dimensions`, `time_dimensions`, `filters`,
+  `order_by`, `limit`, `offset`, and `saved_query`.
+- Unsupported keys raise `ValueError` at validation time.
+- Duplicate names across requirements are rejected.
+
 ## Tools and audit
 
 `SemanticLayerToolkit` exposes these `sl_*` tools (the prefix is added by the
@@ -211,6 +269,90 @@ datasets, charts, Python analysis). Use `sl_query_metrics` directly for a
 one-off answer, or when the result must be retained as a handle for
 `sl_save_result_as_dataset`; a bridged dataset fetch never retains one.
 
+## Usage Examples
+
+**Approved agent example.** An agent with a valid permission context fetches a semantic dataset:
+
+```python
+from parrot.auth import PermissionContext, UserSession
+from parrot.tools.dataset_manager import DatasetManager
+
+# Build the context (normally supplied by the host/request)
+context = PermissionContext(
+    session=UserSession(
+        user_id="analyst-1",
+        tenant_id="acme",
+        roles={"analyst"},
+        metadata={"programs": ["eu"]}
+    )
+)
+
+# Fetch governed rows (this example uses the direct toolkit path)
+response = await dm.fetch_dataset(
+    "regional_sales",
+    conditions={
+        "metrics": ["revenue"],
+        "dimensions": ["region"],
+        "filters": {"op": "and", "items": [{"member": "region", "op": "equals", "values": ["EU"]}]},
+        "limit": 100
+    }
+)
+# Response includes: semantic.model, semantic.audit_id, semantic.truncated, semantic.row_count
+```
+
+**SQL shape limits.** The governed path accepts only shapes supported by the catalog's safe template
+check. Aggregation, projections, and joins are allowed when accepted by both the semantic policy and
+the catalog guard. Shared tables requiring catalog predicates accept only shapes that can be filtered
+at the source; aggregation, nesting, and joins requiring post-result filtering are denied.
+
+**Replacement defaults.** When `conditions` is empty or omitted, the `default_query` from the
+requirement is used. Explicit conditions replace defaults entirely; they cannot remove mandatory
+restrictions:
+
+```python
+# Uses default_query from the requirement
+response = await dm.fetch_dataset("regional_sales")
+
+# Explicit conditions replace defaults
+response = await dm.fetch_dataset(
+    "regional_sales",
+    conditions={"metrics": ["orders"], "dimensions": ["ordered_at"]}
+)
+```
+
+## Discovery and revocation
+
+**Visible discovery fields.** The `describe_semantic_dataset` tool returns only authorized metadata:
+`name`, `metrics`, `dimensions`, `time_dimensions`, and `saved_queries`. All member names are sorted
+and filtered by the current subject's roles. Inaccessible aliases are suppressed from listings;
+unknown or denied direct calls return `{"success": false, "error": "dataset_unavailable"}` without
+revealing hidden names.
+
+**Audit behavior.** Every fetch writes exactly one audit entry, signed and recorded with:
+- Structured query, subject digest, model/policy digests
+- Native engine, compiled and governed SQL
+- Exact member provenance (including dependencies)
+- Dialect, row count, duration, PBAC decision, and outcome
+
+Audit entries are written to the configured sink; a missing or failed required sink fails the
+operation. The audit ID from the response matches the ledger entry for traceability.
+
+**Safe error codes.** The semantic layer returns standardized error codes that do not leak internal
+structure:
+
+| Error | Meaning |
+|-------|---------|
+| `dataset_unavailable` | The alias is not bound, access was denied, or a dependency is missing. |
+| `context_required` | No permission context available (bridged or host-bound). |
+| `invalid_params` | Query contains unknown keys or `model` was passed. |
+| `invalid_query` | Query structure rejected by the semantic model. |
+| `semantic_unavailable` | The ai-parrot-semantic distribution is not installed. |
+| `invalid_semantic_requirement` | Requirement validation failed (malformed name, duplicate, etc.). |
+
+**Revocation.** Access is revalidated on every turn. If a subject's grant is revoked, their alias
+and frame are evicted immediately. The worker is reset if necessary. Cross-subject eviction is
+prevented: one subject's revocation does not affect another's loaded frame.
+
 ## MCP-local configuration
 
 Operator configuration is intentionally local. Copy this section into the
@@ -289,3 +431,9 @@ week, month, quarter, year) work correctly. It also demonstrates that a governed
 cross-model query is DENIED — the governed path refuses to compile a join across models.
 The same join compiles successfully only under the explicitly ungoverned model in
 `models_ungoverned/`, which serves as the compiler surface for ad-hoc analysis.
+
+## Related
+
+- [Data Catalog](data-catalog.md) — curated datasets, physical grants, and semantic model publications.
+- [QuerySource Toolkit](querysource-toolkit.md) — QuerySource catalog gate and bounded migration fallback.
+- [MCP-local Toolkits](mcp-local-toolkits.md) — local MCP template configuration and anonymous access.
