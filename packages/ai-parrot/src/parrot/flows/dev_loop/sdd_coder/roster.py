@@ -424,6 +424,12 @@ def eligible_seats(
     subset of permission and never bypasses it.
     """
     if assessment.classification == "standard":
+        # The band carries the two-point veto and the evidence checks; inconsistent
+        # evidence fails closed for cheap seats only.
+        try:
+            band = routing_band(assessment, policy)
+        except ValueError:
+            band = None
         out: List[RosterSeat] = []
         for seat in seats:
             if is_strong_seat(seat, policy):
@@ -435,7 +441,7 @@ def eligible_seats(
             )
             if identity is not None:
                 ceiling = identity.max_points if identity.max_points is not None else policy.cheap_max_points
-                if ceiling is None or assessment.total_points > ceiling:
+                if band not in ("trivial", "cheap_eligible") or ceiling is None or assessment.total_points > ceiling:
                     continue
             out.append(seat)
         return out
