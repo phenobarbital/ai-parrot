@@ -2492,11 +2492,24 @@ class SddCoderEngine:
                 # Determine eligible seats based on complexity classification
                 eligible = eligible_seats(assessment, seats, self.roster.complexity)
                 # The assigner holds only admissible seats: a task must never be handed a label it cannot place.
-                labels = {seat.label for seat in eligible} & assigner.seat_labels
-                if not labels and execution_id is not None:
-                    routed = await self._reviewed_plan_labels(ctx, planned_task, assessment, pool, execution_id)
-                    labels = routed & assigner.seat_labels
-                busy = not labels and execution_id is not None and any(pool.is_dispatchable(s) for s in eligible)
+                # A reviewed repair/redispatch is placed on its own route, whatever seat kind that is.
+                allowed = {seat.label for seat in eligible}
+                if execution_id is not None:
+                    routed = await self._reviewed_plan_labels(
+                        ctx,
+                        planned_task,
+                        assessment,
+                        pool,
+                        execution_id,
+                        placeable=bool(allowed & assigner.seat_labels),
+                    )
+                    allowed = allowed if routed is None else routed
+                labels = allowed & assigner.seat_labels
+                busy = (
+                    not labels
+                    and execution_id is not None
+                    and any(pool.is_dispatchable(s) for s in seats if s.label in allowed)
+                )
                 if labels:
                     eligible_labels[task_ref.id] = labels
                     # Build preferred_labels only for trivial tasks (FEAT-1047)
@@ -4744,31 +4757,26 @@ class SddCoderEngine:
         assessment: ComplexityAssessment,
         pool: ExecutionPool,
         execution_id: str,
-    ) -> Set[str]:
-        """Route seats of a reviewed repair/redispatch the ordinary eligibility rule cannot place (FEAT-1055).
+        *,
+        placeable: bool,
+    ) -> Optional[Set[str]]:
+        """Route seats of a task with a reviewed repair/redispatch, or ``None`` to plan it as usual (FEAT-1055).
 
-        Empty when the task has no such handoff. When the handoff's route has no dispatchable seat at all, it is
-        returned to review here: `plan()` would otherwise block the task and dispatch would never see it.
+        A route with no dispatchable seat is returned to review by dispatch when the task is `placeable` on its
+        ordinary seats. Otherwise it is returned here: `plan()` would block the task and dispatch would never see it.
 
         Raises:
             CoderFailure: from `_reviewed_seed` / `_return_handoff_to_review`.
         """
         seed = await self._reviewed_seed(ctx, task, execution_id)
         if not seed or seed["decision"] not in ("repair", "redispatch") or not seed["seat"]:
-            return set()
-        labels: Set[str] = set()
-        for native in (False, True):
-            labels |= await self._reviewed_route_labels(
-                ctx,
-                task.task_id,
-                seed["decision"],
-                seed["seat"],
-                pool,
-                execution_id,
-                assessment=assessment,
-                native=native,
-            )
+            return None
+        labels = await self._reviewed_route_labels(
+            ctx, task.task_id, seed["decision"], seed["seat"], pool, execution_id, assessment=assessment
+        )
         if not labels:
+            if placeable:
+                return None
             await self._return_handoff_to_review(
                 ctx,
                 task.task_id,
@@ -4892,32 +4900,25 @@ class SddCoderEngine:
         execution_id: Optional[str],
         *,
         assessment: Optional[ComplexityAssessment] = None,
-        native: Optional[bool] = None,
     ) -> Set[str]:
         """Seat labels that can actually dispatch a reviewed repair (original seat) or redispatch (any other).
 
-        Labels are limited to the kind the plan dispatches the task on (MCP or native). A repair of a standard
-        task may return to the plain seat that ran it, even with strong models set; a native standard task never
-        goes to a strong seat, since `prepare_native` has no escalation path. Empty means no dispatch can run it.
-        Labels are only seats the pool can admit: a busy seat counts, a suspended, excluded, probe-failed or
-        model-less one does not. A redispatch of a standard task held on a cheap or plain seat targets the next
-        rung of the automatic retry ladder, or a strong seat when no seat of that rung can be admitted.
+        Labels cover MCP and native seats: `plan()` places a reviewed task from this set, so the kind follows the
+        route. A repair of a standard task may return to the plain seat that ran it, even with strong models set; a
+        native standard task never goes to a strong seat, since `prepare_native` has no escalation path. Empty means
+        no dispatch can run it. Labels are only seats the pool can admit: a busy seat counts, a suspended, excluded,
+        probe-failed or model-less one does not. A redispatch of a standard task held on a cheap or plain seat targets
+        the next rung of the automatic retry ladder, or a strong seat when no seat of that rung can be admitted.
 
-        `plan()` passes `assessment` and `native` while it builds the plan; otherwise both come from the cached plan.
+        `plan()` passes the `assessment` it is building; otherwise it comes from the cached plan.
         """
-        planned = None
         if assessment is None:
             plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
             assessment = plan.assessments.get(task_id)
-            planned = next((t for c in plan.chunks for t in c.tasks if t.task_id == task_id), None)
         if assessment is None:
             return set()
         standard = assessment.classification == "standard"
         original = next((s for s in pool.seats if s.label == original_seat), None)
-        if planned is None and original is None:
-            return set()
-        if native is None:
-            native = planned.native if planned is not None else original.backend is None
         policy = self.roster.complexity
         ladder_seat = (
             original
@@ -4940,9 +4941,8 @@ class SddCoderEngine:
             s.label
             for s in pool.seats
             if (s.label == original_seat) == repair
-            and (s.backend is None) == native
             and ((repair and standard) or allowed is None or s.label in allowed)
-            and not (native and standard and is_strong_seat(s, policy))
+            and not (s.backend is None and standard and is_strong_seat(s, policy))
             and pool.is_dispatchable(s)
         }
 
@@ -4983,10 +4983,11 @@ class SddCoderEngine:
         uid = seed["uid"]
         try:
             record = await self._recovery.return_to_review(uid, execution_id, code=code, cause=cause)
-        except RecoveryReviewError as exc:
+        except (RecoveryReviewError, RecoveryCaptureError, OSError) as exc:
+            refusal = f"{exc.code}: {exc.message}" if isinstance(exc, RecoveryReviewError) else str(exc)
             raise CoderFailure(
                 "recovery_route_unavailable",
-                f"{cause}; the handoff of attempt {uid} cannot return to review ({exc.code}: {exc.message}); "
+                f"{cause}; the handoff of attempt {uid} cannot return to review ({refusal}); "
                 "end the execution with coder_end_execution and start a new one",
                 attempt_uid=uid,
             ) from exc
@@ -5026,8 +5027,15 @@ class SddCoderEngine:
                 f"{seed['seat']} (its route's seats are suspended, excluded, probe-failed or gone)"
             )
             await self._return_handoff_to_review(ctx, task.task_id, execution_id, seed, cause)
+        native = seat.backend is None
+        if not any((s.backend is None) == native for s in pool.seats if s.label in labels):
+            raise CoderFailure(
+                "plan_stale",
+                f"the reviewed {seed['decision']} of {task.task_id} now runs only on "
+                f"{'MCP' if native else 'native'} seats; call coder_plan again",
+            )
         chosen = await pool.select_free_seat(
-            kind="native" if seat.backend is None else "mcp", tried_seats=set(), eligible_labels=labels
+            kind="native" if native else "mcp", tried_seats=set(), eligible_labels=labels
         )
         if chosen is None:
             raise CoderFailure("seat_busy", "no eligible seat available for this reviewed decision")

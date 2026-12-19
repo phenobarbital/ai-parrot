@@ -1554,7 +1554,7 @@ class TestComplexityDispatchAdmission:
         assert (seat == held_seat) == (decision == "repair")
 
     async def test_reviewed_route_labels_match_dispatchable_seats(self, git_sandbox_feature, noop_probe):
-        """FEAT-1050: a plain repair is allowed with strong models set; labels never cross MCP/native kinds."""
+        """FEAT-1050: a plain repair is allowed with strong models set, on the held seat's own kind (FEAT-1055)."""
         import uuid
 
         worktree, _fb, base_path, _ix = git_sandbox_feature
@@ -1578,7 +1578,8 @@ class TestComplexityDispatchAdmission:
             )
 
         assert await labels("repair", "plain-a") == {"plain-a"}
-        assert await labels("repair", "native-strong") == set()
+        # The plan follows the route's kind, so a held native seat can be repaired although ordinary planning was MCP.
+        assert await labels("repair", "native-strong") == {"native-strong"}
         assert await labels("redispatch", "plain-a") == {"strong"}
 
     async def test_reviewed_route_labels_skip_undispatchable_seats(self, git_sandbox_feature, noop_probe):
@@ -3008,3 +3009,10 @@ async def test_whole_job_cancel_leaves_no_cancelled_attempts(git_sandbox_feature
         await job_task
 
     assert engine._cancelled_attempts == {}
+
+
+def test_delivery_syntax_error_does_not_suspend_the_model():
+    """An unparsable delivery is the code's failure; only a real banned import classifies as a fidelity fault."""
+    classify = SddCoderEngine._classify_failure_reason  # noqa: SLF001
+    assert classify(None, "DeliverySyntaxError: pkg/a.py:1: invalid syntax: x", "") is None
+    assert classify(None, "BannedImport: pkg/a.py:1: `requests` is banned", "") == "fidelity_violation"

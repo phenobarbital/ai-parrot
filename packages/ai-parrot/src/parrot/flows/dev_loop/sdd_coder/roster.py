@@ -528,10 +528,15 @@ def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> Lis
 class ChunkAssigner:
     """Distinct-seat chunking with a rotating start index (spec G2)."""
 
-    def __init__(self, seats: List[RosterSeat]) -> None:
+    def __init__(self, seats: List[RosterSeat], *, start: int = 0) -> None:
         if not seats:
             raise ValueError("ChunkAssigner needs at least one seat")
-        self._seats, self._start = list(seats), 0
+        self._seats, self._start = list(seats), start % len(seats)
+
+    @property
+    def start(self) -> int:
+        """Rotation position of the next chunk, so a rebuilt assigner can carry it on."""
+        return self._start
 
     @property
     def seat_labels(self) -> Set[str]:

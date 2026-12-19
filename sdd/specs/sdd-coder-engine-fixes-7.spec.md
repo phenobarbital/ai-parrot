@@ -125,6 +125,10 @@ The review findings and two of the items listed as Non-Goals above are fixed on 
   whose ordinary seats cannot be placed is planned on its route seats, or returned to review by `plan()` itself when
   the route has none (routing block `recovery_review_required`). A task whose eligible seats are only busy is blocked
   as `seat_busy`. `plan()` no longer raises `ValueError` for either.
+- **Seat kind**: the reviewed route covers MCP and native seats and `plan()` places the task from it, so a repair is
+  never voided because rotation pointed at the other kind. Dispatch reports `plan_stale` if the plan's kind no longer
+  has a route seat. A native standard task still never runs on a strong seat.
+- **Assigner cache**: a seat released after the assigner was built rejoins it, keeping the rotation position.
 - **Changed task contract** (was a Non-Goal): a repair/redispatch whose files left the contract returns to review with
   `recovery_scope_mismatch`. `adopt` / `salvage` handoffs keep the old refusal.
 - **Syntax errors** (was a Non-Goal): the import gate labels an unparsable delivery `DeliverySyntaxError:`, which does

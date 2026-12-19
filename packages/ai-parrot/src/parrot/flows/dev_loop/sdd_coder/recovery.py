@@ -1269,6 +1269,7 @@ class RecoveryStore:
             and prior.get("state") == "verified"
             and prior.get("snapshot_digest") == snapshot.digest
             and prior.get("request_id") == receipt.request_id
+            and prior.get("candidate_dir") == str(attempt_dir / f"candidate-{payload_digest[:16]}")
         ):
             return snapshot, directory, prior
         return snapshot, directory, None

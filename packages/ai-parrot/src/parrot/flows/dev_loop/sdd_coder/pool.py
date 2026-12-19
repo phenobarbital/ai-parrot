@@ -492,12 +492,13 @@ class ExecutionPool:
         constructor rejects that) -- an exhausted/all-suspended-or-busy pool
         is represented as `None`, not as an empty assigner or a raised error.
         """
-        if self._cached_assigner is not None:
-            return self._cached_assigner
         eligible = [seat for seat in self._seats if self.is_dispatchable(seat) and not self.is_busy(seat)]
+        cached = self._cached_assigner
+        if cached is not None and {seat.label for seat in eligible} <= cached.seat_labels:
+            return cached
         if not eligible:
             return None
-        self._cached_assigner = ChunkAssigner(eligible)
+        self._cached_assigner = ChunkAssigner(eligible, start=cached.start if cached is not None else 0)
         return self._cached_assigner
 
     def is_exhausted(self) -> bool:

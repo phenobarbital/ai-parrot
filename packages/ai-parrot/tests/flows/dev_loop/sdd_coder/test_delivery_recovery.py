@@ -2075,6 +2075,12 @@ async def test_plan_blocks_a_task_whose_only_eligible_seat_is_busy(git_sandbox_f
 
     assert [b.code for b in plan.routing_blocks if b.task_id == "TASK-0001"] == ["seat_busy"]
 
+    # Once the seat is released, a replan places the task: the cached assigner must not keep leaving it out.
+    pool = engine._executions[EXEC_ID]  # noqa: SLF001
+    await pool.release(next(iter(pool._admitted)))  # noqa: SLF001
+    plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    assert any(t.task_id == "TASK-0001" for c in plan.chunks for t in c.tasks), plan.routing_blocks
+
 
 async def test_changed_task_contract_returns_the_handoff_to_review(git_sandbox_feature, noop_probe) -> None:
     """A repair whose files left the task contract goes back to review instead of failing forever."""
@@ -2086,11 +2092,10 @@ async def test_changed_task_contract_returns_the_handoff_to_review(git_sandbox_f
     task_file.write_text(task_file.read_text("utf-8").replace("pkg/t1.py", "pkg/renamed.py"), "utf-8")
     _git("commit", "-am", "narrow the contract", cwd=worktree)
     plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
-    assert any(t.task_id == task.task_id for c in plan.chunks for t in c.tasks), plan.routing_blocks
 
-    with pytest.raises(CoderFailure) as raised:
-        await engine.run_chunk("demo", str(worktree), [task.task_id], execution_id=EXEC_ID)
-    assert raised.value.code == "recovery_review_required", str(raised.value)
+    block = next(b for b in plan.routing_blocks if b.task_id == task.task_id)
+    assert block.code == "recovery_review_required", block.message
+    assert block.details["attempt_uids"] == [task.attempt_uid]
     assert task.attempt_uid in await engine._recovery.pending_attempts()  # noqa: SLF001
 
 
@@ -2116,3 +2121,31 @@ async def test_return_to_review_survives_a_failed_receipt_void(tmp_path: Path, m
     await store.resolve(uid, OWNER, fresh, classify=_classify)
     transfer = await store.transfer(uid, OWNER, fresh, base_cwd=str(repo), current_ref="HEAD")
     assert transfer["request_id"] == "req-aaaa-again"
+
+
+async def test_reviewed_repair_is_planned_on_its_own_seat_kind(git_sandbox_feature, noop_probe) -> None:
+    """A rotation pointing at a native seat must not plan an MCP-held repair there and void the healthy handoff."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="a", backend="nova", model="model-a"),
+            RosterSeat(label="n", kind="native", model="haiku"),
+        ]
+    )
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = SddCoderEngine(
+        roster=roster, probe=noop_probe, worktree_base_path=str(base_path), dispatcher_builder=builder
+    )
+    task = await _recorded_handoff(engine, worktree, "repair", "req-kind-000001")
+
+    assigner = engine._executions[EXEC_ID].assigner()  # noqa: SLF001
+    for start in (0, 1):
+        assigner._start = start  # noqa: SLF001
+        plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+        planned = next(t for c in plan.chunks for t in c.tasks if t.task_id == task.task_id)
+        assert (planned.seat_label, planned.native) == ("a", False), plan.routing_blocks
+
+    builder.behaviour = {"nova": "verify_seed"}
+    job = await engine.run_chunk("demo", str(worktree), [task.task_id], execution_id=EXEC_ID)
+    retry = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert retry.outcome == "merged", retry.diagnostics
