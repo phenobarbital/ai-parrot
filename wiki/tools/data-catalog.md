@@ -165,7 +165,7 @@ curl -X POST http://<host>/api/v1/datacatalog \
     "tenant": "acme",
     "category": "finance",
     "data_type": "fact",
-    "confidentiality": "public",
+    "confidentiality": 0,
     "payload": {
       "kind": "query_slug",
       "name": "sales-summary",

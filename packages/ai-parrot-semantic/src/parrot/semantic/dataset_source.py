@@ -14,7 +14,12 @@ from parrot.auth import PermissionContext
 from parrot.auth.context import _pctx_var
 from parrot.datacatalog.caller import current_caller
 from parrot.datacatalog.catalog import CatalogView, DataCatalog
-from parrot.datacatalog.models import CatalogAccessDenied, ResolvedEntry, SemanticPublication
+from parrot.datacatalog.models import (
+    CatalogAccessDenied,
+    ResolvedEntry,
+    SemanticPublication,
+    physical_table_identity,
+)
 from parrot.tools.dataset_manager.sources.base import DataSource
 
 from .context import bind_semantic_context, current_pctx
@@ -26,11 +31,6 @@ from .toolkit import SemanticLayerToolkit
 QUERY_FIELDS: frozenset[str] = frozenset(
     {"metrics", "dimensions", "time_dimensions", "filters", "order_by", "limit", "offset", "saved_query"}
 )
-
-
-def _physical_identity(table: str) -> str:
-    """Return the comparison identity of one physical table name."""
-    return table.lower().removeprefix("public.")
 
 
 def validate_publication(toolkit: SemanticLayerToolkit, publication: SemanticPublication) -> None:
@@ -50,8 +50,8 @@ def validate_publication(toolkit: SemanticLayerToolkit, publication: SemanticPub
     loaded = toolkit._models.get(publication.model)
     if loaded is None:
         raise ValueError("Publication references a model that is not loaded")
-    graph = [_physical_identity(table) for table in loaded.schema.tables]
-    mapped = [_physical_identity(table) for table in publication.tables]
+    graph = [physical_table_identity(table) for table in loaded.schema.tables]
+    mapped = [physical_table_identity(table) for table in publication.tables]
     if len(set(graph)) != len(graph) or len(set(mapped)) != len(mapped):
         raise ValueError("Publication or model graph has an ambiguous physical table name")
     if set(graph) != set(mapped):
@@ -98,10 +98,10 @@ class SemanticBinding(BaseModel):
             raise CatalogAccessDenied("Governed plan belongs to another subject")
 
         available = {
-            _physical_identity(table)
+            physical_table_identity(table)
             for table in view.tables(driver=plan.driver, connection_env=self.connection_env)
         }
-        if not plan.tables or any(_physical_identity(table) not in available for table in plan.tables):
+        if not plan.tables or any(physical_table_identity(table) not in available for table in plan.tables):
             raise CatalogAccessDenied("Governed plan reads a table outside the semantic binding")
 
         authorized = view.authorize_sql(

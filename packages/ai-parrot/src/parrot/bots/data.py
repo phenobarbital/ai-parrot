@@ -946,8 +946,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         """Scope one call before the snapshot-policy check; pin adopted versions only when snapshots are enabled.
 
         A bound session manager (scoped chat) is used in place. A direct call gets a private mirror manager
-        and REPL clone whenever the agent declares a catalog, with snapshot caching on or off, so concurrent
-        direct calls never share rows, bound frames or REPL state. Redirects, scope and pins unwind in
+        and REPL clone when the agent declares a catalog and either uses snapshot caching or declares semantic
+        requirements, so concurrent direct calls never share rows, bound frames or REPL state. Other catalog
+        agents keep using their own manager, so fetched and runtime-added datasets persist between calls. Redirects, scope and pins unwind in
         ``finally`` on every exit path, including cancellation.
         """
         policy = self._effective_cache_policy()
@@ -959,7 +960,11 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             if session_dm is not None:
                 manager = session_dm
             else:
-                if not isinstance(own, DatasetManager) or self._own_data_catalog() is None:
+                if (
+                    not isinstance(own, DatasetManager)
+                    or self._own_data_catalog() is None
+                    or not (snapshots or own._semantic_requirements)
+                ):
                     yield
                     return
                 manager = await self._build_direct_mirror(own)

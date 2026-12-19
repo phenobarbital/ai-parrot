@@ -27,6 +27,7 @@ from .models import (
     CatalogGrant,
     Confidentiality,
     ResolvedEntry,
+    physical_table_identity,
 )
 from .pg import PgCatalogStore
 from .store import CatalogStore
@@ -434,24 +435,6 @@ class DataCatalog:
             self._bound_lru(caches.rows)
         return cached_rows
 
-    async def _fresh_guard_keys(
-        self,
-    ) -> tuple[frozenset[tuple[str | None, str]], frozenset[tuple[str, str | None, str, str]]]:
-        """Read slug identities and shared guard keys straight from the store.
-
-        Semantic checks must observe permission changes immediately, so this path never
-        reads or fills the shared caches and never joins an in-flight cache load.
-        """
-        return await self._load_slug_keys()
-
-    async def _fresh_rows(self, effective_tenants: frozenset[str]) -> tuple[CatalogEntry, ...]:
-        """Read active, grant-filtered rows straight from the store.
-
-        Like :meth:`_fresh_guard_keys`, this bypasses the shared row cache and its
-        in-flight joins so one caller's fresh read never evicts another's warm state.
-        """
-        return await self._load_rows(effective_tenants)
-
     async def _caller_clearance(self, caller: CallerScope) -> Confidentiality:
         """Resolve clearance per call, failing closed for anonymous or resolver errors."""
         if caller.anonymous:
@@ -487,14 +470,14 @@ class DataCatalog:
         to :meth:`resolve`; a failed store read raises and grants nothing. Ordinary
         resolution is untouched: a fresh read never evicts other callers' warm state.
         """
-        catalogued_slugs, shared_tables = await self._fresh_guard_keys()
+        catalogued_slugs, shared_tables = await self._load_slug_keys()  # store read: no shared cache
         grant_tenant = self.grant.tenant if self.grant is not None else None
         active_tenant = grant_tenant if grant_tenant is not None else caller.active_tenant
         effective_tenants = caller.effective_tenants(grant_tenant)
         if active_tenant is not None and not effective_tenants:
             return CatalogView((), catalogued_slugs, shared_tables)
 
-        rows = await self._fresh_rows(effective_tenants)
+        rows = await self._load_rows(effective_tenants)  # store read: no shared cache
         return await self._select_view(caller, rows, catalogued_slugs, shared_tables, effective_tenants)
 
     async def _select_view(
@@ -621,9 +604,9 @@ class DataCatalog:
                 raise denied
             if resolved.tenant is not None and resolved.tenant not in effective_tenants:
                 raise denied
-            if payload.table.lower().removeprefix("public.") != physical_name.lower().removeprefix("public."):
+            if physical_table_identity(payload.table) != physical_table_identity(physical_name):
                 raise denied  # the mapped entry covers a different physical table
-            identity = payload.table.lower().removeprefix("public.")
+            identity = physical_table_identity(payload.table)
             if identity in sql_identities:
                 raise denied  # duplicate SQL identity after normalization
             sql_identities.add(identity)
@@ -679,11 +662,11 @@ class CatalogView:
 
     def _shared_keys(self, driver: str, connection_env: str | None, table: str) -> set[str]:
         """Return the tenant columns of the global templates covering one physical table."""
-        wanted = (_normalize_driver(driver), connection_env, table.lower().removeprefix("public."))
+        wanted = (_normalize_driver(driver), connection_env, physical_table_identity(table))
         return {
             key
             for name, env, shared, key in self._shared_tables
-            if (name, env, shared.removeprefix("public.")) == wanted
+            if (name, env, physical_table_identity(shared)) == wanted
         }
 
     def shared_slug_keys(self, slug: str, source_tenant: str | None) -> set[str]:

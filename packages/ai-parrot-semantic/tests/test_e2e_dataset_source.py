@@ -616,3 +616,102 @@ async def test_semantic_catalog_slower_fetch_never_overwrites_newer(
         release.set()
         assert (await older).get("error_code") == "dataset_unavailable"
         assert await _rows(session) == [{"region": "eu", "revenue": 12.5}]
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_connection_value_change_drops_rows(
+    models_dir: Path, duckdb_warehouse: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Rows loaded from one target stop being readable once the variable points somewhere else."""
+    from parrot.bots.data import PandasAgent
+
+    toolkit = _toolkit(models_dir, duckdb_warehouse, monkeypatch)
+    monkeypatch.setenv("SEMANTIC_E2E_DSN", str(duckdb_warehouse))
+    store, _publication = await _declared_catalog(toolkit)
+    shared = _agent_manager(store, toolkit, _declarations("inline", tmp_path / "assets"))
+    async with _acting_as(_context("first", "eu")):
+        session = await PandasAgent._build_direct_mirror(None, shared)
+        assert (await session.fetch_dataset("alias", conditions=_Q)).get("error") is None
+        assert await _rows(session)
+        monkeypatch.setenv("SEMANTIC_E2E_DSN", str(tmp_path / "other.duckdb"))
+        async with session._semantic_operation():
+            assert session._datasets["alias"]._df is None
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_denied_alias_is_dropped_and_repl_stays_usable(
+    models_dir: Path, duckdb_warehouse: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After a policy revocation the alias is not listed and unrelated code still runs."""
+    from parrot.bots.data import PandasAgent
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    repl = PythonPandasTool()
+    guard = _SubjectGuard()
+    toolkit = _toolkit(models_dir, duckdb_warehouse, monkeypatch, guard=guard)
+    monkeypatch.setenv("SEMANTIC_E2E_DSN", str(duckdb_warehouse))
+    store, _publication = await _declared_catalog(toolkit)
+    shared = _agent_manager(store, toolkit, _declarations("inline", tmp_path / "assets"))
+    async with _acting_as(_context("first", "eu")):
+        session = await PandasAgent._build_direct_mirror(None, shared)
+        repl._dataset_manager = session
+        assert (await session.fetch_dataset("alias", conditions=_Q)).get("error") is None
+        assert "12.500" in str(await repl._execute("print(alias.to_dict('records'))"))
+        guard.revoked.add("first")
+        await repl._execute("print(1)")  # the call that observes the revocation
+        assert "alias" not in await session.list_available()
+        assert "4242" in str(await repl._execute("print(4200 + 42)"))
+
+
+@pytest.mark.asyncio
+async def test_semantic_worker_calls_are_serialised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent REPL calls on one tool never run inside the shared worker at the same time."""
+    from parrot.tools.pythonpandas import PythonPandasTool
+
+    repl = PythonPandasTool()
+    repl._dataset_manager = DatasetManager()
+    running: list[int] = [0, 0]  # current, peak
+
+    async def fake(self, code: str, debug: bool = False, **kwargs) -> str:
+        running[0] += 1
+        running[1] = max(running)
+        await asyncio.sleep(0.02)
+        running[0] -= 1
+        return code
+
+    monkeypatch.setattr(PythonPandasTool.__mro__[1], "_execute", fake)
+    assert await asyncio.gather(repl._execute_semantic("a", False), repl._execute_semantic("b", False)) == ["a", "b"]
+    assert running[1] == 1
+
+
+@pytest.mark.asyncio
+async def test_direct_call_without_semantic_requirements_keeps_the_agent_manager() -> None:
+    """A catalog agent with no requirements and no snapshots gets no per-call mirror."""
+    from parrot.bots.data import PandasAgent
+
+    built: list[DatasetManager] = []
+
+    async def build(own: DatasetManager) -> DatasetManager:
+        built.append(own)
+        raise AssertionError("no mirror expected")
+
+    agent = SimpleNamespace(
+        _agent_dataset_manager=DatasetManager(),
+        _effective_cache_policy=lambda: None,
+        _bound_session_dataset_manager=lambda: None,
+        _own_data_catalog=object,
+        _build_direct_mirror=build,
+    )
+    async with PandasAgent._catalog_snapshot_operation(agent):
+        pass
+    assert not built
+
+
+def test_semantic_requirement_rejects_timezone_default() -> None:
+    """``timezone`` is not a query field, so it is refused at configuration instead of disabling the alias."""
+    from parrot.tools.dataset_manager.config import SemanticRequirement
+
+    with pytest.raises(ValueError, match="timezone"):
+        SemanticRequirement(
+            kind="semantic", name="alias", catalog_ref="ref", default_query={"metrics": ["x"], "timezone": "UTC"}
+        )

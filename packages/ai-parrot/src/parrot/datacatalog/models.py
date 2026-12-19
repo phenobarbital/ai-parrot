@@ -10,6 +10,11 @@ from typing import Annotated, Any, Final, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+def physical_table_identity(table: str) -> str:
+    """Return the comparison identity of a physical table name (case-folded, without ``public.``)."""
+    return table.lower().removeprefix("public.")
+
+
 class Confidentiality(IntEnum):
     """Increasing access clearance."""
 
@@ -91,7 +96,7 @@ class SemanticPublication(BaseModel):
             raise ValueError("Semantic publication table names must be SQL identifiers")
         if any(re.fullmatch(r"\S+", entry_id) is None for entry_id in self.tables.values()):
             raise ValueError("Semantic publication dependencies must be catalog entry ids")
-        identities = {table.lower().removeprefix("public.") for table in self.tables}
+        identities = {physical_table_identity(table) for table in self.tables}
         if len(identities) != len(self.tables) or len(set(self.tables.values())) != len(self.tables):
             raise ValueError("Semantic publication repeats a physical table identity")
         return self

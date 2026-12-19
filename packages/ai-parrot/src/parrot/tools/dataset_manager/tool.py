@@ -11,8 +11,12 @@ Provides:
 
 from __future__ import annotations
 import contextlib
+import hashlib
+import hmac
 import io
+import os
 import re
+import secrets
 import time
 import weakref
 import warnings
@@ -254,6 +258,16 @@ _refresh_snapshot_holder: ContextVar[Optional[_RefreshSnapshotHolder]] = Context
     "dataset_manager_refresh_snapshot_holder", default=None
 )
 _UNSET_REFRESH_SNAPSHOT = object()
+
+
+# Process-private: comparison tokens are meaningless outside this process and are never stored.
+_CONNECTION_TOKEN_KEY = secrets.token_bytes(32)
+
+
+def _connection_token(connection_env: str) -> str:
+    """Return a keyed digest of the value behind ``connection_env``, to detect a changed target."""
+    value = os.environ.get(connection_env, "").strip()
+    return hmac.new(_CONNECTION_TOKEN_KEY, value.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 class _SemanticScope:
@@ -2322,8 +2336,8 @@ class DatasetManager(AbstractToolkit):
     async def _semantic_authority(self, alias: str, source: Any) -> str:
         """Digest the live authority behind one bound alias, rechecking access.
 
-        Covers the caller, publication and table versions, connection target, host toolkit,
-        model and policy digests. PBAC is evaluated again even when every digest is equal.
+        Covers the caller, publication and table versions, connection name and value (as a
+        process-private keyed token), host toolkit, compiler, model and policy digests. PBAC is evaluated again even when every digest is equal.
 
         Raises:
             CatalogAccessDenied: If the publication is gone, hidden or changed.
@@ -2350,6 +2364,8 @@ class DatasetManager(AbstractToolkit):
                 binding.connection_env,
                 loaded.model_digest,
                 loaded.policy_digest,
+                loaded.compiler_version,
+                _connection_token(binding.connection_env),
                 str(self._semantic_generation),
             )
         )
@@ -5811,7 +5827,9 @@ class DatasetManager(AbstractToolkit):
                     semantic_meta = dict(df.attrs.get("semantic") or {})
                 except Exception as exc:  # noqa: BLE001 - no exception detail reaches the agent
                     self.logger.warning("fetch_dataset '%s' semantic fetch failed (%s)", name, type(exc).__name__)
-                    if type(exc).__name__ == "SemanticValidationError":
+                    from parrot.semantic.errors import SemanticValidationError
+
+                    if isinstance(exc, SemanticValidationError):
                         return invalid
                     return unavailable
                 return await self._finish_fetch(resolved, entry, df, semantic_meta, None)
