@@ -5810,9 +5810,7 @@ class DatasetManager(AbstractToolkit):
                     df = await self.materialize(resolved, force_refresh=True, **params)
                     semantic_meta = dict(df.attrs.get("semantic") or {})
                 except Exception as exc:  # noqa: BLE001 - no exception detail reaches the agent
-                    self.logger.warning(
-                        "fetch_dataset '%s' semantic fetch failed (%s)", name, type(exc).__name__
-                    )
+                    self.logger.warning("fetch_dataset '%s' semantic fetch failed (%s)", name, type(exc).__name__)
                     if type(exc).__name__ == "SemanticValidationError":
                         return invalid
                     return unavailable
