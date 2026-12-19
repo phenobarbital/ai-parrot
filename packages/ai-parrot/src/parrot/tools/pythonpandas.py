@@ -5,7 +5,6 @@ import contextvars
 from contextvars import ContextVar
 from types import TracebackType
 from typing import Optional, Dict, Any, Iterator, List, Mapping, TYPE_CHECKING
-import asyncio
 import pandas as pd
 from parrot._imports import lazy_import
 from .abstract import AbstractTool
