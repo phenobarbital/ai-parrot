@@ -412,9 +412,37 @@ def eligible_seats(
     Never matches a seat nickname or an inferred alias, and never overrides
     seat availability or suspension: `seats` is expected to already be the
     caller's available/unsuspended subset.
+
+    FEAT-1047 (spec §2, AC3): for a `standard` task a cheap seat is admitted
+    only under its individual ceiling -- the per-identity `max_points` when
+    set (an explicit zero narrows the identity to fully measured zero-point
+    tasks), otherwise the policy-wide `cheap_max_points` -- compared against
+    the assessment's `total_points` with an explicit ``is not None`` check,
+    so a configured ceiling of 0 still admits measured zeroes while an
+    unconfigured (None) ceiling admits nothing. The ceiling is enforced with
+    the same fail-closed rule dispatch-time admission uses: preference is a
+    subset of permission and never bypasses it.
     """
     if assessment.classification == "standard":
-        return [seat for seat in seats if not is_strong_seat(seat, policy)]
+        out: List[RosterSeat] = []
+        for seat in seats:
+            if is_strong_seat(seat, policy):
+                continue
+            backend = "native" if seat.kind == "native" else (seat.backend or "")
+            identity = next(
+                (
+                    cm
+                    for cm in policy.cheap_models
+                    if (cm.backend, cm.model) == (backend, seat.model or "")
+                ),
+                None,
+            )
+            if identity is not None:
+                ceiling = identity.max_points if identity.max_points is not None else policy.cheap_max_points
+                if ceiling is None or assessment.total_points > ceiling:
+                    continue
+            out.append(seat)
+        return out
 
     strong_keys = {(sm.backend, sm.model) for sm in policy.strong_models}
     out: List[RosterSeat] = []
@@ -473,6 +501,7 @@ class ChunkAssigner:
         task_files: Dict[str, str],
         *,
         eligible_labels: Optional[Dict[str, Set[str]]] = None,
+        preferred_labels: Optional[Dict[str, Set[str]]] = None,
     ) -> List[PlanChunk]:
         """Sort by id; each exclusive task alone first, then shared chunk k = shared[k*n:(k+1)*n];
         task j ↦ seats[(start+j) % n]; start
@@ -488,6 +517,16 @@ class ChunkAssigner:
         next task's only eligible seats are already used in the current chunk,
         that chunk is closed early and a new one (on the next rotation) continues
         with that task, rather than ever dispatching it to an ineligible seat.
+
+        `preferred_labels` (FEAT-1047, spec §2: trivial standard tasks prefer a
+        cheap seat), when given, maps a task's ID to the seat labels it prefers.
+        Preference is a subset of permission and never bypasses it: at each seat
+        search the unused ``preferred ∩ allowed`` seats are scanned first, in the
+        same cyclic rotation order, and only when that intersection is empty does
+        the ordinary unused-allowed pass run -- so an occupied cheap seat never
+        closes a chunk while free plain capacity remains, and a preferred label
+        outside the allowed set is never assigned. An empty preferred set means
+        "no preference", never "unrestricted".
         """
         if eligible_labels is not None:
             for task in wave:
@@ -509,7 +548,8 @@ class ChunkAssigner:
             used_labels: Set[str] = set()
             for task in batch:
                 allowed = eligible_labels.get(task.id) if eligible_labels is not None else None
-                seat = self._next_seat(used_labels, allowed)
+                preferred = preferred_labels.get(task.id) if preferred_labels is not None else None
+                seat = self._preferred_seat(used_labels, allowed, preferred)
                 if seat is None and planned_tasks:
                     # No unused eligible seat left in this chunk: close it and
                     # retry this task against a freshly-rotated, empty chunk
@@ -518,7 +558,7 @@ class ChunkAssigner:
                     self._start = (self._start + 1) % n
                     planned_tasks = []
                     used_labels = set()
-                    seat = self._next_seat(used_labels, allowed)
+                    seat = self._preferred_seat(used_labels, allowed, preferred)
                 if seat is None:
                     raise ValueError(f"no eligible seat available for task {task.id!r}")
                 planned_tasks.append(
@@ -550,6 +590,27 @@ class ChunkAssigner:
                 continue
             return candidate
         return None
+
+    def _preferred_seat(
+        self, used_labels: Set[str], allowed: Optional[Set[str]], preferred: Optional[Set[str]]
+    ) -> Optional[RosterSeat]:
+        """First unused preferred ∩ allowed seat, else the ordinary unused allowed seat.
+
+        Preference is a subset of permission (FEAT-1047, spec §2): the preferred
+        scan is restricted to the same `allowed` set the ordinary pass uses, so a
+        preferred label outside the eligible set is never assigned, and an empty
+        intersection falls through to the ordinary pass instead of closing the
+        chunk while free plain capacity remains. Both passes keep the cyclic
+        cursor's rotation order; `self._start` is untouched here -- it advances
+        only when `assign` closes a chunk.
+        """
+        if preferred:
+            narrowed = preferred if allowed is None else (preferred & allowed)
+            if narrowed:
+                seat = self._next_seat(used_labels, narrowed)
+                if seat is not None:
+                    return seat
+        return self._next_seat(used_labels, allowed)
 
     def retry_seat(
         self, failed_label: str, exclude: Set[str], *, eligible_labels: Optional[Set[str]] = None
