@@ -9,12 +9,16 @@ host -> worker delivery via `WorkerHandle.inject_dataframe()`.
 
 from __future__ import annotations
 
+import asyncio
+import glob
 import logging
+import threading
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from parrot.tools.repl_worker import transport as transport_module
 from parrot.tools.repl_worker.handle import WorkerHandle
 from parrot.tools.repl_worker.protocol import WorkerConfig
 from parrot.tools.repl_worker.transport import (
@@ -106,13 +110,65 @@ class TestWorkerHandleInjectDataframe:
 
     async def test_no_shm_leaks_after_inject(self, real_worker_config, sample_df, repl_output_dir):
         """The host unlinks the shm block once the worker has ack'd (no leaks)."""
-        import glob
-
         before = set(glob.glob("/dev/shm/*"))
         handle = WorkerHandle(real_worker_config, output_dir=str(repl_output_dir))
         await handle.start()
         try:
             await handle.inject_dataframe("my_df", sample_df)
+        finally:
+            await handle.kill()
+        after = set(glob.glob("/dev/shm/*"))
+        assert after - before == set(), f"leaked shm segments: {after - before}"
+
+    async def test_cancelled_encode_unlinks_late_segment(self, real_worker_config, sample_df, repl_output_dir):
+        """A caller cancelled during encode leaves no shared-memory block behind (FEAT-1046 M2/AC6)."""
+        handle = WorkerHandle(real_worker_config, output_dir=str(repl_output_dir))
+        entered = threading.Event()
+        release = threading.Event()
+        real_encode = transport_module.encode_dataframe
+
+        def gated_encode(df, name, *, strict=False, max_bytes=None):
+            entered.set()
+            assert release.wait(timeout=30)
+            return real_encode(df, name, strict=strict, max_bytes=max_bytes)
+
+        before = set(glob.glob("/dev/shm/*"))
+        original = transport_module.encode_dataframe
+        transport_module.encode_dataframe = gated_encode
+        try:
+            task = asyncio.create_task(handle.inject_dataframe("my_df", sample_df))
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(None, entered.wait, 30)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            release.set()
+            # The late block is unlinked by the done-callback; give it a moment.
+            for _ in range(200):
+                if set(glob.glob("/dev/shm/*")) - before == set():
+                    break
+                await asyncio.sleep(0.01)
+            assert set(glob.glob("/dev/shm/*")) - before == set(), "a cancelled encode leaked a shm segment"
+        finally:
+            transport_module.encode_dataframe = original
+            await handle.kill()
+
+    async def test_request_construction_failure_unlinks_segment(
+        self, real_worker_config, sample_df, repl_output_dir, monkeypatch
+    ):
+        """An InjectDfRequest error unlinks the segment and propagates the original error (FEAT-1046 M2/AC6)."""
+        import parrot.tools.repl_worker.handle as handle_module
+
+        def bad_request(**kwargs):
+            raise TypeError("request construction refused by test")
+
+        monkeypatch.setattr(handle_module, "InjectDfRequest", bad_request)
+        before = set(glob.glob("/dev/shm/*"))
+        handle = WorkerHandle(real_worker_config, output_dir=str(repl_output_dir))
+        await handle.start()
+        try:
+            with pytest.raises(TypeError, match="request construction refused by test"):
+                await handle.inject_dataframe("my_df", sample_df)
         finally:
             await handle.kill()
         after = set(glob.glob("/dev/shm/*"))

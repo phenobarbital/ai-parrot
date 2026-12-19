@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import contextvars
 import functools
 import json
 import logging
@@ -319,39 +320,70 @@ class WorkerHandle:
         return self._proc is not None and self._proc.poll() is None
 
     async def start(self) -> None:
-        """Spawn the worker process (spawn-only — never fork, see spec)."""
+        """Spawn the worker process (spawn-only — never fork, see spec).
+
+        Owns every raw pipe descriptor until it is either closed or adopted
+        by a file object: a partial ``os.pipe()`` failure, a ``Popen`` error
+        or a cancellation closes every still-owned descriptor exactly once
+        and re-raises the original error (FEAT-1046 M2/AC6). A caller
+        cancelled while the executor spawn job is still running keeps the
+        job's result reachable: the late child is killed and reaped by
+        :meth:`_reap_late_spawn`, joined by :meth:`kill`.
+        """
         loop = asyncio.get_event_loop()
-        to_worker_r, to_worker_w = os.pipe()
-        from_worker_r, from_worker_w = os.pipe()
+        owned: list[int] = []
+        try:
+            to_worker_r, to_worker_w = os.pipe()
+            owned += [to_worker_r, to_worker_w]
+            from_worker_r, from_worker_w = os.pipe()
+            owned += [from_worker_r, from_worker_w]
 
-        argv = [
-            sys.executable,
-            "-m",
-            "parrot.tools.repl_worker.worker",
-            self._config.model_dump_json(),
-            str(to_worker_r),
-            str(from_worker_w),
-        ]
-        if self._output_dir is not None or self._repl_kwargs:
-            argv.append(self._output_dir or "")
-        if self._repl_kwargs:
-            argv.append(json.dumps(self._repl_kwargs))
+            argv = [
+                sys.executable,
+                "-m",
+                "parrot.tools.repl_worker.worker",
+                self._config.model_dump_json(),
+                str(to_worker_r),
+                str(from_worker_w),
+            ]
+            if self._output_dir is not None or self._repl_kwargs:
+                argv.append(self._output_dir or "")
+            if self._repl_kwargs:
+                argv.append(json.dumps(self._repl_kwargs))
 
-        def _spawn() -> subprocess.Popen:
-            return subprocess.Popen(  # noqa: S603 - trusted, fixed argv; spawn-only per spec
-                argv,
-                pass_fds=(to_worker_r, from_worker_w),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
+            def _spawn() -> subprocess.Popen:
+                return subprocess.Popen(  # noqa: S603 - trusted, fixed argv; spawn-only per spec
+                    argv,
+                    pass_fds=(to_worker_r, from_worker_w),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
 
-        self._proc = await loop.run_in_executor(self._executor, _spawn)
-        # The parent doesn't need the child's ends of either pipe.
-        os.close(to_worker_r)
-        os.close(from_worker_w)
-        self._to_worker = os.fdopen(to_worker_w, "wb", buffering=0)
-        self._from_worker = os.fdopen(from_worker_r, "rb", buffering=0)
-        logger.debug("WorkerHandle: spawned worker pid=%s", self._proc.pid)
+            spawn_future = loop.run_in_executor(self._executor, _spawn)
+            try:
+                # Shielded: a cancelled caller must not cancel the executor
+                # job itself — the child it returns still has to be reaped.
+                self._proc = await asyncio.shield(spawn_future)
+            except asyncio.CancelledError:
+                self._late_spawn_task = loop.create_task(
+                    self._reap_late_spawn(spawn_future), context=contextvars.Context()
+                )
+                raise
+            # The parent doesn't need the child's ends of either pipe.
+            os.close(to_worker_r)
+            owned.remove(to_worker_r)
+            os.close(from_worker_w)
+            owned.remove(from_worker_w)
+            self._to_worker = os.fdopen(to_worker_w, "wb", buffering=0)
+            owned.remove(to_worker_w)  # adopted by the file object
+            self._from_worker = os.fdopen(from_worker_r, "rb", buffering=0)
+            owned.remove(from_worker_r)  # adopted by the file object
+            logger.debug("WorkerHandle: spawned worker pid=%s", self._proc.pid)
+        except BaseException:
+            for fd in owned:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            raise
 
         # Continuously drain stdout/stderr so their OS pipe buffers never
         # fill (code-review fix): nothing else reads these while the worker
@@ -361,14 +393,14 @@ class WorkerHandle:
         # blocks indefinitely — previously only ever "recovered" by the
         # HOST's deadline SIGKILL on some later, unrelated exec() call,
         # misreported as an ordinary timeout instead of a stdio deadlock.
-        self._stdio_task = loop.create_task(self._drain_stdio())
+        self._stdio_task = loop.create_task(self._drain_stdio(), context=contextvars.Context())
 
         # FEAT-521 (G1): start continuous host-side observation right after
         # the stdio drain task, spawn until kill. `_on_observer_hard_breach`
         # is awaited exactly once by the observer the first time a sample
         # crosses `memory_hard_limit_bytes`.
         self.observer = ProcessObserver(self._proc.pid, self._config, on_hard_breach=self._on_observer_hard_breach)
-        self._observer_task = loop.create_task(self.observer.run())
+        self._observer_task = loop.create_task(self.observer.run(), context=contextvars.Context())
 
         # FEAT-500 (G1): arm the readiness handshake. `start()` still returns
         # as soon as the process is spawned — it is `_send()` and
@@ -376,12 +408,32 @@ class WorkerHandle:
         # request is ever written to a still-booting worker and no spare is
         # ever counted as prewarmed before it can serve.
         self._ready = loop.create_future()
-        self._ready_task = loop.create_task(self._await_ready())
+        self._ready_task = loop.create_task(self._await_ready(), context=contextvars.Context())
         # FEAT-521 (G2): optional early bootstrap failure when the observer
         # sees a sustained CPU-flat stall before `bootstrap_stall_ms` — a
         # no-op task (never started) when that budget is 0 (disabled).
         if self._config.bootstrap_stall_ms > 0:
-            self._bootstrap_stall_task = loop.create_task(self._watch_bootstrap_stall())
+            self._bootstrap_stall_task = loop.create_task(self._watch_bootstrap_stall(), context=contextvars.Context())
+
+    async def _reap_late_spawn(self, spawn_future: asyncio.Future) -> None:
+        """Kill and reap a child whose spawn completed after its caller was cancelled.
+
+        Awaits the shielded executor spawn job (its exception is suppressed —
+        the cancelled caller already owns the error path), and when the job
+        did return a live child, kills and waits for it on
+        ``self._lifecycle_executor`` — never on ``self._executor``, whose
+        threads may be parked on the very blocking reads a kill exists to
+        interrupt (deadlock note on the attribute in :meth:`__init__`).
+        """
+        try:
+            proc = await spawn_future
+        except Exception:  # noqa: BLE001 - the spawn failed; nothing to reap
+            return
+        if proc.poll() is not None:
+            return  # already exited on its own
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(self._lifecycle_executor, proc.kill)
+        await loop.run_in_executor(self._lifecycle_executor, proc.wait)
 
     async def _await_ready(self) -> None:
         """Read the worker's first frame and resolve the readiness future.
@@ -1105,20 +1157,47 @@ class WorkerHandle:
         # Encoding is CPU/memory-bound (Arrow conversion + a shm copy) — run
         # it off the event loop (Key Constraint). A strict refusal raises
         # out of here, before any block exists to leak.
-        encoded = await loop.run_in_executor(
+        encode_future = loop.run_in_executor(
             self._executor,
             functools.partial(encode_dataframe, df, name, strict=strict, max_bytes=max_bytes),
         )
-        request = InjectDfRequest(
-            name=name,
-            format=encoded.format,
-            shm_name=encoded.shm_name,
-            size=encoded.size,
-            payload=encoded.payload,
-            strict=strict,
-            envelope=envelope,
-        )
         try:
+            # Shielded: a cancelled caller must not cancel the executor job
+            # itself — a block it creates after the caller left still has to
+            # be unlinked (FEAT-1046 M2/AC6).
+            encoded = await asyncio.shield(encode_future)
+        except asyncio.CancelledError:
+
+            def _unlink_late_block(future: asyncio.Future) -> None:
+                """Unlink a block created after the caller was cancelled, exactly once."""
+                try:
+                    result = future.result()
+                except Exception:  # noqa: BLE001 - the encode failed; no block to free
+                    return
+                if result.shm_name is None:
+                    return
+                try:
+                    # Direct call, never run_in_executor: this callback can
+                    # fire after the executor was already shut down, and a
+                    # refused submission would strand the block.
+                    unlink_shm(result.shm_name)
+                except Exception:  # noqa: BLE001 - cleanup must never raise
+                    pass
+
+            encode_future.add_done_callback(_unlink_late_block)
+            raise
+        try:
+            # Request construction sits INSIDE the unlink try: a validation
+            # error here must free the segment too, not strand it.
+            request = InjectDfRequest(
+                name=name,
+                format=encoded.format,
+                shm_name=encoded.shm_name,
+                size=encoded.size,
+                payload=encoded.payload,
+                strict=strict,
+                envelope=envelope,
+            )
             await self._send(request, timeout_s=self._namespace_timeout_s)
         finally:
             if encoded.shm_name is not None:
@@ -1226,6 +1305,14 @@ class WorkerHandle:
         by that same handler. Only the OS-level kill matters for
         correctness; the stream-close below is opportunistic cleanup.
         """
+        # FEAT-1046 M2/AC6: a start() cancelled mid-spawn left a retained
+        # reaper task behind — join it first so owner shutdown leaves zero
+        # children and zero owned tasks.
+        late = getattr(self, "_late_spawn_task", None)
+        if late is not None:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await asyncio.shield(late)
+            self._late_spawn_task = None
         await self._kill_process()
         # FEAT-500 (AC12): leave no readiness task and no parked reply behind.
         if self._ready_task is not None:
