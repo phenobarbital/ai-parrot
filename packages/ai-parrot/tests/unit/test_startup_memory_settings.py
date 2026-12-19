@@ -259,7 +259,9 @@ def test_resolution_reports_provenance(monkeypatch, tmp_path, caplog):
     class StopConstruction(Exception):
         pass
 
-    monkeypatch.setattr(data_module, "PythonPandasTool", lambda *args, **kwargs: (_ for _ in ()).throw(StopConstruction))
+    monkeypatch.setattr(
+        data_module, "PythonPandasTool", lambda *args, **kwargs: (_ for _ in ()).throw(StopConstruction)
+    )
     monkeypatch.setattr(data_module, "secure_path", lambda *args, **kwargs: tmp_path / "reports")
     with caplog.at_level(logging.INFO), pytest.raises(StopConstruction):
         ConfiguredPandasAgent(
