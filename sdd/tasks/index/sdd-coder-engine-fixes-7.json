@@ -44,14 +44,14 @@
       "feature_id": "FEAT-1055",
       "feature": "sdd-coder-engine-fixes-7",
       "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: first task; owns pool.py is_dispatchable/select_free_seat and engine.py _reviewed_route_labels/_require_no_pending_recovery, and adds the _suspend_seat helper to test_delivery_recovery.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T18:55:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6662-reviewed-route-dispatchability.md"
     },
@@ -62,7 +62,7 @@
       "feature_id": "FEAT-1055",
       "feature": "sdd-coder-engine-fixes-7",
       "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -71,7 +71,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6662 only because both modify test_delivery_recovery.py (serialized to avoid a file-overlap conflict); its recovery.py code needs nothing from TASK-6662",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T18:55:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6663-recovery-return-to-review.md"
     },
@@ -82,7 +82,7 @@
       "feature_id": "FEAT-1055",
       "feature": "sdd-coder-engine-fixes-7",
       "spec": "sdd/specs/sdd-coder-engine-fixes-7.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -92,7 +92,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6662 (_reviewed_route_labels returns an empty route for an undispatchable seat; _suspend_seat test helper; both modify engine.py) and TASK-6663 (RecoveryStore.return_to_review and unspent_handoff_branches in recovery.py; both modify test_delivery_recovery.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T18:55:29+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6664-dispatch-returns-handoff-to-review.md"
     }
