@@ -63,7 +63,7 @@
       "feature": "sdd-coder-cheap-tier-utility-seat",
       "feature_id": "FEAT-1047",
       "spec": "sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -71,8 +71,9 @@
       "parallelism_notes": "Independent nullable plan field in models.py",
       "assigned_to": null,
       "started_at": "2026-12-19T01:50:37+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6623-planned-band.md"
+      "completed_at": "2026-12-19T02:02:54+00:00",
+      "file": "sdd/tasks/completed/TASK-6623-planned-band.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6624",
