@@ -27,6 +27,26 @@ def test_leading_command_skips_wrappers(tmp_path: Path) -> None:
     assert fastpath.leading_command("cd work && rtk sudo -u root timeout 5 uv run gh pr edit 1") == ("gh", "pr edit")
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("source .venv/bin/activate && pytest tests/x.py -q", ("pytest", "tests/x.py")),
+        (". .venv/bin/activate && pytest tests/x.py -q", ("pytest", "tests/x.py")),
+        ("source /repo/.venv/bin/activate && ruff check .", ("ruff", "check .")),
+        ("cd pkg && source .venv/bin/activate && pytest -q", ("pytest", "")),
+        ("rtk proxy ruff check .", ("ruff", "check .")),
+        ("source .venv/bin/activate && rtk proxy sed -n 1,5p file.py", ("sed", "")),
+        ("/bin/bash -lc 'source .venv/bin/activate && pytest -q'", ("pytest", "")),
+        ("rtk git status", ("git", "status")),
+        ("source .venv/bin/activate", ("", "")),
+        ("rtk proxy", ("", "")),
+    ],
+)
+def test_leading_command_skips_source_and_rtk_proxy(command: str, expected: tuple[str, str]) -> None:
+    """Verify sourced environments and the rtk proxy verb never become the command family."""
+    assert fastpath.leading_command(command) == expected
+
+
 def test_leading_command_unwraps_shell_c(tmp_path: Path) -> None:
     """Verify leading command unwraps a shell ``-c`` invocation."""
     assert fastpath.leading_command("/bin/bash -lc 'gh pr edit 1'") == ("gh", "pr edit")
