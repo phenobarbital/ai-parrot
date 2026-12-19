@@ -4251,6 +4251,70 @@ class SddCoderEngine:
                 raise CoderFailure("recovery_scope_mismatch", "candidate no longer matches the task contract")
         return seed
 
+    async def _revalidated_chunk_seat(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        seat: RosterSeat,
+        pool: ExecutionPool,
+        execution_id: Optional[str],
+    ) -> RosterSeat:
+        """Recheck the planned seat's post-probe identity and current eligibility at dispatch (FEAT-1047).
+
+        Spec §3 M2: "Recheck actual post-probe seat identity and current assessment before starting
+        each MCP task. If a preferred seat became busy, obtain eligible plain capacity without
+        waiting." A seat that is still healthy and free is kept exactly as planned (execution
+        ownership and plan invalidation are unchanged). A seat that is merely BUSY is replaced
+        immediately with a free, untried, eligible seat of the same kind -- including across the
+        cheap/plain boundary, so a stale cheap preference never delays ready work -- but NEVER
+        with a seat outside the task's current eligible set: a restricted (complex/unknown) task
+        stays on its strong seats and is never dispatched to plain. When no allowed seat is free
+        the planned seat is returned unchanged so `_run_attempt`'s `pool.admit(wait=True)` blocks
+        only on real exhaustion. A seat that became suspended/probe-failed since planning is left
+        in place: `pool.admit()` rejects it with a not-dispatched error and the ordinary retry
+        ladder advances, preserving the failure's attribution.
+        """
+        key = effective_key(seat)
+        view = pool._seat_views.get(key) if key is not None else None  # noqa: SLF001 -- same-package pool state
+        if view is None or key not in pool._busy_seats:  # noqa: SLF001
+            return seat
+        # The planned seat is busy: recompute current eligibility from the CURRENT
+        # assessment (never the stale preference) and try free capacity without waiting.
+        assessment = await self._assessment_for(ctx, task, task.task_file, execution_id=execution_id)
+        eligible = eligible_seats(assessment, pool.seats, self.roster.complexity)
+        eligible_labels = {candidate.label for candidate in eligible}
+        if seat.label not in eligible_labels:
+            # The planned seat itself is no longer eligible for the current assessment
+            # (e.g. a cheap seat whose ceiling the revalidated score now exceeds): hand
+            # the task to a free eligible seat when one exists instead of launching on
+            # a seat admission would reject.
+            replacement = await pool.select_free_seat(
+                kind=seat.kind, tried_seats=set(), eligible_labels=eligible_labels, wait=False
+            )
+            if replacement is not None:
+                self.logger.info(
+                    "task %s: planned seat %r is busy and no longer eligible; dispatching on %r instead",
+                    task.task_id,
+                    seat.label,
+                    replacement.label,
+                )
+                return replacement
+            return seat
+        replacement = await pool.select_free_seat(
+            kind=seat.kind, tried_seats={seat.label}, eligible_labels=eligible_labels, wait=False
+        )
+        if replacement is None:
+            # No free allowed seat: keep the planned seat so admission blocks only on
+            # exhaustion (spec: "Block only on exhaustion").
+            return seat
+        self.logger.info(
+            "task %s: planned seat %r became busy after planning; dispatching on free eligible seat %r",
+            task.task_id,
+            seat.label,
+            replacement.label,
+        )
+        return replacement
+
     async def _reviewed_seat(
         self,
         ctx: _FeatureCtx,
@@ -6148,10 +6212,22 @@ class SddCoderEngine:
         else:
             seats = {s.label: s for s in self.seats}
 
-        assigned = {
-            tid: await self._reviewed_seat(ctx, first[tid], seats[first[tid].seat_label], pool, execution_id)
-            for tid in task_ids
-        }
+        # FEAT-1047 (spec §3 M2, AC3–5): revalidate each task's planned seat
+        # against the CURRENT pool state and its current assessment BEFORE the
+        # job is registered. A seat planned as preferred (cheap) may have become
+        # busy or suspended since `plan()` ran; a stale preference must neither
+        # park this task on a busy seat nor misroute it. A busy planned seat
+        # falls back IMMEDIATELY to a free eligible plain seat (never to a
+        # strong one, and a restricted task never leaves its strong set); only
+        # when no allowed seat is free do we keep the planned seat and let
+        # `_run_attempt`'s `pool.admit(wait=True)` block on exhaustion.
+        assigned: Dict[str, RosterSeat] = {}
+        for tid in task_ids:
+            planned_task = first[tid]
+            seat = seats[planned_task.seat_label]
+            if pool is not None:
+                seat = await self._revalidated_chunk_seat(ctx, planned_task, seat, pool, execution_id)
+            assigned[tid] = await self._reviewed_seat(ctx, planned_task, seat, pool, execution_id)
 
         # The job table schedules `runner` as soon as `create()` returns, BEFORE the
         # background handle below is registered. Settlement waits on this event so a
