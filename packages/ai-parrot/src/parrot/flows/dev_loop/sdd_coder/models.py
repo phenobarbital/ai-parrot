@@ -400,6 +400,7 @@ class PlannedTask(BaseModel):
     backend: Optional[str] = None
     model: str = ""
     assessment_id: str = ""
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
 
 
 class PlanChunk(BaseModel):
