@@ -9,7 +9,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
 from parrot.flows.dev_loop.task_scheduler import TaskRef  # verified: task_scheduler.py:25
@@ -271,6 +271,115 @@ def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     """
     backend = "native" if seat.kind == "native" else (seat.backend or "")
     return any((sm.backend, sm.model) == (backend, seat.model or "") for sm in policy.strong_models)
+
+
+def is_cheap_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
+    """Return True when `seat` is one of `policy.cheap_models` (FEAT-1047).
+
+    A seat is cheap when its exact `(backend, model)` pair -- `backend="native"`
+    for `kind="native"` seats -- matches a configured cheap-model identity. A
+    cheap seat is preferred for fully measured zero-point standard tasks and
+    admitted, under its ceiling, for low-scoring standard tasks.
+
+    Args:
+        seat: The roster seat to test.
+        policy: The complexity policy holding `cheap_models`.
+
+    Returns:
+        True when the seat is a cheap seat.
+    """
+    backend = "native" if seat.kind == "native" else (seat.backend or "")
+    return any((cm.backend, cm.model) == (backend, seat.model or "") for cm in policy.cheap_models)
+
+
+def routing_band(
+    assessment: ComplexityAssessment, policy: ComplexityPolicy
+) -> Literal["trivial", "cheap_eligible", "plain_only"] | None:
+    """Apply §2 to validated evidence. Fail closed on inconsistent scored metrics.
+
+    Derive a routing band from a validated complexity assessment and active policy.
+    Band calculation is independent of seat health, preference and live pricing.
+
+    Args:
+        assessment: The validated complexity assessment with scored metrics.
+        policy: The complexity policy with `cheap_models` and band definitions.
+
+    Returns:
+        - None when no cheap policy is configured, or for complex/unknown tasks.
+        - "trivial" for fully measured standard-zero tasks.
+        - "cheap_eligible" for standard tasks with positive scores under all ceilings.
+        - "plain_only" for other measured standard tasks.
+
+    Raises:
+        ValueError: When standard evidence is inconsistent (missing scored metrics
+            with state "ok" or "not_applicable", or component points not matching
+            the assessment's total_points).
+    """
+    # No cheap policy → no band
+    if not policy.cheap_models:
+        return None
+
+    # Complex/unknown tasks never get a band
+    if assessment.classification in ("complex", "unknown"):
+        return None
+
+    # Only standard tasks can have a band
+    if assessment.classification != "standard":
+        return None
+
+    # Collect scored metric keys from policy.bands
+    scored_keys = set(policy.bands.keys())
+
+    # Check that all scored metrics have valid evidence (ok or not_applicable)
+    # and collect component points for verification
+    total_component_points = 0
+    for key in scored_keys:
+        evidence = assessment.evidence.metrics.get(key)
+        if evidence is None:
+            # Missing scored metric evidence is inconsistent
+            raise ValueError(f"missing scored metric evidence for {key!r}")
+        if evidence.state not in ("ok", "not_applicable"):
+            # unknown state is inconsistent for standard tasks
+            raise ValueError(f"scored metric {key!r} has state {evidence.state!r}, expected ok or not_applicable")
+        # Get component points from assessment
+        component_point = assessment.component_points.get(key, 0)
+        total_component_points += component_point
+
+    # Verify component points match total_points
+    if total_component_points != assessment.total_points:
+        raise ValueError(
+            f"component points ({total_component_points}) do not match total_points ({assessment.total_points})"
+        )
+
+    # Now determine the band
+    # Trivial: fully measured zero (all metrics ok or not_applicable, total_points == 0)
+    if assessment.total_points == 0:
+        # Check that all metrics are either ok or not_applicable (already verified above)
+        # and that there are no unknown states
+        return "trivial"
+
+    # Positive scores: check if cheap_eligible or plain_only
+    # cheap_eligible: positive, every component below two, at least one configured ceiling admits
+    # plain_only: other measured standard
+
+    # Check if any two-point component exists
+    has_two_point_component = any(assessment.component_points.get(key, 0) >= 2 for key in scored_keys)
+
+    if has_two_point_component:
+        return "plain_only"
+
+    # Check if at least one cheap identity admits (under its ceiling)
+    # A cheap identity admits if its max_points ceiling (policy or per-identity) is >= total_points
+    # and there's no two-point veto
+    for cm in policy.cheap_models:
+        # Determine the effective ceiling for this cheap identity
+        effective_ceiling = cm.max_points if cm.max_points is not None else policy.cheap_max_points
+        if effective_ceiling is not None and effective_ceiling >= assessment.total_points:
+            # This cheap identity admits this task
+            return "cheap_eligible"
+
+    # No cheap identity admits, or all have zero ceiling but total_points > 0
+    return "plain_only"
 
 
 def eligible_seats(
