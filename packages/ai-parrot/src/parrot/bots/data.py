@@ -30,7 +30,7 @@ from ..tools.dataset_manager import DatasetManager
 from ..tools.dataset_manager.tool import _RefreshSnapshotHolder, _refresh_snapshot_holder
 from ..tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
 from ..datacatalog.catalog import DataCatalog
-from ..tools.pythonpandas import PythonPandasTool
+from ..tools.pythonpandas import PythonPandasTool, ReplTurn
 from ..tools.pythonrepl import resolve_execution_mode
 from ..tools.json_tool import ToJsonTool
 from ..human.ingress import current_hitl_message, hitl_message_scope
@@ -872,7 +872,29 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
         try:
             await self._close_catalog_snapshots()
         finally:
-            await super().cleanup()
+            try:
+                # Collect ROOT PythonPandasTool instances from self.tool_manager.get_tools() and
+                # self._deferred_data_tools (dedupe by identity) and await tool.aclose() on each,
+                # logging (not raising) a failure so super().cleanup() still runs — bounded by spec §2 A
+                root_tools = set()
+                for tool in self.tool_manager.get_tools():
+                    if isinstance(tool, PythonPandasTool):
+                        root_tools.add(tool)
+                for tool in self._deferred_data_tools:
+                    if isinstance(tool, PythonPandasTool):
+                        root_tools.add(tool)
+                for tool in root_tools:
+                    try:
+                        await tool.aclose()
+                    except Exception as exc:
+                        self.logger.warning(
+                            "Failed to close root PythonPandasTool '%s' during cleanup: %s",
+                            tool.name,
+                            exc,
+                            exc_info=True,
+                        )
+            finally:
+                await super().cleanup()
 
     async def _adopt_catalog_snapshots(self, manager: DatasetManager) -> None:
         """Adopt exact public versions into a private manager, then synchronize its REPL.
@@ -947,9 +969,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             yield
             return
         session_dm = self._bound_session_dataset_manager()
-        with contextlib.ExitStack() as scope:
+        async with contextlib.AsyncExitStack() as scope:
             if session_dm is not None:
-                manager = session_dm
+                manager = session_dm  # borrowed outer binding: no clone created or closed here
             else:
                 if not isinstance(own, DatasetManager) or self._own_data_catalog() is None:
                     yield
@@ -958,12 +980,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 scope.enter_context(self.session_dataset_manager_scope(manager))
                 shared_tool = self._get_python_pandas_tool()
                 if shared_tool is not None:
-                    clone = shared_tool.create_session_clone(dataset_manager=manager)
+                    turn = ReplTurn(shared_tool, manager)
+                    clone = await scope.enter_async_context(turn)
                     scope.enter_context(self.session_data_tool_scope(clone))
                     if not self._dataset_router_enabled:
                         scope.enter_context(shared_tool.redirect_to(clone))
-                    manager.set_on_change(self._sync_dataframes_from_dm)
-                    manager.set_repl_locals_getter(clone.snapshot)
+                    turn._install_hooks(self._sync_dataframes_from_dm)
             self._pin_snapshots(manager)
             try:
                 await self._adopt_catalog_snapshots(manager)
