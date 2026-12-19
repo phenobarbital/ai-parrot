@@ -54,6 +54,7 @@ from .catalog_snapshots import (
     DatasetCachePolicy,
     _canonical_fingerprint,
     _jsonable,
+    _snapshot_fingerprint_parts,
 )
 from parrot.datacatalog.caller import CallerScope, current_caller
 
@@ -2917,15 +2918,26 @@ class DatasetManager(AbstractToolkit):
                     return False
         return True
 
-    def _snapshot_frame_for_adoption(self, frame: pd.DataFrame, policy: DatasetCachePolicy) -> Optional[pd.DataFrame]:
+    def _snapshot_frame_for_adoption(
+        self, frame: pd.DataFrame, policy: DatasetCachePolicy, *, frame_safe: Optional[bool] = None
+    ) -> Optional[pd.DataFrame]:
         """Return the frame a session may hold for one published version, or None to skip.
 
-        Copy-on-write is used only where pandas verifies zero-copy isolation; otherwise an
+        The safety verdict is computed once at publication and passed in as ``frame_safe``;
+        only a caller without a published verdict (None) rescans the frame here. A shallow
+        copy is permitted only when pandas verifies copy-on-write isolation; otherwise an
         independent deep copy protects the owner and sibling sessions.
+
+        Args:
+            frame: The published frame to adopt.
+            policy: The trusted cache policy of the adopting manager.
+            frame_safe: The publication-time safety verdict, or None to rescan the frame.
         """
-        if not self._snapshot_frame_is_safe(frame):
+        if frame_safe is None:
+            frame_safe = self._snapshot_frame_is_safe(frame)
+        if not frame_safe:
             return None
-        if policy.copy_on_write:
+        if policy.copy_on_write and self._pandas_copy_on_write_verified():
             try:
                 return frame.copy(deep=False)
             except Exception:  # noqa: BLE001 - fall back to an independent copy
@@ -2934,6 +2946,18 @@ class DatasetManager(AbstractToolkit):
             return frame.copy(deep=True)
         except Exception:  # noqa: BLE001 - an uncopyable frame is never adopted
             return None
+
+    @staticmethod
+    def _pandas_copy_on_write_verified() -> bool:
+        """Return True only when pandas verifies copy-on-write isolation for shallow copies.
+
+        Reads the runtime ``mode.copy_on_write`` option; pandas >= 3.0 always enables CoW,
+        while an older pandas with the option disabled must fall back to a deep copy.
+        """
+        try:
+            return bool(pd.get_option("mode.copy_on_write"))
+        except (AttributeError, KeyError, TypeError):
+            return False
 
     def _snapshot_binding_candidate(self, entry: Optional[DatasetEntry]) -> Optional[Tuple[str, Any, Optional[str]]]:
         """Return ``(entry_id, source, catalog_tenant)`` of an adoptable server-created binding, or None.
@@ -3051,26 +3075,18 @@ class DatasetManager(AbstractToolkit):
         if entry_id in policy.source_revisions and revision is None:
             return None
         return _canonical_fingerprint(
-            {
-                "namespace": policy.scope,
-                "grant": (
-                    tuple(sorted(grant.categories)) if grant is not None and grant.categories is not None else None,
-                    tuple(sorted(grant.data_types)) if grant is not None and grant.data_types is not None else None,
-                    tuple(sorted(grant.products)) if grant is not None and grant.products is not None else None,
-                    tuple(sorted(grant.names)) if grant is not None and grant.names is not None else None,
-                    grant.tenant if grant is not None else None,
-                ),
-                "entry_id": entry_id,
-                "exposed_name": name,
-                "catalog_tenant": catalog_tenant,
-                "source_tenant": source.tenant,
-                "slug": source.slug,
-                "revision": revision,
-                "version": stored.version,
-                "permanent_filter": dict(source._permanent_filter or {}),
-                "allowed_columns": None,
-                "computation": "replay",
-            }
+            _snapshot_fingerprint_parts(
+                scope=policy.scope,
+                grant=grant,
+                entry_id=entry_id,
+                exposed_name=name,
+                catalog_tenant=catalog_tenant,
+                source_tenant=source.tenant,
+                slug=source.slug,
+                revision=revision,
+                version=stored.version,
+                permanent_filter=dict(source._permanent_filter or {}),
+            )
         )
 
     def _seeded_entry_unchanged(self, name: str, entry: DatasetEntry, fingerprint: str) -> bool:
@@ -3168,7 +3184,9 @@ class DatasetManager(AbstractToolkit):
                     adopted.append(name)  # already pinned to the current version
                     hits += 1
                 continue  # an unchanged seed of a superseded version waits for its next turn
-            frame = self._snapshot_frame_for_adoption(version.frame, policy)
+            frame = self._snapshot_frame_for_adoption(
+                version.frame, policy, frame_safe=getattr(version, "frame_safe", None)
+            )
             if frame is None:
                 continue  # unsafe or uncopyable cells stay lazy
             entry._df = frame

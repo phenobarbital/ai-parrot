@@ -943,27 +943,46 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             await self._publish_catalog_snapshots()
 
     async def _owner_load(self, cache: CatalogSnapshotCache) -> None:
-        """Publish public versions with the owner's own manager. Runs in a clean context, never a request's."""
-        try:
-            await cache.refresh(self.__dict__["_agent_dataset_manager"])
-            await cache.run_due()
-        except Exception as exc:  # noqa: BLE001 - a failed preload leaves the lazy path intact
-            self.logger.warning("Catalog snapshot load failed: %s", type(exc).__name__)
-        finally:
-            self.__dict__["_catalog_snapshot_primed"] = True
+        """Publish public versions with the owner's own manager. Runs in a clean context, never a request's.
+
+        The shared cold load is bounded by the policy's positive ``load_timeout_seconds``:
+        a timeout or failure leaves the cache unprimed so the next adoption retries, and
+        sessions keep their lazy fallback. ``_publish_catalog_snapshots`` marks the load
+        primed only when it completes without an exception or cancellation.
+        """
+        manager = self.__dict__.get("_agent_dataset_manager")
+        if manager is None:
+            return  # a missing owner manager leaves the cache unprimed and retryable
+        timeout = cache.policy.load_timeout_seconds
+        await asyncio.wait_for(cache.refresh(manager), timeout)
+        await asyncio.wait_for(cache.run_due(), timeout)
 
     async def _publish_catalog_snapshots(self) -> None:
-        """Run (or join) the owner's single load in a context free of request credentials."""
+        """Run (or join) the owner's single load in a context free of request credentials.
+
+        Waiters are shielded: cancelling one waiter never cancels the shared owner task,
+        while cancelling the owner task itself propagates to the waiters. A failed or timed
+        out load stays unprimed and retryable; only a clean completion is marked primed.
+        """
         owner = self.__dict__.get("_catalog_snapshot_owner")
         cache = self.__dict__.get("_catalog_snapshot_cache")
         if owner is None or cache is None:
-            return
+            return  # a missing owner leaves the lazy fallback intact
         loading = owner.__dict__.get("_catalog_snapshot_loading")
         if loading is None or loading.done():
             loading = asyncio.get_running_loop().create_task(owner._owner_load(cache), context=Context())
             owner.__dict__["_catalog_snapshot_loading"] = loading
             owner._track_snapshot_job(loading)
-        await asyncio.shield(loading)
+        try:
+            await asyncio.shield(loading)
+        except asyncio.CancelledError:
+            if not loading.cancelled():
+                raise  # only this waiter was cancelled; the shielded owner task keeps running
+            self.logger.warning("Catalog snapshot load was cancelled; sessions stay lazy until the next retry")
+        except Exception as exc:  # noqa: BLE001 - a failed or timed-out load leaves the lazy path intact
+            self.logger.warning("Catalog snapshot load failed: %s", type(exc).__name__)
+        else:
+            owner.__dict__["_catalog_snapshot_primed"] = True
 
     def _kick_catalog_due_check(self, policy: DatasetCachePolicy) -> None:
         """Start at most one owner ``run_due`` in a clean context when no scheduler polls. Zero disables it."""
@@ -1033,7 +1052,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             return
         if manager.dataset_cache_policy is None:
             manager.dataset_cache_policy = policy
-        if not self.__dict__.get("_catalog_snapshot_owner").__dict__.get("_catalog_snapshot_primed"):
+        owner = self.__dict__.get("_catalog_snapshot_owner")
+        if owner is None:
+            return  # a missing owner leaves the manager lazy; nothing can be published
+        if not owner.__dict__.get("_catalog_snapshot_primed"):
             await self._publish_catalog_snapshots()
         self._kick_catalog_due_check(policy)
         before = {name: id(entry._df) for name, entry in manager._datasets.items()}
@@ -2337,6 +2359,10 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
 
         The pin is taken when the stream starts and released on completion, cancellation or error, even when the
         stream is closed from another task, so the next turn observes a refresh or a revocation.
+
+        Sessionless streaming fallback: a direct (sessionless) stream has no bound session manager, so
+        ``pinned`` is None here and nothing is pinned or adopted on this path; the stream reads the agent's
+        own manager and the next bound turn observes a refresh or a revocation.
         """
         pinned: Optional[DatasetManager] = None
         if self.__dict__.get("_catalog_snapshot_cache") is not None:
