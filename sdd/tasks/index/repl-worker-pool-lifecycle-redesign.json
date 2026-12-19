@@ -1,0 +1,352 @@
+{
+  "feature": "repl-worker-pool-lifecycle-redesign",
+  "feature_id": "FEAT-1046",
+  "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-19T00:00:47Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/repl_worker/test_pool.py",
+          "packages/ai-parrot/tests/repl_worker/test_handle.py",
+          "packages/ai-parrot/tests/repl_worker/test_transport.py",
+          "packages/ai-parrot/tests/repl_worker/test_inprocess.py",
+          "packages/ai-parrot/tests/bots/test_pandasagent_dataset_router.py",
+          "packages/ai-parrot/tests/unit/test_startup_memory_settings.py",
+          "packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d74c6bdacde631140f5eb846fe87ac6e4a25d80708b6a8f7c146b61065149c78"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6578",
+      "slug": "worker-handle-spawn-ipc-ownership",
+      "title": "WorkerHandle spawn and IPC resource ownership",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; owns WorkerHandle spawn/IPC handoff in handle.py and its tests (test_handle.py, test_transport.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6578-worker-handle-spawn-ipc-ownership.md"
+    },
+    {
+      "id": "TASK-6579",
+      "slug": "worker-pool-supervised-shutdown",
+      "title": "WorkerPool supervised shutdown and drain budget",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependencies; owns WorkerConfig.drain_timeout_seconds (protocol.py) and the supervised WorkerPool._shutdown_once (pool.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6579-worker-pool-supervised-shutdown.md"
+    },
+    {
+      "id": "TASK-6580",
+      "slug": "repl-turn-clone-ownership",
+      "title": "Clone ownership primitives — ReplTurn, PythonREPLTool.aclose and conditional hook clearing",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6579"
+      ],
+      "parallel": true,
+      "parallelism_notes": "needs the bounded WorkerPool.shutdown and drain_timeout_seconds from TASK-6579 (pool.py, protocol.py) for PythonREPLTool.aclose; both modify test_pool.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6580-repl-turn-clone-ownership.md"
+    },
+    {
+      "id": "TASK-6581",
+      "slug": "pandasagent-direct-turn-owner",
+      "title": "PandasAgent direct-call turn owner",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6580"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports ReplTurn from TASK-6580 (pythonpandas.py) for the direct-call owner in bots/data.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6581-pandasagent-direct-turn-owner.md"
+    },
+    {
+      "id": "TASK-6582",
+      "slug": "agenttalk-turn-owner",
+      "title": "AgentTalk HTTP turn owner",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6580"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports ReplTurn from TASK-6580 (pythonpandas.py) for the AgentTalk binder in handlers/agent.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6582-agenttalk-turn-owner.md"
+    },
+    {
+      "id": "TASK-6583",
+      "slug": "graceful-worker-retirement",
+      "title": "Graceful worker retirement in stage A (EOF, timed escalation, retire_session, end_session)",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6578",
+        "TASK-6579",
+        "TASK-6580"
+      ],
+      "parallel": true,
+      "parallelism_notes": "extends TASK-6578 supervised IPC in handle.py, TASK-6579 _shutdown_once and drain budget in pool.py, and TASK-6580 aclose/_repl_turn_owned in pythonrepl.py and pythonpandas.py (same files)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6583-graceful-worker-retirement.md"
+    },
+    {
+      "id": "TASK-6584",
+      "slug": "repl-worker-budget-accounting",
+      "title": "ReplWorkerBudget, ReplSessionKey and WorkerPool slot accounting",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6583"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies pool.py and test_pool.py after TASK-6583 (same files); retiring slots are held until TASK-6583 WorkerHandle.retire confirms exit",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6584-repl-worker-budget-accounting.md"
+    },
+    {
+      "id": "TASK-6585",
+      "slug": "repl-pool-registry-lease",
+      "title": "ReplPoolRegistry, session leases and PythonREPLTool lease wiring",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6584"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports ReplWorkerBudget and ReplSessionKey from TASK-6584 (repl_worker/registry.py, same file)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6585-repl-pool-registry-lease.md"
+    },
+    {
+      "id": "TASK-6586",
+      "slug": "pandasagent-repl-pool-settings",
+      "title": "Per-agent REPL pool settings for PandasAgent",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6581"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies bots/data.py after TASK-6581 (same file; settings resolve before super().__init__ next to the direct owner)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6586-pandasagent-repl-pool-settings.md"
+    },
+    {
+      "id": "TASK-6587",
+      "slug": "botmanager-repl-registry-lifecycle",
+      "title": "BotManager REPL registry ownership and HTTP session end",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6585",
+        "TASK-6586"
+      ],
+      "parallel": true,
+      "parallelism_notes": "imports ReplPoolRegistry from TASK-6585 (repl_worker/registry.py) and reads PandasAgent._repl_pool_scope/_repl_worker_config from TASK-6586 (bots/data.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6587-botmanager-repl-registry-lifecycle.md"
+    },
+    {
+      "id": "TASK-6588",
+      "slug": "agenttalk-repl-session-keys",
+      "title": "Trusted REPL session keys and access revision in AgentTalk",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6582",
+        "TASK-6587"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies handlers/agent.py and test_dataset_context_profiles.py after TASK-6582 (same files, ReplTurn binder); reads app[\"repl_pool_registry\"] bound by TASK-6587 (manager.py)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6588-agenttalk-repl-session-keys.md"
+    },
+    {
+      "id": "TASK-6589",
+      "slug": "repl-pool-telemetry",
+      "title": "REPL pool telemetry, structured aggregates and log redaction",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6585"
+      ],
+      "parallel": true,
+      "parallelism_notes": "instruments ReplPoolRegistry from TASK-6585 (repl_worker/registry.py, same file) and pool.py/test_pool.py after it",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6589-repl-pool-telemetry.md"
+    },
+    {
+      "id": "TASK-6590",
+      "slug": "lease-aware-retirement",
+      "title": "Lease-aware retirement and graceful registry drains (stage B)",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6589"
+      ],
+      "parallel": true,
+      "parallelism_notes": "modifies registry.py, pythonrepl.py and test_pool.py after TASK-6589 (same files) and records outcomes through its pool.py _telemetry",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6590-lease-aware-retirement.md"
+    },
+    {
+      "id": "TASK-6591",
+      "slug": "end-repl-session-tool",
+      "title": "Opt-in end_repl_session model tool for PandasAgent",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6586",
+        "TASK-6588",
+        "TASK-6590"
+      ],
+      "parallel": true,
+      "parallelism_notes": "reads _enable_repl_retirement_tool from TASK-6586 (bots/data.py, same file); calls lease-aware end_session from TASK-6590 (pythonrepl.py); modifies test_dataset_context_profiles.py after TASK-6588",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6591-end-repl-session-tool.md"
+    },
+    {
+      "id": "TASK-6592",
+      "slug": "documentation",
+      "title": "Documentation — wiki/tools/repl-worker-sandbox.md",
+      "feature_id": "FEAT-1046",
+      "feature": "repl-worker-pool-lifecycle-redesign",
+      "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6579",
+        "TASK-6580",
+        "TASK-6583",
+        "TASK-6584",
+        "TASK-6585",
+        "TASK-6586",
+        "TASK-6587",
+        "TASK-6588",
+        "TASK-6589",
+        "TASK-6590",
+        "TASK-6591"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents drain_timeout_seconds (TASK-6579), ReplTurn (TASK-6580), retire/end_session (TASK-6583), ReplWorkerBudget (TASK-6584), ReplPoolRegistry (TASK-6585), PandasAgent repl_* settings (TASK-6586), invalidate_repl_session (TASK-6587), ReplSessionKey binding (TASK-6588), telemetry (TASK-6589), lease retirement (TASK-6590), EndReplSessionTool (TASK-6591)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6592-documentation.md"
+    }
+  ]
+}
