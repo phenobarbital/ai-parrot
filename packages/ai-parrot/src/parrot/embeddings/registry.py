@@ -762,9 +762,7 @@ class EmbeddingRegistry:
             entries = list(self._skill_entries.items())
             for _key, entry in entries:
                 entry.retiring = True
-            to_dispose = [
-                self._skill_maybe_drain_locked(key, entry) for key, entry in entries
-            ]
+            to_dispose = [self._skill_maybe_drain_locked(key, entry) for key, entry in entries]
         for model in to_dispose:
             if model is not None:
                 self._dispose_skill_model(model)
