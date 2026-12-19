@@ -61,7 +61,7 @@
       "feature_id": "FEAT-909",
       "feature": "sdd-spec-ladder-check",
       "spec": "sdd/specs/sdd-spec-ladder-check.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -70,7 +70,7 @@
       "parallel": true,
       "parallelism_notes": "Needs TASK-6540 for the registered spec ladder verb in packages/ai-parrot/src/parrot/sdd/cli.py. Touches only the three source instructions.",
       "assigned_to": null,
-      "started_at": "2026-12-19T02:20:20+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6541-ladder-spec-review.md"
     },
@@ -81,7 +81,7 @@
       "feature_id": "FEAT-909",
       "feature": "sdd-spec-ladder-check",
       "spec": "sdd/specs/sdd-spec-ladder-check.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -91,7 +91,7 @@
       "parallel": true,
       "parallelism_notes": "Needs TASK-6540 for check_spec_ladder.main and VERBS in packages/ai-parrot/src/parrot/sdd/cli.py. Needs TASK-6541 for the three sdd-spec call sites asserted by test_sdd_spec_twins_call_the_command. Owns the isolated fixture tests and foreign-wheel scenario.",
       "assigned_to": null,
-      "started_at": "2026-12-19T02:20:20+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6542-ladder-tests-smoke.md"
     },
@@ -102,7 +102,7 @@
       "feature_id": "FEAT-909",
       "feature": "sdd-spec-ladder-check",
       "spec": "sdd/specs/sdd-spec-ladder-check.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -111,7 +111,7 @@
       "parallel": false,
       "parallelism_notes": "Needs TASK-6541 for the edited sdd-spec command, workflow and skill sources copied by the asset generator. Exclusive because check_asset_sync.py --write rebuilds the shared asset tree and manifest beyond the three edited copies.",
       "assigned_to": null,
-      "started_at": "2026-12-19T02:20:20+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6543-ladder-packaged-assets.md"
     },
@@ -122,7 +122,7 @@
       "feature_id": "FEAT-909",
       "feature": "sdd-spec-ladder-check",
       "spec": "sdd/specs/sdd-spec-ladder-check.spec.md",
-      "status": "in-progress",
+      "status": "pending",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -134,7 +134,7 @@
       "parallel": true,
       "parallelism_notes": "Needs TASK-6540 for the public CLI and LadderReport output. Needs TASK-6541 for the §5a approval workflow. Needs TASK-6542 for the passing report example and warning fixtures in packages/ai-parrot/tests/sdd/test_check_spec_ladder.py. Needs TASK-6543 for the shipped invocation in packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-spec.md. Only the wiki page is writable.",
       "assigned_to": null,
-      "started_at": "2026-12-19T02:20:20+00:00",
+      "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6544-ladder-documentation.md"
     }
