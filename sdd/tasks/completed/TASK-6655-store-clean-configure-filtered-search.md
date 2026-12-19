@@ -321,3 +321,8 @@ and the last one fails on `dev` today; run them once against the unchanged store
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: kimi-k3 (after 3 mistral attempts) · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 103s · Tokens: 373717/2533 |
+
+**AC18 exception (owner-approved, 2026-12-19)**: the M3 dimension probe broke two tests that assert the fake
+embedder is never called, so `tests/integration/test_skill_on_demand.py` gained
+`_DeterministicEmbedder.get_sentence_embedding_dimension()` (commit a259713e3c). Assertions are unchanged. Outside the
+tests, `configure()` runs one inference for a model without that method, even with routing off.

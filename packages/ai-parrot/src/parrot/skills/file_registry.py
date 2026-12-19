@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-from .models import SkillDefinition, SkillLoadReject, SkillTokenLimitError, SkillTriggerConflict
+from .models import SkillDefinition, SkillLoadReject, SkillSource, SkillTokenLimitError, SkillTriggerConflict
 from .parsers import discover_skills_in_dir, resolve_skill_max_tokens
 
 class SkillFileRegistry:
@@ -145,6 +145,9 @@ class SkillFileRegistry:
 
     def _register(self, skill: SkillDefinition) -> None:
         """Register a skill by name and all its triggers."""
+        # Files under learned_dir are agent-authored whatever their frontmatter claims.
+        if skill.file_path.resolve().is_relative_to(self.learned_dir.resolve()):
+            skill = skill.model_copy(update={"source": SkillSource.LEARNED})
         if skill.name in self._by_name:
             detail = f"Duplicate skill name '{skill.name}' — skipping duplicate"
             self._record_reject(skill, detail)

@@ -221,12 +221,11 @@ class SkillRegistryMixin:
 
     async def _rebuild_skill_routing_indexes(self) -> None:
         """Rebuild indexes from effective views, disabling routing on a failure."""
-        # Drop the cached resolver AND the live indexes up front: a resolve that
-        # lands mid-rebuild must build a router-less resolver (fail-open) rather
-        # than route against stale indexes or block on the rebuild's embed.
+        # The old indexes stay live until the new ones are swapped in, so turns
+        # running during a rebuild keep routing.
         self.__dict__.pop("_skill_turn_resolver", None)
-        self.__dict__["_skill_routing_indexes"] = {}
         if not self.skill_registry_inject_context:
+            self.__dict__["_skill_routing_indexes"] = {}
             return
 
         registry = self.__dict__.get("_skill_registry")
@@ -258,11 +257,11 @@ class SkillRegistryMixin:
             if "skill_routing_unavailable" not in warned:
                 warned.add("skill_routing_unavailable")
                 self._skill_logger().warning("Skill routing disabled: %s", exc)
+        else:
+            self.__dict__["_skill_routing_indexes"] = indexes
+        finally:
+            # Also on cancellation: a resolver cached mid-rebuild must not survive.
             self.__dict__.pop("_skill_turn_resolver", None)
-            return
-
-        self.__dict__["_skill_routing_indexes"] = indexes
-        self.__dict__.pop("_skill_turn_resolver", None)
 
     def _current_routing_index(self) -> Optional[SkillRoutingIndex]:
         """Index of the current tenant; unknown tenants use the global one, as the view does."""
@@ -460,6 +459,13 @@ class SkillRegistryMixin:
         if not isinstance(name, str) or not name.strip():
             return None
 
+        from ..bots.abstract import _validate_safe_agent_id  # noqa: PLC0415
+
+        try:
+            _validate_safe_agent_id(name)
+        except ValueError:
+            return None
+
         # Condition 1: name is different from _skill_agent_id()
         if name == self._skill_agent_id():
             return None
@@ -479,7 +485,7 @@ class SkillRegistryMixin:
         if id_skills.exists():
             # Check if skills/ has at least one entry other than an empty learned/
             entries = list(id_skills.iterdir())
-            non_learned = [e for e in entries if e.name != "learned"]
+            non_learned = [e for e in entries if e.name != "learned" or not e.is_dir() or any(e.iterdir())]
             if non_learned:
                 id_has_content = True
         if id_tenants.exists() and any(id_tenants.iterdir()):

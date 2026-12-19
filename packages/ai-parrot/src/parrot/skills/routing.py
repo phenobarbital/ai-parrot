@@ -251,8 +251,8 @@ def render_routed_skills(routed: Sequence[RoutedSkill]) -> str:
     for skill in routed:
         if skill.untrusted:
             body = _UNTRUSTED_CLOSE.sub(r"<\\/untrusted_skill", skill.content)
-            name = html.escape(skill.name, quote=True)
-            sections.extend((f"### {skill.name}", f'<untrusted_skill name="{name}">\n{body}\n</untrusted_skill>'))
+            name = html.escape(" ".join(skill.name.split()), quote=True)
+            sections.extend((f"### {name}", f'<untrusted_skill name="{name}">\n{body}\n</untrusted_skill>'))
         else:
             sections.extend((f"### {skill.name}", skill.content))
     sections.append("</relevant_skills>")

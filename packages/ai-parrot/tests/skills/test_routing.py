@@ -642,7 +642,7 @@ async def test_registry_persistence_round_trip(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_rebuild_drops_resolver_cached_during_rebuild(tmp_path: Path) -> None:
-    """A resolve during a blocked rebuild caches a router-less resolver; after the rebuild the next resolve routes."""
+    """A turn during a blocked rebuild routes on the old indexes; the resolver it cached is dropped afterwards."""
     host, registry = await _routing_host(tmp_path)
     registry.calls.clear()
 
@@ -651,8 +651,9 @@ async def test_rebuild_drops_resolver_cached_during_rebuild(tmp_path: Path) -> N
     original_embed_text = registry.embed_text
 
     async def blocked_embed_text(text: str) -> np.ndarray:
-        started.set()
-        await release.wait()
+        if text != "question":
+            started.set()
+            await release.wait()
         return await original_embed_text(text)
 
     registry.embed_text = blocked_embed_text  # type: ignore[assignment]
@@ -664,7 +665,8 @@ async def test_rebuild_drops_resolver_cached_during_rebuild(tmp_path: Path) -> N
         during_turn = await host._resolve_skill_turn("question")
     finally:
         reset_skill_tenant(tenant_token)
-    assert during_turn.routed == []
+    assert during_turn.routed
+    assert host.__dict__.get("_skill_turn_resolver") is not None
 
     release.set()
     await rebuild
