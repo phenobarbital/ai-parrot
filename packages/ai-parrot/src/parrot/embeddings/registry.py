@@ -22,12 +22,12 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+import weakref
 import importlib
 from collections import OrderedDict
 from concurrent.futures import Future
-from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Callable, ContextManager, Dict, Iterator, List, Optional, Tuple, Any
+from typing import Callable, Dict, List, Optional, Tuple, Any
 
 from navconfig.logging import logging
 from parrot._imports import lazy_import  # noqa: F401 — used by subclasses for lazy sentence-transformers
@@ -40,8 +40,15 @@ from parrot._imports import lazy_import  # noqa: F401 — used by subclasses for
 # FEAT-237: Extended to 5-tuple to include backend and file_name so that
 # two callers requesting different backends for the same model do not get
 # the same cached instance (cache key collision fix).
-CacheKey = Tuple[str, str, Optional[int], Optional[str], Optional[str]]
-# (model_name, model_type, matryoshka_dim, backend, file_name)
+# FEAT-1053: Extended to 6-tuple to include the provider output dimension
+# (``output_dimensionality`` / ``dimensions``) so two callers requesting
+# different vector sizes for the same model get separate cached instances.
+CacheKey = Tuple[str, str, Optional[int], Optional[str], Optional[str], Optional[int]]
+# (model_name, model_type, matryoshka_dim, backend, file_name, output_dim)
+
+# Live registries, held weakly so a dropped registry is collected even though
+# the module-level fork hook below is registered only once per process.
+_LIVE_REGISTRIES: "weakref.WeakSet[EmbeddingRegistry]" = weakref.WeakSet()
 
 
 @dataclass
@@ -72,6 +79,55 @@ class _SkillEncoderEntry:
         self.retiring: bool = False
 
 
+class SkillEncoderPin:
+    """One reserved in-flight use of a shared skill encoder, released exactly once (FEAT-1053)."""
+
+    def __init__(self, registry: "EmbeddingRegistry", key: str, entry: "_SkillEncoderEntry", model: Any) -> None:
+        self._registry = registry
+        self._key = key
+        self._entry = entry
+        self.model: Any = model
+        self._state = "reserved"
+        self._lock = threading.Lock()
+
+    def claim(self) -> bool:
+        """Worker side: reserved -> claimed. False when the pin was already released (the worker must not run)."""
+        with self._lock:
+            if self._state != "reserved":
+                return False
+            self._state = "claimed"
+            return True
+
+    def release_if_unclaimed(self) -> bool:
+        """Awaiter side: reserved -> released and unpin; True. False when claimed or already released."""
+        with self._lock:
+            if self._state != "reserved":
+                return False
+            self._state = "released"
+        # Unpin AFTER leaving the pin lock: _skill_unpin takes the registry's
+        # _skill_lock, which must never be acquired while holding this lock.
+        self._registry._skill_unpin(self._key, self._entry)
+        return True
+
+    def release(self) -> None:
+        """Idempotent: the first call unpins (outside the pin lock), later calls do nothing."""
+        with self._lock:
+            if self._state == "released":
+                return
+            self._state = "released"
+        self._registry._skill_unpin(self._key, self._entry)
+
+    def __enter__(self) -> Any:
+        """claim() and return the model; RuntimeError when the pin was already released."""
+        if not self.claim():
+            raise RuntimeError("SkillEncoderPin entered after release()")
+        return self.model
+
+    def __exit__(self, *exc_info: Any) -> None:
+        """release()."""
+        self.release()
+
+
 class SkillEncoderLease:
     """Hold a borrowed encoder. # shortcut: local encoders only, revisit for a second compatible provider."""
 
@@ -90,14 +146,14 @@ class SkillEncoderLease:
         self.reused: bool = reused
         self._released: bool = False
 
-    def use(self) -> ContextManager[Any]:
-        """Reserve a use before scheduling and keep it through worker exit. Reject work after release.
+    def use(self) -> SkillEncoderPin:
+        """Reserve one pin; RuntimeError("SkillEncoderLease.use() called after release()") after release().
 
         Returns:
-            A synchronous context manager yielding the shared encoder.  The
-            pin is claimed atomically on entry and released exactly once on
-            exit, so an active inference keeps the model alive even across
-            an administrative ``clear()``.
+            A ``SkillEncoderPin`` holding the shared encoder.  The pin is
+            claimed atomically on entry and released exactly once, so an
+            active inference keeps the model alive even across an
+            administrative ``clear()``.
 
         Raises:
             RuntimeError: If the lease was already released.
@@ -107,15 +163,7 @@ class SkillEncoderLease:
             if self._released:
                 raise RuntimeError("SkillEncoderLease.use() called after release()")
             self._entry.pins += 1
-
-        @contextmanager
-        def _pinned() -> Iterator[Any]:
-            try:
-                yield self.model
-            finally:
-                registry._skill_unpin(self._key, self._entry)
-
-        return _pinned()
+        return SkillEncoderPin(registry, self._key, self._entry, self.model)
 
     async def release(self) -> None:
         """Relinquish one owner once, allowing queued and running work to drain."""
@@ -174,26 +222,9 @@ class EmbeddingRegistry:
         # can never free a model with active owners or in-flight inference.
         self._skill_lock: threading.Lock = threading.Lock()
         self._skill_entries: Dict[str, _SkillEncoderEntry] = {}
-        self._register_skill_fork_reset()
-
-    def _register_skill_fork_reset(self) -> None:
-        """Reset inherited raw-encoder locks and entries in a forked child.
-
-        After ``fork()`` the child inherits locks in whatever state the
-        parent held them and futures whose worker threads do not exist in
-        the child; both must be discarded before the child uses them.
-        """
-        if not hasattr(os, "register_at_fork"):
-            return  # pragma: no cover — non-POSIX platforms
-        pid = os.getpid()
-
-        def _reset_in_child() -> None:
-            if os.getpid() == pid:
-                return
-            self._skill_lock = threading.Lock()
-            self._skill_entries = {}
-
-        os.register_at_fork(after_in_child=_reset_in_child)
+        # FEAT-1053: one module-level fork hook walks this WeakSet instead of
+        # a per-instance closure that would keep every registry alive.
+        _LIVE_REGISTRIES.add(self)
 
     # ------------------------------------------------------------------
     # Singleton
@@ -249,6 +280,27 @@ class EmbeddingRegistry:
         dim = cfg.get("dimension")
         return int(dim) if isinstance(dim, int) and dim > 0 else None
 
+    @staticmethod
+    def _extract_output_dim(kwargs: dict) -> Optional[int]:
+        """output_dimensionality, else dimensions, when a positive int; otherwise None.
+
+        Reads without popping: the provider constructor still needs the
+        kwarg.  ``bool`` is rejected even though it is an ``int`` subclass.
+
+        Args:
+            kwargs: The ``**kwargs`` dict passed to ``get_or_create`` /
+                ``get_or_create_sync``.
+
+        Returns:
+            The requested provider output dimension as an ``int``, or ``None``.
+        """
+        value = kwargs.get("output_dimensionality")
+        if not (isinstance(value, int) and not isinstance(value, bool) and value > 0):
+            value = kwargs.get("dimensions")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return int(value)
+        return None
+
     def _build_model(self, model_name: str, model_type: str, **kwargs) -> Any:
         """Instantiate an embedding model using ``supported_embeddings``.
 
@@ -291,14 +343,15 @@ class EmbeddingRegistry:
             # popitem(last=False) removes the *oldest* (LRU) entry
             evicted_key, evicted_model = self._cache.popitem(last=False)
             self._stats["evictions"] += 1
-            # evicted_key is a 5-tuple (model_name, model_type, matryoshka_dim, backend, file_name)
+            # evicted_key is a 6-tuple (model_name, model_type, matryoshka_dim, backend, file_name, output_dim)
             self.logger.warning(
-                "Evicting embedding model '%s' (type=%s, matryoshka_dim=%s, backend=%s) "
+                "Evicting embedding model '%s' (type=%s, matryoshka_dim=%s, backend=%s, output_dim=%s) "
                 "from cache (cache full: %d/%d)",
                 evicted_key[0],
                 evicted_key[1],
                 evicted_key[2] if len(evicted_key) > 2 else None,
                 evicted_key[3] if len(evicted_key) > 3 else None,
+                evicted_key[5] if len(evicted_key) > 5 else None,
                 len(self._cache),
                 self._max_models,
             )
@@ -348,7 +401,8 @@ class EmbeddingRegistry:
         matryoshka_dim = self._extract_matryoshka_dim(kwargs)
         backend_val = kwargs.get("backend")
         file_name_val = kwargs.get("file_name")
-        key: CacheKey = (model_name, model_type, matryoshka_dim, backend_val, file_name_val)
+        output_dim = self._extract_output_dim(kwargs)
+        key: CacheKey = (model_name, model_type, matryoshka_dim, backend_val, file_name_val, output_dim)
 
         # Fast path — already cached
         if key in self._cache:
@@ -457,7 +511,9 @@ class EmbeddingRegistry:
             # shared load, and a failure fans out without being retained.
             with self._skill_lock:
                 entry.owners -= 1
-                self._skill_maybe_drain_locked(key, entry)
+                to_dispose = self._skill_maybe_drain_locked(key, entry)
+            if to_dispose is not None:
+                self._dispose_skill_model(to_dispose)
             raise
 
         return SkillEncoderLease(self, key, entry, model, reused)
@@ -489,32 +545,37 @@ class EmbeddingRegistry:
         with self._skill_lock:
             # Drain a completed load whose waiters all vanished so a
             # cancellation cannot strand capacity.
-            self._skill_maybe_drain_locked(key, entry)
+            to_dispose = self._skill_maybe_drain_locked(key, entry)
+        if to_dispose is not None:
+            self._dispose_skill_model(to_dispose)
 
-    def _skill_maybe_drain_locked(self, key: str, entry: _SkillEncoderEntry) -> None:
-        """Drop an entry with no owners and no pins.  Caller holds the lock."""
+    def _skill_maybe_drain_locked(self, key: str, entry: _SkillEncoderEntry) -> Any:
+        """Drop an idle entry and return its model for disposal after the lock is released (None if nothing to free)."""
         if entry.owners > 0 or entry.pins > 0:
-            return
+            return None
         if not entry.future.done():
             # Load still in flight; the worker drains it on completion.
-            return
+            return None
         if self._skill_entries.get(key) is entry:
             del self._skill_entries[key]
         exc = entry.future.exception()
-        if exc is None:
-            self._dispose_skill_model(entry.future.result())
+        return entry.future.result() if exc is None else None
 
     def _skill_release_owner(self, key: str, entry: _SkillEncoderEntry) -> None:
         """Drop one owner reference and drain the entry when it reaches zero."""
         with self._skill_lock:
             entry.owners -= 1
-            self._skill_maybe_drain_locked(key, entry)
+            to_dispose = self._skill_maybe_drain_locked(key, entry)
+        if to_dispose is not None:
+            self._dispose_skill_model(to_dispose)
 
     def _skill_unpin(self, key: str, entry: _SkillEncoderEntry) -> None:
         """Release one in-flight use; the final exit disposes a retired model."""
         with self._skill_lock:
             entry.pins -= 1
-            self._skill_maybe_drain_locked(key, entry)
+            to_dispose = self._skill_maybe_drain_locked(key, entry)
+        if to_dispose is not None:
+            self._dispose_skill_model(to_dispose)
 
     def _dispose_skill_model(self, model: Any) -> None:
         """Best-effort disposal of a raw encoder; never raises, never logs content."""
@@ -611,7 +672,8 @@ class EmbeddingRegistry:
         matryoshka_dim = self._extract_matryoshka_dim(kwargs)
         backend_val = kwargs.get("backend")
         file_name_val = kwargs.get("file_name")
-        key: CacheKey = (model_name, model_type, matryoshka_dim, backend_val, file_name_val)
+        output_dim = self._extract_output_dim(kwargs)
+        key: CacheKey = (model_name, model_type, matryoshka_dim, backend_val, file_name_val, output_dim)
 
         # Fast path — no lock needed if already cached
         if key in self._cache:
@@ -648,7 +710,7 @@ class EmbeddingRegistry:
     # ------------------------------------------------------------------
 
     def loaded_models(self) -> List[CacheKey]:
-        """Return cached wrapper keys as ``(model_name, model_type, matryoshka_dim, backend, file_name)``.
+        """Return cached wrapper keys as ``(model_name, model_type, matryoshka_dim, backend, file_name, output_dim)``.
 
         Returns:
             List of tuples ordered from LRU (oldest) to MRU (newest).
@@ -700,6 +762,21 @@ class EmbeddingRegistry:
             entries = list(self._skill_entries.items())
             for _key, entry in entries:
                 entry.retiring = True
-            for key, entry in entries:
-                self._skill_maybe_drain_locked(key, entry)
+            to_dispose = [
+                self._skill_maybe_drain_locked(key, entry) for key, entry in entries
+            ]
+        for model in to_dispose:
+            if model is not None:
+                self._dispose_skill_model(model)
         self.logger.debug("EmbeddingRegistry cache cleared")
+
+
+def _reset_skill_state_in_children() -> None:
+    """After fork in the child: new _skill_lock and empty _skill_entries for every live registry (registered once)."""
+    for registry in list(_LIVE_REGISTRIES):
+        registry._skill_lock = threading.Lock()
+        registry._skill_entries = {}
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_skill_state_in_children)
