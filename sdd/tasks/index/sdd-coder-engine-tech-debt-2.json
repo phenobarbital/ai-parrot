@@ -85,7 +85,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -95,8 +95,9 @@
       "parallelism_notes": "needs TASK-6594: both modify recovery.py _resolve_sync (the AC5 checks go after its sibling check), engine.py _resolve_owned and test_delivery_recovery.py",
       "assigned_to": null,
       "started_at": "2026-12-19T01:21:45+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6595-recovery-ac5-decision-rules.md"
+      "completed_at": "2026-12-19T01:40:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6595-recovery-ac5-decision-rules.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6596",
