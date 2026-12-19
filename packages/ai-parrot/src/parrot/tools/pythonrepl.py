@@ -2,7 +2,18 @@
 PythonREPLTool migrated to use AbstractTool framework.
 """
 
-from typing import TYPE_CHECKING, AsyncContextManager, AsyncIterator, Callable, Literal, Optional, Dict, Any, List, Union
+from typing import (
+    TYPE_CHECKING,
+    AsyncContextManager,
+    AsyncIterator,
+    Callable,
+    Literal,
+    Optional,
+    Dict,
+    Any,
+    List,
+    Union,
+)
 import ast
 import asyncio
 import os
@@ -1004,9 +1015,7 @@ print("Use 'execution_results' dict to store intermediate results.")
             )
         return self._worker_pool
 
-    async def _get_leased_handle(
-        self, provider: "Callable[[], AsyncContextManager[WorkerHandle]]"
-    ) -> "WorkerHandle":
+    async def _get_leased_handle(self, provider: "Callable[[], AsyncContextManager[WorkerHandle]]") -> "WorkerHandle":
         """Enter the session lease once per clone and return its borrowed worker.
 
         Args:
