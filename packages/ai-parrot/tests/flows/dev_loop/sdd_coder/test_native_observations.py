@@ -342,3 +342,32 @@ async def test_concurrent_duplicate_prepare_native_shares_one_worktree(
     assert Path(first.worktree_path).is_dir()
     pool = engine._executions[execution_id]  # noqa: SLF001
     assert list(pool._admitted) == [first.attempt_uid]  # noqa: SLF001
+
+
+async def test_native_attempt_row_written_once(tmp_path: Path, git_sandbox_feature, noop_probe) -> None:
+    """A failed finish writes one attempt row; a later merge reuses it and advances event_seq."""
+    worktree, _branch, base_path, _index_path = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native", model="haiku")])
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        telemetry_dir=str(tmp_path / "telemetry"),
+    )
+    execution_id = "550e0000-0000-0000-0000-000000000083"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    await engine.record_native_observation(
+        "demo", str(worktree), execution_id, _observation(prep.attempt_uid, terminal="failed")
+    )
+    await engine.merge("demo", str(worktree), "TASK-0001", execution_id)
+
+    telemetry_file = tmp_path / "telemetry" / "FEAT-549.jsonl"
+    rows = [json.loads(line) for line in telemetry_file.read_text("utf-8").splitlines() if line.strip()]
+    attempts = [row for row in rows if row["kind"] == "attempt"]
+    outcomes = [row for row in rows if row["kind"] == "outcome"]
+    assert [row["attempt_uid"] for row in attempts] == [prep.attempt_uid]
+    assert attempts[0]["provider_input_tokens"] is None
+    assert {row["attempt_uid"] for row in outcomes} == {prep.attempt_uid}
+    assert [row["event_seq"] for row in outcomes] == [1, 2]

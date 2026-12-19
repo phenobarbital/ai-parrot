@@ -975,3 +975,40 @@ class TestRecommendation:
         assert row["n_consumption"] == 5
         assert row["ceiling"] == "N/A"
         assert "unreliable" in row["status"]
+
+
+def test_two_point_veto_and_cheap_share(tmp_path: Path):
+    """Two-point rows never support a ceiling; plain fallbacks lower the trivial cheap share."""
+    from scripts.analyze_sdd_coder_usage import success_by_score
+
+    def attempt(uid: str, tier: str, points: dict) -> dict:
+        total = sum(points.values())
+        return {
+            "kind": "attempt",
+            "attempt_uid": uid,
+            "job_id": "job-1",
+            "feature_id": "feat-1",
+            "task_id": uid,
+            "attempt": 1,
+            "seat_label": tier,
+            "backend": "nova",
+            "configured_model": "m",
+            "resolved_model": "m",
+            "terminal": "completed",
+            "routing_band": "trivial" if total == 0 else "plain_only",
+            "classification": "standard",
+            "total_points": total,
+            "component_points": points,
+            "seat_tier": tier,
+            "dispatch_ordinal": 1,
+        }
+
+    attempts = [attempt("cheap", "cheap", {"a": 0}), attempt("plain", "plain", {"a": 0})]
+    attempts.append(attempt("two", "cheap", {"a": 2}))
+    rows = attempts + [_outcome_for(row, outcome="merged") for row in attempts]
+
+    result = success_by_score(load_rows(_write(tmp_path, rows)))
+
+    assert set(result["total_points"]) == {0}
+    assert result.attrs["summary"]["two_point"] == 1
+    assert result.attrs["summary"]["trivial_cheap_share"] == 0.5
