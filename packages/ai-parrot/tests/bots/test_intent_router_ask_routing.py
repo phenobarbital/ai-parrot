@@ -15,6 +15,7 @@ from parrot.bots.guardrails.base import GuardrailStage
 from parrot.bots.guardrails.builtin.secrets import SecretsGuardrail
 from parrot.bots.mixins.intent_router import IntentRouterMixin
 from parrot.clients.base import AbstractClient
+from parrot.core.events.lifecycle import TraceContext
 from parrot.core.events.lifecycle.events import AfterInvokeEvent, BeforeInvokeEvent, InvokeFailedEvent
 from parrot.human.events import HitlLifecycleEvent
 from parrot.human.journal import HitlEventJournal
@@ -333,6 +334,72 @@ async def test_router_clarification_deleted_session(stream: bool, use_history: b
 
     save.assert_not_awaited()
     assert events == []
+
+
+class _RecordingPublisher:
+    """TurnPublisher double that keeps every published turn event."""
+
+    def __init__(self) -> None:
+        self.events: list = []
+
+    async def publish(self, event: Any) -> None:
+        self.events.append(event)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_history", [False, True])
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_is_published(stream: bool, use_history: bool) -> None:
+    """The clarification is published once, under the caller's trace, with its response time."""
+    bot, _client, _save = _clarifying_bot()
+    bot.turn_publisher = _RecordingPublisher()
+    trace = TraceContext.new_root()
+
+    await _run_turn(
+        bot,
+        stream,
+        user_id="u",
+        session_id="s",
+        trace_context=trace,
+        use_conversation_history=use_history,
+        use_tools=False,
+    )
+
+    (event,) = bot.turn_publisher.events
+    assert event.turn["assistant_response"] == "Which one?"
+    assert event.trace_context.trace_id == trace.trace_id
+    assert event.presentation["response_time_ms"] is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_router_clarification_opt_out_is_not_published(stream: bool) -> None:
+    """persist_turn=False publishes nothing."""
+    bot, _client, _save = _clarifying_bot()
+    bot.turn_publisher = _RecordingPublisher()
+
+    await _run_turn(bot, stream, user_id="u", session_id="s", persist_turn=False, **_KWARGS)
+
+    assert bot.turn_publisher.events == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_cancellation_during_before_event_emits_terminal(stream: bool) -> None:
+    """A cancellation raised while BeforeInvokeEvent is dispatched still ends the invocation."""
+    bot, client = _bot()
+    events = _record(bot)
+
+    async def _cancel(event: Any) -> None:
+        raise asyncio.CancelledError
+
+    bot.events.subscribe(BeforeInvokeEvent, _cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        await _run_turn(bot, stream, **_KWARGS)
+
+    assert [type(event) for event in events] == [BeforeInvokeEvent, InvokeFailedEvent]
+    assert client.system_prompts == []
 
 
 @pytest.mark.asyncio

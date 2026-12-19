@@ -1436,6 +1436,69 @@ class BaseBot(AbstractBot):
                 filenames.append(filename)
         response.context_sources = filenames
 
+    async def _finalize_clarification(
+        self,
+        routed: Any,
+        *,
+        question: str,
+        user_id: str,
+        session_id: str,
+        turn_id: str,
+        use_history: bool,
+        persist_turn: bool,
+        method: str,
+        started: float,
+    ) -> AIMessage:
+        """Build, guard and persist the router's direct reply, shared by ``ask`` and ``ask_stream``.
+
+        Follows the order of a provider turn: deletion guard (or history load, which guards), OUTPUT
+        guardrails, then persistence. Memory drops a turn for a session that has no history yet.
+
+        Args:
+            routed: The routed context carrying ``direct_reply`` and the optional decision and trace.
+            question: The caller's original question.
+            user_id: Conversation owner.
+            session_id: Conversation session.
+            turn_id: Identifier of this turn.
+            use_history: Whether this round reads and writes conversation history.
+            persist_turn: When False the turn is neither saved nor published.
+            method: Calling entry point, carried on the guardrail context.
+            started: ``time.perf_counter()`` value taken when the request began.
+
+        Returns:
+            The reply as the caller must receive it.
+        """
+        reply = self._build_direct_skill_response(
+            question=question,
+            content=routed.direct_reply,
+            user_id=user_id,
+            session_id=session_id,
+            turn_id=turn_id,
+        )
+        reply.provider = "intent-router"
+        reply.metadata = {}
+        if routed.decision is not None:
+            reply.metadata["routing_decision"] = routed.decision.model_dump()
+        if routed.trace is not None:
+            reply.metadata["routing_trace"] = routed.trace.model_dump()
+        if use_history and self.conversation_memory:
+            await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
+        else:
+            await self._guard_session(user_id, session_id)
+        reply = await self._run_output_pipeline(reply, method=method)
+        if persist_turn:
+            await self._persist_finalized_turn(
+                reply,
+                question=question,
+                user_id=user_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                use_history=use_history,
+                started=started,
+                assistant_text=await self._stored_turn_text(reply, routed.direct_reply),
+            )
+        return reply
+
     @scoped_permission_context
     @measured_turn(streaming=False)
     async def ask(
@@ -1562,7 +1625,7 @@ class BaseBot(AbstractBot):
         _trace_ctx = trace_context or TraceContext.new_root()
         _ask_started_ms = time.perf_counter()
         _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
-        _invoke_open = False  # True once BeforeInvokeEvent was emitted
+        _invoke_open = False  # True once BeforeInvokeEvent dispatch began
         turn_id = None  # FEAT-971: assigned inside the try; the failure handlers read it
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         _tool_sources_list, _tool_sources_token = bind_tool_sources()
@@ -1670,36 +1733,19 @@ class BaseBot(AbstractBot):
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
                 # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
                 # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
-                _hitl_reply = self._build_direct_skill_response(
+                # Saved turns are published under this request's trace (an internal call never routes).
+                self._current_trace_context = _trace_ctx
+                _hitl_reply = await self._finalize_clarification(
+                    _intent_routed,
                     question=question,
-                    content=_intent_routed.direct_reply,
                     user_id=user_id,
                     session_id=session_id,
                     turn_id=turn_id,
+                    use_history=bool(use_conversation_history),
+                    persist_turn=persist_turn,
+                    method="ask",
+                    started=_ask_started_ms,
                 )
-                _hitl_reply.provider = "intent-router"
-                _hitl_reply.metadata = {}
-                if _intent_routed.decision is not None:
-                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
-                if _intent_routed.trace is not None:
-                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
-                # Same order as a provider turn: deletion guard (or history load, which guards),
-                # OUTPUT guardrails, then persist. Memory drops a turn for a session with no history.
-                if use_conversation_history and self.conversation_memory:
-                    await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
-                else:
-                    await self._guard_session(user_id, session_id)
-                _hitl_reply = await self._run_output_pipeline(_hitl_reply, method="ask")
-                if persist_turn:
-                    await self._persist_finalized_turn(
-                        _hitl_reply,
-                        question=question,
-                        user_id=user_id,
-                        session_id=session_id,
-                        turn_id=turn_id,
-                        use_history=bool(use_conversation_history),
-                        assistant_text=await self._stored_turn_text(_hitl_reply, _intent_routed.direct_reply),
-                    )
                 return _hitl_reply
 
             # FEAT-176: publish the trace context resolved above and emit
@@ -1707,6 +1753,8 @@ class BaseBot(AbstractBot):
             # turn and must leave that turn's trace context in place.
             if not in_internal_llm_call():
                 self._current_trace_context = _trace_ctx
+            # Set before dispatch: a cancellation inside a subscriber still needs the terminal event.
+            _invoke_open = True
             await self.events.emit(
                 BeforeInvokeEvent(
                     trace_context=_trace_ctx,
@@ -1719,7 +1767,6 @@ class BaseBot(AbstractBot):
                     source_name=self.name,
                 )
             )
-            _invoke_open = True
 
             # Update status and trigger start event
             self.status = AgentStatus.WORKING
@@ -2548,7 +2595,7 @@ class BaseBot(AbstractBot):
         _skill_scope = enter_active_skill_scope()
         # FEAT-971: bound BEFORE the try because every failure handler reads them.
         _invoke_terminal = False  # one terminal invoke event per turn
-        _invoke_open = False  # True once BeforeInvokeEvent was emitted
+        _invoke_open = False  # True once BeforeInvokeEvent dispatch began
         _turn_id = None
         _trace_ctx_stream = trace_context or TraceContext.new_root()
         _stream_started_ms = time.perf_counter()
@@ -2639,42 +2686,25 @@ class BaseBot(AbstractBot):
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
                 # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
                 # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
-                _hitl_reply = self._build_direct_skill_response(
+                _hitl_reply = await self._finalize_clarification(
+                    _intent_routed,
                     question=question,
-                    content=_intent_routed.direct_reply,
                     user_id=user_id,
                     session_id=session_id,
                     turn_id=_turn_id,
+                    use_history=bool(use_conversation_history),
+                    persist_turn=persist_turn,
+                    method="ask_stream",
+                    started=_stream_started_ms,
                 )
-                _hitl_reply.provider = "intent-router"
-                _hitl_reply.metadata = {}
-                if _intent_routed.decision is not None:
-                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
-                if _intent_routed.trace is not None:
-                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
-                # Same order as a provider turn: deletion guard (or history load, which guards),
-                # OUTPUT guardrails, then persist. Memory drops a turn for a session with no history.
-                if use_conversation_history and self.conversation_memory:
-                    await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
-                else:
-                    await self._guard_session(user_id, session_id)
-                _hitl_reply = await self._run_output_pipeline(_hitl_reply, method="ask_stream")
-                if persist_turn:
-                    await self._persist_finalized_turn(
-                        _hitl_reply,
-                        question=question,
-                        user_id=user_id,
-                        session_id=session_id,
-                        turn_id=_turn_id,
-                        use_history=bool(use_conversation_history),
-                        assistant_text=await self._stored_turn_text(_hitl_reply, _intent_routed.direct_reply),
-                    )
                 yield _hitl_reply.output
                 yield _hitl_reply
                 return
 
             # FEAT-176: emit BeforeInvokeEvent (FEAT-971: after the INPUT guardrail, as `ask` does, so a
             # blocked request emits no invoke event).
+            # Set before dispatch: a cancellation inside a subscriber still needs the terminal event.
+            _invoke_open = True
             await self.events.emit(
                 BeforeInvokeEvent(
                     trace_context=_trace_ctx_stream,
@@ -2687,7 +2717,6 @@ class BaseBot(AbstractBot):
                     source_name=self.name,
                 )
             )
-            _invoke_open = True
 
             default_max_tokens = self._llm_kwargs.get("max_tokens", None)
             max_tokens = kwargs.get("max_tokens", default_max_tokens)
