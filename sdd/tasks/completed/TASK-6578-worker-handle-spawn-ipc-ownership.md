@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1046 — REPL worker pool lifecycle and session isolation
 **Spec**: `sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -305,15 +305,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6578
+- Feature: repl-worker-pool-lifecycle-redesign
+- Implementation SHA: da69ef843cbdaea7a5bac60bb8988b6a11dd1385
+- Closed at (UTC): 2026-12-19T09:28:59+00:00
+- Fix commits: da69ef843cbdaea7a5bac60bb8988b6a11dd1385
 
-**Deviations from spec**: none | describe if any
-
-**Blocked 2026-12-19 (execution 85f2ce71-7a56-4d0b-8744-819a1b8730f9), NOT closed.**
-Engine validation fails because `tests/repl_worker/conftest.py` writes under the primary checkout's
-`static/`, read-only in the sandbox (issue:43b5b164f696). No review has been recorded.
-Code is NOT merged. It is held for recovery review (kimi-k3; attempts 1af4b93bde5249708586c2d113d68c09 and e8e0d8bb50bc49bdb8ee0ddc3d38d629); do not discard. `test_transport.py` passes (9) on attempt 2 with a writable `STATIC_DIR`.
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 3 (two kimi-k3, adopted) · Duration: 361.1s (final attempt) · Tokens: 1292389/35864 |
