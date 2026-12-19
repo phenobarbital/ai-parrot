@@ -738,7 +738,7 @@ _ADMIN_TOOL_NAMES = {
 
 
 def test_dataset_manager_default_exclude_tools():
-    """Admin/internal tools are hidden by default; core analysis tools stay; at most 21 tools are exposed."""
+    """Admin/internal tools are hidden by default; core analysis tools stay; at most 23 tools are exposed."""
     names = {tool.name for tool in DatasetManager().get_tools()}
     assert not (names & _ADMIN_TOOL_NAMES)
     assert {
@@ -748,7 +748,7 @@ def test_dataset_manager_default_exclude_tools():
         "dataset_get_dataframe",
         "dataset_store_dataframe",
     } <= names
-    assert len(names) <= 21
+    assert len(names) <= 23
 
 
 def test_dataset_manager_expose_admin_tools_opt_in():

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6614
@@ -40,6 +40,15 @@ Use the file’s existing imports and local names. Avoid duplicate imports and i
 
 - `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:4646` — DatasetManager.fetch_dataset — `async def fetch_dataset( self, name: str, sql: Optional[str] = None, conditions: Optional[Dict[str, Any]] = None, force_refresh: bool = False, ) -> Dict[str, Any]:`
 - `packages/ai-parrot-semantic/src/parrot/semantic/dataset_source.py:105` — SemanticDataSource.fetch — `async def fetch(self, **params: Any) -> pd.DataFrame:`
+
+### Delivered by TASK-6613 (verified; use these)
+
+In `tool.py`: `async with self._semantic_operation():` revalidates every bound alias and is the ONLY way bound frames
+(`entry._df`, `entry.df`, `_column_types`) are readable; outside it they are None and a fetched frame must be installed
+inside it. Nested calls join the outer operation. `_semantic_frame_generations[alias]` increases on every eviction
+(compare it after each await). `_semantic_worker_dirty` stays True until the worker owner resets the worker and clears
+it. `await _revalidate_semantic_frames()` and `_invalidate_semantic_frames({alias})` exist. Tool calls already open a
+scope in `_pre_execute` and close it in `_post_execute`.
 
 ### Does NOT Exist
 
@@ -120,4 +129,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6615
+- Feature: semantic-data-access-integration
+- Implementation SHA: 9bcecd957e3e742309b55fda7f9322fe9680d712
+- Closed at (UTC): 2026-12-19T04:11:27+00:00
+- Fix commits: 9bcecd957e3e742309b55fda7f9322fe9680d712
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:7c8d7da31ed81c47b16a15e2 |
+| review | Each bound fetch now runs in a private scope; overlapping-fetch probe passes. Validation log predates the review fix; semantic, dataset-manager and catalog tests rerun after it (only known baseline failures). |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 169.548s · Tokens: 2478745 in / 9392 out |

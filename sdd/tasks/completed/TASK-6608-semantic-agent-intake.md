@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6603, TASK-6607
@@ -130,4 +130,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6608
+- Feature: semantic-data-access-integration
+- Implementation SHA: 35e4bdffbd28fe19d00f741931782c52e6d297e7
+- Closed at (UTC): 2026-12-19T02:19:32+00:00
+- Fix commits: 35e4bdffbd28fe19d00f741931782c52e6d297e7
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:ea610d2e8151c9ae9bd890e0 |
+| review | Aliases now reserved without a catalog. Contract tests run directly on 35e4bdffbd: 37 passed. |
+| seat_summary | Seats: qwen (qwen.qwen3-coder-next, failed: no JSON output, 155.538s) then kimi-k3 (us.moonshotai.kimi-k3) · Attempts: 2 · Duration: 516.707s · Tokens: 4456630/24421 |

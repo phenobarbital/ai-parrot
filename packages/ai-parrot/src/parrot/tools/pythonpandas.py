@@ -1009,6 +1009,103 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
     # Execution (with data quality checks via DatasetManager)
     # ─────────────────────────────────────────────────────────────
 
+    def _clear_semantic_worker_state(self) -> None:
+        """Remove host-side frame bindings and derived locals before a semantic worker reset."""
+        self.clear_dataframes()
+        self.locals.clear()
+        self.globals.clear()
+
+    def _drop_semantic_worker_references(self) -> None:
+        """Forget an unusable worker so it cannot be reused after a failed reset.
+
+        A leased worker is held by the lease, not by the pool reference: mark the lease uncertain
+        and pending, so the next access retires it and takes a fresh one.
+        """
+        leased = getattr(self, "_repl_lease_handle", None) is not None
+        if leased:
+            self._repl_lease_uncertain = True
+        self._worker_pool = None
+        self._inprocess_handle = None
+        self._pending_worker_reset = leased
+        self._seeded_df_names = set()
+        self._seeded_worker_handle_id = None
+
+    def _seed_semantic_dataframes(self) -> None:
+        """Bind the active non-governed frames and frames validated by the current semantic scope."""
+        manager = self._dataset_manager
+        if manager is None:
+            return
+
+        dataframes = dict(manager.get_active_dataframes())
+        for alias in manager._semantic_bindings:
+            entry = manager._datasets.get(alias)
+            if entry is None:
+                continue
+            frame = entry.df
+            if isinstance(frame, pd.DataFrame):
+                dataframes[alias] = frame
+        self.register_dataframes(dataframes, alias_map=manager._get_alias_map())
+
+    async def _reset_semantic_worker(self) -> bool:
+        """Replace this tool's worker and seed only frames authorized by the current scope."""
+        self._clear_semantic_worker_state()
+        try:
+            self.reset_environment()
+            self._seed_semantic_dataframes()
+            # Borrow and return: an unreleased borrow keeps the worker from ever being retired.
+            async with self._worker_session():
+                pass
+        except Exception as exc:  # noqa: BLE001 - reset failure must not retain a stale worker
+            self.logger.warning("semantic REPL worker reset failed: %s", exc)
+            self._drop_semantic_worker_references()
+            return False
+        return True
+
+    async def _execute_semantic(self, code: str, debug: bool, **kwargs) -> Any:
+        """Run code through a validated semantic scope and suppress output after revocation."""
+        manager = self._dataset_manager
+        if manager is None:
+            return await super()._execute(code, debug=debug, **kwargs)
+
+        # One worker per tool: concurrent calls must not reset or reseed it under each other.
+        lock = self.__dict__.setdefault("_semantic_worker_lock", asyncio.Lock())
+        async with lock, manager._semantic_operation():
+            generations = {
+                alias: manager._semantic_frame_generations.get(alias, 0) for alias in manager._semantic_bindings
+            }
+            if manager._semantic_worker_dirty:
+                epoch = manager._semantic_dirty_epoch
+                if not await self._reset_semantic_worker():
+                    return {
+                        "status": "error",
+                        "result": "ToolError: semantic worker reset failed; output discarded",
+                        "error": "semantic worker reset failed",
+                    }
+                manager._semantic_worker_cleaned(epoch)
+            else:
+                self._seed_semantic_dataframes()
+
+            try:
+                result = await super()._execute(code, debug=debug, **kwargs)
+            except BaseException:
+                self._drop_semantic_worker_references()
+                raise
+
+            dirty = await manager._revalidate_semantic_frames()
+            current_generations = {
+                alias: manager._semantic_frame_generations.get(alias, 0) for alias in manager._semantic_bindings
+            }
+            if dirty or current_generations != generations:
+                epoch = manager._semantic_dirty_epoch
+                if await self._reset_semantic_worker():
+                    manager._semantic_worker_cleaned(epoch)
+                return {
+                    "status": "error",
+                    "result": "ToolError: semantic data changed during execution; output discarded",
+                    "error": "semantic data changed during execution",
+                }
+            return result
+
     async def _execute(self, code: str, debug: bool = False, **kwargs) -> Any:
         """
         Execute Python code with DataFrame-specific enhancements.
@@ -1021,6 +1118,12 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
         if session_tool is not self:
             # The caller's guards, approval and hooks already ran on this registered instance.
             return await session_tool._execute(code, debug=debug, **kwargs)
+
+        manager = self._dataset_manager
+        # A revocation removes the binding but leaves its rows in the worker: stay on the guarded
+        # path until that worker has been reset.
+        if manager is not None and (manager._semantic_bindings or manager._semantic_worker_dirty):
+            return await self._execute_semantic(code, debug=debug, **kwargs)
 
         # Self-heal the REPL namespace before running user code: a dataset
         # fetched/materialized earlier in this turn must be visible here even

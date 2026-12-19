@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6603, TASK-6604, TASK-6605, TASK-6606, TASK-6607, TASK-6608, TASK-6609, TASK-6610, TASK-6611, TASK-6612, TASK-6613, TASK-6614, TASK-6615, TASK-6616, TASK-6617, TASK-6618, TASK-6619, TASK-6620
@@ -136,4 +136,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6621
+- Feature: semantic-data-access-integration
+- Implementation SHA: 607da42866f828aec600656dd1aca6b72052ccd5
+- Closed at (UTC): 2026-12-19T09:32:06+00:00
+- Fix commits: 607da42866f828aec600656dd1aca6b72052ccd5
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:a17b798bc9f9533dd3a66343 |
+| review | Docs corrected against spec and code; techwiki check ok. The older curl example on the data-catalog page still sends string confidentiality values (pre-existing, left as is). |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 162.21s · Tokens: 1016879 in / 7273 out |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6611, TASK-6615, TASK-6616, TASK-6617, TASK-6618
@@ -141,4 +141,27 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6620
+- Feature: semantic-data-access-integration
+- Implementation SHA: 6bca02c90a1c25deae130a9b90ee19129067ee60
+- Closed at (UTC): 2026-12-19T09:27:23+00:00
+- Fix commits: 6bca02c90a1c25deae130a9b90ee19129067ee60
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:bba535ef4d86785a0d34fe76 |
+| review | Both nodes rewritten around catalog declarations; 11 tests in the file pass. Note: a subject with several programs has several tenants and needs a grant that pins one; a tenant_key table is always denied to a semantic binding. Ledger issue:d1cfabe8459b. |
+| seat_summary | Seat: minimax · Backend: nova · Model: minimax.minimax-m2.5 · Attempts: 1 (plus one rejected at admission) · Duration: 141.334s · Tokens: 807389 in / 11040 out · written by sdd-worker with owner approval |
+## Blocked (worker note, execution 90488c88-fa53-4c04-9bf8-2ed817b3ebd3)
+
+Attempt 563c558a45894ab3926caf03321c2d23 (minimax) is reviewed with decision `redispatch`; its
+candidate is transferred and verified but cannot be dispatched: the engine routes it to a strong seat
+and then rejects that seat with `standard_seat_unavailable`. The candidate tests the programmatic
+`add_semantic` path instead of a catalog declaration, so it needs a rewrite. Candidate:
+`artifacts/logs/sdd-coder-usage/recovery/563c558a45894ab3926caf03321c2d23/candidate-dfadfcefa9472cd8`
+(in the main checkout). Waiting for an owner decision.
+
+Resolved: the owner approved sdd-worker finishing the task from this candidate (see the Completion Note).

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6613
@@ -41,6 +41,15 @@ Use the file’s existing imports and local names. Avoid duplicate imports and i
 - `packages/ai-parrot/src/parrot/tools/pythonpandas.py:990` — PythonPandasTool._execute — `async def _execute(self, code: str, debug: bool = False, **kwargs) -> Any:`
 - `packages/ai-parrot/src/parrot/tools/pythonpandas.py:210` — PythonPandasTool.reset_environment — `def reset_environment(self) -> None:`
 - `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:3570` — DatasetManager.get_active_dataframes — `def get_active_dataframes(self) -> Dict[str, pd.DataFrame]:`
+
+### Delivered by TASK-6613 (verified; use these)
+
+In `tool.py`: `async with self._semantic_operation():` revalidates every bound alias and is the ONLY way bound frames
+(`entry._df`, `entry.df`, `_column_types`) are readable; outside it they are None and a fetched frame must be installed
+inside it. Nested calls join the outer operation. `_semantic_frame_generations[alias]` increases on every eviction
+(compare it after each await). `_semantic_worker_dirty` stays True until the worker owner resets the worker and clears
+it. `await _revalidate_semantic_frames()` and `_invalidate_semantic_frames({alias})` exist. Tool calls already open a
+scope in `_pre_execute` and close it in `_post_execute`.
 
 ### Does NOT Exist
 
@@ -122,4 +131,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6618
+- Feature: semantic-data-access-integration
+- Implementation SHA: 19d6a98992d87bae353a238028421706c37bf1cb
+- Closed at (UTC): 2026-12-19T04:02:05+00:00
+- Fix commits: 19d6a98992d87bae353a238028421706c37bf1cb
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:950558a2b8df02d9c82dc568 |
+| review | Guarded path now also runs while a worker reset is pending. Semantic and REPL tests: 291 passed, 1 skipped. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 325.301s · Tokens: n/a |

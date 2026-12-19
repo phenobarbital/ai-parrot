@@ -11,8 +11,12 @@ Provides:
 
 from __future__ import annotations
 import contextlib
+import hashlib
+import hmac
 import io
+import os
 import re
+import secrets
 import time
 import weakref
 import warnings
@@ -46,7 +50,7 @@ import pandas as pd
 from navconfig.logging import logging
 from ..toolkit import AbstractToolkit
 from ...conf import REDIS_DATASET_URL
-from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource
+from .config import DatasetManagerConfig, DatasourceSpec, FileDatasource, SemanticRequirement
 from .sources.base import DataSource
 from .refresh import DatasetRefreshError, DatasetRefreshStatus
 from .catalog_snapshots import (
@@ -256,6 +260,29 @@ _refresh_snapshot_holder: ContextVar[Optional[_RefreshSnapshotHolder]] = Context
 _UNSET_REFRESH_SNAPSHOT = object()
 
 
+# Process-private: comparison tokens are meaningless outside this process and are never stored.
+_CONNECTION_TOKEN_KEY = secrets.token_bytes(32)
+
+
+def _connection_token(connection_env: str) -> str:
+    """Return a keyed digest of the value behind ``connection_env``, to detect a changed target."""
+    value = os.environ.get(connection_env, "").strip()
+    return hmac.new(_CONNECTION_TOKEN_KEY, value.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+class _SemanticScope:
+    """One validated operation: the bound entries whose frames may be read until it ends."""
+
+    def __init__(self) -> None:
+        self.active = True
+        self.entries: set[int] = set()
+        # Per-alias generation captured by a bound fetch before it dispatches to the source.
+        self.generations: Dict[str, int] = {}
+
+
+_semantic_scope: ContextVar[Optional[_SemanticScope]] = ContextVar("dataset_semantic_scope", default=None)
+
+
 class DatasetEntry:
     """Lifecycle wrapper around a DataSource.
 
@@ -329,6 +356,8 @@ class DatasetEntry:
         self._frame: Optional[pd.DataFrame] = None
         self._frame_types: Optional[Dict[str, str]] = None
         self._frame_slots: "OrderedDict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]]" = OrderedDict()
+        # Last published slot per subject of a catalog-bound entry, to undo a superseded fetch's write.
+        self._semantic_published: Dict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]] = {}
         self._df = df  # pre-load when df provided directly (routes through the property)
         self._column_types = None
         if df is not None:
@@ -350,6 +379,13 @@ class DatasetEntry:
     def _owner(self) -> Optional[str]:
         """Return the subject that owns the current request (``source.current_owner()``)."""
         return self.source.current_owner()
+
+    def _semantic_hidden(self) -> bool:
+        """Return True for a catalog-bound semantic entry outside a validated operation."""
+        if getattr(getattr(self, "source", None), "_binding", None) is None:
+            return False
+        scope = _semantic_scope.get()
+        return scope is None or not scope.active or id(self) not in scope.entries
 
     # ─────────────────────────────────────────────────────────────
     # FEAT-1027: refresh-bound entries keep no frame of their own
@@ -412,12 +448,15 @@ class DatasetEntry:
         """Loaded frame: the single frame for ordinary sources, the caller's slot for governed ones.
 
         A refresh-bound entry resolves the refresh service's process snapshot instead.
+        A catalog-bound semantic frame is visible only inside a validated operation.
         """
         if self._refresh_bound() is not None:
             snapshot = self._bound_snapshot()
             return None if snapshot is None else snapshot.frame
         if not self._governed():
             return self._frame
+        if self._semantic_hidden():
+            return None
         owner = self._owner()
         if owner is None or owner not in self._frame_slots:
             return None
@@ -456,6 +495,8 @@ class DatasetEntry:
             return None if snapshot is None else snapshot.column_types
         if not self._governed():
             return self._frame_types
+        if self._semantic_hidden():
+            return None
         owner = self._owner()
         if owner is None or owner not in self._frame_slots:
             return None
@@ -833,6 +874,10 @@ class DatasetManager(AbstractToolkit):
         "replay_datasources",
         "load_catalog",
         "refresh_snapshot_scope",
+        # FEAT-1049: host-only semantic wiring. These stay unreachable even when
+        # expose_admin_tools=True restores the ordinary registration helpers.
+        "add_semantic",
+        "set_semantic_toolkit",
     )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
@@ -939,6 +984,25 @@ class DatasetManager(AbstractToolkit):
         # FEAT-949: context name -> datasource descriptors (models or dicts); activated per session by the
         # server, never replayed by the constructor.
         self.contexts: Dict[str, List[Any]] = dict(contexts or {})
+        # FEAT-1049: host-only semantic wiring. The toolkit/connection mapping and the
+        # validated agent requirements have different lifetimes: the host supplies the
+        # former before session creation, the agent declares the latter. Requirements
+        # stay as typed models here; bound sources and frames live only on private
+        # session managers (never on the shared agent manager).
+        self._semantic_toolkit: Optional[Any] = None
+        self._semantic_connections: Dict[str, str] = {}
+        self._semantic_requirements: Dict[str, SemanticRequirement] = {}
+        self._semantic_aliases: set[str] = set()
+        self._semantic_generation: int = 0
+        # AC5: per-alias frame generation, last validated authority per (alias, subject), and
+        # the pending worker reset (cleared only by the worker owner after a successful reset).
+        self._semantic_frame_generations: Dict[str, int] = {}
+        self._semantic_fingerprints: Dict[Tuple[str, str], str] = {}
+        # Dirty while the epochs differ: a drop during a worker reset must not be overwritten by that reset.
+        self._semantic_dirty_epoch: int = 0
+        self._semantic_clean_epoch: int = 0
+        # Alias -> private bound source on a per-session manager. Never populated here.
+        self._semantic_bindings: Dict[str, Any] = {}
         # FEAT-949: state of a session catalog built by the server from an agent's manager.
         self._inherited_names: set[str] = set()  # agent datasets already offered to this catalog
         self._policy_hidden: Dict[str, DatasetEntry] = {}  # entries the access policy currently denies
@@ -2211,6 +2275,650 @@ class DatasetManager(AbstractToolkit):
         self.logger.debug("Semantic dataset '%s' registered (model: %s)", name, model)
         return f"Semantic dataset '{name}' registered (model: {model})"
 
+    # ── FEAT-1049: host semantic binding and alias reservation ────
+
+    @staticmethod
+    def _semantic_connection_map(connections: Any) -> Dict[str, str]:
+        """Validate and copy a host connection mapping.
+
+        A mapping must be a non-empty ``{model connection name: catalog environment
+        name}`` pair map. Both sides are non-empty strings; values must be the
+        uppercase environment-variable grammar used by ``CatalogEntry.connection_env``.
+        No credentials or DSNs are accepted from the agent.
+
+        Args:
+            connections: Candidate host mapping.
+
+        Returns:
+            A defensive copy of the mapping.
+
+        Raises:
+            ValueError: If the mapping is invalid.
+        """
+        if not isinstance(connections, Mapping) or not connections:
+            raise ValueError("connections must be a non-empty mapping")
+        validated: Dict[str, str] = {}
+        for model_connection, connection_env in connections.items():
+            if not isinstance(model_connection, str) or not model_connection.strip():
+                raise ValueError("semantic connection names must be non-empty strings")
+            if not isinstance(connection_env, str) or re.fullmatch(r"^[A-Z][A-Z0-9_]{0,126}$", connection_env) is None:
+                raise ValueError("semantic connection targets must be uppercase environment names")
+            validated[model_connection] = connection_env
+        return validated
+
+    @staticmethod
+    def _semantic_requirement_copy(requirement: SemanticRequirement) -> SemanticRequirement:
+        """Return an immutable-by-convention copy of one validated requirement.
+
+        Pydantic models are copied deeply so a caller cannot mutate the manager's
+        reservation after validation. No host toolkit, binding or row data is stored
+        in the requirement.
+        """
+        return requirement.model_copy(deep=True)
+
+    def set_semantic_toolkit(self, toolkit: Any, *, connections: dict[str, str]) -> None:
+        """Bind host dependencies only; invalidate prior bindings on replacement.
+
+        This is a Python-only host entry point. It never appears in generated tools
+        (even with ``expose_admin_tools=True``) and never serializes the toolkit,
+        caller, or catalog view. The optional ``ai-parrot-semantic`` package is
+        imported lazily when activation needs it, not here.
+
+        Args:
+            toolkit: Host-owned ``SemanticLayerToolkit``.
+            connections: Mapping of semantic model connection name to the catalog
+                entry's ``connection_env``. Values are environment variable names,
+                never credentials.
+
+        Raises:
+            ValueError: If ``connections`` is not a valid non-empty mapping.
+        """
+        validated_connections = self._semantic_connection_map(connections)
+        changed = self._semantic_toolkit is not toolkit or self._semantic_connections != validated_connections
+        self._semantic_toolkit = toolkit
+        self._semantic_connections = validated_connections
+        if changed:
+            self._semantic_generation += 1
+            self._invalidate_semantic_bindings()
+
+    def _invalidate_semantic_bindings(self) -> None:
+        """Drop host-bound private sources/frames from this (session) manager.
+
+        Only aliases that were registered by the semantic binding path are removed;
+        ordinary datasets, user entries and catalog slugs are untouched. On the
+        shared agent manager there are no bindings by design, so this is a no-op.
+        """
+        for alias in list(self._semantic_bindings):
+            self._drop_semantic_alias(alias)
+
+    @property
+    def _semantic_worker_dirty(self) -> bool:
+        """Whether a worker may still hold rows that were dropped after its last reset."""
+        return self._semantic_dirty_epoch != self._semantic_clean_epoch
+
+    @_semantic_worker_dirty.setter
+    def _semantic_worker_dirty(self, dirty: bool) -> None:
+        if dirty:
+            self._semantic_dirty_epoch += 1
+        else:
+            self._semantic_clean_epoch = self._semantic_dirty_epoch
+
+    def _semantic_worker_cleaned(self, epoch: int) -> None:
+        """Record a reset that covers every drop up to ``epoch``, taken before that reset started."""
+        self._semantic_clean_epoch = epoch
+
+    async def _semantic_authority(self, alias: str, source: Any) -> str:
+        """Digest the live authority behind one bound alias, rechecking access.
+
+        Covers the caller, publication and table versions, connection name and value (as a
+        process-private keyed token), host toolkit, compiler, model and policy digests. PBAC is evaluated again even when every digest is equal.
+
+        Raises:
+            CatalogAccessDenied: If the publication is gone, hidden or changed.
+        """
+        from parrot.datacatalog.models import CatalogAccessDenied
+        from parrot.semantic.dataset_source import SemanticBinding
+        from parrot.semantic.governance.pipeline import subject_digest
+
+        caller = current_caller()
+        binding = source._binding
+        publication, view = await binding.catalog.resolve_semantic_binding(caller, binding.catalog_ref)
+        loaded = source.toolkit._models[source.model]
+        if (
+            SemanticBinding.revision_of(publication, view) != binding.revision
+            or self._semantic_connections.get(loaded.policy.connection) != binding.connection_env
+            or source.toolkit is not self._semantic_toolkit
+        ):
+            raise CatalogAccessDenied("semantic binding changed")
+        await source.toolkit._pbac.authorize_manifest(caller.permission_context, loaded)
+        return "|".join(
+            (
+                subject_digest(caller.permission_context),
+                binding.revision,
+                binding.connection_env,
+                loaded.model_digest,
+                loaded.policy_digest,
+                loaded.compiler_version,
+                _connection_token(binding.connection_env),
+                str(self._semantic_generation),
+            )
+        )
+
+    async def _revalidate_semantic_frames(self) -> bool:
+        """Check live access and revisions. Evict on any failure. Return whether the worker must be reset.
+
+        Only entries that pass are added to the active operation scope; without one the
+        frames stay hidden. The reset flag stays set until the worker owner clears it.
+        """
+        scope = _semantic_scope.get()
+        for alias, source in list(self._semantic_bindings.items()):
+            entry = self._datasets.get(alias)
+            if entry is None or not self._semantic_entry_owned(alias, entry):
+                # Removed or replaced behind the binding: the worker may still hold its rows.
+                self._drop_semantic_alias(alias)
+                continue
+            if scope is not None:
+                scope.entries.discard(id(entry))
+            try:
+                authority = await self._semantic_authority(alias, source)
+            except Exception as exc:  # noqa: BLE001 - any doubt fails closed
+                self.logger.warning("semantic alias dropped (%s)", type(exc).__name__)
+                self._drop_semantic_alias(alias)
+                continue
+            owner = entry._owner()
+            # Other roles or programs change the subject digest, but a kept worker still holds the old rows.
+            stale = [key for key in self._semantic_fingerprints if key[0] == alias and key[1] != owner]
+            for key in stale:
+                del self._semantic_fingerprints[key]
+                self._semantic_worker_dirty = True
+            previous = self._semantic_fingerprints.get((alias, owner))
+            if previous is not None and previous != authority:
+                self._invalidate_semantic_frames({alias})
+                # An evicted frame has no slot left to pop, but a worker can still hold its rows.
+                self._semantic_worker_dirty = True
+            self._semantic_fingerprints[(alias, owner)] = authority
+            if scope is not None and scope.active:
+                scope.entries.add(id(entry))
+        return self._semantic_worker_dirty
+
+    def _invalidate_semantic_frames(self, names: set[str]) -> None:
+        """Clear affected rows, summaries, pending writes and derived state without deleting unrelated entries.
+
+        The current subject's frame is dropped (every subject's when none can be resolved).
+        The alias generation advances so a fetch already in flight can detect it is stale.
+        """
+        for name in names:
+            entry = self._datasets.get(name)
+            if entry is None:
+                continue
+            self._semantic_frame_generations[name] = self._semantic_frame_generations.get(name, 0) + 1
+            owner = entry._owner() if entry._governed() else None
+            owners = [owner] if owner is not None else list(entry._frame_slots)
+            for item in owners:
+                if entry._frame_slots.pop(item, None) is not None:
+                    self._semantic_worker_dirty = True
+                self._semantic_fingerprints.pop((name, item), None)
+            for item in [owner] if owner is not None else list(entry._semantic_published):
+                entry._semantic_published.pop(item, None)
+            self._snapshot_seeds.pop(name, None)
+
+    @contextlib.asynccontextmanager
+    async def _semantic_operation(self) -> AsyncIterator[None]:
+        """Open a freshly validated scope; bound frames are unreadable once it exits.
+
+        A nested call joins the enclosing operation and revalidates within it.
+        """
+        current = _semantic_scope.get()
+        if current is not None and current.active:
+            await self._revalidate_semantic_frames()
+            yield
+            return
+        scope = _SemanticScope()
+        token = _semantic_scope.set(scope)
+        try:
+            await self._revalidate_semantic_frames()
+            yield
+        finally:
+            scope.active = False
+            _semantic_scope.reset(token)
+
+    def _semantic_entry_owned(self, alias: str, entry: DatasetEntry) -> bool:
+        """Return True when ``entry`` was installed by the private semantic binding.
+
+        A user or catalog entry that replaced the reserved alias is never removed.
+        """
+        binding = self._semantic_bindings.get(alias)
+        if binding is None:
+            return False
+        source = getattr(entry, "source", None)
+        return entry.protected and source is getattr(binding, "source", binding)
+
+    def _reserve_semantic_datasets(
+        self,
+        datasources: Sequence[Any],
+        *,
+        configured_names: Optional[set[str]] = None,
+        user_names: Optional[set[str]] = None,
+    ) -> list[SemanticRequirement]:
+        """Validate and reserve semantic aliases before physical replay.
+
+        The input may mix physical descriptors and ``SemanticRequirement`` models or
+        dicts. Only semantic requirements are validated/reserved; physical descriptors
+        are ignored here and replayed by the caller's ordinary path. Aliases are
+        reserved even when the optional package is absent or later activation fails,
+        so a failed semantic declaration can never be registered as a physical
+        dataset. No ``DatasetEntry`` (empty or otherwise) is created.
+
+        Args:
+            datasources: Agent-level descriptors from file and/or inline config.
+            configured_names: Names already configured for this manager (physical or
+                otherwise). A semantic alias colliding with one is rejected.
+            user_names: Names of user-added/session entries that must not be replaced.
+
+        Returns:
+            The validated, defensively copied requirements.
+
+        Raises:
+            ValueError: With a stable ``invalid_semantic_requirement`` prefix and a
+                safe location when a requirement is invalid or its alias conflicts.
+        """
+        if not isinstance(datasources, Sequence) or isinstance(datasources, (str, bytes, bytearray)):
+            raise ValueError("invalid_semantic_requirement: datasources must be a sequence")
+        occupied = set(configured_names or ())
+        occupied.update(user_names or ())
+        occupied.update(self._datasets)
+        occupied.update(self._file_entries)
+        occupied.update(self._inherited_names)
+        occupied.update(self._policy_hidden)
+        occupied.update(self._pending_semantic_aliases())
+        requirements: list[SemanticRequirement] = []
+        seen: set[str] = set()
+        adapter = TypeAdapter(SemanticRequirement)
+        for index, raw in enumerate(datasources):
+            is_requirement = isinstance(raw, SemanticRequirement)
+            if not is_requirement:
+                if isinstance(raw, BaseModel):
+                    continue
+                if not isinstance(raw, dict) or raw.get("kind") != "semantic":
+                    continue
+            location = f"datasources.{index}"
+            try:
+                requirement = self._semantic_requirement_copy(raw) if is_requirement else adapter.validate_python(raw)
+            except Exception:
+                # Only the index is exposed; never raw values or hidden names.
+                raise ValueError(f"invalid_semantic_requirement: {location}") from None
+            alias = requirement.name
+            if alias in seen:
+                raise ValueError(f"invalid_semantic_requirement: {location} duplicates a semantic alias")
+            existing = self._semantic_requirements.get(alias)
+            if existing is not None:
+                if existing.model_dump(mode="python") != requirement.model_dump(mode="python"):
+                    raise ValueError(f"invalid_semantic_requirement: {location} conflicts with an existing name")
+                # Idempotent re-reservation of the same validated requirement.
+                seen.add(alias)
+                requirements.append(existing)
+                continue
+            if alias in occupied or alias in self._semantic_aliases:
+                raise ValueError(f"invalid_semantic_requirement: {location} conflicts with an existing name")
+            seen.add(alias)
+            requirements.append(requirement)
+        # Commit only after the whole batch validates: no partial state on rejection.
+        for requirement in requirements:
+            self._semantic_requirements[requirement.name] = self._semantic_requirement_copy(requirement)
+        self._semantic_aliases.update(seen)
+        return requirements
+
+    def _pending_semantic_aliases(self) -> set[str]:
+        """Return aliases reserved by requirements but not yet bound on this manager."""
+        return set(self._semantic_requirements).difference(self._semantic_bindings)
+
+    def _semantic_unavailable(self) -> Optional[str]:
+        """Return ``semantic_unavailable`` when a reserved alias needs the optional package.
+
+        Unrelated physical descriptors are never affected. The check is local and
+        lazy: it imports no model code unless a semantic requirement exists.
+        """
+        if not self._semantic_requirements:
+            return None
+        try:
+            lazy_import("parrot.semantic.dataset_source", package_name="ai-parrot-semantic")
+        except ImportError:
+            return "semantic_unavailable"
+        return None
+
+    def _semantic_name_visible(self, name: str) -> bool:
+        """Return whether a name may appear on a discovery surface.
+
+        Ordinary datasets stay visible. A declared semantic alias is visible only
+        while this private manager holds its fresh, authorized binding; a reserved
+        alias that could not be bound is never exposed.
+        """
+        if name in self._semantic_bindings:
+            return True
+        if name in self._datasets:
+            return True  # an ordinary user/configured entry is never hidden by a reservation
+        return name not in self._semantic_aliases and name not in self._semantic_requirements
+
+    def _drop_semantic_alias(self, alias: str) -> None:
+        """Remove one privately bound alias, preserving a foreign replacement."""
+        entry = self._datasets.get(alias)
+        if entry is not None and self._semantic_entry_owned(alias, entry):
+            self._invalidate_semantic_frames({alias})
+            self._datasets.pop(alias, None)
+            self._policy_hidden.pop(alias, None)
+            self._snapshot_seeds.pop(alias, None)
+        if self._semantic_bindings.pop(alias, None) is not None:
+            # Rows may already be copied into the worker even when no frame slot is left to pop.
+            self._semantic_worker_dirty = True
+
+    def _semantic_alias_available(self, alias: str) -> bool:
+        """Return True when binding may create or replace its own alias entry.
+
+        Configured, catalog, user and protected names are never overwritten.
+        """
+        existing = self._datasets.get(alias)
+        if existing is not None and not self._semantic_entry_owned(alias, existing):
+            return False
+        return not (alias in self._file_entries or alias in self._inherited_names or alias in self._policy_hidden)
+
+    @staticmethod
+    def _semantic_connection_matches(view: Any, connection_env: str) -> bool:
+        """Return whether a narrowed view is wholly on the bound catalog connection.
+
+        ``resolve_semantic_binding`` already pins one canonical driver and environment
+        on the mapped tables. This independent check keeps a mixed or empty view from
+        producing a binding even if that resolver changes.
+
+        Args:
+            view: The narrowed ``CatalogView`` returned by the catalog.
+            connection_env: Host-mapped environment name for the model connection.
+
+        Returns:
+            True only when the view has entries and every mapped table uses exactly
+            ``connection_env``.
+        """
+        entries = tuple(view.entries)
+        if not entries:
+            return False
+        return all(
+            item.entry.payload.kind == "table" and item.entry.connection_env == connection_env for item in entries
+        )
+
+    @staticmethod
+    def _expand_semantic_query(toolkit: Any, model: str, query: Any) -> Any:
+        """Expand a possibly chained saved query without allowing model replacement.
+
+        Saved-query names are private to the loaded model. Expansion always rebuilds
+        the enclosing model and stops before a cycle. Hidden references are checked
+        afterwards by ``RoleCatalog.check_query_rights``.
+
+        Args:
+            toolkit: Host toolkit owning the model snapshot.
+            model: Model the enclosing requirement declared.
+            query: A ``SemanticQuery``, possibly naming a saved query.
+
+        Returns:
+            The fully expanded query on ``model``.
+
+        Raises:
+            ValueError: If expansion would replace the model or cycle.
+        """
+        current = query
+        seen: set[str] = set()
+        while current.saved_query is not None:
+            saved_name = current.saved_query
+            if current.model != model or saved_name in seen:
+                raise ValueError("invalid_semantic_requirement: saved_query")
+            seen.add(saved_name)
+            expanded = toolkit._catalog.expand_saved_query(current)
+            if expanded.model != model:
+                raise ValueError("invalid_semantic_requirement: model")
+            current = expanded
+        if current.model != model:
+            raise ValueError("invalid_semantic_requirement: model")
+        return current
+
+    @classmethod
+    def _semantic_query_visible(
+        cls,
+        toolkit: Any,
+        model: str,
+        query: Any,
+        roles: frozenset[str],
+        member_kinds: Mapping[str, str],
+        time_dimensions: set[str],
+    ) -> bool:
+        """Return whether one expanded query uses only existing, role-visible members.
+
+        Filtering and ordering references are included via ``check_query_rights``;
+        a hidden member can therefore never appear through a saved query.
+        """
+        try:
+            expanded = cls._expand_semantic_query(toolkit, model, query)
+            expanded.validate_against(dict(member_kinds), set(time_dimensions))
+            if any(member_kinds.get(name) != "metric" for name in expanded.metrics):
+                return False
+            if any(member_kinds.get(name) not in {"dimension", "time_dimension"} for name in expanded.dimensions):
+                return False
+            if any(member_kinds.get(item.name) != "time_dimension" for item in expanded.time_dimensions):
+                return False
+            toolkit._catalog.check_query_rights(expanded, roles)
+        except Exception:  # noqa: BLE001 - malformed, hidden and unknown are indistinguishable
+            return False
+        return True
+
+    @classmethod
+    def _semantic_saved_query_names(
+        cls,
+        toolkit: Any,
+        model: str,
+        roles: frozenset[str],
+        member_kinds: Mapping[str, str],
+        time_dimensions: set[str],
+    ) -> list[str]:
+        """Return sorted saved-query names whose expanded uses are all visible."""
+        loaded = toolkit._models.get(model)
+        if loaded is None:
+            return []
+        visible: list[str] = []
+        for saved in loaded.policy.saved_queries:
+            if cls._semantic_query_visible(toolkit, model, saved.query, roles, member_kinds, time_dimensions):
+                visible.append(saved.name)
+        return sorted(visible)
+
+    @classmethod
+    def _validate_semantic_default_query(
+        cls,
+        toolkit: Any,
+        model: str,
+        default_query: Optional[Mapping[str, Any]],
+        caller: CallerScope,
+    ) -> None:
+        """Validate a declared default against model metadata and the caller's roles.
+
+        Saved queries are expanded first; every selected, filtered and ordered member
+        must exist, have the requested kind and be granted to the caller.
+
+        Raises:
+            ValueError: If the default is malformed, references an unavailable member,
+                or uses a member for the wrong purpose. The message stays generic.
+        """
+        if not default_query:
+            return
+        from parrot.semantic.models import SemanticQuery
+
+        payload = dict(default_query)
+        if "model" in payload or "sql" in payload:
+            raise ValueError("invalid_semantic_requirement: default_query")
+        query = SemanticQuery.model_validate({**payload, "model": model})
+        loaded = toolkit._models[model]
+        member_kinds = {member.name: member.kind for member in loaded.members}
+        time_dimensions = {member.name for member in loaded.members if member.kind == "time_dimension"}
+        permission_context = caller.permission_context
+        roles = frozenset(permission_context.roles) if permission_context is not None else caller.roles
+        if not cls._semantic_query_visible(toolkit, model, query, roles, member_kinds, time_dimensions):
+            raise ValueError("invalid_semantic_requirement: default_query")
+
+    async def _bind_semantic_datasets(self, caller: CallerScope) -> list[str]:
+        """Register declared, authorized sources privately. Drop revoked entries and isolate failures by alias.
+
+        Every requirement is resolved independently against a fresh catalog view. The
+        private source receives its immutable binding before the protected entry is
+        exposed. Missing optional support, revoked publications, graph/connection
+        mismatches and invalid defaults remove only the affected alias.
+
+        Args:
+            caller: Authenticated caller used for every live authorization check.
+
+        Returns:
+            Sorted aliases that are bound and visible after this pass.
+        """
+        # A requirement removed or replaced since the previous pass must not leave a
+        # privately bound source discoverable under its old alias.
+        for alias in list(self._semantic_bindings):
+            if alias not in self._semantic_requirements:
+                self._drop_semantic_alias(alias)
+        if self.data_catalog is None:
+            for alias in list(self._semantic_bindings):
+                self._drop_semantic_alias(alias)
+            return []
+        if not self._semantic_requirements:
+            return []
+        if self._semantic_toolkit is None or self._semantic_unavailable() is not None:
+            for alias in list(self._semantic_bindings):
+                self._drop_semantic_alias(alias)
+            return []
+        from parrot.semantic.dataset_source import SemanticBinding, SemanticDataSource, validate_publication
+
+        bound: list[str] = []
+        for alias in sorted(self._semantic_requirements):
+            requirement = self._semantic_requirements[alias]
+            try:
+                if not self._semantic_alias_available(alias):
+                    raise ValueError("semantic alias conflicts with an existing dataset")
+                publication, view = await self.data_catalog.resolve_semantic_binding(caller, requirement.catalog_ref)
+                payload = publication.entry.payload
+                validate_publication(self._semantic_toolkit, payload)
+                model = payload.model
+                loaded = self._semantic_toolkit._models[model]
+                connection_env = self._semantic_connections.get(loaded.policy.connection)
+                if not connection_env:
+                    raise ValueError("semantic model connection is not mapped by the host")
+                if not self._semantic_connection_matches(view, connection_env):
+                    raise ValueError("semantic binding connection does not match the catalog")
+                # Bind only when the live manifest is authorized; discovery rechecks it.
+                await self._semantic_toolkit._pbac.authorize_manifest(caller.permission_context, loaded)
+                self._validate_semantic_default_query(self._semantic_toolkit, model, requirement.default_query, caller)
+                binding = SemanticBinding(
+                    catalog=self.data_catalog,
+                    catalog_ref=requirement.catalog_ref,
+                    revision=SemanticBinding.revision_of(publication, view),
+                    connection_env=connection_env,
+                )
+                previous = self._semantic_bindings.get(alias)
+                if (
+                    previous is not None
+                    and alias in self._datasets
+                    and previous._binding == binding
+                    and previous.toolkit is self._semantic_toolkit
+                    and previous.model == model
+                ):
+                    bound.append(alias)
+                    continue
+                self._drop_semantic_alias(alias)
+                source = SemanticDataSource(
+                    name=alias,
+                    toolkit=self._semantic_toolkit,
+                    model=model,
+                    default_query=requirement.default_query,
+                    description=(
+                        f"Declared governed semantic dataset '{alias}'. Call "
+                        f"describe_semantic_dataset('{alias}') to discover its visible members."
+                    ),
+                )
+                source._binding = binding
+                entry = DatasetEntry(
+                    name=alias,
+                    description=source.description,
+                    source=self._make_source(source),
+                    metadata={},
+                    auto_detect_types=self.auto_detect_types,
+                    protected=True,
+                )
+                self._semantic_bindings[alias] = source
+                self._datasets[alias] = entry
+                bound.append(alias)
+            except Exception as exc:  # noqa: BLE001 - isolate failures by alias
+                self.logger.warning("semantic alias binding skipped (%s)", type(exc).__name__)
+                self._drop_semantic_alias(alias)
+        return sorted(bound)
+
+    async def describe_semantic_dataset(self, name: str) -> dict[str, Any]:
+        """Describe a freshly authorized alias with only visible member names.
+
+        Unknown names and aliases hidden by the catalog produce the same
+        ``dataset_unavailable`` response. Hidden order/filter references and
+        inaccessible saved queries are omitted from the result.
+        """
+        unavailable = {"success": False, "error": "dataset_unavailable"}
+        if name not in self._semantic_aliases and name not in self._semantic_requirements:
+            return unavailable
+        # A declared alias is agent-authored configuration, so reporting that the
+        # optional capability is absent does not disclose a hidden identity.
+        capability_error = self._semantic_unavailable()
+        if capability_error is not None:
+            return {"success": False, "error": capability_error}
+        caller = current_caller()
+        await self._bind_semantic_datasets(caller)
+        source = self._semantic_bindings.get(name)
+        if source is None or name not in self._datasets:
+            return unavailable
+        permission_context = caller.permission_context
+        if permission_context is None:
+            return unavailable
+        try:
+            from parrot.semantic.context import bind_semantic_context, current_pctx
+
+            bound_context = current_pctx()
+            if bound_context is not None and bound_context != permission_context:
+                return unavailable
+            scope = contextlib.nullcontext() if bound_context is not None else bind_semantic_context(permission_context)
+            async with scope:
+                toolkit = source.toolkit
+                model = source.model
+                loaded = toolkit._models[model]
+                roles = frozenset(permission_context.roles)
+                # Manifest authorization is the outer boundary: hidden models and
+                # unauthorized joins are indistinguishable from missing aliases.
+                await toolkit._pbac.authorize_manifest(permission_context, loaded)
+                metric_rows = await toolkit.list_metrics(model)
+                dimension_rows = await toolkit.get_dimensions(model)
+                member_kinds = {member.name: member.kind for member in loaded.members}
+                time_dimensions = {member.name for member in loaded.members if member.kind == "time_dimension"}
+                saved_queries = self._semantic_saved_query_names(toolkit, model, roles, member_kinds, time_dimensions)
+        except Exception:  # noqa: BLE001 - hidden and unknown are indistinguishable
+            return unavailable
+        metrics = sorted(
+            row["name"] for row in metric_rows if isinstance(row, dict) and isinstance(row.get("name"), str)
+        )
+        dimensions = sorted(
+            row["name"]
+            for row in dimension_rows
+            if isinstance(row, dict) and row.get("kind") == "dimension" and isinstance(row.get("name"), str)
+        )
+        time_dimensions = sorted(
+            row["name"]
+            for row in dimension_rows
+            if isinstance(row, dict) and row.get("kind") == "time_dimension" and isinstance(row.get("name"), str)
+        )
+        return {
+            "name": name,
+            "metrics": metrics,
+            "dimensions": dimensions,
+            "time_dimensions": time_dimensions,
+            "saved_queries": saved_queries,
+        }
+
     def add_query(
         self,
         name: str,
@@ -3201,14 +3909,20 @@ class DatasetManager(AbstractToolkit):
         view = await self.data_catalog.resolve(resolved_caller)
         policy = self.dataset_cache_policy
         if policy is None or not policy.enabled:
-            return await self.replay_datasources(view.datasources())
-        # Provenance comes from the resolved view itself, never from descriptor metadata.
-        trusted = {
-            resolved.exposed_name: resolved.entry.entry_id
-            for resolved in view.entries
-            if resolved.entry.payload.kind == "query_slug" and resolved.entry.entry_id
-        }
-        return await self._replay_datasources(view.datasources(), trusted_slugs=trusted)
+            registered = await self.replay_datasources(view.datasources())
+        else:
+            # Provenance comes from the resolved view itself, never from descriptor metadata.
+            trusted = {
+                resolved.exposed_name: resolved.entry.entry_id
+                for resolved in view.entries
+                if resolved.entry.payload.kind == "query_slug" and resolved.entry.entry_id
+            }
+            registered = await self._replay_datasources(view.datasources(), trusted_slugs=trusted)
+        # Declared aliases activate only now, per caller: the ordinary view never
+        # carries publications and cannot bind a semantic source by itself.
+        if self._semantic_requirements:
+            await self._bind_semantic_datasets(resolved_caller)
+        return registered
 
     def bind_catalog_source(self, name: str, metadata: Optional[Dict[str, Any]]) -> None:
         """Apply a catalog entry's restrictions to the source registered under ``name``.
@@ -3293,7 +4007,33 @@ class DatasetManager(AbstractToolkit):
         """
         adapter = TypeAdapter(DatasourceSpec)
         registered: list[str] = []
+        # Partition validated requirements before physical replay. Semantic aliases
+        # stay reserved even when optional support is absent or activation later
+        # fails; physical descriptors continue on their established path. Invalid
+        # semantic input is reported safely and never becomes a physical dataset.
+        semantic_aliases = set(self._semantic_aliases) | set(self._semantic_requirements)
+        if any(
+            isinstance(raw, SemanticRequirement) or (isinstance(raw, dict) and raw.get("kind") == "semantic")
+            for raw in datasources
+        ):
+            try:
+                reserved = self._reserve_semantic_datasets(datasources)
+            except ValueError as exc:
+                self.logger.warning("replay_datasources: %s", exc)
+            else:
+                semantic_aliases.update(requirement.name for requirement in reserved)
         for index, raw in enumerate(datasources):
+            if isinstance(raw, SemanticRequirement) or (isinstance(raw, dict) and raw.get("kind") == "semantic"):
+                continue  # requirement only; no physical replay and no empty DatasetEntry
+            if isinstance(raw, BaseModel):
+                raw_name = getattr(raw, "name", None)
+            elif isinstance(raw, dict):
+                raw_name = raw.get("name")
+            else:
+                raw_name = None
+            if isinstance(raw_name, str) and raw_name in semantic_aliases:
+                self.logger.warning("replay_datasources: skipped datasources.%s (semantic alias conflict)", index)
+                continue
             failure_identifier = f"datasources.{index}"
             fetch_started: Optional[float] = None
             try:
@@ -4062,11 +4802,16 @@ class DatasetManager(AbstractToolkit):
 
         pctx = kwargs.get("_permission_context")
         token = _pctx_var.set(pctx)
+        self._close_semantic_scope()
         task = asyncio.current_task()
         if task is not None:
             if not hasattr(self, "_pctx_tokens"):
                 self._pctx_tokens: Dict[int, Any] = {}
             self._pctx_tokens[id(task)] = token
+
+        if self._semantic_bindings:
+            _semantic_scope.set(_SemanticScope())
+            await self._revalidate_semantic_frames()
 
         if not self._policy_guard or not pctx:
             return
@@ -4097,6 +4842,14 @@ class DatasetManager(AbstractToolkit):
                 ),
             )
 
+    @staticmethod
+    def _close_semantic_scope() -> None:
+        """Expire the tool call's validated scope (also one left open by a failed call)."""
+        scope = _semantic_scope.get()
+        if scope is not None:
+            scope.active = False
+            _semantic_scope.set(None)
+
     async def _post_execute(self, tool_name: str, result: Any, /, **kwargs) -> Any:
         """Reset the ContextVar token after tool execution.
 
@@ -4115,6 +4868,7 @@ class DatasetManager(AbstractToolkit):
         """
         import asyncio
 
+        self._close_semantic_scope()
         task = asyncio.current_task()
         if task is not None and hasattr(self, "_pctx_tokens"):
             token = self._pctx_tokens.pop(id(task), None)
@@ -4143,6 +4897,8 @@ class DatasetManager(AbstractToolkit):
         alias_map = self._get_alias_map()
         result = []
         for name, entry in self._datasets.items():
+            if not self._semantic_name_visible(name):
+                continue
             info = entry.to_info(alias=alias_map.get(name)).model_dump()
             alias = alias_map.get(name, "")
             if entry.loaded:
@@ -4214,7 +4970,9 @@ class DatasetManager(AbstractToolkit):
 
         Active datasets are available for analysis in python_repl_pandas.
         """
-        names = [name for name, entry in self._datasets.items() if entry.is_active]
+        names = [
+            name for name, entry in self._datasets.items() if entry.is_active and self._semantic_name_visible(name)
+        ]
         # PBAC: filter out denied datasets (drop-silent)
         pctx = self._get_current_pctx()
         if self._policy_guard and pctx and names:
@@ -4248,7 +5006,7 @@ class DatasetManager(AbstractToolkit):
         """
         lines = []
         for name, entry in self._datasets.items():
-            if not entry.is_active:
+            if not entry.is_active or not self._semantic_name_visible(name):
                 continue
             desc = entry.description or "(no description)"
             lines.append(f"- **{name}**: {desc}")
@@ -4293,8 +5051,8 @@ class DatasetManager(AbstractToolkit):
         resolved_name = self._resolve_name(name)
         entry = self._datasets.get(resolved_name)
 
-        if not entry:
-            available = list(self._datasets.keys())
+        if not entry or not self._semantic_name_visible(resolved_name):
+            available = [item for item in self._datasets if self._semantic_name_visible(item)]
             return {"error": f"Dataset '{name}' not found. Available: {available}"}
 
         bound = self._refresh_binding_of(entry)
@@ -4544,6 +5302,11 @@ class DatasetManager(AbstractToolkit):
         Returns:
             DataFrame information including shape, columns, and sample rows
         """
+        async with self._semantic_operation():
+            return await self._get_dataframe(name)
+
+    async def _get_dataframe(self, name: str) -> Dict[str, Any]:
+        """Read one dataset inside the caller's validated operation."""
         resolved_name = self._resolve_name(name)
         entry = self._datasets.get(resolved_name)
 
@@ -4766,6 +5529,11 @@ class DatasetManager(AbstractToolkit):
         bound = self._refresh_binding_of(entry)
         if bound is not None:
             return await self._fetch_bound(name, resolved, entry, bound, sql, conditions, force_refresh)
+
+        # FEAT-1049 M5: a catalog-bound semantic fetch is dispatched only inside a freshly
+        # validated private operation scope, with the alias generation captured before dispatch.
+        if self._semantic_entry_owned(resolved, entry):
+            return await self._fetch_semantic_bound(name, resolved, entry, sql, conditions)
 
         if entry.unavailable_reason is not None:
             return _terminal_fetch_error(name, entry._unavailable_kind or "missing_table", entry.unavailable_reason)
@@ -5013,6 +5781,102 @@ class DatasetManager(AbstractToolkit):
 
         return await self._finish_fetch(resolved, entry, df, semantic_meta, None)
 
+    async def _fetch_semantic_bound(
+        self,
+        name: str,
+        resolved: str,
+        entry: DatasetEntry,
+        sql: Optional[str],
+        conditions: Optional[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Serve ``fetch_dataset`` for a catalog-bound semantic alias inside a validated operation.
+
+        Raw SQL, model switches and unknown fields are rejected before any source dispatch. A
+        user-supplied query replaces the declared default; when absent the default is validated
+        again. The per-alias generation is captured in the private scope before dispatch and
+        released on every exit; the revision is rechecked before any result is returned.
+
+        Args:
+            name: Dataset name as supplied by the caller.
+            resolved: Resolved dataset name.
+            entry: The privately bound semantic entry.
+            sql: SQL supplied by the caller, if any (always rejected here).
+            conditions: The semantic query supplied by the caller, if any.
+
+        Returns:
+            The materialized result envelope, or a sanitized error envelope whose ``error_code``
+            is ``invalid_semantic_query`` or ``dataset_unavailable``.
+        """
+        invalid = {
+            "status": "error",
+            "success": False,
+            "result": None,
+            "error": f"invalid_semantic_query: the query for '{resolved}' is not valid.",
+            "error_code": "invalid_semantic_query",
+        }
+        unavailable = {
+            "status": "error",
+            "success": False,
+            "result": None,
+            "error": f"dataset_unavailable: the dataset '{resolved}' is not available.",
+            "error_code": "dataset_unavailable",
+        }
+        if sql is not None:
+            # A bound fetch never accepts raw SQL: the governed query is the only input.
+            return invalid
+        if conditions is not None and not isinstance(conditions, dict):
+            return invalid
+        # A private scope per fetch: fetches that share a tool call must not share a captured
+        # generation, or a later capture would make a superseded result look current.
+        outer = _semantic_scope.set(None)
+        try:
+            async with self._semantic_operation():
+                if not self._semantic_entry_owned(resolved, entry):
+                    return unavailable
+                source = self._semantic_bindings.get(resolved)
+                if source is None:
+                    return unavailable
+                scope = _semantic_scope.get()
+                try:
+                    if conditions:
+                        payload = dict(conditions)
+                        if "model" in payload or "sql" in payload:
+                            return invalid
+                        from parrot.semantic.dataset_source import QUERY_FIELDS
+
+                        if set(payload) - QUERY_FIELDS:
+                            return invalid
+                        params: Dict[str, Any] = payload
+                    else:
+                        # No user query: the declared default is validated again, never combined.
+                        requirement = self._semantic_requirements.get(resolved)
+                        default_query = requirement.default_query if requirement is not None else None
+                        if not default_query:
+                            return invalid
+                        self._validate_semantic_default_query(
+                            self._semantic_toolkit, source.model, default_query, current_caller()
+                        )
+                        params = dict(default_query)
+                except Exception:  # noqa: BLE001 - malformed authorized input stays generic
+                    return invalid
+                # Allocate the alias generation for a validated query only, before dispatch; _finish_fetch
+                # compares it after every await and refuses a superseded or revoked result.
+                generation = self._semantic_frame_generations.get(resolved, 0) + 1
+                self._semantic_frame_generations[resolved] = scope.generations[resolved] = generation
+                try:
+                    df = await self.materialize(resolved, force_refresh=True, **params)
+                    semantic_meta = dict(df.attrs.get("semantic") or {})
+                except Exception as exc:  # noqa: BLE001 - no exception detail reaches the agent
+                    self.logger.warning("fetch_dataset '%s' semantic fetch failed (%s)", name, type(exc).__name__)
+                    from parrot.semantic.errors import SemanticValidationError
+
+                    if isinstance(exc, SemanticValidationError):
+                        return invalid
+                    return unavailable
+                return await self._finish_fetch(resolved, entry, df, semantic_meta, None)
+        finally:
+            _semantic_scope.reset(outer)
+
     async def _finish_fetch(
         self,
         resolved: str,
@@ -5021,7 +5885,12 @@ class DatasetManager(AbstractToolkit):
         semantic_meta: Dict[str, Any],
         refresh: Optional[DatasetRefreshStatus],
     ) -> Dict[str, Any]:
-        """Build the ``fetch_dataset`` success result for a materialized frame.
+        """Publish a materialized frame as the ``fetch_dataset`` result.
+
+        A catalog-bound result is published only while the generation captured in the validated
+        operation scope is current. Authority is rechecked after the result is built, and the frame
+        is installed immediately before the response. A superseded or revoked operation undoes only
+        its own write.
 
         Args:
             resolved: Resolved dataset name.
@@ -5032,8 +5901,66 @@ class DatasetManager(AbstractToolkit):
 
         Returns:
             Dict with status, shape, column schema, data or sample rows and, when ``refresh`` is
-            given, the refresh status plus a stale/expired warning.
+            given, the refresh status plus a stale/expired warning. A bound result that is no longer
+            current yields an error envelope without rows.
         """
+        if getattr(entry.source, "_binding", None) is None:
+            return await self._build_fetch_result(resolved, entry, df, semantic_meta, refresh)
+
+        scope = _semantic_scope.get()
+        captured = None if scope is None or not scope.active else scope.generations.get(resolved)
+
+        def current() -> bool:
+            return (
+                captured is not None
+                and scope.active
+                and captured == self._semantic_frame_generations.get(resolved, 0)
+                and self._datasets.get(resolved) is entry
+                and self._semantic_entry_owned(resolved, entry)
+            )
+
+        owner = entry._owner()
+        published = False
+        try:
+            if current():
+                result = await self._build_fetch_result(resolved, entry, df, semantic_meta, refresh)
+                await self._revalidate_semantic_frames()
+                if current():
+                    # No await from here to the response.
+                    entry._df = df
+                    if entry.auto_detect_types:
+                        entry._column_types = self.categorize_columns(df)
+                    if owner in entry._frame_slots:
+                        entry._semantic_published[owner] = entry._frame_slots[owner]
+                    published = True
+                    return result
+        finally:
+            if not published:
+                slot = entry._frame_slots.get(owner)
+                if slot is not None and slot[0] is df:
+                    # Restore what this write replaced; invalidation has already dropped revoked rows.
+                    previous = entry._semantic_published.get(owner)
+                    if previous is not None and previous[0] is not df:
+                        entry._frame_slots[owner] = previous
+                    else:
+                        entry._frame_slots.pop(owner)
+        return {
+            "status": "error",
+            "success": False,
+            "result": None,
+            "error": f"dataset_unavailable: the result for '{resolved}' was superseded or revoked. Fetch it again.",
+            "error_code": "dataset_unavailable",
+        }
+
+    async def _build_fetch_result(
+        self,
+        resolved: str,
+        entry: DatasetEntry,
+        df: pd.DataFrame,
+        semantic_meta: Dict[str, Any],
+        refresh: Optional[DatasetRefreshStatus],
+    ) -> Dict[str, Any]:
+        """Build the success envelope for ``df``. Arguments are those of :meth:`_finish_fetch`."""
         # PBAC: drop forbidden columns from the returned DataFrame (drop-silent).
         # The registered entry keeps its full data; only the *returned* df is trimmed.
         pctx_fetch = self._get_current_pctx()
@@ -5046,8 +5973,9 @@ class DatasetManager(AbstractToolkit):
 
         # Compute NaN warnings from the already-column-filtered df when a guard
         # is active, so denied column names never appear in warning messages.
-        # Fall back to the standard helper for the no-guard path.
-        if self._policy_guard:
+        # Fall back to the standard helper for the no-guard path. A catalog-bound result also uses
+        # its own frame: the helper reads the entry, which may hold another operation's rows.
+        if self._policy_guard or getattr(entry.source, "_binding", None) is not None:
             nan_warnings = []
             if not df.empty:
                 _null_counts = df.isnull().sum()
@@ -5212,8 +6140,8 @@ class DatasetManager(AbstractToolkit):
         """
         resolved = self._resolve_name(name)
         entry = self._datasets.get(resolved)
-        if entry is None:
-            available = list(self._datasets.keys())
+        if entry is None or not self._semantic_name_visible(resolved):
+            available = [item for item in self._datasets if self._semantic_name_visible(item)]
             return f"Dataset '{name}' not found. Available: {available}"
 
         # Prefer _column_types (post-fetch semantic types) over raw schema
@@ -5360,7 +6288,11 @@ class DatasetManager(AbstractToolkit):
             return "No datasets registered."
 
         alias_map = self._get_alias_map()
-        active_entries = {name: entry for name, entry in self._datasets.items() if entry.is_active}
+        active_entries = {
+            name: entry
+            for name, entry in self._datasets.items()
+            if entry.is_active and self._semantic_name_visible(name)
+        }
         if not active_entries and not self._file_entries:
             return "No active datasets."
 
@@ -6098,10 +7030,16 @@ class DatasetManager(AbstractToolkit):
         for defn in self._filter_defs.values():
             if defn.kind == "spatial":
                 # Spatial filter: applicable datasets are those with a spatial profile.
-                applicable = [name for name in self._datasets if self._try_get_spatial_profile(name) is not None]
+                applicable = [
+                    name
+                    for name in self._datasets
+                    if self._semantic_name_visible(name) and self._try_get_spatial_profile(name) is not None
+                ]
             else:
                 applicable = []
                 for ds_name, entry in self._datasets.items():
+                    if not self._semantic_name_visible(ds_name):
+                        continue
                     col_types = entry._column_types or {}
                     if col_types:
                         if all(c in col_types for c in defn.columns):
@@ -6156,6 +7094,8 @@ class DatasetManager(AbstractToolkit):
         col_census: Dict[str, Dict] = {}
 
         for ds_name, entry in self._datasets.items():
+            if not self._semantic_name_visible(ds_name):
+                continue
             col_types = entry._column_types or {}
             for col, sem_type in col_types.items():
                 if col not in col_census:

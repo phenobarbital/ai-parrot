@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6608, TASK-6613
@@ -42,6 +42,15 @@ Use the file’s existing imports and local names. Avoid duplicate imports and i
 - `packages/ai-parrot/src/parrot/bots/data.py:938` — PandasAgent._catalog_snapshot_operation — `async def _catalog_snapshot_operation(self) -> AsyncIterator[None]:`
 - `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:3167` — DatasetManager.load_catalog — `async def load_catalog(self, caller: CallerScope | None = None) -> list[str]:`
 - `packages/ai-parrot/src/parrot/tools/pythonpandas.py:250` — PythonPandasTool.create_session_clone — `def create_session_clone( self, dataset_manager: Optional["DatasetManager"] = None, ) -> "PythonPandasTool":`
+
+### Delivered by TASK-6613 (verified; use these)
+
+In `tool.py`: `async with self._semantic_operation():` revalidates every bound alias and is the ONLY way bound frames
+(`entry._df`, `entry.df`, `_column_types`) are readable; outside it they are None and a fetched frame must be installed
+inside it. Nested calls join the outer operation. `_semantic_frame_generations[alias]` increases on every eviction
+(compare it after each await). `_semantic_worker_dirty` stays True until the worker owner resets the worker and clears
+it. `await _revalidate_semantic_frames()` and `_invalidate_semantic_frames({alias})` exist. Tool calls already open a
+scope in `_pre_execute` and close it in `_post_execute`.
 
 ### Does NOT Exist
 
@@ -124,4 +133,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6617
+- Feature: semantic-data-access-integration
+- Implementation SHA: 5a3085045bff21b3b352b5684395799dc3822635
+- Closed at (UTC): 2026-12-19T04:02:03+00:00
+- Fix commits: 5a3085045bff21b3b352b5684395799dc3822635
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:282096b664605c93d1e6b868 |
+| review | Mirror now receives toolkit, connections and aliases. Not delivered: explicit serialisation of shared-session worker use and the two-subject interrupted-call test. |
+| seat_summary | Seat: haiku · Backend: native · Attempts: 1 · Duration: 96s · Tokens: 78337 total |

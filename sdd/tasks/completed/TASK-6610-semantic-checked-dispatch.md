@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6609
@@ -121,4 +121,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6610
+- Feature: semantic-data-access-integration
+- Implementation SHA: b52718b30b7b415fabf259d3117ab1f4adb4069d
+- Closed at (UTC): 2026-12-19T02:25:41+00:00
+- Fix commits: b52718b30b7b415fabf259d3117ab1f4adb4069d
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:86b760c393e1d139827fcd23 |
+| review | Credential source and SQL comparison rewritten. TASK-6611 must use expect_authorized_sql. Execution and e2e tests on b52718b30b: 12 passed. |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 127.484s · Tokens: 721016/3350 |

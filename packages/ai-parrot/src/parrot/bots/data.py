@@ -1076,29 +1076,42 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
             mirror.set_query_loader(query_loader)
         mirror._redis_owner = own
         for name, entry in own._datasets.items():
+            if name in own._semantic_bindings:
+                continue  # bound (private) entries are never shared with another caller
             if not (entry.metadata or {}).get("catalog_entry_id"):
                 mirror._datasets[name] = entry  # agent-level datasets stay visible to direct calls
+        if own._semantic_toolkit is not None:
+            mirror.set_semantic_toolkit(own._semantic_toolkit, connections=own._semantic_connections)
+        for alias, requirement in own._semantic_requirements.items():
+            mirror._semantic_requirements[alias] = own._semantic_requirement_copy(requirement)
+        mirror._semantic_aliases.update(own._semantic_aliases)
         await mirror.load_catalog()
         return mirror
 
     @contextlib.asynccontextmanager
     async def _catalog_snapshot_operation(self) -> AsyncIterator[None]:
-        """Pin one adopted version for the whole ask and release it in ``finally``.
+        """Scope one call before the snapshot-policy check; pin adopted versions only when snapshots are enabled.
 
-        A bound session manager (scoped chat) is adopted in place. A direct call gets a private mirror manager
-        and REPL clone, so concurrent direct calls never share rows or REPL state.
+        A bound session manager (scoped chat) is used in place. A direct call gets a private mirror manager
+        and REPL clone when the agent declares a catalog and either uses snapshot caching or declares semantic
+        requirements, so concurrent direct calls never share rows, bound frames or REPL state. Other catalog
+        agents keep using their own manager, so fetched and runtime-added datasets persist between calls. Redirects, scope and pins unwind in
+        ``finally`` on every exit path, including cancellation.
         """
         policy = self._effective_cache_policy()
         own = self.__dict__.get("_agent_dataset_manager")
-        if self.__dict__.get("_catalog_snapshot_cache") is None or policy is None:
-            yield
-            return
+        cache = self.__dict__.get("_catalog_snapshot_cache")
+        snapshots = cache is not None and policy is not None
         session_dm = self._bound_session_dataset_manager()
         async with contextlib.AsyncExitStack() as scope:
             if session_dm is not None:
                 manager = session_dm  # borrowed outer binding: no clone created or closed here
             else:
-                if not isinstance(own, DatasetManager) or self._own_data_catalog() is None:
+                if (
+                    not isinstance(own, DatasetManager)
+                    or self._own_data_catalog() is None
+                    or not (snapshots or own._semantic_requirements)
+                ):
                     yield
                     return
                 manager = await self._build_direct_mirror(own)
@@ -1111,6 +1124,9 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                     if not self._dataset_router_enabled:
                         scope.enter_context(shared_tool.redirect_to(clone))
                     turn._install_hooks(self._sync_dataframes_from_dm)
+            if not snapshots:
+                yield
+                return
             self._pin_snapshots(manager)
             try:
                 await self._adopt_catalog_snapshots(manager)

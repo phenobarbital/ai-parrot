@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6603, TASK-6604
@@ -121,4 +121,17 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6605
+- Feature: semantic-data-access-integration
+- Implementation SHA: 5ce7b4f45cb6f05a8e8aadc3c55c77a5cb17154c
+- Closed at (UTC): 2026-12-19T02:04:40+00:00
+- Fix commits: 5ce7b4f45cb6f05a8e8aadc3c55c77a5cb17154c
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:3fe59d69c31332270dbb2be2 |
+| review | Added ambiguity, repeated-id and caller/context denials. |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 229.57s · Tokens: 4065332/10950 |

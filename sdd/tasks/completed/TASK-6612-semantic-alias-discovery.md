@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6606, TASK-6607, TASK-6611
@@ -48,6 +48,26 @@ Use the file’s existing imports and local names. Avoid duplicate imports and i
 - `packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py:151` — SemanticLayerToolkit.get_dimensions — `async def get_dimensions(self, model: str, metrics: list[str] | None = None) -> list[dict]:`
 - `packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py:187` — SemanticLayerToolkit.list_saved_queries — `async def list_saved_queries(self, model: str) -> list[dict]:`
 - `packages/ai-parrot/src/parrot/datacatalog/catalog.py:651` — CatalogView.datasources — `def datasources(self) -> list[BaseModel]:`
+
+### Delivered by earlier tasks (verified; use these, do not re-invent them)
+
+In `tool.py` (TASK-6607): `self._semantic_toolkit`, `self._semantic_connections` ({model connection name: catalog
+connection_env}), `self._semantic_requirements` (alias -> `SemanticRequirement`), `self._semantic_aliases`,
+`self._semantic_bindings` (alias -> object with `.source`, or the source itself), `_invalidate_semantic_bindings()`,
+`_semantic_unavailable()` (returns `semantic_unavailable` when the optional package is missing; it has no caller yet,
+you must call it) and `_pending_semantic_aliases()`.
+
+From `parrot.semantic.dataset_source` (lazy import only): `SemanticBinding`, a frozen model with fields `catalog`,
+`catalog_ref`, `revision`, `connection_env`; `SemanticBinding.revision_of(publication, view)`;
+`validate_publication(toolkit, publication)`; `SemanticDataSource(name=, toolkit=, model=, default_query=,
+description=)`. Attach the binding with `source._binding = binding` BEFORE the entry is exposed (protected=True).
+
+From `parrot.datacatalog.catalog` (TASK-6605): `await catalog.resolve_semantic_binding(caller, catalog_ref)` returns
+`(ResolvedEntry, CatalogView)`; the publication is `resolved.entry.payload` (`.model`, `.tables`). It raises
+`CatalogAccessDenied` for unknown and hidden entries alike.
+
+Also required: a `default_query` naming a member or saved query the caller cannot see, or the wrong type of member,
+must be rejected at binding (spec M1), with the same `dataset_unavailable` answer.
 
 ### Does NOT Exist
 
@@ -138,4 +158,21 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+
+- Task: TASK-6612
+- Feature: semantic-data-access-integration
+- Implementation SHA: 5e371638ba6ccbf546f446e6815b7050d1cbac64
+- Closed at (UTC): 2026-12-19T03:33:29+00:00
+- Fix commits: 5e371638ba6ccbf546f446e6815b7050d1cbac64
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback_id | coder-feedback:b78e4dfe5a121de0f9f0bec7 |
+| review | Ownership check now unwraps the guard wrapper. datacatalog + semantic on the fix: 442 passed, 3 failures unrelated to this branch (2 also fail on origin/dev, 1 sandbox read denial). |
+| seat_summary | Seats: ergo (us.amazon.ergo-1.0) x3, rejected for scratch files and salvaged; then kimi-k3 (nova, us.moonshotai.kimi-k3) · Attempts: 4 · Duration: 196.389s (final) · Tokens: 2516680/7291 (final) |
+
+**Correction (added after finalize):** the review defect recorded above is not real. Self-governed sources are never
+wrapped by `_make_source`, so the ownership check worked as delivered. Fix 5e371638ba was dead code and is reverted;
+feedback `coder-feedback:b78e4dfe5a121de0f9f0bec7` (pattern `wrapper-identity-check`) is a false positive.
