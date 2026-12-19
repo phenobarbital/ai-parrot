@@ -6,6 +6,7 @@ with support for multiple output modes and MCP server integration.
 """
 
 from __future__ import annotations
+import hashlib
 import contextlib
 import json
 import re
@@ -377,6 +378,26 @@ def _auth_required_from(pending: List[AuthRequiredPayload]) -> Optional[AuthRequ
 
 def _ignore_dataset_change() -> None:
     """DatasetManager change callback that does nothing, used while a request rewires a session DatasetManager."""
+
+
+def _repl_access_revision(
+    permission_context: Optional["PermissionContext"], dataset_context: Optional[str], dataset_manager: Any
+) -> Optional[str]:
+    """Digest what authorizes a REPL turn, or return ``None`` when it cannot be read reliably."""
+    if permission_context is None:
+        return None
+    try:
+        session = permission_context.session
+        payload = {
+            "tenant": session.tenant_id,
+            "roles": sorted(session.roles),
+            "context": dataset_context,
+            "sources": sorted(dataset_manager.list_dataframes()) if dataset_manager else [],
+        }
+        canonical = json.dumps(payload, sort_keys=True, default=str).encode()
+    except Exception:  # noqa: BLE001 - an incomplete authorization view must keep the turn on private scope
+        return None
+    return hashlib.sha256(canonical).hexdigest()
 
 
 @is_authenticated()
@@ -1587,6 +1608,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
         turn_scope: contextlib.AsyncExitStack,
         *,
         evict_tables: bool = True,
+        repl_key: Optional[Any] = None,
+        permission_context: Optional["PermissionContext"] = None,
     ) -> None:
         """Bind this request's session datasets and REPL to a PandasAgent until ``turn_scope`` closes.
 
@@ -1598,6 +1621,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
             dataset_context: Effective dataset context, or ``None`` for the default catalog.
             turn_scope: Async exit stack that unbinds the catalog, restores the REPL tool and closes its clone.
             evict_tables: Drop table frames left by the previous turn; ``False`` when resuming a turn.
+            repl_key: Trusted server-side identity for an agent-scoped REPL lease.
+            permission_context: Effective permissions used to derive the access revision.
         """
         # Import PandasAgent here to avoid circular imports
         from ..bots.data import PandasAgent
@@ -1644,6 +1669,16 @@ class AgentTalk(SafeUploadMixin, BaseView):
             # The turn owns its clone: turn_scope closes it and clears only the hooks installed below.
             turn = ReplTurn(original_pandas_tool, dm)
             session_pandas_tool = await turn_scope.enter_async_context(turn)
+            request = getattr(self, "request", None)
+            registry = getattr(request, "app", {}).get("repl_pool_registry")
+            if registry is not None and repl_key is not None and getattr(agent, "_repl_pool_scope", None) == "agent":
+                revision = _repl_access_revision(permission_context, dataset_context, user_dataset_manager)
+                if (
+                    revision is not None
+                    and session_pandas_tool.execution_mode == "worker"
+                    and registry._is_registered(repl_key.agent)
+                ):
+                    session_pandas_tool._repl_lease_provider = lambda: registry.lease(repl_key, revision)
             # Bound to this request only; turn_scope unbinds it. The shared registry is never written.
             turn_scope.enter_context(agent.session_data_tool_scope(session_pandas_tool))
             if not getattr(agent, "_dataset_router_enabled", False):
@@ -2627,6 +2662,22 @@ class AgentTalk(SafeUploadMixin, BaseView):
             )
             permission_context = None
 
+        repl_key = None
+        login = getattr(request_session, "session_id", None)
+        if tenant and user_id and login and user_session:
+            from parrot.tools.repl_worker.registry import ReplSessionKey  # noqa: PLC0415
+
+            try:
+                repl_key = ReplSessionKey(
+                    agent=agent_name,
+                    tenant=tenant,
+                    principal=user_id,
+                    login=login,
+                    conversation=user_session,
+                )
+            except ValidationError:
+                pass
+
         # Load user's tool_manager from session (configured via PATCH).
         # User-defined bots own their own ToolManager in the session cache
         # (built when the bot was instantiated from the DB row), so the
@@ -2794,7 +2845,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 # ask_human during it is suspended by the HumanInteractionInterrupt handler below, with
                 # this resume's dataset context.
                 await self._bind_session_datasets(
-                    agent, request_session, dataset_context, turn_scope, evict_tables=False
+                    agent,
+                    request_session,
+                    dataset_context,
+                    turn_scope,
+                    evict_tables=False,
+                    repl_key=repl_key,
+                    permission_context=permission_context,
                 )
                 return await self._handle_hitl_resume(
                     hitl_response=hitl_response,
@@ -2804,7 +2861,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     request_session=request_session,
                 )
 
-            await self._bind_session_datasets(agent, request_session, dataset_context, turn_scope)
+            await self._bind_session_datasets(
+                agent,
+                request_session,
+                dataset_context,
+                turn_scope,
+                repl_key=repl_key,
+                permission_context=permission_context,
+            )
 
             self._turn_auth_pending = turn_scope.enter_context(collect_auth_requirements())
             turn_scope.enter_context(track_turn())
