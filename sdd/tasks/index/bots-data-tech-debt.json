@@ -79,7 +79,7 @@
       "feature_id": "FEAT-1057",
       "feature": "bots-data-tech-debt",
       "spec": "sdd/specs/bots-data-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -87,8 +87,9 @@
       "parallelism_notes": "Owns turn.py, abstract.py, typed event, subscriber and AgentTalk with independent tests.",
       "assigned_to": null,
       "started_at": "2026-12-19T22:14:39+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6670-turn-performance-boundaries.md"
+      "completed_at": "2026-12-19T22:36:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6670-turn-performance-boundaries.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6671",
