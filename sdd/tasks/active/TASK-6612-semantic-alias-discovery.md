@@ -49,6 +49,26 @@ Use the file’s existing imports and local names. Avoid duplicate imports and i
 - `packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py:187` — SemanticLayerToolkit.list_saved_queries — `async def list_saved_queries(self, model: str) -> list[dict]:`
 - `packages/ai-parrot/src/parrot/datacatalog/catalog.py:651` — CatalogView.datasources — `def datasources(self) -> list[BaseModel]:`
 
+### Delivered by earlier tasks (verified; use these, do not re-invent them)
+
+In `tool.py` (TASK-6607): `self._semantic_toolkit`, `self._semantic_connections` ({model connection name: catalog
+connection_env}), `self._semantic_requirements` (alias -> `SemanticRequirement`), `self._semantic_aliases`,
+`self._semantic_bindings` (alias -> object with `.source`, or the source itself), `_invalidate_semantic_bindings()`,
+`_semantic_unavailable()` (returns `semantic_unavailable` when the optional package is missing; it has no caller yet,
+you must call it) and `_pending_semantic_aliases()`.
+
+From `parrot.semantic.dataset_source` (lazy import only): `SemanticBinding`, a frozen model with fields `catalog`,
+`catalog_ref`, `revision`, `connection_env`; `SemanticBinding.revision_of(publication, view)`;
+`validate_publication(toolkit, publication)`; `SemanticDataSource(name=, toolkit=, model=, default_query=,
+description=)`. Attach the binding with `source._binding = binding` BEFORE the entry is exposed (protected=True).
+
+From `parrot.datacatalog.catalog` (TASK-6605): `await catalog.resolve_semantic_binding(caller, catalog_ref)` returns
+`(ResolvedEntry, CatalogView)`; the publication is `resolved.entry.payload` (`.model`, `.tables`). It raises
+`CatalogAccessDenied` for unknown and hidden entries alike.
+
+Also required: a `default_query` naming a member or saved query the caller cannot see, or the wrong type of member,
+must be rejected at binding (spec M1), with the same `dataset_unavailable` answer.
+
 ### Does NOT Exist
 
 N3 | `rg -n 'describe_semantic_dataset' packages -g '*.py'` | Caller-filtered discovery by alias (baseline before dependency changes). Verify prerequisite outputs before using new names.
