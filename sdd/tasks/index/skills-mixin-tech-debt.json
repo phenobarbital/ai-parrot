@@ -58,7 +58,7 @@
       "feature_id": "FEAT-1053",
       "feature": "skills-mixin-tech-debt",
       "spec": "sdd/specs/skills-mixin-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -66,8 +66,9 @@
       "parallelism_notes": "no dependency: first and only task on embeddings/registry.py, tests/embeddings/test_registry.py and test_matryoshka_registry.py",
       "assigned_to": null,
       "started_at": "2026-12-19T10:28:58+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6653-registry-pin-fork-dispose-cache-key.md"
+      "completed_at": "2026-12-19T10:36:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6653-registry-pin-fork-dispose-cache-key.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6654",
