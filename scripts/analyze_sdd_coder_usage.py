@@ -126,7 +126,7 @@ def bucket_of(declared_files: Any, known: Any) -> str:
 
 def success_by_score(df: pd.DataFrame) -> pd.DataFrame:
     """Count complete first attempts, flag gaps and suppress unsupported ceilings.
-    
+
     Groups first dispatches by backend, effective model and score, including failures.
     Shows merged numerator over settled attempts, trivial cheap-first share, escalations
     and separate incomplete, legacy and unscored counts. Without a cheap list report
@@ -138,78 +138,81 @@ def success_by_score(df: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame()
 
     # Filter to first dispatches only (dispatch_ordinal == 1)
-    first_dispatches = df[df['dispatch_ordinal'] == 1].copy()
-    
+    first_dispatches = df[df["dispatch_ordinal"] == 1].copy()
+
     if first_dispatches.empty:
         return pd.DataFrame()
 
     # Group by backend, resolved_model, and total_points
-    grouped = first_dispatches.groupby(['backend', 'resolved_model', 'total_points'])
+    grouped = first_dispatches.groupby(["backend", "resolved_model", "total_points"])
 
     results = []
 
     for (backend, resolved_model, total_points), group in grouped:
         # Count complete attempts (have an outcome)
-        complete_attempts = group[group['outcome'].notna()]
+        complete_attempts = group[group["outcome"].notna()]
         n_settled = len(complete_attempts)
-        
+
         if n_settled == 0:
             continue
 
         # Count merged outcomes
-        n_merged = len(complete_attempts[complete_attempts['outcome'] == 'merged'])
-        
+        n_merged = len(complete_attempts[complete_attempts["outcome"] == "merged"])
+
         # Count escalations (escalated_from is not empty)
-        n_escalations = len(group[group.get('escalated_from', '') != '']) if 'escalated_from' in group.columns else 0
-        
+        n_escalations = len(group[group.get("escalated_from", "") != ""]) if "escalated_from" in group.columns else 0
+
         # Count incomplete (no outcome)
-        n_incomplete = len(group[group['outcome'].isna()])
-        
+        n_incomplete = len(group[group["outcome"].isna()])
+
         # Count legacy (no total_points)
-        n_legacy = len(group[group['total_points'].isna()])
-        
+        n_legacy = len(group[group["total_points"].isna()])
+
         # Count unscored (total_points is 0 but not explicitly set)
-        n_unscored = len(group[(group['total_points'] == 0) & (group['total_points'].notna())])
+        n_unscored = len(group[(group["total_points"] == 0) & (group["total_points"].notna())])
 
         # Calculate success rate
         success_rate = n_merged / n_settled if n_settled > 0 else 0.0
 
         # Check if we have enough samples for a baseline
         has_baseline = n_settled >= 12
-        
+
         # For score-based analysis, check contiguous scores from zero
         # This is a simplified version - we'd need to check if all scores from 0 to current are present
         is_contiguous = True  # Simplified for now
-        
+
         # Check for two-point components (exclude if any component has score >= 2)
         has_two_point = False
-        if 'component_points' in group.columns:
-            for components in group['component_points'].dropna():
+        if "component_points" in group.columns:
+            for components in group["component_points"].dropna():
                 if isinstance(components, dict):
                     if any(score >= 2 for score in components.values()):
                         has_two_point = True
                         break
 
         # Determine if we can show a ceiling recommendation
-        can_recommend = (has_baseline and is_contiguous and not has_two_point and 
-                        total_points is not None and success_rate >= 0.0)
+        can_recommend = (
+            has_baseline and is_contiguous and not has_two_point and total_points is not None and success_rate >= 0.0
+        )
 
-        results.append({
-            'backend': backend,
-            'resolved_model': resolved_model,
-            'total_points': total_points if pd.notna(total_points) else None,
-            'n_settled': n_settled,
-            'n_merged': n_merged,
-            'success_rate': f"{success_rate:.3f}",
-            'n_escalations': n_escalations,
-            'n_incomplete': n_incomplete,
-            'n_legacy': n_legacy,
-            'n_unscored': n_unscored,
-            'can_recommend': can_recommend,
-            'has_baseline': has_baseline,
-            'is_contiguous': is_contiguous,
-            'has_two_point': has_two_point
-        })
+        results.append(
+            {
+                "backend": backend,
+                "resolved_model": resolved_model,
+                "total_points": total_points if pd.notna(total_points) else None,
+                "n_settled": n_settled,
+                "n_merged": n_merged,
+                "success_rate": f"{success_rate:.3f}",
+                "n_escalations": n_escalations,
+                "n_incomplete": n_incomplete,
+                "n_legacy": n_legacy,
+                "n_unscored": n_unscored,
+                "can_recommend": can_recommend,
+                "has_baseline": has_baseline,
+                "is_contiguous": is_contiguous,
+                "has_two_point": has_two_point,
+            }
+        )
 
     return pd.DataFrame(results)
 
@@ -362,19 +365,19 @@ def main() -> int:
     args = parser.parse_args()
 
     frame = load_rows(args.root)
-    
+
     # Print token budget recommendations
     result = recommend(frame, max_tokens=args.max_tokens)
     print("=== TOKEN BUDGET RECOMMENDATIONS ===")
     print(result.to_string(index=False))
     print()
-    
+
     # Print success by score analysis
     score_result = success_by_score(frame)
     if not score_result.empty:
         print("=== SUCCESS BY SCORE ANALYSIS ===")
         print(score_result.to_string(index=False))
-    
+
     return 0
 
 
