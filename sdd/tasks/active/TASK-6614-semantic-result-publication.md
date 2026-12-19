@@ -41,6 +41,15 @@ Use the file’s existing imports and local names. Avoid duplicate imports and i
 - `packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py:5000` — DatasetManager._finish_fetch — `async def _finish_fetch( self, resolved: str, entry: DatasetEntry, df: pd.DataFrame, semantic_meta: Dict[str, Any], refresh: Optional[DatasetRefreshStatus], ) -> Dict[str, Any]:`
 - `packages/ai-parrot-semantic/src/parrot/semantic/dataset_source.py:105` — SemanticDataSource.fetch — `async def fetch(self, **params: Any) -> pd.DataFrame:`
 
+### Delivered by TASK-6613 (verified; use these)
+
+In `tool.py`: `async with self._semantic_operation():` revalidates every bound alias and is the ONLY way bound frames
+(`entry._df`, `entry.df`, `_column_types`) are readable; outside it they are None and a fetched frame must be installed
+inside it. Nested calls join the outer operation. `_semantic_frame_generations[alias]` increases on every eviction
+(compare it after each await). `_semantic_worker_dirty` stays True until the worker owner resets the worker and clears
+it. `await _revalidate_semantic_frames()` and `_invalidate_semantic_frames({alias})` exist. Tool calls already open a
+scope in `_pre_execute` and close it in `_post_execute`.
+
 ### Does NOT Exist
 
 N5 | `rg -n 'invalidate_semantic_frames' packages -g '*.py'` | Revision-aware eviction across worker and manager (baseline before dependency changes). Verify prerequisite outputs before using new names.

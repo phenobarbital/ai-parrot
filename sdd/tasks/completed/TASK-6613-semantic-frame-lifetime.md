@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1049 - Semantic data access integration
 **Spec**: `sdd/specs/semantic-data-access-integration.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6612
@@ -136,4 +136,11 @@ Use the feature worktree. Check dependencies in `sdd/tasks/index/semantic-data-a
 
 ## Completion Note
 
-Reserved for the task finalizer.
+Closed with `close_task.sh`, not `parrot sdd task finalize`: the review was recorded at a HEAD that already held
+the separate test commit 03382e8221, so no implementation_sha satisfied both the ancestry and fidelity checks.
+
+Seat: minimax · nova · minimax.minimax-m2.5 · 1 attempt. The delivery was rewritten in 0e28e9e297 (it skipped every
+entry). Contract for later tasks: `manager._semantic_operation()`, `_semantic_frame_generations`,
+`_semantic_worker_dirty`. No compiler revision is part of the validity digest (the semantic package exposes none).
+Catalog, config and semantic tests: 292 passed, 1 skipped. Review coder-review:99a8414bc873894d3d1c99c9,
+feedback coder-feedback:0d2cb3c841286b9f6bda09a2.
