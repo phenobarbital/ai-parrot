@@ -26,6 +26,15 @@ there.
 > deliberately malicious actor. Full container isolation (one container per
 > session) is a documented future evolution, not implemented here.
 
+> **Stage A vs. Stage B ownership.** FEAT-1046 introduces two execution
+> modes. In **Stage A (default)**, a `ReplTurn` owns the per-turn clone in
+> both owners (AgentTalk and direct PandasAgent calls), hooks are cleared
+> by identity, and `PythonREPLTool.aclose()` closes once. In **Stage B
+> (opt-in)**, a per-agent pool with identity-bound leases is used; the
+> tool instance no longer owns a persistent worker — it borrows from a
+> shared pool and the pool owns the lifecycle. This section documents the
+> Stage A default and the opt-in Stage B mode.
+
 ---
 
 ## 1. Execution model
@@ -686,6 +695,15 @@ implemented in this feature.
   in-process path while the worker pool is battle-tested; enriched
   `WorkerBootstrapError` with the child's `/proc` state, a thread-starvation
   cause, the stdout tail, and worker-side stage markers on stderr (§6
+- **FEAT-1046 — lifecycle ownership and session isolation**: introduced
+  Stage A (default) with per-turn clone ownership by `ReplTurn`, Stage B
+  (opt-in) with per-agent shared pools and identity-bound leases, graceful
+  worker retirement, and the opt-in `end_repl_session` tool. Added
+  `PYTHON_REPL_POOL_SCOPE`, per-agent settings (`repl_pool_scope`,
+  `repl_max_workers`, `repl_idle_ttl_seconds`, `repl_prewarm_workers`,
+  `enable_repl_retirement_tool`), `ReplSessionKey`, `ReplWorkerBudget`,
+  `ReplPoolRegistry`, and the `api_logout` middleware for HTTP session
+  invalidation.
   "Reading a `WorkerBootstrapError`").
 - **FEAT-521 — idle/busy detection & memory guardrails**: added
   `ProcessObserver` (§2c) giving every live worker a continuous, host-side
@@ -742,6 +760,185 @@ REPL worker pid=31958 did not become ready within 30000 ms
   before any logging is configured, so the last line is the last stage the
   child reached. `<empty>` now means the interpreter never executed the
   first line of `worker.main()` at all.
+
+## 7. Lifecycle ownership and session isolation (FEAT-1046)
+
+### 7.1 Who owns a worker (stage A)
+
+In the default Stage A mode, a `ReplTurn` owns the per-turn clone in both
+owners (AgentTalk and direct PandasAgent calls). The `ReplTurn` async
+context manager (`pythonpandas.py:1176`) creates an isolated clone and
+cleans up partial setup on failure. Hooks are cleared by identity via
+`dataset_manager/tool.py:1337`'s `_clear_repl_hooks()`, and
+`PythonREPLTool.aclose()` (`pythonrepl.py:956`) closes the worker once.
+
+A supervised shutdown is performed when the turn ends. The pool's
+`shutdown()` method (`pool.py:617`) fences new operations, retires healthy
+workers via EOF, escalates within the owner's monotonic deadline, and joins
+cleanup once. The `WorkerConfig.drain_timeout_seconds` field (`protocol.py:876`)
+specifies the total budget through final kill escalation (default 10.0 s).
+
+### 7.2 Settings
+
+The feature adds a new global setting `PYTHON_REPL_POOL_SCOPE` (`conf.py:442`)
+with a default of `"turn"` (Stage A). The existing global settings
+`PYTHON_REPL_MAX_WORKERS`, `PYTHON_REPL_IDLE_TTL_SECONDS`, and
+`PYTHON_REPL_PREWARM_WORKERS` continue to apply.
+
+Per-agent settings are defined in `PandasAgent` (`bots/data.py:581–585`):
+
+| Setting | Type | Default | Source precedence | Validation |
+|---|---|---|---|---|
+| `repl_pool_scope` | `Literal["turn", "agent"] \| None` | `None` (inherits global) | kwarg → class → global | Must be `"turn"` or `"agent"` if set |
+| `repl_max_workers` | `int \| None` | `None` (inherits global) | kwarg → class → global | Must be non-negative |
+| `repl_idle_ttl_seconds` | `int \| None` | `None` (inherits global) | kwarg → class → global | Must be positive |
+| `repl_prewarm_workers` | `int \| None` | `None` (inherits global) | kwarg → class → global | Must be non-negative |
+| `enable_repl_retirement_tool` | `bool` | `False` | kwarg → class → global | — |
+
+Zero values are real values (not disabled) and are validated before
+registration. The effective settings are logged at startup.
+
+### 7.3 Budget arithmetic
+
+The `ReplWorkerBudget` class (`registry.py:46`) provides process-local,
+nonblocking admission. It tracks four slot states:
+
+- **Starting**: a worker is being spawned
+- **Virgin**: a spare that has not yet been claimed
+- **Assigned**: a worker is leased to a session
+- **Retiring**: a worker is being shut down
+
+Both caps (global and per-agent) are reserved atomically before spawn.
+Reaching the ceiling raises `WorkerPoolExhaustedError` immediately — no
+queueing. There is one shared spare in Stage B (per-agent pool) that can be
+claimed by any authorized session.
+
+### 7.4 Shared pools (stage B): identity and access revision
+
+In Stage B, a `ReplPoolRegistry` (`registry.py:201`) owns app-loop pools,
+stable executors, and revocable session assignments. A session is identified
+by a `ReplSessionKey` (`registry.py:31`), a frozen Pydantic value containing:
+
+- `agent`: logical agent name
+- `tenant`: tenant identifier
+- `principal`: authenticated principal
+- `login`: trusted login identity
+- `conversation`: authorized conversation
+
+An opaque random internal pool token is generated per assignment. An
+`access_revision` is computed from effective permissions, dataset context,
+and allowed sources. If a reliable revision cannot be obtained, the system
+falls back to Stage A (private pool) — this is enforced in the registry's
+`lease()` method.
+
+Non-HTTP channels (Telegram, Slack, Teams, voice) stay on Stage A because
+the feature only adds session-end hooks for HTTP via the `api_logout` route.
+
+### 7.5 Session end and invalidation
+
+Session end is handled through two mechanisms:
+
+- **HTTP logout**: The `api_logout` route (`manager.py:2157`) captures the
+  authenticated session before storage forgets it and calls
+  `BotManager.invalidate_repl_session()` to invalidate all matching
+  assignments. Invalidation is process-local — cross-process revocation
+  requires Stage A.
+
+- **Other channels**: Idle TTL (`repl_idle_ttl_seconds`) triggers cleanup
+  via the pool's background sweep. The `invalidate_repl_session()` method
+  (`manager.py:2145`) is also exposed to expiry and revocation producers.
+
+Invalidation fences pending acquisitions, aborts affected operations, and
+destroys their children. The process-local limitation means deployments
+without delivery to all owners must keep Stage A wherever immediate
+cross-process revocation is required.
+
+### 7.6 Failure semantics
+
+The feature does not introduce host fallback or replay. On doubt, the system
+retires the worker. Crash/reset failures result in immediate kill via the
+existing `kill()` path (`handle.py:1212`). No automatic in-process fallback
+is added — the explicit `execution_mode="inprocess"` escape hatch remains
+unchanged.
+
+### 7.7 Observability
+
+Metrics are emitted via optional OpenTelemetry instruments with structured
+aggregate logs when unavailable. Recorded dimensions are limited to:
+
+- Registered logical agent
+- Process
+- Scope (turn/agent)
+- Bounded state/reason (e.g., `capacity_exhausted`, `graceful_shutdown`)
+
+Aggregate log fallback is provided without OpenTelemetry. Three alerts are
+defined:
+
+1. **Capacity breach**: aggregate cap exceeded
+2. **Ownerless child**: a worker without an owner persists
+3. **Overdue private cleanup**: a private pool's shutdown exceeds its deadline
+
+Sensitive session keys are redacted from pool logs. User or session IDs,
+code, paths, and data are never included.
+
+### 7.8 Retirement
+
+Retirement outcomes are:
+
+- **Graceful**: worker exits cleanly on EOF without a signal
+- **Terminated**: worker is signaled (SIGTERM on POSIX) and exits
+- **Killed**: worker is killed (SIGKILL on POSIX) before EOF
+- **Overdue**: worker is killed after the deadline
+
+For a healthy idle child, EOF is sent and the worker is allowed to exit.
+If the child does not exit within 80% of the `drain_timeout_seconds` budget,
+a SIGTERM is sent. At the absolute deadline, the existing forced kill path
+is invoked. Emergency exceptions (e.g., hard memory breach) pre-empt the
+drain and kill immediately.
+
+The system provides two retirement APIs:
+
+- `WorkerPool.retire_session(session_id)` (`pool.py:1098`) — system call to
+  retire an idle or scheduled generation
+- `PythonREPLTool.end_session()` (`pythonrepl.py:1168`) — opt-in model tool
+  that retires the bound worker without allocation
+
+The `EndReplSessionTool` (`bots/data.py:532`) implements the opt-in tool.
+It takes no arguments, returns `{"status": "scheduled"}` for a bound worker
+and `{"status": "no_worker"}` for an authorized unused clone. Temporary
+variables are lost after retirement. The tool only schedules the current
+authorized worker and rejects injected targets, denied calls, and unauthorized
+contexts.
+
+### 7.9 Staging procedure and rollback to A
+
+The AC7 canary procedure consists of three cycles of 24 turns, with counts
+returning to baseline. Metrics compared include:
+
+- Parent and child PSS
+- cgroup usage
+- Descriptors
+- Shared memory
+- Latency percentiles
+- Spare hit rate
+
+If any metric shows sustained growth or isolation failure, the system
+reverts to Stage A by setting `PYTHON_REPL_POOL_SCOPE=turn` or the per-agent
+`repl_pool_scope="turn"`. This rollback is immediate and does not require
+redeployment.
+
+### 7.10 Retirement outcomes and tool semantics
+
+The `end_repl_session` tool (`EndReplSessionTool._execute()`) returns:
+
+- `{"status": "scheduled"}` — the current worker is scheduled for retirement
+- `{"status": "no_worker"}` — the authorized clone has no bound worker
+
+The tool does not accept arguments. It only schedules the current authorized
+worker and rejects injected targets, denied calls, and unauthorized contexts.
+After retirement, temporary variables are lost. The tool does not log out
+the session — that is handled separately by the `api_logout` route or idle
+TTL.
 
 ## See also
 
