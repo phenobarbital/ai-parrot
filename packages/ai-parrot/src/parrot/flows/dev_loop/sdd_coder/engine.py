@@ -4005,9 +4005,7 @@ class SddCoderEngine:
             # fabricated or inferred from the task_id alone.
             if execution_id is not None and self._evidence_store is not None:
                 try:
-                    attempt_uid = await self._read_native_attempt_uid(
-                        execution_id, task_id, self._evidence_store
-                    )
+                    attempt_uid = await self._read_native_attempt_uid(execution_id, task_id, self._evidence_store)
                     if attempt_uid is not None:
                         # Create a synthetic attempt record from the observation
                         # to emit the outcome row with the correct attempt_uid.
