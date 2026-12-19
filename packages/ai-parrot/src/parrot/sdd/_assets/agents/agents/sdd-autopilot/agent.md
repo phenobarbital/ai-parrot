@@ -107,14 +107,18 @@ can execute without asking questions.
 #### 1. Fetch Jira Context
 
 ```bash
-# Fetch ticket via Jira REST API (same pattern as /pr-review)
-curl -s -u "$JIRA_USERNAME:$JIRA_TOKEN" \
-  "$JIRA_SERVER_URL/rest/api/3/issue/$JIRA_KEY?expand=renderedFields" \
-  | jq '{
+# Fetch ticket via Jira REST API with the standard SDD credentials (as /sdd-fromjira):
+# JIRA_INSTANCE, JIRA_USERNAME and JIRA_API_TOKEN. Never print or log the token.
+# AC_FIELD: an acceptance-criteria custom field ID, only when the user supplied one. Without
+# it, acceptance_criteria is null and the criteria come from the description.
+JIRA_INSTANCE="${JIRA_INSTANCE%/}"
+curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
+  "$JIRA_INSTANCE/rest/api/3/issue/$JIRA_KEY?expand=renderedFields" \
+  | jq --arg ac "${AC_FIELD:-}" '{
     key: .key,
     summary: .fields.summary,
     description: .renderedFields.description,
-    acceptance_criteria: (.fields.customfield_10021 // .fields.customfield_10022 // .fields.customfield_10035),
+    acceptance_criteria: (if $ac == "" then null else .fields[$ac] end),
     type: .fields.issuetype.name,
     priority: .fields.priority.name,
     components: [.fields.components[].name],
@@ -163,7 +167,11 @@ enough detail that `sdd-worker` is pre-authorized to implement without asking:
 ##### a) Mandatory Pseudo-Code Sections
 
 Every section in "Architectural Design" must include pseudo-code with
-detailed comments, not just prose descriptions:
+detailed comments, not just prose descriptions.
+
+The example is a section of a sample feature's spec (an OAuth login for a toolkit). Its
+settings belong to that feature; the autopilot itself reads Jira only with `JIRA_INSTANCE`,
+`JIRA_USERNAME` and `JIRA_API_TOKEN` and needs no OAuth credentials:
 
 ```markdown
 ## 4. Architectural Design
@@ -203,9 +211,9 @@ async def handle_oauth_callback(request: web.Request) -> web.Response:
     # Exchange code for token
     token_response = await exchange_oauth_code(
         code=code,
-        redirect_uri=OAUTH_REDIRECT_URI,  # from env
-        client_id=JIRA_OAUTH_CLIENT_ID,
-        client_secret=JIRA_OAUTH_CLIENT_SECRET,
+        redirect_uri=settings.redirect_uri,  # the sample feature's own settings
+        client_id=settings.client_id,
+        client_secret=settings.client_secret,
     )
     
     # Store token
@@ -400,7 +408,9 @@ agy --agent qa-runner \
   -p "Run test suite for $FEAT_ID. Execute: \
       1. Unit tests for all new/modified files \
       2. Integration tests if test fixtures exist \
-      3. Linting (ruff check + mypy) \
+      3. Lint with only the tools this repository configures (ruff, mypy): report an \
+         unconfigured tool as skipped (not configured); a configured one that fails or \
+         cannot run makes the verdict FAIL \
       Output report to .autopilot/qa-report.md \
       with verdict: PASS | FAIL" \
   2>&1 | tee .autopilot/qa-output.log
@@ -420,7 +430,7 @@ if [[ "$QA_VERDICT" != "PASS" ]]; then
     # Re-run QA once
     agy --agent qa-runner \
       --dangerously-skip-permissions \
-      -p "Re-run test suite for $FEAT_ID after fixes." \
+      -p "Re-run test suite for $FEAT_ID after fixes. Lint only the configured tools; report the others as skipped (not configured)." \
       2>&1 | tee .autopilot/qa-rerun-output.log
 
     QA_VERDICT=$(grep -oP '(?<=verdict:\s)(PASS|FAIL)' .autopilot/qa-report.md)
@@ -491,7 +501,10 @@ Next: Review and merge the PR.
 
 ### Gate System
 
-Each stage produces a checkpoint file in `.autopilot/`:
+Each stage produces a checkpoint file in `.autopilot/`. It is local run output, never
+committed: ai-parrot's `.gitignore` carries `/.autopilot/`, and any other repository should add
+the same line (or put it in `.git/info/exclude`) before the first run. The review report reaches
+the PR through `--body-file`, so nothing in the directory needs to be committed:
 
 ```
 .autopilot/
@@ -599,8 +612,12 @@ You validate feature implementations. You do NOT fix code — you report issues.
 3. Run the test suite:
    a. `pytest` for the specific test files related to the feature
    b. `pytest --tb=short` for a quick full-suite sanity check
-   c. `ruff check` on modified files
-   d. `mypy --strict` on modified files (if mypy config exists)
+   c. `ruff check` on modified files, only when ruff is configured (`ruff.toml`, `.ruff.toml`
+      or `[tool.ruff]` in `pyproject.toml`)
+   d. `mypy --strict` on modified files, only when mypy is configured (`mypy.ini`, `.mypy.ini`,
+      `[mypy]` in `setup.cfg` or `[tool.mypy]` in `pyproject.toml`)
+   An unconfigured tool is reported as "⏭ skipped (not configured)" and does not fail QA; a
+   configured one that reports errors or cannot run makes the verdict FAIL.
 4. Verify acceptance criteria can be tested:
    - Each AC should have at least one test
    - Flag AC without test coverage
@@ -617,8 +634,8 @@ Write `.autopilot/qa-report.md`:
 ## Test Results
 - Unit tests: 15/15 passed
 - Integration tests: 3/3 passed
-- Linting: 0 errors, 2 warnings
-- Type checking: 0 errors
+- Linting: 0 errors, 2 warnings   (or "⏭ skipped (not configured)")
+- Type checking: 0 errors   (or "⏭ skipped (not configured)")
 
 ## Coverage
 - New code coverage: 87%
@@ -802,8 +819,8 @@ On completion (success or failure), the autopilot can notify via:
 
 ```bash
 # Option 1: Jira comment
-curl -s -u "$JIRA_USERNAME:$JIRA_TOKEN" \
-  -X POST "$JIRA_SERVER_URL/rest/api/3/issue/$JIRA_KEY/comment" \
+curl -s -u "$JIRA_USERNAME:$JIRA_API_TOKEN" \
+  -X POST "${JIRA_INSTANCE%/}/rest/api/3/issue/$JIRA_KEY/comment" \
   -H "Content-Type: application/json" \
   -d "{\"body\": {\"type\": \"doc\", \"version\": 1, \"content\": [...]}}"
 

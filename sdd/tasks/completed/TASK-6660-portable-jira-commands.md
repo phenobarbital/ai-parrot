@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1054 — Portable Jira and QA instructions for SDD agents
 **Spec**: `sdd/specs/agents-sdd-autopilot-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -247,3 +247,32 @@ def test_pr_review_is_not_shipped() -> None:
 ## Test Specification
 
 Inspect packaged instructions offline. Use the existing stubbed CLI tests for review behavior. Never contact Jira.
+
+## Completion Note
+
+**Completed (2026-12-19, host session — Claude Opus 5.5).** The sdd-worker's coder engine had refused this task
+(`complexity_contract_invalid`: two targets are protected `.claude/commands/` files), so the host applied it as spec §2
+requires. The protected files were edited with literal, reviewable edits; nothing bypassed the check.
+
+- `sdd-tojira` (both host copies): project = `--project`, else `jira.project` in `sdd/config.json`; with neither,
+  Step 1b (new) stops before any search, preview or create. The resolved project feeds the Feature-ID search, the
+  preview, the Story and every subtask. Components only from a new `--component` flag; acceptance criteria stay in
+  the description and go to a custom field only for an explicit `--ac-field` (no probing of 10021/10022/10035).
+  Old Steps 1b/1c are now 1c/1d. Duplicate detection (Priority 1–4, the update/skip/create choice) and the subtask
+  `Proceed? (y/N)` confirmation are unchanged.
+- `sdd-fromjira` (both host copies): the fetch requests only standard fields plus `--ac-field` IDs; extraction reads
+  those fields only, falling back to the description's "Acceptance Criteria" section. Examples no longer name
+  `Nav-AI`.
+- `.agents/skills/sdd-{fromjira,tojira}/SKILL.md`: same rules restated, invocations list the new flags.
+- Packaged copies regenerated with `scripts/sdd/check_asset_sync.py --write`; only the 6 declared mirrors changed.
+- No config key was added (`JiraSyncSettings` unchanged); the new inputs are command flags.
+
+Tests (`test_optional_command_refs.py`): `test_portable_jira_commands` (no site default, gates kept, packaged ==
+source, 6 assets), `test_tojira_resolves_project_or_stops` (executes the Step 1b snippet in a temp repo: explicit
+wins, config fallback, missing → exit 1 with no PROJECT, explicit without config) and
+`test_fromjira_reads_mapped_ac_field_or_description` (executes the extraction snippet; an unmapped site field is
+ignored). The new tests failed 18/18 before the edits.
+
+Evidence at code commit 552693c: `pytest test_optional_command_refs.py` 29 passed; contract set
+(`test_agy_agents.py`, `test_optional_command_refs.py`, `test_installer.py`) plus
+`tests/sdd_scripts/test_check_asset_sync.py` 182 passed; `parrot sdd lint check`/`apply` clean on all 13 paths.
