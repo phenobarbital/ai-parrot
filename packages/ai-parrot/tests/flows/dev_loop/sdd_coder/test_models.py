@@ -85,6 +85,12 @@ def test_coder_result_error_codes_closed_set():
         assert CoderError(code=code, message="m").code == code
 
 
+def test_feedback_ineligible_is_a_known_error_code():
+    """FEAT-1050 M3: the feedback gate's code is in the closed set."""
+    assert "feedback_ineligible" in ERROR_CODES
+    assert CoderError(code="feedback_ineligible", message="m").code == "feedback_ineligible"
+
+
 @pytest.mark.parametrize(
     "kwargs",
     [

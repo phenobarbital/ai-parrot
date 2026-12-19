@@ -376,6 +376,8 @@ class SddCoderToolkit(AbstractToolkit):
         before dispatching the next chunk. Never file infrastructure failures or
         speculative findings or engine lint fixes. Repo-wide lessons belong in
         conventions or the Codebase Contract. Records survive issue closure and cleanup.
+        Refused with `feedback_ineligible` when the attempt was held for recovery with a
+        cause other than implementation_defect (an invalid contract or an infrastructure failure).
         """
         from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback
 
@@ -464,6 +466,9 @@ class SddCoderToolkit(AbstractToolkit):
         and the sub-worktree's own status. Never runs tests or a merge:
         lint/test/review evidence not already durably recorded is reported
         as `"unknown"`, never fabricated as a pass.
+        The result also carries `recovery_metrics`: recovery receipt counts by cause,
+        decision, backend and model, plus `pending`, `unknown` and `feedback_eligible`
+        (`{"status": "unknown"}` when they cannot be read).
         """
         return await self._run(
             "coder_delivery_report", self._engine.delivery_report(feature, worktree, task_id, execution_id)

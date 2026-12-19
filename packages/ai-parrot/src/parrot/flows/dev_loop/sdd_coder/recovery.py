@@ -1531,6 +1531,15 @@ class RecoveryStore:
                     purged += 1 if await asyncio.to_thread(self._purge_sync, uid) else 0
         return purged
 
+    def hold_cause(self, attempt_uid: str) -> Optional[str]:
+        """Recovery cause recorded on *attempt_uid*'s hold; ``None`` without a hold or a cause (FEAT-1050 M3).
+
+        Sync (``hold_record`` may read ``hold.json``): call it through ``asyncio.to_thread`` from async code.
+        """
+        record = self.hold_record(attempt_uid)
+        cause = record.get("cause") if record else None
+        return str(cause) if cause else None
+
     def _metrics_sync(self) -> Dict[str, Any]:
         counts: Dict[Tuple[str, str, str, str], int] = {}
         out: Dict[str, Any] = {"pending": 0, "unknown": 0, "selected": 0, "excluded": 0, "failed_transfers": 0}
