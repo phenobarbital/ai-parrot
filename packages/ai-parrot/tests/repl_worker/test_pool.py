@@ -722,14 +722,14 @@ class TestSupervisedShutdown:
 
         kill_started = asyncio.Event()
         allow_kill = asyncio.Event()
-        real_kill = handle.kill
+        real_retire = handle.retire
 
-        async def gated_kill():
+        async def gated_retire(*, deadline: float):
             kill_started.set()
             await allow_kill.wait()
-            await real_kill()
+            await real_retire(deadline=deadline)
 
-        handle.kill = gated_kill
+        handle.retire = gated_retire
         try:
             caller = asyncio.create_task(pool.shutdown())
             await kill_started.wait()
@@ -826,7 +826,7 @@ class TestSupervisedShutdown:
             def __init__(self, name: str) -> None:
                 self._name = name
 
-            async def kill(self) -> None:
+            async def retire(self, *, deadline: float) -> None:
                 await asyncio.sleep(0.05)
                 reaped.append(self._name)
 
@@ -847,7 +847,7 @@ class TestSupervisedShutdown:
                 self._name = name
                 self._fail = fail
 
-            async def kill(self) -> None:
+            async def retire(self, *, deadline: float) -> None:
                 reaped.append(self._name)
                 if self._fail:
                     raise OSError(f"{self._name} would not die")
@@ -1056,3 +1056,179 @@ class TestReplTurnOwnership:
             assert clone._repl_closed is False, "the replacement close failed before closing"
         finally:
             await source.aclose()
+
+
+class TestRetireSession:
+    """FEAT-1046 M5a: retire idle, schedule borrowed, never detach a replacement."""
+
+    async def test_idle_retired_active_scheduled_unknown_no_worker(self, worker_config, report_dir):
+        pool = WorkerPool(worker_config, output_dir=report_dir)
+        try:
+            assert await pool.retire_session("unknown") == "no_worker"
+
+            handle = await pool.acquire("a")
+            await handle.wait_ready()
+            await pool.release("a")
+            assert await pool.retire_session("a") == "retired"
+            assert handle._retirement_outcome == "graceful"
+            assert handle.is_alive is False
+            assert pool._sessions == {} and pool._retiring == {}
+
+            borrowed = await pool.acquire("a")
+            await borrowed.wait_ready()
+            assert await pool.retire_session("a") == "scheduled"
+            assert borrowed.is_alive is True
+            assert await borrowed.list_vars()  # the current borrower finishes its work
+            await pool.release("a")
+            assert borrowed.is_alive is False
+            assert pool._sessions == {}
+            assert pool._borrows == {} and pool._retire_on_release == {}
+        finally:
+            await pool.shutdown()
+
+    async def test_delayed_cleanup_never_detaches_replacement(self, worker_config, report_dir):
+        pool = WorkerPool(worker_config, output_dir=report_dir)
+        try:
+            old = await pool.acquire("a")
+            await old.wait_ready()
+            assert await pool.retire_session("a") == "scheduled"
+
+            replacement = await pool.acquire("a")  # a new borrower of a marked generation
+            assert replacement.generation != old.generation
+            assert old.is_alive is True  # its borrower is still working
+
+            await pool.release("a")
+            assert old.is_alive is True
+            await pool.release("a")
+            assert old.is_alive is False
+            assert pool._sessions["a"] is replacement
+            assert replacement.is_alive is True
+            assert pool._superseded == {}
+        finally:
+            await pool.shutdown()
+
+    async def test_retiring_worker_keeps_its_slot_until_exit(self, report_dir):
+        config = WorkerConfig(deadline_ms=5_000, max_workers=1, idle_ttl_seconds=30, prewarm_pool_size=0)
+        pool = WorkerPool(config, output_dir=report_dir)
+        started = asyncio.Event()
+        proceed = asyncio.Event()
+        try:
+            handle = await pool.acquire("a")
+            await handle.wait_ready()
+            await pool.release("a")
+            real_retire = handle.retire
+
+            async def gated_retire(*, deadline: float):
+                started.set()
+                await proceed.wait()
+                await real_retire(deadline=deadline)
+
+            handle.retire = gated_retire
+            retiring = asyncio.create_task(pool.retire_session("a"))
+            await started.wait()
+            with pytest.raises(WorkerPoolExhaustedError):
+                await pool.acquire("b")
+
+            proceed.set()
+            assert await retiring == "retired"
+            await pool.acquire("b")
+        finally:
+            proceed.set()
+            await pool.shutdown()
+
+    async def test_shutdown_shares_one_drain_budget(self, report_dir):
+        config = WorkerConfig(
+            deadline_ms=5_000, max_workers=2, idle_ttl_seconds=30, prewarm_pool_size=0, drain_timeout_seconds=2
+        )
+        stall = {"setup_code": "import atexit, time\natexit.register(time.sleep, 60)"}
+        pool = WorkerPool(config, output_dir=report_dir, repl_kwargs=stall)
+        try:
+            handles = [await pool.acquire("a"), await pool.acquire("b")]
+            for handle in handles:
+                await handle.wait_ready()
+
+            started = time.monotonic()
+            await pool.shutdown()
+
+            assert time.monotonic() - started < 3.5
+            assert all(handle.is_alive is False for handle in handles)
+            assert pool._retiring == {}
+        finally:
+            await pool.shutdown()
+
+    async def test_end_session_unused_tool_creates_nothing(self, report_dir):
+        from parrot.tools.pythonrepl import PythonREPLTool
+
+        tool = PythonREPLTool(report_dir=report_dir, worker_config=_private_worker_config())
+        try:
+            assert await tool.end_session() == "no_worker"
+            assert tool._worker_pool is None
+        finally:
+            await tool.aclose()
+
+    async def test_end_session_reseeds_a_fresh_worker(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        frame = pd.DataFrame({"a": [1, 2, 3]})
+        tool = PythonPandasTool(
+            dataframes={"sales": frame}, report_dir=report_dir, worker_config=_private_worker_config()
+        )
+        try:
+            await tool.set_var("temporary", 1)
+            first = tool._worker_pool._sessions[tool._session_id]
+
+            assert await tool.end_session() == "retired"
+
+            names = await tool.list_vars()
+            assert "sales" in names and "temporary" not in names
+            assert tool._seeded_worker_handle_id != first.generation
+            assert tool._worker_pool._borrows == {}
+        finally:
+            await tool.aclose()
+
+    async def test_turn_clone_keeps_host_reads_and_refuses_execution(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool, ReplTurn
+
+        source = PythonPandasTool(dataframes={}, report_dir=report_dir, worker_config=_private_worker_config())
+        try:
+            async with ReplTurn(source, None) as clone:
+                await clone.set_var("answer", 42)
+                handle = clone._worker_pool._sessions[clone._session_id]
+
+                assert await clone.end_session() == "scheduled"
+                assert await clone.end_session() == "scheduled"
+                result = await clone._execute("answer = 0")
+
+                assert result["status"] == "error"
+                assert "ended" in result["error"]
+                assert await clone.get_var("answer") == 42
+                assert handle.is_alive is True
+            assert handle.is_alive is False
+            assert handle._retirement_outcome == "graceful"
+        finally:
+            await source.aclose()
+
+    async def test_failed_seeding_returns_its_borrow(self, report_dir):
+        from parrot.tools.pythonpandas import PythonPandasTool
+
+        tool = PythonPandasTool(
+            dataframes={"sales": pd.DataFrame({"a": [1]})},
+            report_dir=report_dir,
+            worker_config=_private_worker_config(),
+        )
+        try:
+            pool = await tool._acquire_worker_pool()
+            handle = await pool.acquire(tool._session_id)
+            await handle.wait_ready()
+            await pool.release(tool._session_id)
+
+            async def broken_inject(*args, **kwargs):
+                raise OSError("seeding failed")
+
+            handle.inject_dataframe = broken_inject
+            handle.set_var = broken_inject
+            with pytest.raises(OSError, match="seeding failed"):
+                await tool.list_vars()
+            assert pool._borrows == {}
+        finally:
+            await tool.aclose()

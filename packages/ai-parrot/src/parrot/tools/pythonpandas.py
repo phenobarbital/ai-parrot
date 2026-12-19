@@ -184,30 +184,36 @@ class PythonPandasTool(PythonREPLTool):
         crash-restart path). The fresh worker's namespace is empty, yet
         every name already marked "seeded" against the now-dead worker
         would be skipped, so the DataFrames would just silently vanish from
-        what the LLM sees. Detect the swap by identity (a restarted worker
-        is a new ``WorkerHandle`` object) and reseed everything when it
-        happens.
+        what the LLM sees. Detect the swap by ``handle.generation`` (unique
+        per worker; ``id()`` can be recycled once a retired handle is freed)
+        and reseed everything when it changes.
         """
         handle = await super()._get_worker_handle()
-        if id(handle) != self._seeded_worker_handle_id:
+        if handle.generation != self._seeded_worker_handle_id:
             self._seeded_df_names = set()
-            self._seeded_worker_handle_id = id(handle)
+            self._seeded_worker_handle_id = handle.generation
         new_names = set(self.df_locals) - self._seeded_df_names
-        if new_names:
-            for name in new_names:
-                value = self.df_locals[name]
-                try:
-                    if isinstance(value, pd.DataFrame):
-                        await handle.inject_dataframe(name, value)
-                    else:
-                        await handle.set_var(name, value)
-                except (NamespaceTimeoutError, WorkerBootstrapError) as exc:
-                    # FEAT-500 (G3): seeding is the step that used to fail
-                    # first and blankest on a cold worker. Say WHICH variable
-                    # failed, and keep the exception type so callers that
-                    # branch on TimeoutError still match.
-                    raise type(exc)(f"seeding {name!r} into the REPL worker failed: {exc}") from exc
-            self._seeded_df_names |= new_names
+        try:
+            if new_names:
+                for name in new_names:
+                    value = self.df_locals[name]
+                    try:
+                        if isinstance(value, pd.DataFrame):
+                            await handle.inject_dataframe(name, value)
+                        else:
+                            await handle.set_var(name, value)
+                    except (NamespaceTimeoutError, WorkerBootstrapError) as exc:
+                        # FEAT-500 (G3): seeding is the step that used to fail
+                        # first and blankest on a cold worker. Say WHICH variable
+                        # failed, and keep the exception type so callers that
+                        # branch on TimeoutError still match.
+                        raise type(exc)(f"seeding {name!r} into the REPL worker failed: {exc}") from exc
+                self._seeded_df_names |= new_names
+        except BaseException:
+            # The caller never gets the handle, so it cannot release this borrow.
+            if self._worker_pool is not None:
+                await self._worker_pool.release(self._session_id)
+            raise
         return handle
 
     def reset_environment(self) -> None:
@@ -352,6 +358,7 @@ class PythonPandasTool(PythonREPLTool):
         clone._repl_closed = False
         clone._owns_repl_executor = False
         clone._repl_turn_owned = False
+        clone._retire_requested = False
         # Execution mode is a deployment/instance decision, so the clone
         # inherits it — but never the source's `InProcessHandle`, which is
         # bound to the SOURCE's namespace; the clone lazily builds its own
@@ -592,7 +599,7 @@ class PythonPandasTool(PythonREPLTool):
         # `_seeded_worker_handle_id` (code-review fix) so `_get_worker_handle()`
         # can compare against it unconditionally, without a `getattr` guard.
         self._seeded_df_names: set = set()
-        self._seeded_worker_handle_id: Optional[int] = None
+        self._seeded_worker_handle_id: Optional[str] = None
 
         for i, (df_name, df) in enumerate(self.dataframes.items()):
             # Use stable alias from DatasetManager when available,

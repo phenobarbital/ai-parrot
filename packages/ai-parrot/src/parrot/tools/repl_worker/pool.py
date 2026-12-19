@@ -33,11 +33,12 @@ import asyncio
 import concurrent.futures
 import contextlib
 import contextvars
+import functools
 import logging
 import os
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import psutil
 
@@ -147,6 +148,14 @@ class WorkerPool:
         self._sessions: dict[str, WorkerHandle] = {}
         self._last_active: dict[str, float] = {}
         self._prewarmed: list[WorkerHandle] = []
+        #: FEAT-1046: outstanding `acquire()` calls per session not yet released.
+        self._borrows: dict[str, int] = {}
+        #: Session -> generation to retire once its last borrow is released.
+        self._retire_on_release: dict[str, str] = {}
+        #: Marked generations already replaced in `_sessions` but still borrowed.
+        self._superseded: dict[str, list[WorkerHandle]] = {}
+        #: Retiring workers; each keeps its slot until its exit is confirmed.
+        self._retiring: dict[WorkerHandle, asyncio.Task] = {}
         #: Monotonic time of the last `acquire()`/`release()` on any session;
         #: tells `_evict_idle()` when the spares serve nobody anymore.
         self._last_used: float = time.monotonic()
@@ -248,6 +257,42 @@ class WorkerPool:
         task.add_done_callback(self._background_tasks.discard)
         return task
 
+    def _occupied(self) -> int:
+        """Worker slots in use: bound, spare, superseded and still-retiring processes."""
+        superseded = sum(len(handles) for handles in self._superseded.values())
+        return len(self._sessions) + len(self._prewarmed) + len(self._retiring) + superseded
+
+    def _begin_retire(self, handle: WorkerHandle, deadline: float) -> asyncio.Task:
+        """Start (or join) the tracked retirement of ``handle``.
+
+        Synchronous on purpose: called right after detaching a handle, so its
+        slot is never seen as free between the two.
+
+        Args:
+            handle: A worker already removed from the session/spare maps.
+            deadline: Absolute ``time.monotonic()`` forced-kill deadline.
+
+        Returns:
+            The task running ``handle.retire()``.
+        """
+        task = self._retiring.get(handle)
+        if task is None:
+            task = asyncio.get_event_loop().create_task(handle.retire(deadline=deadline), context=contextvars.Context())
+            self._retiring[handle] = task
+            task.add_done_callback(functools.partial(self._retire_done, handle), context=contextvars.Context())
+        return task
+
+    def _retire_done(self, handle: WorkerHandle, task: asyncio.Task) -> None:
+        """Free the slot of a retired worker, unless its process is still alive."""
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("WorkerPool: worker retirement failed: %s", task.exception())
+        if not getattr(handle, "is_alive", False):
+            self._retiring.pop(handle, None)
+
+    def _drain_deadline(self) -> float:
+        """Absolute deadline of a retirement starting now."""
+        return time.monotonic() + self._config.drain_timeout_seconds
+
     async def _spawn_handle(self) -> WorkerHandle:
         handle = WorkerHandle(
             self._config, output_dir=self._output_dir, repl_kwargs=self._repl_kwargs, executor=self._executor
@@ -271,7 +316,7 @@ class WorkerPool:
                 async with self._lock:
                     if not self._started:
                         return  # shutdown() ran — stop topping up
-                    total = len(self._sessions) + len(self._prewarmed)
+                    total = self._occupied()
                     if len(self._prewarmed) >= self._config.prewarm_pool_size or total >= self._ceiling:
                         return
                     # FEAT-521 G5: never grow the prewarmed pool while the
@@ -328,7 +373,7 @@ class WorkerPool:
                     # `max_workers=1, prewarm_pool_size=1`), breaking the
                     # "never queues past the ceiling" contract that
                     # `WorkerPoolExhaustedError` documents.
-                    over_ceiling = len(self._sessions) + len(self._prewarmed) >= self._ceiling
+                    over_ceiling = self._occupied() >= self._ceiling
                     if not self._started or over_ceiling:
                         # Either shutdown() ran while we were spawning — this
                         # worker would otherwise be appended into a pool that
@@ -373,37 +418,37 @@ class WorkerPool:
             raise
 
     async def _evict_idle(self) -> None:
-        """Kill and unmap any session worker idle longer than `idle_ttl_seconds`.
+        """Unmap and retire any session worker idle longer than `idle_ttl_seconds`.
 
         When that leaves the pool without sessions, and nobody used it within
-        the same TTL, the prewarmed spares are killed as well. A pool usually
+        the same TTL, the prewarmed spares are retired as well. A pool usually
         belongs to one chat session, so they would otherwise stay resident
         until host shutdown.
         """
         now = time.monotonic()
-        to_evict: list[tuple[str, WorkerHandle]] = []
-        spares: list[WorkerHandle] = []
+        tasks: list[asyncio.Task] = []
         async with self._lock:
+            deadline = self._drain_deadline()
             for session_id, last in list(self._last_active.items()):
                 if now - last > self._config.idle_ttl_seconds:
                     handle = self._sessions.pop(session_id, None)
                     self._last_active.pop(session_id, None)
+                    self._retire_on_release.pop(session_id, None)
                     # The session is gone; its restart history goes with it
                     # (FEAT-500) so a later session reusing the same id
                     # starts from a clean slate.
                     self._restarts.pop(session_id, None)
                     if handle is not None:
-                        to_evict.append((session_id, handle))
-            if not self._sessions and now - self._last_used > self._config.idle_ttl_seconds:
-                spares = list(self._prewarmed)
+                        logger.info("WorkerPool: evicting idle session %r (TTL exceeded)", session_id)
+                        tasks.append(self._begin_retire(handle, deadline))
+            if not self._sessions and now - self._last_used > self._config.idle_ttl_seconds and self._prewarmed:
+                logger.info("WorkerPool: evicting %d prewarmed spare(s) of an idle pool", len(self._prewarmed))
+                tasks.extend(self._begin_retire(handle, deadline) for handle in self._prewarmed)
                 self._prewarmed.clear()
-        for session_id, handle in to_evict:
-            logger.info("WorkerPool: evicting idle session %r (TTL exceeded)", session_id)
-            await handle.kill()
-        if spares:
-            logger.info("WorkerPool: evicting %d prewarmed spare(s) of an idle pool", len(spares))
-        for handle in spares:
-            await handle.kill()
+        if tasks:
+            # `wait` never cancels the retirements if this sweep is cancelled;
+            # failures are logged by `_retire_done()`.
+            await asyncio.wait(tasks)
 
     async def _evict_under_pressure(self) -> None:
         """Kill prewarmed spares — never bound sessions — while host memory is short.
@@ -562,9 +607,23 @@ class WorkerPool:
                 raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
             self._last_used = time.monotonic()
             existing = self._sessions.get(session_id)
+            marked = self._retire_on_release.get(session_id)
+            if existing is not None and marked is not None and marked == existing.generation:
+                # FEAT-1046: a generation marked for retirement takes no new
+                # borrower. Releases carry no generation, so while borrows are
+                # outstanding it waits for the session's count to reach zero.
+                self._retire_on_release.pop(session_id, None)
+                self._sessions.pop(session_id, None)
+                self._last_active.pop(session_id, None)
+                if self._borrows.get(session_id, 0) > 0:
+                    self._superseded.setdefault(session_id, []).append(existing)
+                else:
+                    self._begin_retire(existing, self._drain_deadline())
+                existing = None
             if existing is not None:
                 if existing.is_alive:
                     self._last_active[session_id] = time.monotonic()
+                    self._borrows[session_id] = self._borrows.get(session_id, 0) + 1
                     return existing
                 # Worker died since last use (crash/OOM/kill). The interrupted
                 # call already got its namespace-loss error from
@@ -586,8 +645,7 @@ class WorkerPool:
             # `max_workers=2, prewarm_pool_size=2` rejected the very first
             # session ever acquired.
             if not self._prewarmed:
-                total = len(self._sessions) + len(self._prewarmed)
-                if total >= self._ceiling:
+                if self._occupied() >= self._ceiling:
                     raise WorkerPoolExhaustedError(
                         f"WorkerPool ceiling reached ({self._ceiling} workers); raise "
                         "WorkerConfig.max_workers to allow more concurrent sessions."
@@ -626,17 +684,71 @@ class WorkerPool:
         # caller who just successfully acquired a worker. Never create a
         # refill task after shutdown has already joined tracked tasks.
         self._track_background(self._top_up_prewarmed())
+        # Counted only for a handle actually returned; no await since it was bound.
+        self._borrows[session_id] = self._borrows.get(session_id, 0) + 1
         return handle
 
+    async def retire_session(self, session_id: str) -> Literal["retired", "scheduled", "no_worker"]:
+        """Retire only the matching generation or defer until release. Propagate teardown errors.
+
+        Args:
+            session_id: The session whose worker is retired.
+
+        Returns:
+            ``"retired"`` for an idle worker (exit confirmed), ``"scheduled"``
+            when it is borrowed (retired at the last release) and
+            ``"no_worker"`` for an unknown session.
+        """
+        async with self._lock:
+            handle = self._sessions.get(session_id)
+            if handle is None:
+                return "no_worker"
+            if self._borrows.get(session_id, 0) > 0:
+                self._retire_on_release[session_id] = handle.generation
+                return "scheduled"
+            self._sessions.pop(session_id, None)
+            self._last_active.pop(session_id, None)
+            self._retire_on_release.pop(session_id, None)
+            self._restarts.pop(session_id, None)
+            task = self._begin_retire(handle, self._drain_deadline())
+        await asyncio.shield(task)
+        return "retired"
+
     async def release(self, session_id: str) -> None:
-        """Mark ``session_id``'s worker as freshly active (resets its TTL clock).
+        """Return one borrow and reset the TTL clock of ``session_id``'s worker.
+
+        When this was the last borrow, a generation scheduled by
+        :meth:`retire_session` is detached and retired. Retirement failures are
+        logged, never raised: a release must not mask the operation's result.
 
         Args:
             session_id: The session releasing its worker back to idle.
         """
+        # Decremented before the first await so a cancelled caller cannot leak it.
+        borrows = self._borrows.get(session_id, 0) - 1
+        if borrows > 0:
+            self._borrows[session_id] = borrows
+        else:
+            self._borrows.pop(session_id, None)
+
+        tasks: list[asyncio.Task] = []
         async with self._lock:
             if session_id in self._sessions:
                 self._last_active[session_id] = self._last_used = time.monotonic()
+            if self._borrows.get(session_id, 0) == 0:
+                targets = self._superseded.pop(session_id, [])
+                marked = self._retire_on_release.pop(session_id, None)
+                current = self._sessions.get(session_id)
+                # Identity check: never detach a replacement generation.
+                if marked is not None and current is not None and current.generation == marked:
+                    self._sessions.pop(session_id, None)
+                    self._last_active.pop(session_id, None)
+                    self._restarts.pop(session_id, None)
+                    targets.append(current)
+                deadline = self._drain_deadline()
+                tasks = [self._begin_retire(handle, deadline) for handle in targets]
+        if tasks:
+            await asyncio.wait(tasks)
 
     async def shutdown(self) -> None:
         """Fence admission, retire healthy workers via EOF, escalate on deadline and join cleanup once.
@@ -648,9 +760,6 @@ class WorkerPool:
         sweep. The `_started = False` guard against in-flight top-ups stays:
         a top-up cancelled mid-spawn observes it and kills its own worker
         rather than resurrecting it into an already-closed pool.
-
-        Healthy workers are still force-killed here; TASK-6583 swaps the
-        reap for graceful EOF retirement within the same budget.
         """
         # Admission is fenced synchronously, before the first await, so no
         # new session can start once shutdown has been observed.
@@ -663,7 +772,7 @@ class WorkerPool:
         await asyncio.shield(self._shutdown_task)
 
     async def _shutdown_once(self) -> None:
-        """Stop maintenance and refills, then reap every worker within the drain budget.
+        """Stop maintenance and refills, then retire every worker within the drain budget.
 
         One monotonic ``drain_timeout_seconds`` budget covers the whole
         sweep. Reaping is concurrent; once the deadline passes an
@@ -697,19 +806,20 @@ class WorkerPool:
 
         async with self._lock:
             handles = list(self._sessions.values()) + list(self._prewarmed)
+            for superseded in self._superseded.values():
+                handles.extend(superseded)
             self._sessions.clear()
             self._last_active.clear()
             self._prewarmed.clear()
             self._restarts.clear()
+            self._superseded.clear()
+            self._retire_on_release.clear()
+            self._borrows.clear()
+            for handle in handles:
+                self._begin_retire(handle, deadline)
+            # Includes retirements already in flight (eviction, `retire_session`).
+            reap_tasks = list(self._retiring.values())
 
-        async def _reap(handle: WorkerHandle) -> None:
-            # Healthy workers are still force-killed here; TASK-6583 swaps
-            # this for graceful EOF retirement.
-            await handle.kill()
-
-        reap_tasks = [
-            asyncio.get_event_loop().create_task(_reap(handle), context=contextvars.Context()) for handle in handles
-        ]
         if reap_tasks:
             _, pending = await asyncio.wait(reap_tasks, timeout=max(0.0, deadline - time.monotonic()))
             if pending or time.monotonic() >= deadline:
