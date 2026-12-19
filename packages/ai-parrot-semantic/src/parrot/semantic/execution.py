@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import time
-from typing import TYPE_CHECKING, Any, Mapping
+from contextvars import ContextVar
+from typing import TYPE_CHECKING, Any, Iterator, Mapping
 
 from parrot.datacatalog.models import CatalogAccessDenied
 from parrot.interfaces.database import get_default_credentials
@@ -17,6 +19,20 @@ from .models import GovernedQuery
 
 if TYPE_CHECKING:
     from .dataset_source import SemanticBinding
+
+# SQL approved by the first authorization of a bound request; request-local, never shared.
+_expected_sql: ContextVar[str | None] = ContextVar("semantic_expected_sql", default=None)
+_POSTGRES_DRIVERS = frozenset({"pg", "postgres", "postgresql"})
+
+
+@contextlib.contextmanager
+def expect_authorized_sql(sql: str) -> Iterator[None]:
+    """Scope the first-check SQL a bound dispatch must reproduce; cleared on any exit."""
+    token = _expected_sql.set(sql)
+    try:
+        yield
+    finally:
+        _expected_sql.reset(token)
 
 
 class ConnectionResolver:
@@ -82,18 +98,20 @@ class Executor:
             SemanticExecutionError: ``no_source``, ``no_credentials`` or ``execution_failed``.
             SemanticAccessError: On binding mismatch or unauthorized target.
         """
-        # For bound execution, reauthorize the plan and verify SQL equality before dispatch.
+        # A bound call receives the original plan and reauthorizes it once more before dispatch.
         if binding is not None:
+            expected = _expected_sql.get()
+            if expected is None:
+                raise SemanticAccessError("plan_mismatch", "Bound dispatch requires a checked plan")
             try:
                 authorized = await binding.authorize_semantic_plan(governed)
             except CatalogAccessDenied as exc:
                 self.logger.warning("semantic binding authorization failed: %s", exc)
                 raise SemanticAccessError("binding_denied", "Governed plan failed catalog reauthorization") from exc
-            # Require byte-for-byte equality of the authorized SQL.
-            if authorized.sql != governed.sql:
-                self.logger.warning("semantic plan SQL mismatch after reauthorization")
+            if authorized.sql != expected:
+                self.logger.warning("semantic plan SQL changed between checks")
                 raise SemanticAccessError("plan_mismatch", "Governed plan SQL changed between checks")
-            # Use the verified environment mapping for a single target lookup.
+            governed = authorized
             creds = self._resolve_bound_credentials(binding, governed.driver)
         else:
             # Unbound calls use the legacy resolver.
@@ -121,60 +139,31 @@ class Executor:
         return rows, len(rows), truncated, duration_ms, columns
 
     def _resolve_bound_credentials(self, binding: SemanticBinding, driver: str) -> dict[str, Any]:
-        """Resolve credentials using the verified environment mapping.
+        """Build the only dispatch target from the binding's catalog environment variable.
 
-        Require read-only file DuckDB or one unambiguous supported DSN without overrides.
-        Deny on mismatch or missing target.
+        No driver defaults or ``PARROT_SEMANTIC_CONN_*`` overrides are consulted: the value the
+        catalog grants were written against is the value dispatched.
 
         Args:
-            binding: The semantic binding with verified connection environment.
-            driver: The database driver name.
+            binding: The semantic binding carrying the catalog ``connection_env`` name.
+            driver: The governed plan's database driver.
 
         Returns:
-            Credentials dict for the verified target.
+            A read-only file target for DuckDB, or a bare DSN for PostgreSQL.
 
         Raises:
-            SemanticAccessError: On unsupported driver, in-memory target, or missing configuration.
+            SemanticAccessError: On an unset variable, in-memory target or unsupported driver.
         """
-        # Resolve the environment name once for dispatch.
-        env_name = binding.connection_env
-
-        # Build credentials from environment variables for the verified environment.
-        prefix = f"PARROT_SEMANTIC_CONN_{re.sub(r'[^A-Za-z0-9]', '_', env_name).upper()}_"
-        creds: dict[str, Any] = {}
-        for key, value in os.environ.items():
-            if key.startswith(prefix) and len(key) > len(prefix):
-                creds[key[len(prefix) :].lower()] = value
-
-        if not creds:
-            self.logger.warning("no credentials for bound connection environment: %s", env_name)
-            raise SemanticAccessError("no_credentials", "No credentials configured for bound connection environment")
-
+        value = os.environ.get(binding.connection_env, "").strip()
+        if not value:
+            raise SemanticAccessError("no_credentials", "Bound connection environment is not set")
         if driver == "duckdb":
-            # Require read-only file DuckDB; reject in-memory targets.
-            database_path = creds.get("database") or creds.get("path")
-            if database_path is None:
-                self.logger.warning("bound DuckDB target missing database path")
-                raise SemanticAccessError("invalid_target", "Bound DuckDB target requires a database file path")
-            if database_path == ":memory:" or database_path == "":
-                self.logger.warning("bound DuckDB target is in-memory")
-                raise SemanticAccessError(
-                    "invalid_target", "In-memory DuckDB targets are not allowed for bound execution"
-                )
-            # Enforce read-only mode for governed queries.
-            creds["read_only"] = True
-        else:
-            # For other drivers, require an unambiguous DSN without conflicting defaults.
-            # Check for conflicting defaults that could override the intended target.
-            if "host" in creds and "dsn" in creds:
-                self.logger.warning("bound target has conflicting host and dsn")
-                raise SemanticAccessError("conflicting_target", "Bound target has conflicting connection parameters")
-
-        # Record actual driver arguments without logging secrets.
-        self.logger.debug(
-            "resolved bound credentials for driver=%s env=%s keys=%s", driver, env_name, list(creds.keys())
-        )
-        return creds
+            if value.startswith(":memory:"):
+                raise SemanticAccessError("invalid_target", "In-memory targets are not allowed for bound execution")
+            return {"database": value, "read_only": True}
+        if driver in _POSTGRES_DRIVERS:
+            return {"dsn": value}
+        raise SemanticAccessError("invalid_target", "Driver is not supported for bound execution")
 
     async def run(self, governed: GovernedQuery, *, connection: str) -> tuple[list[dict], int, bool, int]:
         """Returns (rows, row_count, truncated, duration_ms); DB errors -> SemanticExecutionError."""
