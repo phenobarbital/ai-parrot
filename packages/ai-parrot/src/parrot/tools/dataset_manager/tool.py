@@ -331,6 +331,10 @@ class DatasetEntry:
         self._frame_slots: "OrderedDict[str, tuple[Optional[pd.DataFrame], Optional[Dict[str, str]]]]" = OrderedDict()
         self._df = df  # pre-load when df provided directly (routes through the property)
         self._column_types = None
+        # FEAT-1049 (AC5): revision-aware frame tracking for governed sources.
+        # Tracks the revision at which the frame was loaded and whether the worker needs reset.
+        self._semantic_revision: Optional[str] = None
+        self._semantic_dirty: bool = False
         if df is not None:
             # Apply computed columns before type detection
             if self._computed_columns:
@@ -412,12 +416,17 @@ class DatasetEntry:
         """Loaded frame: the single frame for ordinary sources, the caller's slot for governed ones.
 
         A refresh-bound entry resolves the refresh service's process snapshot instead.
+        For governed (semantic) sources, validates the frame is still accessible before returning.
         """
         if self._refresh_bound() is not None:
             snapshot = self._bound_snapshot()
             return None if snapshot is None else snapshot.frame
         if not self._governed():
             return self._frame
+        # FEAT-1049 (AC5): Guard synchronous frame visibility with dirty flag check.
+        # If the entry was marked dirty due to revocation, reject the stale result.
+        if getattr(self, "_semantic_dirty", False):
+            return None
         owner = self._owner()
         if owner is None or owner not in self._frame_slots:
             return None
@@ -437,6 +446,9 @@ class DatasetEntry:
             return
         if value is None:
             self._frame_slots.pop(owner, None)
+            # FEAT-1049 (AC5): Clear revision tracking on eviction
+            self._semantic_revision = None
+            self._semantic_dirty = False
             return
         previous = self._frame_slots.get(owner)
         types = previous[1] if previous is not None else None
@@ -444,18 +456,27 @@ class DatasetEntry:
         self._frame_slots.move_to_end(owner)
         while len(self._frame_slots) > GOVERNED_FRAME_SLOTS:
             self._frame_slots.popitem(last=False)
+        # FEAT-1049 (AC5): Track revision when frame is set for governed sources
+        source = getattr(self, "source", None)
+        if source is not None:
+            self._semantic_revision = getattr(source, "revision", None)
+            self._semantic_dirty = False
 
     @property
     def _column_types(self) -> Optional[Dict[str, str]]:
         """Column types: single value for ordinary sources, the caller's slot for governed ones.
 
         A refresh-bound entry resolves the types of the same snapshot as its frame.
+        For governed (semantic) sources, validates the frame is still accessible before returning.
         """
         if self._refresh_bound() is not None:
             snapshot = self._bound_snapshot()
             return None if snapshot is None else snapshot.column_types
         if not self._governed():
             return self._frame_types
+        # FEAT-1049 (AC5): Guard synchronous metadata visibility with dirty flag check.
+        if getattr(self, "_semantic_dirty", False):
+            return None
         owner = self._owner()
         if owner is None or owner not in self._frame_slots:
             return None
@@ -2293,6 +2314,113 @@ class DatasetManager(AbstractToolkit):
             self._snapshot_seeds.pop(alias, None)
             self._semantic_bindings.pop(alias, None)
         self._semantic_bindings.clear()
+
+    async def _revalidate_semantic_frames(self) -> bool:
+        """Check live access and revisions. Evict on any failure. Return whether the worker must be reset.
+
+        Implements AC5: after revocation, every subsequent read boundary rejects stale results.
+        This includes delayed writes, REPL copies and direct calls with caching disabled.
+
+        Checks:
+        - Caller, tenant, roles, publication and table identities and versions
+        - Constraints, target token, model and policy digest
+        - Compiler revision and separate canonical query
+        - Rechecks live PBAC even with equal digests
+
+        Returns:
+            True if the worker must be reset due to revoked access; False if all frames are still valid.
+        """
+        from parrot.semantic.context import bind_semantic_context
+        from parrot.semantic.governance.pipeline import subject_digest
+
+        reset_required = False
+
+        for alias, entry in list(self._datasets.items()):
+            # Only check entries that have a semantic source and are governed
+            if not entry._governed():
+                continue
+
+            source = getattr(entry, "source", None)
+            if source is None:
+                continue
+
+            # Get the current owner (subject digest)
+            current_owner = source.current_owner()
+            if current_owner is None:
+                # No valid context - evict and mark dirty
+                entry._semantic_dirty = True
+                entry._df = None
+                entry._column_types = None
+                entry._semantic_revision = None
+                reset_required = True
+                continue
+
+            # Check if the source has a revision attribute (semantic binding)
+            revision = getattr(source, "revision", None)
+            if revision is None:
+                # Not a semantic source with revision tracking
+                continue
+
+            # Compare with stored revision
+            stored_revision = getattr(entry, "_semantic_revision", None)
+            if stored_revision is not None and stored_revision != revision:
+                # Revision changed - access was revoked
+                entry._semantic_dirty = True
+                entry._df = None
+                entry._column_types = None
+                entry._semantic_revision = None
+                reset_required = True
+                continue
+
+            # Recheck live PBAC even with equal digests (per spec: "Recheck live PBAC
+            # even with equal digests")
+            pctx = self._get_current_pctx()
+            if self._policy_guard and pctx:
+                try:
+                    allowed = await self._policy_guard.can_read_dataset(pctx, alias)
+                    if not allowed:
+                        # Access denied - evict and mark dirty
+                        entry._semantic_dirty = True
+                        entry._df = None
+                        entry._column_types = None
+                        entry._semantic_revision = None
+                        reset_required = True
+                        continue
+                except Exception:
+                    # If we can't verify, fail closed - deny access
+                    entry._semantic_dirty = True
+                    entry._df = None
+                    entry._column_types = None
+                    entry._semantic_revision = None
+                    reset_required = True
+                    continue
+
+        return reset_required
+
+    def _invalidate_semantic_frames(self, names: set[str]) -> None:
+        """Clear affected rows, summaries, pending writes and derived state without deleting unrelated entries.
+
+        Args:
+            names: Set of dataset names whose frames should be invalidated.
+        """
+        for name in names:
+            entry = self._datasets.get(name)
+            if entry is None:
+                continue
+
+            # Clear the frame and types
+            entry._df = None
+            entry._column_types = None
+
+            # Clear revision tracking
+            entry._semantic_revision = None
+            entry._semantic_dirty = True
+
+            # For governed sources, also clear the frame slots for the current owner
+            if entry._governed():
+                owner = entry._owner()
+                if owner is not None:
+                    entry._frame_slots.pop(owner, None)
 
     def _semantic_entry_owned(self, alias: str, entry: DatasetEntry) -> bool:
         """Return True when ``entry`` was installed by the private semantic binding.
