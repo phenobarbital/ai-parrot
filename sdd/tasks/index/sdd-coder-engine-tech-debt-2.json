@@ -66,14 +66,14 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: first task on recovery.py _resolve_sync/pending_seed and engine.py _require_no_pending_recovery/_resolution_locks",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6594-recovery-single-handoff-per-task.md"
     },
@@ -84,7 +84,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -93,7 +93,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6594: both modify recovery.py _resolve_sync (the AC5 checks go after its sibling check), engine.py _resolve_owned and test_delivery_recovery.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6595-recovery-ac5-decision-rules.md"
     },
@@ -104,7 +104,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -113,7 +113,7 @@
       "parallel": true,
       "parallelism_notes": "needs RecoveryStore.hold_record from TASK-6595 (recovery.py) for hold_cause; also edits ERROR_CODES (models.py) after TASK-6595's two codes",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6596-recovery-metrics-feedback-gate.md"
     },
@@ -124,7 +124,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -133,7 +133,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6596 done first: both modify recovery.py and test_delivery_recovery.py (serialized lowest id first)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6597-recovery-transfer-hardening.md"
     },
@@ -144,7 +144,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -153,7 +153,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6596 done first: engine.py is modified by TASK-6594/6595/6596 (serialized through 6596); no file shared with TASK-6597",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6598-cancel-safe-attempt-settlement.md"
     },
@@ -164,7 +164,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -173,7 +173,7 @@
       "parallel": true,
       "parallelism_notes": "needs the _run_attempt attempts_log parameter that TASK-6598 adds (engine.py); both modify test_engine_dispatch.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6599-cancelled-task-keeps-attempts.md"
     },
@@ -184,7 +184,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -193,7 +193,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6596 done first: models.py (ERROR_CODES, RosterConfig) is modified by TASK-6595/6596; roster.py, the wiki page and its tests are touched by no earlier task",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6600-roster-partition-wave-tier-cleanup.md"
     },
@@ -204,7 +204,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -214,7 +214,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6599 (last earlier editor of engine.py __init__) and TASK-6600 (roster.py and test_roster.py, which it rewrites around ChunkAssigner)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6601-nova-model-smoke-probe.md"
     },
@@ -225,7 +225,7 @@
       "feature_id": "FEAT-1050",
       "feature": "sdd-coder-engine-tech-debt-2",
       "spec": "sdd/specs/sdd-coder-engine-tech-debt-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -234,7 +234,7 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6601 done first: engine.py and roster.py are modified by TASK-6594..6601 (serialized through 6601); shares test_engine_dispatch.py with TASK-6598/6599",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-19T01:21:45+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6602-strong-seat-wording-fidelity-red.md"
     }
