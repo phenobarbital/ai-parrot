@@ -144,7 +144,7 @@ def test_ask_linked_lift_precedence_source_level() -> None:
 
 def test_ask_stream_lifts_linked_surface_source_level() -> None:
     """FEAT-611 live S4: a streamed turn must carry the linked envelope + surface id, like ask()."""
-    source = inspect.getsource(_base_bot().ask_stream)
+    source = inspect.getsource(_base_bot()._ask_stream_in_scope)
     lift = source.index("_extract_last_linked_surface_result")
     assert "_extract_last_published_surface_id" in source
     # The lift runs after the output guardrail pipeline and before the final yield of the AIMessage.

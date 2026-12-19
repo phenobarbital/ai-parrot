@@ -68,7 +68,7 @@ def test_private_task_attr_is_settable():
 
 
 def test_ask_stream_source_has_deferred_branch():
-    src = inspect.getsource(_base_bot_cls().ask_stream)
+    src = inspect.getsource(_base_bot_cls()._ask_stream_in_scope)
     assert 'kwargs.pop("defer_suggestions", False)' in src
     assert src.count("_attach_suggestions(") == 1
     assert "asyncio.create_task(_attach)" in src
@@ -77,7 +77,7 @@ def test_ask_stream_source_has_deferred_branch():
 
 
 def test_defer_flag_never_reaches_llm_kwargs():
-    src = inspect.getsource(_base_bot_cls().ask_stream)
+    src = inspect.getsource(_base_bot_cls()._ask_stream_in_scope)
     pop = src.index('kwargs.pop("defer_suggestions", False)')
     block_start = src.index("llm_kwargs = {")
     block = src[block_start : src.index("}", block_start)]
