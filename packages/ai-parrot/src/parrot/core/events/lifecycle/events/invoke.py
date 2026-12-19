@@ -6,13 +6,10 @@ Covers: before/after/failed agent invocations (ask, ask_stream, conversation).
 """
 from __future__ import annotations
 
-import json
-from dataclasses import dataclass, fields
-from datetime import datetime
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Optional
 
 from navigator_eventbus.lifecycle.base import LifecycleEvent
-from navigator_eventbus.lifecycle.trace import TraceContext
 
 if TYPE_CHECKING:
     from parrot.observability.turn import TurnPerformanceMetrics
@@ -132,29 +129,11 @@ class TurnPerformanceEvent(LifecycleEvent):
         object.__setattr__(self, "performance", TurnPerformanceMetrics.model_validate(self.performance))
 
     def to_dict(self) -> dict:
-        """Serialize like :class:`LifecycleEvent`, projecting the typed summary as a mapping.
+        """Serialize through :class:`LifecycleEvent`, projecting the typed summary as a mapping.
 
-        The key set and JSON representation are unchanged from the previous mapping payload,
-        including ``event_class`` and the strict JSON validation pass.
+        The base serializer cannot encode a model, so it runs on a copy without the summary.
         """
-        out: dict = {}
-        for f in fields(self):
-            value = getattr(self, f.name)
-            if isinstance(value, TraceContext):
-                value = value.to_dict()
-            elif isinstance(value, datetime):
-                value = value.isoformat()
-            elif isinstance(value, tuple):
-                value = list(value)
-            elif f.name == "performance" and value is not None:
-                value = value.model_dump()
-            out[f.name] = value
-
-        out["event_class"] = type(self).__name__
-        try:
-            json.dumps(out)
-        except TypeError as exc:
-            raise TypeError(
-                f"{type(self).__name__}.to_dict() produced a " f"non-JSON-serializable value: {exc}"
-            ) from exc
+        out = LifecycleEvent.to_dict(replace(self, performance=None))
+        if self.performance is not None:
+            out["performance"] = self.performance.model_dump()
         return out
