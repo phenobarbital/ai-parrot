@@ -2,7 +2,7 @@
 
 **Feature**: experience-generations — The experience plane is unreadable through wiki federation and has stopped publishing
 **Spec**: `sdd/briefs/experience-generations.brief.md`
-**Status**: done-with-issues
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -246,6 +246,6 @@ async def test_fastpath_publishes_clamped_trigger_cap(plane: Path) -> None:
 
 **Deviations from spec**: none
 
-**Open issue**: `experience/test_sync.py::test_export_carries_quarantine` now fails (new against origin/dev). It
-reads the `quarantined` state from `triggers.json`, which AC-3 forbids. The file is outside this brief's file list,
-so it was not changed; awaiting the owner's approval.
+**Resolved**: `experience/test_sync.py::test_export_carries_quarantine` asserted the quarantined state from
+`triggers.json`, which AC-3 forbids. With the owner's approval (file outside the brief's list) it now asserts the
+reduced lesson state and the marker's `excluded` count. Experience and federation tests: 159 passed.

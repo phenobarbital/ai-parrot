@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-experience-generations",
       "feature": "experience-generations",
       "spec": "sdd/briefs/experience-generations.brief.md",
-      "status": "done-with-issues",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
