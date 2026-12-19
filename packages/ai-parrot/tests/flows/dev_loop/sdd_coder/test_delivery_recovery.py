@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1836,3 +1837,139 @@ async def test_unspent_handoff_branches(tmp_path: Path) -> None:
 
     inventory = await store.inventory()
     assert store.unspent_handoff_branches(inventory) == {"br-repair"}
+
+
+# --------------------------------------------------------------------------- dispatch returns a handoff to review (TASK-6664, FEAT-1055)
+
+
+async def test_undispatchable_recorded_repair_returns_to_review(git_sandbox_feature, noop_probe) -> None:
+    """FEAT-1055: hold -> repair recorded and transferred -> its seat suspended -> returned to review -> redispatch merges."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert task.recovery_state == "captured" and task.attempt_uid
+    assert task.attempts[-1].seat_label == "a"
+
+    # Record a repair and verify its transfer; the handoff is live and unspent.
+    items, last = await _read_pages(engine, worktree, task)
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _decision(items, last, "req-ret-000001", {"pkg/t1.py"}).model_copy(update={"decision": "repair"}),
+    )
+    assert out["transfer"]["state"] == "verified"
+    assert task.attempt_uid not in engine._recovery_meta, "_resolve_owned pops the meta after the decision"
+
+    # Its only route (seat "a") becomes undispatchable AFTER the decision.
+    await _suspend_seat(engine, "a", task.task_id)
+    await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    with pytest.raises(CoderFailure) as raised:
+        await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    assert raised.value.code == "recovery_review_required"
+    assert raised.value.details["attempt_uids"] == [task.attempt_uid]
+    assert "coder_recovery_report" in str(raised.value) and "coder_resolve_recovery" in str(raised.value)
+    assert engine._recovery_meta[task.attempt_uid]["task_file"] == "sdd/tasks/active/TASK-0001-demo.md"
+
+    # The attempt is back in review at a bumped revision; a redispatch is recorded and merges on seat "b".
+    items, last = await _read_pages(engine, worktree, task)
+    assert last["revision"] == 2  # capture (1) -> return (2); the transfer never bumps the revision
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _decision(items, last, "req-ret-000002", {"pkg/t1.py"}).model_copy(
+            update={"decision": "redispatch", "repair_unsuitable": "seat a is suspended"}
+        ),
+    )
+    assert out["transfer"]["state"] == "verified"
+    builder.behaviour = {"codex": "verify_seed"}
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    retry = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert retry.outcome == "merged", retry.diagnostics
+    assert retry.attempts[-1].seat_label == "b"
+    assert engine._recovery.pending_seed(EXEC_ID, task.task_id, str(worktree)) is None
+
+
+async def test_return_falls_back_to_route_unavailable_without_snapshot(git_sandbox_feature, noop_probe) -> None:
+    """Same as above, but snapshots/ of the attempt is deleted before dispatch -> recovery_route_unavailable whose
+    message names coder_end_execution; the decision is unchanged (no hold.json state change)."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    items, last = await _read_pages(engine, worktree, task)
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _decision(items, last, "req-ret-000003", {"pkg/t1.py"}).model_copy(update={"decision": "repair"}),
+    )
+    assert out["transfer"]["state"] == "verified"
+
+    attempt_dir = engine._recovery._attempt_dir(task.attempt_uid)  # noqa: SLF001
+    hold_bytes = (attempt_dir / "hold.json").read_bytes()
+    decision_bytes = (attempt_dir / "decision.json").read_bytes()
+    shutil.rmtree(attempt_dir / "snapshots")
+    await _suspend_seat(engine, "a", task.task_id)
+    await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    with pytest.raises(CoderFailure) as raised:
+        await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    assert raised.value.code == "recovery_route_unavailable"
+    assert "coder_end_execution" in str(raised.value)
+    assert raised.value.details["attempt_uid"] == task.attempt_uid
+    # The store refused: nothing changed -- the recorded decision and the released hold survive byte for byte.
+    assert (attempt_dir / "hold.json").read_bytes() == hold_bytes
+    assert (attempt_dir / "decision.json").read_bytes() == decision_bytes
+
+
+async def test_cleanup_keeps_the_source_of_an_unspent_handoff(git_sandbox_feature, noop_probe) -> None:
+    """After the repair's transfer, engine.cleanup(..., execution_id=EXEC_ID) keeps the source branch (report.kept) and
+    the snapshot directory; after the seeded attempt merges, the next cleanup removes it (report.removed) and the snapshot
+    is purged (audit.json written). On dev the first cleanup already removes and purges it."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "leave_then_fail"})
+    engine = _engine(base_path, builder, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    task = (await engine.wait(job.job_id, 10)).tasks[0]
+    source_branch = task.branch
+    items, last = await _read_pages(engine, worktree, task)
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _decision(items, last, "req-ret-000004", {"pkg/t1.py"}).model_copy(update={"decision": "repair"}),
+    )
+    assert out["transfer"]["state"] == "verified"
+    attempt_dir = engine._recovery._attempt_dir(task.attempt_uid)  # noqa: SLF001
+    digest = last["snapshot_digest"]
+    snapshot_dir = engine._recovery.snapshot_dir(task.attempt_uid, digest)
+    assert snapshot_dir.is_dir()
+
+    # The unspent handoff's source survives cleanup, snapshot included.
+    report = await engine.cleanup("demo", str(worktree), execution_id=EXEC_ID)
+    assert source_branch in report.kept and source_branch not in report.removed
+    assert snapshot_dir.is_dir() and not (attempt_dir / "audit.json").exists()
+
+    # The handoff is seeded and merged; the next cleanup removes the source and purges the snapshot.
+    builder.behaviour = {"nova": "verify_seed"}
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXEC_ID)
+    retry = (await engine.wait(job.job_id, 10)).tasks[0]
+    assert retry.outcome == "merged", retry.diagnostics
+    report = await engine.cleanup("demo", str(worktree), execution_id=EXEC_ID)
+    assert source_branch in report.removed
+    assert not snapshot_dir.exists() and (attempt_dir / "audit.json").exists()
