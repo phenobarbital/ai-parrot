@@ -2541,36 +2541,35 @@ class BaseBot(AbstractBot):
                 lifecycle events, usage) is unchanged. For internal passes such as a repair
                 prompt; never set it from a client request.
         """
+        def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
+            """Build the turn stream with the caller's arguments."""
+            return self._ask_stream_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                ctx=ctx,
+                permission_context=permission_context,
+                structured_output=structured_output,
+                output_mode=output_mode,
+                system_prompt=system_prompt,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                persist_turn=persist_turn,
+                tenant=tenant,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
-
-            def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
-                return BaseBot.ask_stream(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    ctx=ctx,
-                    permission_context=permission_context,
-                    structured_output=structured_output,
-                    output_mode=output_mode,
-                    system_prompt=system_prompt,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    persist_turn=persist_turn,
-                    tenant=tenant,
-                    **kwargs,
-                )
-
-            scoped = _stream_in_hitl_scope(
+            stream = _stream_in_hitl_scope(
                 journal,
                 build_stream,
                 question=question,
@@ -2578,11 +2577,38 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             )
-            async with aclosing(scoped):
-                async for item in scoped:
-                    yield item
-            return
+        else:
+            stream = build_stream()
+        async with aclosing(stream):
+            async for item in stream:
+                yield item
 
+    async def _ask_stream_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        ctx: Optional[RequestContext] = None,
+        permission_context: Optional[Any] = None,
+        structured_output: Optional[Union[Type[BaseModel], StructuredOutputConfig]] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        system_prompt: Optional[str] = None,
+        use_tools: bool = True,
+        trace_context=None,
+        *,
+        persist_turn: bool = True,
+        tenant: Optional[str] = None,
+        **kwargs,
+    ) -> AsyncIterator[Union[str, AIMessage]]:
+        """Run one streamed turn after public ingress has resolved its HITL scope."""
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
