@@ -294,7 +294,7 @@
       "feature_id": "FEAT-1046",
       "feature": "repl-worker-pool-lifecycle-redesign",
       "spec": "sdd/specs/repl-worker-pool-lifecycle-redesign.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -304,8 +304,9 @@
       "parallelism_notes": "modifies registry.py, pythonrepl.py and test_pool.py after TASK-6589 (same files) and records outcomes through its pool.py _telemetry",
       "assigned_to": null,
       "started_at": "2026-12-19T00:18:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6590-lease-aware-retirement.md"
+      "completed_at": "2026-12-19T11:58:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6590-lease-aware-retirement.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6591",
