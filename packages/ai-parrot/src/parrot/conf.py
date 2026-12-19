@@ -438,6 +438,8 @@ SKILL_EMBEDDING_MODEL = config.get("SKILL_EMBEDDING_MODEL") or "sentence-transfo
 PYTHON_REPL_MAX_WORKERS = config.getint("PYTHON_REPL_MAX_WORKERS", fallback=0)  # 0 = auto
 PYTHON_REPL_PREWARM_WORKERS = config.getint("PYTHON_REPL_PREWARM_WORKERS", fallback=2)
 PYTHON_REPL_IDLE_TTL_SECONDS = config.getint("PYTHON_REPL_IDLE_TTL_SECONDS", fallback=1800)
+#: FEAT-1046: "turn" (private pool per turn, default) or "agent" (registry-shared, opt-in per agent).
+PYTHON_REPL_POOL_SCOPE = config.get("PYTHON_REPL_POOL_SCOPE", fallback="turn")
 HUGGINGFACEHUB_API_TOKEN = config.get("HUGGINGFACEHUB_API_TOKEN")
 MAX_VRAM_AVAILABLE = config.get("MAX_VRAM_AVAILABLE", fallback=20000)
 RAM_AVAILABLE = config.get("RAM_AVAILABLE", fallback=819200)
