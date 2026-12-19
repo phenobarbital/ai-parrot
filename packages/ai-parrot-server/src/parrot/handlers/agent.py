@@ -167,13 +167,28 @@ def _stream_data_payload(message: Any) -> tuple[Any, Optional[str]]:
     Pydantic model its ``model_dump(mode="json")``; any other value is returned as is. The payload
     is trial-encoded with ``json_encoder``; when that raises, returns
     ``(None, "not_serializable")``. Never raises.
+
+    DataFrame column labels are normalized to strings; if normalization would
+    create duplicate column names, the data is omitted to prevent data loss.
+    The original DataFrame is never mutated.
     """
     data = getattr(message, "data", None)
     if data is None:
         return None, None
     try:
         if isinstance(data, pd.DataFrame):
-            payload: Any = data.to_dict(orient="records")
+            # Normalize column labels to strings, detecting collisions
+            original_columns = list(data.columns)
+            string_columns = [str(c) for c in original_columns]
+            if len(string_columns) != len(set(string_columns)):
+                # Collision detected: omit data to prevent loss
+                return None, "not_serializable"
+            # Create a view with string column labels without mutating original
+            if string_columns != original_columns:
+                frame_view = data.set_axis(string_columns, axis=1)
+            else:
+                frame_view = data
+            payload: Any = frame_view.to_dict(orient="records")
         elif isinstance(data, BaseModel):
             payload = data.model_dump(mode="json")
         else:
