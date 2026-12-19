@@ -574,9 +574,7 @@ def _check_ruff() -> DoctorCheck:
     try:
         from parrot.flows.dev_loop.sdd_coder.lint import resolve_bin  # lazy, like _check_project_conventions
     except ImportError:
-        return DoctorCheck(
-            name=name, ok=True, informational=True, detail="sdd-coder modules unavailable in this build"
-        )
+        return DoctorCheck(name=name, ok=True, informational=True, detail="sdd-coder modules unavailable in this build")
     path = resolve_bin("ruff")
     if path:
         return DoctorCheck(name=name, ok=True, detail=f"ruff found at {path}")
