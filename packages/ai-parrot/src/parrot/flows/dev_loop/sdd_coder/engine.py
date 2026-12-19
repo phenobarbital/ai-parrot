@@ -1976,7 +1976,14 @@ class SddCoderEngine:
             # second continuation in this critical section.
             claim = asyncio.ensure_future(self._continue_native_retry(ctx, task_id, execution_id, attempt_uid))
             self._retry_native_claims[claim_key] = claim
-        return await asyncio.shield(claim)
+        try:
+            return await asyncio.shield(claim)
+        except CoderFailure:
+            # A rejection that left the reservation in place mutated nothing: forget it, so
+            # the same request succeeds once the failure evidence has been recorded.
+            if self._native_reservations.get((execution_id, task_id)) == attempt_uid:
+                self._retry_native_claims.pop(claim_key, None)
+            raise
 
     async def _continue_native_retry(
         self, ctx: _FeatureCtx, task_id: str, execution_id: str, attempt_uid: str
