@@ -25,6 +25,7 @@ For bound requests, open the private expectation scope around run_with_columns. 
 | File | Action | Description |
 |---|---|---|
 | `packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py` | MODIFY | Audit authorized SQL and suppress unguarded handles |
+| `packages/ai-parrot-semantic/src/parrot/semantic/dataset_source.py` | MODIFY | Route bound fetches through `_run_governed` with the binding (spec §3 M4; added during execution, no task declared it) |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -41,6 +42,15 @@ Use the file’s existing imports and local names. Avoid duplicate imports and i
 - `packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py:293` — SemanticLayerToolkit._run_governed — `async def _run_governed(self, query: SemanticQuery, *, execute: bool) -> SemanticQueryResult | dict:`
 - `packages/ai-parrot-semantic/src/parrot/semantic/execution.py:60` — Executor.run_with_columns — `async def run_with_columns( self, governed: GovernedQuery, *, connection: str ) -> tuple[list[dict], int, bool, int, list[str]]:`
 
+### Delivered by TASK-6609 / TASK-6610 (verified)
+
+- `from parrot.semantic.execution import expect_authorized_sql`: context manager. Pass the ORIGINAL governed plan and
+  `binding=` to `run_with_columns` inside `with expect_authorized_sql(approved.sql):`, where `approved` is the first
+  `await binding.authorize_semantic_plan(governed)`. Without it the executor denies the dispatch.
+- `SemanticDataSource.fetch` raises `binding_unsupported` while `self._binding` is set; TASK-6611 routes bound
+  fetches through `_run_governed(..., binding=self._binding)`. Editing `dataset_source.py` for that routing is in scope.
+- `SemanticBinding.revision_of(publication, view)` computes the binding revision.
+
 ### Does NOT Exist
 
 N4 | `rg -n 'authorize_semantic_plan' packages -g '*.py'` | Catalog-enforced semantic dispatch (baseline before dependency changes). Verify prerequisite outputs before using new names.
@@ -53,6 +63,10 @@ N4 | `rg -n 'authorize_semantic_plan' packages -g '*.py'` | Catalog-enforced sem
   "targets": [
     {
       "path": "packages/ai-parrot-semantic/src/parrot/semantic/toolkit.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-semantic/src/parrot/semantic/dataset_source.py",
       "action": "MODIFY"
     }
   ],
