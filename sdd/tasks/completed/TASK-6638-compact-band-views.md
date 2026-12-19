@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1047 — SDD coder cheap routing and score telemetry
 **Spec**: `sdd/specs/sdd-coder-cheap-tier-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6633, TASK-6637
@@ -118,4 +118,15 @@ Compare full and compact responses for all bands, null and a result large enough
 
 ## Completion Note
 
-Pending finalization.
+
+- Task: TASK-6638
+- Feature: sdd-coder-cheap-tier-utility-seat
+- Implementation SHA: a7d94ffa30263ce2464541c661e7b49da920fd40
+- Closed at (UTC): 2026-12-19T05:45:14+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: minimax · Backend: nova · Model: minimax.minimax-m2.5 · Attempts: 2 · Duration: 613 · Tokens: 3299648 in / 10600 out |
