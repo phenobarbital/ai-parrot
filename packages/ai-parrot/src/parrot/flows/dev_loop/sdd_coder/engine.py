@@ -84,6 +84,7 @@ from parrot.flows.dev_loop.worktree_manager import (  # verified: worktree_manag
 )
 from parrot.flows.dev_loop.sdd_coder.fidelity import (
     check_banned_imports,
+    import_gate_diagnostic,
     check_fidelity,
     is_protected_sdd_path,
     parse_task_files,
@@ -876,17 +877,9 @@ class SddCoderEngine:
             execution_id, active_tasks=self._jobs.running_task_ids(), worktree=canonical
         )
         for uid, rec in adopted.items():
-            meta = rec.get("meta") or {}
-            if uid not in self._recovery_meta and meta.get("task_file"):
-                self._recovery_meta[uid] = {
-                    "task_id": str(rec.get("task_id", "")),
-                    "task_file": meta["task_file"],
-                    "branch": str(rec.get("branch", "")),
-                    "path": str(rec.get("path", "")),
-                    "feature_worktree": meta.get("feature_worktree", canonical),
-                    "feature_branch": meta.get("feature_branch", ""),
-                    "execution_id": execution_id,
-                }
+            entry = self._recovery_meta_from_hold(uid, rec, execution_id, canonical)
+            if uid not in self._recovery_meta and entry is not None:
+                self._recovery_meta[uid] = entry
         pending = sorted(await self._recovery.pending_attempts())
         return view.model_copy(update={"recovery_pending": pending}) if pending else view
 
@@ -2498,14 +2491,47 @@ class SddCoderEngine:
 
                 # Determine eligible seats based on complexity classification
                 eligible = eligible_seats(assessment, seats, self.roster.complexity)
-                if eligible:
-                    eligible_labels[task_ref.id] = {seat.label for seat in eligible}
+                # The assigner holds only admissible seats: a task must never be handed a label it cannot place.
+                # A reviewed repair/redispatch is placed on its own route, whatever seat kind that is.
+                allowed = {seat.label for seat in eligible}
+                if execution_id is not None:
+                    routed = await self._reviewed_plan_labels(
+                        ctx,
+                        planned_task,
+                        assessment,
+                        pool,
+                        execution_id,
+                        placeable=bool(allowed & assigner.seat_labels),
+                    )
+                    allowed = allowed if routed is None else routed
+                labels = allowed & assigner.seat_labels
+                busy = (
+                    not labels
+                    and execution_id is not None
+                    and any(pool.is_dispatchable(s) for s in seats if s.label in allowed)
+                )
+                if labels:
+                    eligible_labels[task_ref.id] = labels
                     # Build preferred_labels only for trivial tasks (FEAT-1047)
                     # Trivial tasks prefer cheap seats; preference is subset of permission
                     if band == "trivial":
-                        cheap_labels = {seat.label for seat in eligible if is_cheap_seat(seat, self.roster.complexity)}
+                        cheap_labels = {
+                            seat.label
+                            for seat in eligible
+                            if seat.label in labels and is_cheap_seat(seat, self.roster.complexity)
+                        }
                         if cheap_labels:
                             preferred_labels[task_ref.id] = cheap_labels
+                elif busy:
+                    blocked_task_ids.add(task_ref.id)
+                    routing_blocks.append(
+                        ComplexityBlock(
+                            task_id=task_ref.id,
+                            assessment_id=assessment.assessment_id,
+                            code="seat_busy",
+                            message=f"Every eligible seat for {task_ref.id} is busy; plan again once one is free",
+                        )
+                    )
                 else:
                     # No eligible seats for this task: block it, but keep other
                     # ready tasks dispatchable (spec: "Other ready tasks can
@@ -2549,7 +2575,11 @@ class SddCoderEngine:
                     ComplexityBlock(
                         task_id=task_ref.id,
                         code=exc.code,
-                        message=f"Complexity routing failed for {task_ref.id}: {exc.message}",
+                        message=(
+                            exc.message
+                            if exc.code.startswith("recovery_")
+                            else f"Complexity routing failed for {task_ref.id}: {exc.message}"
+                        ),
                         details=exc.details,
                     )
                 )
@@ -2822,10 +2852,12 @@ class SddCoderEngine:
         *,
         execution_id: Optional[str] = None,
         failed_seat: Optional[RosterSeat] = None,
+        assessment: Optional[ComplexityAssessment] = None,
     ) -> Optional[Set[str]]:
         """`_eligible_retry_labels` for a caller that has only the task id (FEAT-1050); same rule, same fail-closed."""
-        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
-        assessment = plan.assessments.get(task_id)
+        if assessment is None:
+            plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+            assessment = plan.assessments.get(task_id)
         if assessment is None:
             # A task reaching retry was, by definition, just dispatched under SOME
             # cached plan/assessment (`_run_attempt`'s own admission check just used
@@ -4011,6 +4043,10 @@ class SddCoderEngine:
         Never consults ``keep_conflicted`` or a timeout: a held attempt stays held until a verified decision
         releases it.
 
+        Returns:
+            The branches of held attempts and of unspent reviewed handoffs (FEAT-1055: a handoff that can no
+            longer dispatch returns to review and needs its source branch and snapshot until it is seeded).
+
         Args:
             execution_id: Scope being cleaned or closed.
             inventory: The inventory observed under the retention gate (read fresh when omitted).
@@ -4046,7 +4082,9 @@ class SddCoderEngine:
                 f"execution {execution_id} has unresolved recovery work {mine[:3]}; resolve it before cleanup or closing",
                 attempt_uid=mine[0],
             )
-        return {str(rec.get("branch", "")) for rec in held.values()} - {""}
+        kept = {str(rec.get("branch", "")) for rec in held.values()}
+        kept |= await asyncio.to_thread(self._recovery.unspent_handoff_branches, inventory)
+        return kept - {""}
 
     async def _hold_attempt(
         self,
@@ -4288,7 +4326,7 @@ class SddCoderEngine:
                 outcome="fidelity_violation",
                 branch=branch,
                 worktree_path=path,
-                diagnostics="BannedImport: " + "; ".join(violations),
+                diagnostics=import_gate_diagnostic(violations),
                 lint=lint_report,
             )
         resolved_execution_id = self._execution_for(branch) or execution_id
@@ -4548,9 +4586,7 @@ class SddCoderEngine:
         Raises:
             CoderFailure: ``recovery_review_required`` naming every pending attempt of the task.
         """
-        pending = sorted(
-            uid for uid, other_task in (await self._recovery.pending_attempts()).items() if other_task == task_id
-        )
+        pending = await self._pending_uids(task_id)
         if pending:
             raise CoderFailure(
                 "recovery_review_required",
@@ -4706,8 +4742,49 @@ class SddCoderEngine:
             _, targets = await self._read_contract(ctx, task.task_id, task.task_file)
             selected = list(seed["transfer"]["files"])
             if not check_fidelity(list(targets), selected).ok or any(is_protected_sdd_path(p) for p in selected):
-                raise CoderFailure("recovery_scope_mismatch", "candidate no longer matches the task contract")
+                cause = "candidate no longer matches the task contract"
+                if seed["decision"] not in ("repair", "redispatch"):
+                    raise CoderFailure("recovery_scope_mismatch", cause)
+                await self._return_handoff_to_review(
+                    ctx, task.task_id, execution_id, seed, cause, code="recovery_scope_mismatch"
+                )
         return seed
+
+    async def _reviewed_plan_labels(
+        self,
+        ctx: _FeatureCtx,
+        task: PlannedTask,
+        assessment: ComplexityAssessment,
+        pool: ExecutionPool,
+        execution_id: str,
+        *,
+        placeable: bool,
+    ) -> Optional[Set[str]]:
+        """Route seats of a task with a reviewed repair/redispatch, or ``None`` to plan it as usual (FEAT-1055).
+
+        A route with no dispatchable seat is returned to review by dispatch when the task is `placeable` on its
+        ordinary seats. Otherwise it is returned here: `plan()` would block the task and dispatch would never see it.
+
+        Raises:
+            CoderFailure: from `_reviewed_seed` / `_return_handoff_to_review`.
+        """
+        seed = await self._reviewed_seed(ctx, task, execution_id)
+        if not seed or seed["decision"] not in ("repair", "redispatch") or not seed["seat"]:
+            return None
+        labels = await self._reviewed_route_labels(
+            ctx, task.task_id, seed["decision"], seed["seat"], pool, execution_id, assessment=assessment
+        )
+        if not labels:
+            if placeable:
+                return None
+            await self._return_handoff_to_review(
+                ctx,
+                task.task_id,
+                execution_id,
+                seed,
+                f"no dispatchable seat for the reviewed {seed['decision']} of {task.task_id} held on {seed['seat']}",
+            )
+        return labels
 
     async def _revalidated_chunk_seat(
         self,
@@ -4821,33 +4898,111 @@ class SddCoderEngine:
         original_seat: str,
         pool: "ExecutionPool",
         execution_id: Optional[str],
+        *,
+        assessment: Optional[ComplexityAssessment] = None,
     ) -> Set[str]:
         """Seat labels that can actually dispatch a reviewed repair (original seat) or redispatch (any other).
 
-        Labels are limited to the kind the plan dispatches the task on (MCP or native). A repair of a standard
-        task may return to the plain seat that ran it, even with strong models set; a native standard task never
-        goes to a strong seat, since `prepare_native` has no escalation path. Empty means no dispatch can run it.
+        Labels cover MCP and native seats: `plan()` places a reviewed task from this set, so the kind follows the
+        route. A repair of a standard task may return to the plain seat that ran it, even with strong models set; a
+        native standard task never goes to a strong seat, since `prepare_native` has no escalation path. Empty means
+        no dispatch can run it. Labels are only seats the pool can admit: a busy seat counts, a suspended, excluded,
+        probe-failed or model-less one does not. A redispatch of a standard task held on a cheap or plain seat targets
+        the next rung of the automatic retry ladder, or a strong seat when no seat of that rung can be admitted.
+
+        `plan()` passes the `assessment` it is building; otherwise it comes from the cached plan.
         """
-        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
-        assessment = plan.assessments.get(task_id)
+        if assessment is None:
+            plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+            assessment = plan.assessments.get(task_id)
         if assessment is None:
             return set()
         standard = assessment.classification == "standard"
-        planned = next((t for c in plan.chunks for t in c.tasks if t.task_id == task_id), None)
         original = next((s for s in pool.seats if s.label == original_seat), None)
-        if planned is None and original is None:
-            return set()
-        native = planned.native if planned is not None else original.backend is None
-        allowed = await self._eligible_retry_labels_for_id(ctx, task_id, execution_id=execution_id)
+        policy = self.roster.complexity
+        ladder_seat = (
+            original
+            if decision == "redispatch" and standard and original is not None and not is_strong_seat(original, policy)
+            else None
+        )
+        allowed = await self._eligible_retry_labels_for_id(
+            ctx, task_id, execution_id=execution_id, failed_seat=ladder_seat, assessment=assessment
+        )
         repair = decision == "repair"
+        if (
+            ladder_seat is not None
+            and policy.cheap_models
+            and allowed is not None
+            and not any(s.label in allowed and s.label != original_seat and pool.is_dispatchable(s) for s in pool.seats)
+        ):
+            # The next rung exists only as seats that cannot be admitted: skip it, as an empty rung is skipped.
+            allowed = {s.label for s in pool.seats if is_strong_seat(s, policy)}
         return {
             s.label
             for s in pool.seats
             if (s.label == original_seat) == repair
-            and (s.backend is None) == native
             and ((repair and standard) or allowed is None or s.label in allowed)
-            and not (native and standard and is_strong_seat(s, self.roster.complexity))
+            and not (s.backend is None and standard and is_strong_seat(s, policy))
+            and pool.is_dispatchable(s)
         }
+
+    @staticmethod
+    def _recovery_meta_from_hold(
+        uid: str, rec: Dict[str, Any], execution_id: str, worktree: str
+    ) -> Optional[Dict[str, str]]:
+        """The _recovery_meta entry begin_execution builds for an adopted hold; None without a task_file (FEAT-1055)."""
+        meta = rec.get("meta") or {}
+        if not meta.get("task_file"):
+            return None
+        return {
+            "task_id": str(rec.get("task_id", "")),
+            "task_file": meta["task_file"],
+            "branch": str(rec.get("branch", "")),
+            "path": str(rec.get("path", "")),
+            "feature_worktree": meta.get("feature_worktree", worktree),
+            "feature_branch": meta.get("feature_branch", ""),
+            "execution_id": execution_id,
+        }
+
+    async def _return_handoff_to_review(
+        self,
+        ctx: _FeatureCtx,
+        task_id: str,
+        execution_id: str,
+        seed: Dict[str, Any],
+        cause: str,
+        *,
+        code: str = "recovery_route_unavailable",
+    ) -> typing.NoReturn:
+        """Send a recorded handoff that can no longer dispatch back to review (FEAT-1055); always raises CoderFailure.
+
+        Raises:
+            CoderFailure: recovery_review_required (returned; review it again), or recovery_route_unavailable when the
+                store refuses the return (the only exit left is coder_end_execution, then a new execution).
+        """
+        uid = seed["uid"]
+        try:
+            record = await self._recovery.return_to_review(uid, execution_id, code=code, cause=cause)
+        except (RecoveryReviewError, RecoveryCaptureError, OSError) as exc:
+            refusal = f"{exc.code}: {exc.message}" if isinstance(exc, RecoveryReviewError) else str(exc)
+            raise CoderFailure(
+                "recovery_route_unavailable",
+                f"{cause}; the handoff of attempt {uid} cannot return to review ({refusal}); "
+                "end the execution with coder_end_execution and start a new one",
+                attempt_uid=uid,
+            ) from exc
+        worktree = self._executions[execution_id].worktree_path if execution_id in self._executions else ctx.worktree
+        entry = self._recovery_meta_from_hold(uid, record, execution_id, worktree)
+        if entry is not None:
+            self._recovery_meta[uid] = dict(entry, diagnostic=f"returned to review: {cause}"[:1000])
+        raise CoderFailure(
+            "recovery_review_required",
+            f"task {task_id}: the recorded {seed['decision']} of attempt {uid} held on seat {seed['seat']!r} can no "
+            f"longer dispatch -- {cause}; the handoff returned to review: read every page with "
+            "coder_recovery_report, then record a new decision with coder_resolve_recovery",
+            attempt_uid=uid,
+            attempt_uids=[uid],
+        )
 
     async def _reviewed_seat(
         self,
@@ -4866,8 +5021,21 @@ class SddCoderEngine:
         labels = await self._reviewed_route_labels(
             ctx, task.task_id, seed["decision"], seed["seat"], pool, execution_id
         )
+        if not labels:
+            cause = (
+                f"no dispatchable seat for the reviewed {seed['decision']} of {task.task_id} held on "
+                f"{seed['seat']} (its route's seats are suspended, excluded, probe-failed or gone)"
+            )
+            await self._return_handoff_to_review(ctx, task.task_id, execution_id, seed, cause)
+        native = seat.backend is None
+        if not any((s.backend is None) == native for s in pool.seats if s.label in labels):
+            raise CoderFailure(
+                "plan_stale",
+                f"the reviewed {seed['decision']} of {task.task_id} now runs only on "
+                f"{'MCP' if native else 'native'} seats; call coder_plan again",
+            )
         chosen = await pool.select_free_seat(
-            kind="native" if seat.backend is None else "mcp", tried_seats=set(), eligible_labels=labels
+            kind="native" if native else "mcp", tried_seats=set(), eligible_labels=labels
         )
         if chosen is None:
             raise CoderFailure("seat_busy", "no eligible seat available for this reviewed decision")
@@ -5565,7 +5733,7 @@ class SddCoderEngine:
                 _rc, diff, _err = await _git("diff", "--name-only", f"{ctx.feature_branch}...HEAD", cwd=path)
                 violations = await check_banned_imports(path, [p for p in diff.splitlines() if p.strip()])
                 if violations:
-                    error = "BannedImport: " + "; ".join(violations)
+                    error = import_gate_diagnostic(violations)
                     collector.error = error
                     output = None
             except CoderFailure as exc:
@@ -6308,7 +6476,14 @@ class SddCoderEngine:
         attempts: List[AttemptRecord] = []  # FEAT-1050 M6: owned here, so a cancel cannot lose an attempt
         try:
             return await self._run_task_attempts(
-                ctx, task, seat, job_id=job_id, execution_id=execution_id, pool=pool, resume=resume, attempts_log=attempts
+                ctx,
+                task,
+                seat,
+                job_id=job_id,
+                execution_id=execution_id,
+                pool=pool,
+                resume=resume,
+                attempts_log=attempts,
             )
         except asyncio.CancelledError:
             self._cancelled_attempts[(job_id, task.task_id)] = list(attempts)

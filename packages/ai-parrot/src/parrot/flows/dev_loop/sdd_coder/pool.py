@@ -492,22 +492,13 @@ class ExecutionPool:
         constructor rejects that) -- an exhausted/all-suspended-or-busy pool
         is represented as `None`, not as an empty assigner or a raised error.
         """
-        if self._cached_assigner is not None:
-            return self._cached_assigner
-        eligible = [
-            seat
-            for seat in self._seats
-            for key in (effective_key(seat),)
-            if key is not None
-            and key not in self._busy_seats
-            and (view := self._seat_views.get(key)) is not None
-            and view.available
-            and not view.suspended
-            and not view.probe_unavailable
-        ]
+        eligible = [seat for seat in self._seats if self.is_dispatchable(seat) and not self.is_busy(seat)]
+        cached = self._cached_assigner
+        if cached is not None and {seat.label for seat in eligible} <= cached.seat_labels:
+            return cached
         if not eligible:
             return None
-        self._cached_assigner = ChunkAssigner(eligible)
+        self._cached_assigner = ChunkAssigner(eligible, start=cached.start if cached is not None else 0)
         return self._cached_assigner
 
     def is_exhausted(self) -> bool:
@@ -544,6 +535,21 @@ class ExecutionPool:
         key = effective_key(seat)
         return key is not None and key in self._busy_seats
 
+    def is_dispatchable(self, seat: RosterSeat) -> bool:
+        """Whether *seat* could be admitted now or once it is free (FEAT-1055).
+
+        True when the seat has a model identity, its seat view exists and is available, not suspended and not
+        probe-failed, and its key is in neither the initial nor the local exclusions. A busy seat is dispatchable:
+        busy is transient, the other conditions last for the rest of the execution. Sync and lock-free (read-only).
+        """
+        key = effective_key(seat)
+        if key is None:
+            return False
+        view = self._seat_views.get(key)
+        if view is None or not view.available or view.suspended or view.probe_unavailable:
+            return False
+        return key not in self._initial_exclusions and key not in self._local_exclusions
+
     async def select_free_seat(
         self,
         *,
@@ -556,9 +562,9 @@ class ExecutionPool:
 
         A candidate must be of *kind*, not in *tried_seats*, inside
         *eligible_labels* when given (complexity routing: "a failed strong-model
-        attempt cannot retry through a weak seat"), have a model identity, and a
-        seat view that is available, not suspended and not probe-failed, with its
-        key not excluded (initial or local).
+        attempt cannot retry through a weak seat"), and pass the health checks
+        of `is_dispatchable` (model identity, available, not suspended, not
+        probe-failed, key not excluded -- initial or local).
 
         A candidate that is merely *busy* is worth waiting for: with ``wait=True``
         this parks on the pool condition until a `release()` or `suspend()` and
@@ -589,14 +595,9 @@ class ExecutionPool:
                         continue
                     if eligible_labels is not None and seat.label not in eligible_labels:
                         continue
+                    if not self.is_dispatchable(seat):
+                        continue
                     key = effective_key(seat)
-                    if key is None:
-                        continue
-                    view = self._seat_views.get(key)
-                    if view is None or not view.available or view.suspended or view.probe_unavailable:
-                        continue
-                    if key in self._initial_exclusions or key in self._local_exclusions:
-                        continue
                     if key in self._busy_seats:
                         busy_healthy = True
                         continue

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1055 — sdd-coder engine fixes 7 (one dispatchability rule for reviewed recovery decisions)
 **Spec**: `sdd/specs/sdd-coder-engine-fixes-7.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -340,8 +340,15 @@ When you pick up this task:
 
 ## Completion Note
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
 
-**Deviations from spec**: none | describe if any
+- Task: TASK-6662
+- Feature: sdd-coder-engine-fixes-7
+- Implementation SHA: 8ae13990e53eca7761e220128afee662eaab9165
+- Closed at (UTC): 2026-12-19T19:08:07+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 291s · Tokens: 3656310 in / 13565 out |

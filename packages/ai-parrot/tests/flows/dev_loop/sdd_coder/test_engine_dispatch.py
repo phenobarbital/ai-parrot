@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,11 @@ from parrot.flows.dev_loop.models import DevelopmentOutput
 from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat, TaskResult
-from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
+from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+    CheapModelIdentity,
+    ComplexityPolicy,
+    StrongModelIdentity,
+)
 from parrot.flows.dev_loop.session_state import DispatchCompleted
 
 
@@ -1549,7 +1554,7 @@ class TestComplexityDispatchAdmission:
         assert (seat == held_seat) == (decision == "repair")
 
     async def test_reviewed_route_labels_match_dispatchable_seats(self, git_sandbox_feature, noop_probe):
-        """FEAT-1050: a plain repair is allowed with strong models set; labels never cross MCP/native kinds."""
+        """FEAT-1050: a plain repair is allowed with strong models set, on the held seat's own kind (FEAT-1055)."""
         import uuid
 
         worktree, _fb, base_path, _ix = git_sandbox_feature
@@ -1573,8 +1578,134 @@ class TestComplexityDispatchAdmission:
             )
 
         assert await labels("repair", "plain-a") == {"plain-a"}
-        assert await labels("repair", "native-strong") == set()
+        # The plan follows the route's kind, so a held native seat can be repaired although ordinary planning was MCP.
+        assert await labels("repair", "native-strong") == {"native-strong"}
         assert await labels("redispatch", "plain-a") == {"strong"}
+
+    async def test_reviewed_route_labels_skip_undispatchable_seats(self, git_sandbox_feature, noop_probe):
+        """FEAT-1055: a suspended seat never counts for a reviewed route; a busy one does."""
+        import uuid
+
+        from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey, SuspensionRecord
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        engine = SddCoderEngine(
+            roster=self._escalation_roster(),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({}),
+        )
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        pool = engine._executions[exec_id]  # noqa: SLF001
+
+        async def labels(decision, original):
+            return await engine._reviewed_route_labels(  # noqa: SLF001
+                ctx, "TASK-0001", decision, original, pool, exec_id
+            )
+
+        async def suspend(label):
+            seat = next(s for s in pool.seats if s.label == label)
+            key = ModelKey(backend=seat.backend, model=seat.model)
+            now = datetime.now(timezone.utc)
+            await pool.suspend(
+                SuspensionRecord(
+                    execution_id=exec_id,
+                    feature_id=pool.feature_id,
+                    task_id="TASK-0001",
+                    attempt_uid="s" * 32,
+                    source="engine",
+                    seat_label=label,
+                    backend=seat.backend,
+                    configured_model=seat.model,
+                    blocked_keys=[key],
+                    reason="dispatch_error",
+                    occurred_at=now,
+                    expires_at=now + timedelta(hours=1),
+                    duration_s=0.0,
+                    explanation="FEAT-1055 test suspension",
+                )
+            )
+
+        assert await labels("redispatch", "plain-a") == {"strong"}
+        await pool.admit("TASK-9", ModelKey(backend="codex", model="gpt-5.6-sol"))
+        assert await labels("redispatch", "plain-a") == {"strong"}, "a busy seat still counts for the route"
+        await suspend("plain-a")
+        assert await labels("repair", "plain-a") == set(), "a suspended seat never counts"
+        await suspend("strong")
+        assert await labels("redispatch", "plain-b") == set()
+
+    async def test_reviewed_redispatch_follows_the_retry_ladder(self, git_sandbox_feature, noop_probe):
+        """FEAT-1055 AC4: a reviewed redispatch held on a cheap or plain seat targets the ladder's next rung."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.pool import _effective_key
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+
+        def build(*, cheap: bool, strong: bool):
+            seats = [
+                RosterSeat(label="plain-a", backend="nova", model="qwen"),
+                RosterSeat(label="cheap", backend="codex", model="cheap-model"),
+                RosterSeat(label="strong", backend="google-compat", model="gpt-5.6-sol"),
+            ]
+            policy = ComplexityPolicy(
+                cheap_models=(
+                    (CheapModelIdentity(canonical_model="cheap", backend="codex", model="cheap-model"),)
+                    if cheap
+                    else ()
+                ),
+                strong_models=(
+                    (StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="google-compat", model="gpt-5.6-sol"),)
+                    if strong
+                    else ()
+                ),
+            )
+            engine = SddCoderEngine(
+                roster=RosterConfig(seats=seats, complexity=policy),
+                probe=noop_probe,
+                worktree_base_path=str(base_path),
+                dispatcher_builder=fake_builder_factory({}),
+            )
+            return engine
+
+        async def labels_for(engine, exec_id, decision, original):
+            ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+            pool = engine._executions[exec_id]  # noqa: SLF001
+            return await engine._reviewed_route_labels(  # noqa: SLF001
+                ctx, "TASK-0001", decision, original, pool, exec_id
+            )
+
+        # cheap only, no strong identity: a cheap-held redispatch targets every plain seat.
+        engine = build(cheap=True, strong=False)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"plain-a", "strong"}
+
+        # cheap + strong: cheap -> plain, plain -> strong, strong -> nothing.
+        engine = build(cheap=True, strong=True)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"plain-a"}
+        assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
+        assert await labels_for(engine, exec_id, "redispatch", "strong") == set()
+
+        # issue:409e8fe608b6: a next rung made only of seats that cannot be admitted is skipped, like an empty one.
+        pool = engine._executions[exec_id]  # noqa: SLF001
+        plain = next(s for s in pool.seats if s.label == "plain-a")
+        pool._local_exclusions.add(_effective_key(plain))  # noqa: SLF001
+        assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"strong"}
+
+        # strong only (no cheap): a plain-held redispatch keeps the legacy strong-only rule.
+        engine = build(cheap=False, strong=True)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
 
     async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""
@@ -2878,3 +3009,10 @@ async def test_whole_job_cancel_leaves_no_cancelled_attempts(git_sandbox_feature
         await job_task
 
     assert engine._cancelled_attempts == {}
+
+
+def test_delivery_syntax_error_does_not_suspend_the_model():
+    """An unparsable delivery is the code's failure; only a real banned import classifies as a fidelity fault."""
+    classify = SddCoderEngine._classify_failure_reason  # noqa: SLF001
+    assert classify(None, "DeliverySyntaxError: pkg/a.py:1: invalid syntax: x", "") is None
+    assert classify(None, "BannedImport: pkg/a.py:1: `requests` is banned", "") == "fidelity_violation"

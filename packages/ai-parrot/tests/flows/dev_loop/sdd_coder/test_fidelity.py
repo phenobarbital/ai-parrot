@@ -3,7 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from parrot.flows.dev_loop.sdd_coder.fidelity import check_banned_imports, check_fidelity, parse_task_files
+from parrot.flows.dev_loop.sdd_coder.fidelity import (
+    check_banned_imports,
+    check_fidelity,
+    import_gate_diagnostic,
+    parse_task_files,
+)
 from parrot.flows.dev_loop.sdd_coder import lint
 
 SECTION = """## Scope
@@ -124,3 +129,15 @@ async def test_check_banned_imports_finds_ruff_next_to_interpreter(tmp_path, mon
     monkeypatch.setenv("PATH", "")
     lines = await check_banned_imports(str(root), ["pkg/a.py"])
     assert len(lines) == 1 and lines[0].startswith("pkg/a.py:1:")
+
+
+async def test_unparsable_delivery_is_not_labelled_a_banned_import(tmp_path):
+    """A syntax error still fails the gate, but is not reported as a banned import."""
+    root = _sandbox(tmp_path)
+    (root / "pkg" / "a.py").write_text("def broken(:\n")
+    (root / "pkg" / "b.py").write_text("import requests\n")
+    syntax = await check_banned_imports(str(root), ["pkg/a.py"])
+    assert syntax and import_gate_diagnostic(syntax).startswith("DeliverySyntaxError: ")
+    banned = await check_banned_imports(str(root), ["pkg/b.py"])
+    assert import_gate_diagnostic(banned).startswith("BannedImport: ")
+    assert import_gate_diagnostic(syntax + banned).startswith("BannedImport: ")
