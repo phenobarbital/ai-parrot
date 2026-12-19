@@ -142,7 +142,9 @@ from parrot.flows.dev_loop.sdd_coder.roster import (
     RosterProbe,
     available_seats,
     eligible_seats,
+    is_cheap_seat,
     is_strong_seat,
+    routing_band,
 )
 from parrot.flows.dev_loop.sdd_coder.pool import effective_key, ExecutionPool, roster_fingerprint, SeatBusyError
 from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
@@ -669,6 +671,18 @@ class SddCoderEngine:
         # its attempt pass the task-tier gate with durable validation evidence.
         # The caller never supplies these identifiers.
         self._review_checks: Dict[str, Tuple[str, Tuple[str, ...]]] = {}
+        # FEAT-1047: (execution_id or "", task_id) -> count of actual launches.
+        # A one-based dispatch ordinal is allocated per execution and task on
+        # actual launch (after pool admission), never derived from the attempt
+        # branch number: a skipped reservation consumes no launch and reused
+        # branch suffixes do not change launch order.
+        self._dispatch_ordinals: Dict[Tuple[str, str], int] = {}
+        # FEAT-1047: attempt_uid -> (band, classification, total_points,
+        # component_points, seat_tier, dispatch_ordinal) snapshotted at launch.
+        # Shared private bookkeeping so a cancellation (which bypasses normal
+        # attempt construction) and a native continuation settle with the same
+        # score identity the attempt was dispatched under.
+        self._attempt_score_snapshots: Dict[str, Tuple[Any, ...]] = {}
 
         # FEAT-559: execution pools (begin_execution/end_execution lifecycle)
         self._executions: Dict[str, ExecutionPool] = {}  # execution_id -> pool
@@ -4619,6 +4633,23 @@ class SddCoderEngine:
         """
         assert seat.backend is not None, "_run_attempt is only called for mcp seats; native tasks use prepare_native"
         attempt = await self._free_attempt(ctx, task.task_id, attempt, execution_id)
+        # FEAT-1047: snapshot the validated assessment and the seat's effective
+        # tier BEFORE dispatch; the ordinal is allocated only on actual launch
+        # (after pool admission below), so a skipped reservation consumes none.
+        plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
+        assessment: Optional[ComplexityAssessment] = plan.assessments.get(task.task_id)
+        band: Any = None
+        if assessment is not None:
+            try:
+                band = routing_band(assessment, self.roster.complexity)
+            except ValueError:
+                # Fail closed on inconsistent scored evidence: no band, never a guess.
+                band = None
+        seat_tier = (
+            "strong"
+            if is_strong_seat(seat, self.roster.complexity)
+            else ("cheap" if is_cheap_seat(seat, self.roster.complexity) else "plain")
+        )
         manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
         # `_branch_for`/`_path_for` derive from the SAME `_worker_id` passed to
         # `manager.create()` below (spec: "centralize derived names; remove
@@ -4664,6 +4695,7 @@ class SddCoderEngine:
                 # Reserve the seat - this will block if busy, raise if excluded
                 attempt_uid = await pool.admit(task.task_id, key)
             except ValueError as exc:
+                # A skipped reservation consumes no launch: no ordinal is allocated.
                 # Seat is excluded or pool is closed - return not_dispatched
                 error_msg = str(exc)
                 return (
@@ -4689,6 +4721,20 @@ class SddCoderEngine:
                     "",
                 )
 
+        # FEAT-1047: actual launch — allocate the one-based dispatch ordinal for
+        # this (execution, task) and bind the score snapshot to the attempt_uid
+        # before any terminal path (success, failure or cancellation) can write.
+        ordinal_key = (execution_id or "", task.task_id)
+        dispatch_ordinal = self._dispatch_ordinals.get(ordinal_key, 0) + 1
+        self._dispatch_ordinals[ordinal_key] = dispatch_ordinal
+        self._attempt_score_snapshots[attempt_uid] = (
+            band,
+            assessment.classification if assessment is not None else None,
+            assessment.total_points if assessment is not None else None,
+            dict(assessment.component_points) if assessment is not None else None,
+            seat_tier,
+            dispatch_ordinal,
+        )
         self._branch_attempts[branch] = (attempt_uid, execution_id or "", path, attempt)
         collector = AttemptTelemetryCollector(
             attempt=attempt, seat=seat, attempt_uid=attempt_uid, job_id=job_id, execution_id=execution_id
@@ -4709,7 +4755,6 @@ class SddCoderEngine:
             collector.declared_files_known = False
         output: Optional[DevelopmentOutput] = None
         error = ""
-        assessment: Optional[ComplexityAssessment] = None
         try:
             # FEAT-1039: ownership hold first, so an interrupted run stays identifiable.
             await self._hold_attempt(
@@ -4731,8 +4776,8 @@ class SddCoderEngine:
             # was cached under the qualified `f"{feature_id}:{execution_id}"`
             # key, and omitting it would silently miss that cache entry and
             # recompute an unscoped legacy plan on every dispatch attempt.
-            plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
-            assessment = plan.assessments.get(task.task_id)
+            # FEAT-1047: the plan/assessment were already snapshotted before
+            # dispatch; reuse that validated assessment here.
             if assessment is not None and assessment.classification in ("complex", "unknown"):
                 strong_keys = {(sm.backend, sm.model) for sm in self.roster.complexity.strong_models}
                 if (seat.backend, seat.model or "") not in strong_keys:
@@ -4932,6 +4977,23 @@ class SddCoderEngine:
         assessment_id = assessment.assessment_id if assessment is not None else ""
         record = record.model_copy(update={"assessment_id": assessment_id, "escalated_from": escalated_from})
 
+        # FEAT-1047: populate the score identity snapshotted at launch BEFORE the
+        # success/failure telemetry write below; the cancellation path reads the
+        # same snapshot from `_attempt_score_snapshots`.
+        snapshot = self._attempt_score_snapshots.get(attempt_uid)
+        if snapshot is not None:
+            snap_band, snap_classification, snap_total, snap_components, snap_tier, snap_ordinal = snapshot
+            record = record.model_copy(
+                update={
+                    "routing_band": snap_band,
+                    "classification": snap_classification,
+                    "total_points": snap_total,
+                    "component_points": snap_components,
+                    "seat_tier": snap_tier,
+                    "dispatch_ordinal": snap_ordinal,
+                }
+            )
+
         self._feedback_sources[attempt_uid] = (
             ctx.worktree,
             task.task_id,
@@ -5024,6 +5086,21 @@ class SddCoderEngine:
                 "assessment_id": assessment.assessment_id if assessment is not None else "",
             }
         )
+        # FEAT-1047: a cancellation bypasses normal attempt construction — recover
+        # the score identity from the shared launch snapshot bound to this uid.
+        snapshot = self._attempt_score_snapshots.get(attempt_uid)
+        if snapshot is not None:
+            snap_band, snap_classification, snap_total, snap_components, snap_tier, snap_ordinal = snapshot
+            record = record.model_copy(
+                update={
+                    "routing_band": snap_band,
+                    "classification": snap_classification,
+                    "total_points": snap_total,
+                    "component_points": snap_components,
+                    "seat_tier": snap_tier,
+                    "dispatch_ordinal": snap_ordinal,
+                }
+            )
         self._latest_attempt[task.task_id] = record
         if self._sink is not None:
             try:
