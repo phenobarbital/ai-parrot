@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1064 — Harden the sdd-worker coder fallback gate (Bash writes, command matcher, mark forgery)
 **Spec**: `sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6693
@@ -723,10 +723,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6694
+- Feature: scripts-coder-fallback-gate-tech-debt
+- Implementation SHA: df87092f88e2f6ad361a0f89d25083a02511536e
+- Closed at (UTC): 2026-12-20T02:27:39+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 3 · Duration: 763s total · Tokens: 2579639 in / 10163 out (attempt 3). Attempt 1 (kimi) merged with three confirmed allowlist bypasses inherited from the blueprint; attempt 2 (mistral) held for recovery; attempt 3 merged. Stricter than spec: every shell expansion and unquoted brace is refused; rg --hostname-bin is refused. Feedback: coder-feedback:5c1c048c97d67d583df1472b, coder-feedback:8032b0217b3234a9eb760d29. Reuse: extends the existing gate module; no new module or dependency. |
