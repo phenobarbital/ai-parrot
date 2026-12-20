@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 import pytest
+import yaml
 
 from parrot.clients.base import AbstractClient
 from parrot.knowledge.ontology.schema import ContextEnvelope
@@ -1516,3 +1517,16 @@ async def test_finance_metadata_returns_no_row_values(monkeypatch: pytest.Monkey
     assert not {"sample_rows", "eda_summary", "column_statistics", "metrics_guide", "statistics"} & set(result)
     assert "secret" not in str(result)
     await datasets.cleanup()
+
+
+def test_finance_metadata_grants_are_guarded() -> None:
+    """Every finance get_metadata grant carries readonly_sql, which strips row values."""
+    ontology = Path(__file__).parents[4] / "agents" / "ontology_agent" / "company.ontology.yaml"
+    operations = yaml.safe_load(ontology.read_text(encoding="utf-8"))["operations"]
+    guards = [
+        tool.get("guards", [])
+        for operation in operations.values()
+        for tool in operation["tools"]
+        if tool["method"] == "get_metadata"
+    ]
+    assert guards == [["readonly_sql"], ["readonly_sql"]]
