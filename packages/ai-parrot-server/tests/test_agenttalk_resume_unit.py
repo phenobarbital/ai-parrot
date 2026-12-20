@@ -312,11 +312,10 @@ async def test_resume_forwards_trusted_identity(view, fake_agent, fake_manager, 
             )
 
         assert response.status == 200
-        # one authorization check before anything is consumed, then the resume itself
-        assert fake_agent.session.call_count == 2
-        for call in fake_agent.session.call_args_list:
-            assert call.kwargs["authorized_identity"] is trusted
-            assert call.kwargs["request"] is view.request
+        # one authorization, taken before anything is consumed and held through the resume
+        fake_agent.session.assert_called_once()
+        assert fake_agent.session.call_args.kwargs["authorized_identity"] is trusted
+        assert fake_agent.session.call_args.kwargs["request"] is view.request
 
 
 @pytest.mark.asyncio

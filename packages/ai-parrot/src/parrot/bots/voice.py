@@ -563,12 +563,16 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
             LiveVoiceResponse with text, audio and usage metadata
         """
         journal = getattr(self, "_hitl_journal", None)
+
+        def build_stream() -> AsyncIterator[LiveVoiceResponse]:
+            return VoiceBot._voice_ask_stream(
+                self, audio_input, session_id=session_id, user_id=user_id, stt_only=stt_only, **kwargs
+            )
+
         if journal is not None and current_hitl_message() is None:
             scoped = _stream_in_hitl_scope(
                 journal,
-                lambda: VoiceBot.ask_stream(
-                    self, audio_input, session_id=session_id, user_id=user_id, stt_only=stt_only, **kwargs
-                ),
+                build_stream,
                 # The words are not known when audio arrives; never record the audio itself.
                 question=_AUDIO_INGRESS_QUESTION,
                 source_agent=self.name,
@@ -576,11 +580,21 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
                 session_id=session_id,
                 channel="voice",
             )
-            async with aclosing(scoped):
-                async for response in scoped:
-                    yield response
-            return
+        else:
+            scoped = build_stream()
+        async with aclosing(scoped):
+            async for response in scoped:
+                yield response
 
+    async def _voice_ask_stream(
+        self,
+        audio_input: Union[bytes, AsyncIterator[bytes]],
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        stt_only: bool = False,
+        **kwargs,
+    ) -> AsyncIterator[LiveVoiceResponse]:
+        """Run one audio turn inside the ingress scope opened by :meth:`ask_stream`."""
         session_id = session_id or str(uuid.uuid4())
         user_id = user_id or "anonymous"
 
@@ -843,7 +857,6 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
         def build_stream() -> AsyncIterator[LiveVoiceResponse]:
             return VoiceBot._voice_ask(self, question, session_id=session_id, user_id=user_id, **kwargs)
 
-        scoped = build_stream()
         if journal is not None and current_hitl_message() is None:
             scoped = _stream_in_hitl_scope(
                 journal,
@@ -853,6 +866,8 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
                 user_id=user_id,
                 session_id=session_id,
             )
+        else:
+            scoped = build_stream()
         async with aclosing(scoped):
             async for response in scoped:
                 yield response

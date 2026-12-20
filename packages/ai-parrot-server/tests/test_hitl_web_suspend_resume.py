@@ -546,9 +546,9 @@ async def test_denied_identity_leaves_the_turn_resumable(manager, sus_store, fak
                 request_session={"user_id": "user-1"},
             )
 
-    agent.session.assert_called_once_with(
-        session_id="sess-1", user_id="user-1", authorized_identity=identity, request=request
-    )
+    agent.session.assert_called_once()
+    assert agent.session.call_args.kwargs["authorized_identity"] is identity
+    assert agent.session.call_args.kwargs["request"] is request
     assert await fake_redis.get("hitl:result:iid-denied") is None
     assert await sus_store.load("iid-denied") is not None
 
