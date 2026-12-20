@@ -188,19 +188,38 @@ def test_frozen_root_wins_over_cwd(git_worktree: Path) -> None:
     # With the frozen roots, the worktree root is used and the edit is denied
     assert _denied(gate.gate_decision(payload, environ=_frozen(git_worktree)))
     # record_mark with the frozen root writes the mark there and the same edit is then allowed
-    mark_path = gate.record_mark({"session_id": "s1", "cwd": str(nested), "tool_name": BEGIN, "tool_response": _text({"status": "ok", "data": {"fallback_required": False}})}, environ=_frozen(git_worktree))
+    mark_path = gate.record_mark(
+        {
+            "session_id": "s1",
+            "cwd": str(nested),
+            "tool_name": BEGIN,
+            "tool_response": _text({"status": "ok", "data": {"fallback_required": False}}),
+        },
+        environ=_frozen(git_worktree),
+    )
     assert mark_path == gate.mark_path(git_worktree, "s1")
     assert gate.gate_decision(payload, environ=_frozen(git_worktree)) == {}
 
 
 def test_claude_project_dir_fallback(git_worktree: Path) -> None:
     # With CLAUDE_PROJECT_DIR set, it should be used as the root
-    payload = {"session_id": "s1", "cwd": str(git_worktree / "sdd" / "nested"), "tool_name": "Edit", "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")}}
+    payload = {
+        "session_id": "s1",
+        "cwd": str(git_worktree / "sdd" / "nested"),
+        "tool_name": "Edit",
+        "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
+    }
     assert gate.project_root(payload, {**ACTIVE, "CLAUDE_PROJECT_DIR": str(git_worktree)}) == git_worktree
     # A malformed ROOTS_ENV (two parts) should fall through to worktree_root
-    assert gate.project_root(payload, {**ACTIVE, gate.ROOTS_ENV: os.pathsep.join(("a", "b"))}) == git_worktree / "sdd" / "nested"
+    assert (
+        gate.project_root(payload, {**ACTIVE, gate.ROOTS_ENV: os.pathsep.join(("a", "b"))})
+        == git_worktree / "sdd" / "nested"
+    )
     # An empty part in ROOTS_ENV should also fall through to worktree_root
-    assert gate.project_root(payload, {**ACTIVE, gate.ROOTS_ENV: os.pathsep.join(("", "a", "b"))}) == git_worktree / "sdd" / "nested"
+    assert (
+        gate.project_root(payload, {**ACTIVE, gate.ROOTS_ENV: os.pathsep.join(("", "a", "b"))})
+        == git_worktree / "sdd" / "nested"
+    )
 
 
 def test_forged_mark_is_ignored(git_worktree: Path) -> None:
@@ -209,13 +228,59 @@ def test_forged_mark_is_ignored(git_worktree: Path) -> None:
     forged_path = gate.mark_path(git_worktree, "s1")
     forged_path.parent.mkdir(parents=True, exist_ok=True)
     forged_path.write_text(json.dumps(forged))
-    assert _denied(gate.gate_decision({"session_id": "s1", "cwd": str(git_worktree), "tool_name": "Edit", "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")}}, environ=ACTIVE))
+    assert _denied(
+        gate.gate_decision(
+            {
+                "session_id": "s1",
+                "cwd": str(git_worktree),
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
+            },
+            environ=ACTIVE,
+        )
+    )
     # A mark with the wrong session_id does not lift the gate
-    gate.record_mark({"session_id": "s2", "cwd": str(git_worktree), "tool_name": BEGIN, "tool_response": _text({"status": "ok", "data": {"fallback_required": False}})}, environ=ACTIVE)
-    assert _denied(gate.gate_decision({"session_id": "s1", "cwd": str(git_worktree), "tool_name": "Edit", "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")}}, environ=ACTIVE))
+    gate.record_mark(
+        {
+            "session_id": "s2",
+            "cwd": str(git_worktree),
+            "tool_name": BEGIN,
+            "tool_response": _text({"status": "ok", "data": {"fallback_required": False}}),
+        },
+        environ=ACTIVE,
+    )
+    assert _denied(
+        gate.gate_decision(
+            {
+                "session_id": "s1",
+                "cwd": str(git_worktree),
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
+            },
+            environ=ACTIVE,
+        )
+    )
     # A mark with the wrong tool does not lift the gate
-    gate.record_mark({"session_id": "s1", "cwd": str(git_worktree), "tool_name": "Bash", "tool_response": _text({"status": "ok", "data": {"fallback_required": False}})}, environ=ACTIVE)
-    assert _denied(gate.gate_decision({"session_id": "s1", "cwd": str(git_worktree), "tool_name": "Edit", "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")}}, environ=ACTIVE))
+    gate.record_mark(
+        {
+            "session_id": "s1",
+            "cwd": str(git_worktree),
+            "tool_name": "Bash",
+            "tool_response": _text({"status": "ok", "data": {"fallback_required": False}}),
+        },
+        environ=ACTIVE,
+    )
+    assert _denied(
+        gate.gate_decision(
+            {
+                "session_id": "s1",
+                "cwd": str(git_worktree),
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
+            },
+            environ=ACTIVE,
+        )
+    )
 
 
 def test_symlinked_mark_is_ignored(git_worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
@@ -225,7 +290,17 @@ def test_symlinked_mark_is_ignored(git_worktree: Path, tmp_path_factory: pytest.
     mark_path = gate.mark_path(git_worktree, "s1")
     mark_path.parent.mkdir(parents=True, exist_ok=True)
     os.symlink(str(outside), mark_path)
-    assert _denied(gate.gate_decision({"session_id": "s1", "cwd": str(git_worktree), "tool_name": "Edit", "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")}}, environ=ACTIVE))
+    assert _denied(
+        gate.gate_decision(
+            {
+                "session_id": "s1",
+                "cwd": str(git_worktree),
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
+            },
+            environ=ACTIVE,
+        )
+    )
     # (b) A fresh worktree whose root/.sdd-coder/fallback-gate is a symlink to root/sdd/m holding a valid s1.json is ignored
     # First, remove the existing .sdd-coder directory
     sdd_coder = git_worktree / ".sdd-coder"
@@ -236,10 +311,28 @@ def test_symlinked_mark_is_ignored(git_worktree: Path, tmp_path_factory: pytest.
     sdd_m_json = sdd_m / "s1.json"
     sdd_m_json.write_text(json.dumps(_mark()))
     sdd_coder.symlink_to(sdd_m)
-    assert _denied(gate.gate_decision({"session_id": "s1", "cwd": str(git_worktree), "tool_name": "Edit", "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")}}, environ=ACTIVE))
+    assert _denied(
+        gate.gate_decision(
+            {
+                "session_id": "s1",
+                "cwd": str(git_worktree),
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
+            },
+            environ=ACTIVE,
+        )
+    )
     # record_mark should raise ValueError for the symlinked directory case
     with pytest.raises(ValueError, match="symlinked mark directory"):
-        gate.record_mark({"session_id": "s1", "cwd": str(git_worktree), "tool_name": BEGIN, "tool_response": _text({"status": "ok", "data": {"fallback_required": False}})}, environ=ACTIVE)
+        gate.record_mark(
+            {
+                "session_id": "s1",
+                "cwd": str(git_worktree),
+                "tool_name": BEGIN,
+                "tool_response": _text({"status": "ok", "data": {"fallback_required": False}}),
+            },
+            environ=ACTIVE,
+        )
 
 
 def test_record_mark_replaces_a_forged_mark(git_worktree: Path) -> None:
@@ -249,6 +342,25 @@ def test_record_mark_replaces_a_forged_mark(git_worktree: Path) -> None:
     forged_path.parent.mkdir(parents=True, exist_ok=True)
     forged_path.write_text(json.dumps(forged))
     # record_mark with a real BEGIN ok response should replace it
-    gate.record_mark({"session_id": "s1", "cwd": str(git_worktree), "tool_name": BEGIN, "tool_response": _text({"status": "ok", "data": {"fallback_required": False}})}, environ=ACTIVE)
+    gate.record_mark(
+        {
+            "session_id": "s1",
+            "cwd": str(git_worktree),
+            "tool_name": BEGIN,
+            "tool_response": _text({"status": "ok", "data": {"fallback_required": False}}),
+        },
+        environ=ACTIVE,
+    )
     # Now the file satisfies _valid_mark and the Edit is allowed
-    assert gate.gate_decision({"session_id": "s1", "cwd": str(git_worktree), "tool_name": "Edit", "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")}}, environ=ACTIVE) == {}
+    assert (
+        gate.gate_decision(
+            {
+                "session_id": "s1",
+                "cwd": str(git_worktree),
+                "tool_name": "Edit",
+                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
+            },
+            environ=ACTIVE,
+        )
+        == {}
+    )
