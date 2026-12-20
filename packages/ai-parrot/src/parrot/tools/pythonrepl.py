@@ -367,6 +367,8 @@ class PythonREPLTool(AbstractTool):
         self._session_id = f"pythonrepl-{uuid.uuid4().hex}"
         self._worker_config = worker_config
         self._worker_pool = None
+        #: Exclusive, owner-only output directory of this instance's private worker (set on first acquire).
+        self._private_output_dir: Optional[Path] = None
         self._pending_worker_reset = False
         self._worker_repl_kwargs = {
             "setup_code": self.setup_code,
@@ -1018,6 +1020,31 @@ print("Use 'execution_results' dict to store intermediate results.")
             if getattr(self, "_owns_repl_executor", False):
                 self._repl_executor.shutdown(wait=False)
 
+    def _allocate_private_output_dir(self) -> Path:
+        """Create this instance's exclusive, owner-only output directory for its private worker.
+
+        The directory is ``static_dir/reports/repl_sessions/<session id>``. The session id is unique per tool
+        instance and per session clone, so no two private workers share a writable area. Creation is exclusive
+        and failures are raised: a worker never starts without its own output directory.
+
+        Returns:
+            The newly created, resolved directory.
+
+        Raises:
+            RuntimeError: The directory cannot be created exclusively under the static directory.
+        """
+        static = self.static_dir.resolve()
+        base = (static / "reports" / "repl_sessions").resolve()
+        target = (base / self._session_id).resolve()
+        if target.parent != base or not str(base).startswith(str(static) + os.sep):
+            raise RuntimeError(f"private REPL output directory escapes static_dir: {target}")
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            target.mkdir(mode=0o700, exist_ok=False)
+        except OSError as exc:
+            raise RuntimeError(f"cannot create private REPL output directory {target}: {exc}") from exc
+        return target
+
     async def _acquire_worker_pool(self) -> "WorkerPool":
         """Lazily create this tool INSTANCE's dedicated ``WorkerPool``.
 
@@ -1043,9 +1070,14 @@ print("Use 'execution_results' dict to store intermediate results.")
         if self._worker_pool is None:
             from parrot.tools.repl_worker import WorkerPool
 
+            # Private workers are confined by Landlock (fail closed: a worker
+            # that cannot be confined never reports ready) and run in their
+            # own exclusive output directory, never the shared report dir.
+            private_dir = self._allocate_private_output_dir()
+            self._private_output_dir = private_dir
             self._worker_pool = WorkerPool(
-                config=self._worker_config,
-                output_dir=str(self.output_dir),
+                config=self._worker_config.model_copy(update={"fs_isolation": True, "chdir_to_output": True}),
+                output_dir=str(private_dir),
                 repl_kwargs=self._worker_repl_kwargs,
                 # Code-review fix (AC1): route every worker's blocking I/O
                 # through this instance's OWN dedicated executor (Module 1,

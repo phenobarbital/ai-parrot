@@ -7,11 +7,78 @@ concurrency ceiling under `WorkerPool` (TASK-1942) with real workers.
 
 from __future__ import annotations
 
+import stat
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
+from parrot.tools.pythonpandas import PythonPandasTool
+from parrot.tools.pythonrepl import PythonREPLTool
+from parrot.tools.repl_worker.fs_isolation import landlock_abi
+from parrot.tools.repl_worker.handle import WorkerBootstrapError
 from parrot.tools.repl_worker.pool import WorkerPool, WorkerPoolExhaustedError
 from parrot.tools.repl_worker.protocol import WorkerConfig
+
+requires_landlock = pytest.mark.skipif(landlock_abi() < 1, reason="needs Linux Landlock filesystem isolation")
+
+#: Trusted setup code: defines probes that run CONFINED inside the worker. The setup itself runs before the
+#: Landlock ruleset is applied; the probes are called afterwards, so a denial is an OS-level result.
+PRIVATE_PROBE_SETUP = '''
+import os as probe_os
+
+def probe_read(path):
+    with open(path, "rb") as handle:
+        return handle.read(16)
+
+def probe_write(path):
+    with open(path, "xb") as handle:
+        handle.write(b"probe")
+    return "written"
+
+def probe_overwrite(path):
+    with open(path, "r+b") as handle:
+        handle.write(b"tampered")
+    return "overwritten"
+
+def probe_rename(source, target):
+    probe_os.rename(source, target)
+    return "renamed"
+'''
+
+#: Trusted setup code that leaves a live thread behind: the worker must refuse to confine itself and must
+#: never report ready, so no unrestricted worker is ever handed out.
+THREAD_SETUP = '''
+import threading as blocker_threading
+import time as blocker_time
+_blocker = blocker_threading.Thread(target=blocker_time.sleep, args=(60,), daemon=True)
+_blocker.start()
+'''
+
+
+@pytest.fixture
+def no_host_bootstrap(monkeypatch):
+    """Keep trusted setup code out of the pytest process; it is only meant to run inside the worker."""
+    monkeypatch.setattr(PythonREPLTool, "_bootstrapped", True)
+
+
+def _failed(value) -> bool:
+    """Whether a worker ``execute`` reply reports a failed run (errors come back as a status dict)."""
+    return isinstance(value, dict) and value.get("status") != "done"
+
+
+def _text(value) -> str:
+    """Flatten a worker ``execute`` reply to text for substring checks."""
+    return value if isinstance(value, str) else str(value)
+
+
+def _sibling_secret(static_dir: Path) -> Path:
+    """Create a secret file in a sibling private directory that no other worker may touch."""
+    sibling = static_dir / "reports" / "repl_sessions" / "sibling-secret"
+    sibling.mkdir(parents=True, exist_ok=True)
+    secret = sibling / "secret.txt"
+    secret.write_text("classified")
+    return secret
 
 
 @pytest.fixture
@@ -121,3 +188,117 @@ async def test_share_dataframe_delivers_into_worker_namespace(sample_df, repl_ou
     finally:
         if tool._worker_pool is not None:
             await tool._worker_pool.shutdown()
+
+
+@requires_landlock
+async def test_private_worker_is_confined_to_its_own_output_dir(
+    real_worker_config, sample_df, repl_output_dir, no_host_bootstrap
+):
+    """A private tool worker denies sibling read/write/overwrite/rename and keeps its own output and data paths."""
+    tool = PythonREPLTool(
+        report_dir=str(repl_output_dir), worker_config=real_worker_config, setup_code=PRIVATE_PROBE_SETUP
+    )
+    try:
+        secret = _sibling_secret(tool.static_dir)
+        handle = await tool._get_worker_handle()
+        own = tool._private_output_dir
+        shared_root = (tool.static_dir / "reports" / "repl_sessions").resolve()
+
+        # Own, exclusive, owner-only directory — never the shared report directory.
+        assert own is not None
+        assert own.parent == shared_root
+        assert own != repl_output_dir.resolve()
+        assert stat.S_IMODE(own.stat().st_mode) == 0o700
+
+        # Sibling sentinel: read, create, overwrite and rename-into are all denied by the kernel.
+        read_result = await handle.execute(f"probe_read({str(secret)!r})")
+        assert _failed(read_result)
+        assert "PermissionError" in _text(read_result)
+        assert "classified" not in _text(read_result)
+
+        intruder = secret.parent / "intruder.txt"
+        write_result = await handle.execute(f"probe_write({str(intruder)!r})")
+        assert _failed(write_result)
+        assert "PermissionError" in _text(write_result)
+        assert not intruder.exists()
+
+        overwrite_result = await handle.execute(f"probe_overwrite({str(secret)!r})")
+        assert _failed(overwrite_result)
+        assert secret.read_text() == "classified"
+
+        own_file = own / "moved.txt"
+        assert not _failed(await handle.execute(f"probe_write({str(own_file)!r})"))
+        assert own_file.is_file()
+        rename_result = await handle.execute(f"probe_rename({str(own_file)!r}, {str(secret.parent / 'moved.txt')!r})")
+        assert _failed(rename_result)
+        assert own_file.is_file()
+        assert not (secret.parent / "moved.txt").exists()
+
+        # Own directory is writable; Arrow injection and chart export still work from the private worker.
+        assert not _failed(await handle.execute(f"probe_write({str(own / 'own.txt')!r})"))
+        await handle.inject_dataframe("sales", sample_df)
+        assert "6" in _text(await handle.execute("result = int(sales['a'].sum())"))
+        exported = await handle.execute("export_chart(sales, 'sales_table.html')")
+        assert not _failed(exported)
+        assert (own / "sales_table.html").is_file()
+        assert not (repl_output_dir / "sales_table.html").exists()
+    finally:
+        await tool.aclose()
+
+
+@requires_landlock
+async def test_session_clone_gets_its_own_private_output_dir(
+    real_worker_config, sample_df, repl_output_dir, no_host_bootstrap
+):
+    """A turn clone gets a distinct private worker and directory; it cannot write into its source's directory."""
+    source = PythonPandasTool(
+        report_dir=str(repl_output_dir), worker_config=real_worker_config, setup_code=PRIVATE_PROBE_SETUP
+    )
+    clone = source.create_session_clone()
+    try:
+        source_handle = await source._get_worker_handle()
+        clone_handle = await clone._get_worker_handle()
+        assert source_handle is not clone_handle
+        assert source._private_output_dir is not None
+        assert clone._private_output_dir is not None
+        assert source._private_output_dir != clone._private_output_dir
+
+        target = source._private_output_dir / "from_clone.txt"
+        clone_write = await clone_handle.execute(f"probe_write({str(target)!r})")
+        assert _failed(clone_write)
+        assert "PermissionError" in _text(clone_write)
+        assert not target.exists()
+
+        await clone_handle.inject_dataframe("sales", sample_df)
+        assert "6" in _text(await clone_handle.execute("result = int(sales['a'].sum())"))
+        assert not _failed(await clone_handle.execute("export_chart(sales, 'clone_table.html')"))
+        assert (clone._private_output_dir / "clone_table.html").is_file()
+    finally:
+        await clone.aclose()
+        await source.aclose()
+
+
+async def test_private_worker_fails_closed_without_confinement(
+    real_worker_config, repl_output_dir, no_host_bootstrap
+):
+    """When the worker cannot be confined (a live extra thread), bootstrap fails; no unrestricted worker is returned."""
+    tool = PythonREPLTool(
+        report_dir=str(repl_output_dir), worker_config=real_worker_config, setup_code=THREAD_SETUP
+    )
+    try:
+        handle = await tool._get_worker_handle()
+        # Readiness is awaited lazily: the bootstrap refusal surfaces on the first use, never as a usable worker.
+        with pytest.raises(WorkerBootstrapError):
+            await handle.wait_ready(timeout_s=30)
+        assert not handle.is_alive
+    finally:
+        await tool.aclose()
+
+
+def test_private_output_dir_creation_failure_is_refused(repl_output_dir):
+    """An output directory that already exists is refused instead of silently reused."""
+    tool = PythonREPLTool(report_dir=str(repl_output_dir))
+    occupied = tool.static_dir.resolve() / "reports" / "repl_sessions" / tool._session_id
+    occupied.mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="cannot create private REPL output directory"):
+        tool._allocate_private_output_dir()
