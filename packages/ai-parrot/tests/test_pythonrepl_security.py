@@ -264,7 +264,9 @@ class TestDataIOGateGaps:
         """json.load consumes a file-like object — ambiguous under deny_data_io
         and denied; json.loads/dumps stay allowed."""
         for san in (gen, da):
-            assert san.validate("import json; json.load(open('x.json'))").is_denied
+            # No open() here: it is denied on its own and would mask the check.
+            assert san.validate("import json; json.load(handle)").is_denied
+            assert san.validate("from json import load; load(handle)").is_denied
             assert san.validate("import json; json.loads('{\"a\": 1}')").is_allowed
             assert san.validate("import json; json.dumps({'a': 1})").is_allowed
 
