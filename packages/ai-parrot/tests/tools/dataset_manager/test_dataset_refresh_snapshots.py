@@ -18,7 +18,11 @@ from parrot.clients.base import AbstractClient
 from parrot.models import AIMessage, CompletionUsage
 from parrot.tools.dataset_manager import DatasetEntry, DatasetManager
 from parrot.tools.pythonpandas import PythonPandasTool
-from parrot.tools.dataset_manager.refresh import DatasetRefreshConfig, DatasetRefreshService
+from parrot.tools.dataset_manager.refresh import (
+    DatasetRefreshConfig,
+    DatasetRefreshError,
+    DatasetRefreshService,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -94,11 +98,11 @@ class _Harness:
 
         async def binding_status(binding: _Binding) -> Any:
             """Describe the newest process snapshot as the remote status."""
-            return self.service._status(self.service._local_control(binding))  # type: ignore[arg-type]
+            return self.service.local_snapshot_status(binding, self.service._snapshots.get(binding.identity))
 
         self.service.adopt = adopt  # type: ignore[method-assign]
         self.service.refresh = refresh  # type: ignore[method-assign]
-        self.service._binding_status = binding_status  # type: ignore[method-assign]
+        self.service.binding_status = binding_status  # type: ignore[method-assign]
 
     @staticmethod
     def frame(value: int) -> pd.DataFrame:
@@ -181,12 +185,65 @@ class TestRefreshSnapshotScopes:
             async with harness.manager.refresh_snapshot_scope():
                 assert harness.entry._df is first
             assert harness.adopt_calls == 1
+            # Public status access reports the pinned local version, not the newest publication.
+            pinned = harness.entry._refresh_local_status()
+            assert pinned is not None
+            assert pinned.version == "generation:1"
+            assert pinned.last_success_at == datetime(2026, 12, 15, tzinfo=timezone.utc)
+            # The public read-only iterator exposes the binding without private state.
+            bound = list(harness.manager.iter_bound_entries())
+            assert [name for name, _entry, _binding in bound] == ["orders"]
+            assert bound[0][1] is harness.entry
+            assert bound[0][2] is harness.binding
+            # A remote failure preserves the local fallback with the error overlaid.
+            original_remote = harness.service.binding_status
+
+            async def failing_remote(binding: _Binding) -> Any:
+                """Simulate a shared-store failure for one status read."""
+                raise DatasetRefreshError("refresh_unavailable", "dataset refresh store is unavailable")
+
+            harness.service.binding_status = failing_remote  # type: ignore[method-assign]
+            degraded = await harness.manager._refresh_status(harness.entry)
+            harness.service.binding_status = original_remote  # type: ignore[method-assign]
+            assert degraded is not None
+            assert degraded.version == "generation:1"
+            assert degraded.activity == "error"
+            assert degraded.error_code == "refresh_unavailable"
 
         metadata = await harness.manager.get_metadata("orders", include_samples=True)
 
         assert metadata["sample_rows"] == [{"order_id": 2, "region": "EU"}]
         assert metadata["refresh"]["version"] == "generation:2"
         assert harness.adopt_calls == 2
+
+    @pytest.mark.asyncio
+    async def test_overlapping_scopes_keep_their_own_pinned_status(self) -> None:
+        """Two overlapping operations each report the local version they pinned."""
+        harness = _Harness()
+        first_ready = asyncio.Event()
+        release = asyncio.Event()
+        observed: list[str | None] = []
+
+        async def older_operation() -> None:
+            """Pin generation:1 and observe it while a newer version is published."""
+            async with harness.manager.refresh_snapshot_scope():
+                first_ready.set()
+                await release.wait()
+                status = harness.entry._refresh_local_status()
+                observed.append(None if status is None else status.version)
+
+        async def newer_operation() -> None:
+            """Adopt generation:2 in its own scope and observe it."""
+            await first_ready.wait()
+            harness.publish("generation:2", harness.frame(2))
+            async with harness.manager.refresh_snapshot_scope():
+                status = harness.entry._refresh_local_status()
+                observed.append(None if status is None else status.version)
+                release.set()
+
+        await asyncio.gather(older_operation(), newer_operation())
+
+        assert observed == ["generation:2", "generation:1"]
 
     @pytest.mark.asyncio
     async def test_error_and_cancellation_release_the_pin(self) -> None:

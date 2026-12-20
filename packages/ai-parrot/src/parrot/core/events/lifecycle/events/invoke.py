@@ -4,10 +4,15 @@ FEAT-176 — Lifecycle Events System.
 
 Covers: before/after/failed agent invocations (ask, ask_stream, conversation).
 """
-from dataclasses import dataclass
-from typing import Optional
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Optional
 
 from navigator_eventbus.lifecycle.base import LifecycleEvent
+
+if TYPE_CHECKING:
+    from parrot.observability.turn import TurnPerformanceMetrics
 
 
 @dataclass(frozen=True)
@@ -108,8 +113,27 @@ class TurnPerformanceEvent(LifecycleEvent):
 
     Attributes:
         agent_name: Name of the agent that owned the turn.
-        performance: ``TurnPerformanceMetrics.model_dump()`` — the frozen per-turn summary.
+        performance: The frozen per-turn summary. Mapping input is validated into
+            :class:`TurnPerformanceMetrics`; ``None`` means no summary was available.
     """
 
     agent_name: str = ""
-    performance: Optional[dict] = None
+    performance: Optional[TurnPerformanceMetrics] = None
+
+    def __post_init__(self) -> None:
+        """Validate mapping input into the frozen summary without importing at module load."""
+        from parrot.observability.turn import TurnPerformanceMetrics
+
+        if self.performance is None or isinstance(self.performance, TurnPerformanceMetrics):
+            return
+        object.__setattr__(self, "performance", TurnPerformanceMetrics.model_validate(self.performance))
+
+    def to_dict(self) -> dict:
+        """Serialize through :class:`LifecycleEvent`, projecting the typed summary as a mapping.
+
+        The base serializer cannot encode a model, so it runs on a copy without the summary.
+        """
+        out = LifecycleEvent.to_dict(replace(self, performance=None))
+        if self.performance is not None:
+            out["performance"] = self.performance.model_dump()
+        return out
