@@ -874,10 +874,13 @@ variables are lost. It ends a worker; it does not log the user out.
   the Python install (`sys.prefix`, `sys.base_prefix`, `sys.exec_prefix` and
   the `sys.path` directories beneath them), the source directories that `.pth`
   files or `PYTHONPATH` put on `sys.path` (editable installs), `/usr`, `/lib`,
-  `/lib64`, `/etc`, `/dev/null` (also writable) and `/dev/urandom`. The
-  application root (`BASE_DIR`), its `settings/`, `agents/`, `plugins/` and
-  `env/` directories and the working directory are never granted, wherever
-  `STATIC_DIR` points. For Arrow DataFrame injection it can open files beneath
+  `/lib64`, `/etc`, `/dev/null` (also writable) and `/dev/urandom`. Other
+  `sys.path` entries are not granted: the application root (`BASE_DIR`), its
+  `settings/`, `agents/` and `plugins/` directories and the working directory,
+  wherever `STATIC_DIR` points. `.pth` or `PYTHONPATH` can declare `agents/`,
+  `plugins/` or the working directory and so grant them; they never grant the
+  application root, its ancestors, `env/` or `settings/`. For Arrow DataFrame
+  injection it can open files beneath
   `/dev/shm` for reading and writing but cannot list that directory, and the
   host names each block with 96 random bits. Nothing else can be opened.
   `TMPDIR` and `MPLCONFIGDIR` point at its own directory. A path that contains a
