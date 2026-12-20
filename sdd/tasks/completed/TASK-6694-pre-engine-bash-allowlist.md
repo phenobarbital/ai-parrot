@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1064 — Harden the sdd-worker coder fallback gate (Bash writes, command matcher, mark forgery)
 **Spec**: `sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6693
@@ -32,6 +32,48 @@ allowed.
 **Sandbox note.** `coder_fallback_gate.py` is a native-sandbox control file: the worker session itself cannot write
 it in the feature worktree. Coder seats can, because they work in pool sub-worktrees. If this task falls to the worker
 session (self-implementation, `lint apply`), stop and hand it to the host. Do not lift the sandbox.
+
+---
+
+## Review findings on attempt 1 (MANDATORY — this is the remaining work of this task)
+
+Attempt 1 is already merged: `bash_violation` and its tests exist and pass. **Do not rewrite them.** The review
+confirmed that the delivered allowlist can be bypassed. Fix exactly the items below in the two listed files. Where
+this section is stricter than the blueprint or the spec, this section wins.
+
+Confirmed with real bash (each returned `None` from `bash_violation` and created `packages/a.py`):
+
+1. `find . ';' true -fprint packages/a.py` — the quoted `;` is read as a command separator.
+2. `echo $'\'' > packages/a.py # '` — `shlex` does not know ANSI-C quoting, so the redirect is hidden.
+3. `find . ${Z:--fprint} packages/a.py` — an expansion (or `{a,b}` brace expansion) smuggles in a refused option.
+
+### Required changes
+
+A. Add `_scan_quotes(command: str) -> tuple[str, str | None]`. It walks the command once, tracking bash quoting:
+   unquoted; single quotes (everything literal up to the next `'`); double quotes (`\` escapes the next character);
+   unquoted `\` escapes the next character. It returns:
+   - a *masked* copy of the same length, where every character of `();<>|&` that is quoted or escaped is replaced by
+     `_`, and every other character is unchanged;
+   - a short reason, or `None`: `$` directly followed by `'` or `"` while **unquoted**; `$` followed by a letter,
+     digit, `_`, `{`, `[`, `@`, `*`, `#`, `?`, `$`, `!` or `-` while unquoted or inside double quotes (an expansion);
+     or an unquoted `{` (brace expansion). `$` inside single quotes and `grep 'x$' f` / `grep "x$" f` stay allowed.
+B. In `bash_violation`, after the opaque-construct check: deny the scan's reason. Then tokenise both strings,
+   `tokens = _tokens(command)` and `shape = _tokens(masked)`; raise `ValueError` if their lengths differ.
+   `_simple_commands(tokens, shape)` decides what is a separator, redirection or other operator from `shape[i]` only
+   (including "the next token is an operator, so there is no target"), and takes words and targets from `tokens[i]`.
+C. `sort`: also deny `--compress-program` (use `_long_prefix`).
+D. `rg`: also deny `--hostname-bin` (it runs a program). Remove `ripgrep`: it is not an allowlisted program.
+E. `date`: the spec allows it without `-s` / `--set…`, and it is missing. Allow it; deny a long prefix of `--set`
+   and a short cluster containing `s` that does not start with `-I`.
+F. `UUID_ONE_LINERS` lists each string twice; keep the two distinct strings.
+
+### Required tests
+
+Add to the denied matrix: the three commands above, `find . -{fprint,packages/a.py}`, `find . '|' true -delete`,
+`find . \; true -delete`, `echo "$HOME"`, `sort --compress-program=sh sdd/x`, `rg --hostname-bin=sh x`, `ripgrep x`,
+`date -s 2020-01-01`, `date --set=2020-01-01`.
+Add to the allowed matrix: `grep -n ';' packages/a.py`, `grep -n 'x$' packages/a.py`, `echo 'a|b' | head -1`,
+`date -u +%Y-%m-%dT%H:%M:%S+00:00`, `date -Iseconds`.
 
 ---
 
@@ -681,10 +723,23 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6694
+- Feature: scripts-coder-fallback-gate-tech-debt
+- Implementation SHA: df87092f88e2f6ad361a0f89d25083a02511536e
+- Closed at (UTC): 2026-12-20T02:27:39+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 3 · Duration: 763s total · Tokens: 2579639 in / 10163 out (attempt 3). Attempt 1 (kimi) merged with three confirmed allowlist bypasses inherited from the blueprint; attempt 2 (mistral) held for recovery; attempt 3 merged. Stricter than spec: every shell expansion and unquoted brace is refused; rg --hostname-bin is refused. Feedback: coder-feedback:5c1c048c97d67d583df1472b, coder-feedback:8032b0217b3234a9eb760d29. Reuse: extends the existing gate module; no new module or dependency. |
+
+## Post-close code review (done-with-issues)
+
+The independent review ran after this task was closed as verified. Six bypasses of `bash_violation` were reproduced
+with real bash: each command was allowed and changed files outside `sdd/`. Acceptance criterion 1 of the spec is NOT
+met. They are filed as `issue:2e87824c98f9` (critical, blocks `/sdd-done`), with commands and suggested fixes. They
+were not fixed here: the attempt budget is exhausted and the module is a native-sandbox control file (host only).
+No external `codex` cross-check was run.

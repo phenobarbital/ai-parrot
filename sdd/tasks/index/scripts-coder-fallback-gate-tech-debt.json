@@ -37,16 +37,17 @@
       "feature_id": "FEAT-1064",
       "feature": "scripts-coder-fallback-gate-tech-debt",
       "spec": "sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: adds project_root, _valid_mark and the symlink-safe _read_mark to coder_fallback_gate.py and the M1 tests to test_coder_fallback_gate.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6693-frozen-root-and-mark-validation.md"
+      "started_at": "2026-12-20T02:02:54+00:00",
+      "completed_at": "2026-12-20T02:08:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6693-frozen-root-and-mark-validation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6694",
@@ -55,7 +56,7 @@
       "feature_id": "FEAT-1064",
       "feature": "scripts-coder-fallback-gate-tech-debt",
       "spec": "sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done-with-issues",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -64,9 +65,31 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6693: needs project_root (the frozen root passed to bash_violation) and the _mark test helper from TASK-6693, and edits the same two files (coder_fallback_gate.py, test_coder_fallback_gate.py).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6694-pre-engine-bash-allowlist.md"
+      "started_at": "2026-12-20T02:02:54+00:00",
+      "completed_at": "2026-12-20T02:27:39+00:00",
+      "file": "sdd/tasks/completed/TASK-6694-pre-engine-bash-allowlist.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6695",
+      "slug": "close-allowlist-bypasses-monitor-agent",
+      "title": "Close the pre-engine allowlist bypasses and gate Monitor and Agent",
+      "feature_id": "FEAT-1064",
+      "feature": "scripts-coder-fallback-gate-tech-debt",
+      "spec": "sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md",
+      "status": "done",
+      "priority": "critical",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6694"
+      ],
+      "parallel": false,
+      "parallelism_notes": "host-applied: coder_fallback_gate.py and .claude/agents/sdd-worker.md are native-sandbox control files; edits the same gate module and tests as TASK-6693/6694.",
+      "assigned_to": "agent:sdd-fix:9040ec96",
+      "started_at": "2026-12-20T10:36:18+00:00",
+      "completed_at": "2026-12-20T10:55:09+00:00",
+      "file": "sdd/tasks/completed/TASK-6695-close-allowlist-bypasses-monitor-agent.md",
+      "verification": "verified"
     }
   ]
 }
