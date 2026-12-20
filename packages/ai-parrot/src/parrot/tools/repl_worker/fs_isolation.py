@@ -15,6 +15,7 @@ import functools
 import logging
 import os
 import platform
+import site
 import stat
 import sys
 import threading
@@ -45,7 +46,7 @@ _ACCESS_FS_V1 = (1 << 13) - 1
 #: The only rights a rule on a non-directory may carry; anything else is EINVAL.
 _FILE_RIGHTS = _EXECUTE | _WRITE_FILE | _READ_FILE | _TRUNCATE | _IOCTL_DEV
 _READ_RIGHTS = _READ_FILE | _READ_DIR | _EXECUTE
-#: Readable system roots, on top of the interpreter prefixes and sys.path.
+#: Readable system roots, on top of the interpreter prefixes and declared source directories.
 _SYSTEM_READ_ROOTS = ("/usr", "/lib", "/lib64", "/etc", "/dev/null", "/dev/urandom")
 
 
@@ -122,25 +123,127 @@ def _handled_access(abi: int) -> int:
     return rights
 
 
-def worker_read_paths(own_dir: Path) -> list[Path]:
-    """Read-only roots a worker needs: sys.prefix, sys.base_prefix, sys.exec_prefix, existing sys.path directories,
-    /usr, /lib, /lib64, /etc, /dev/null, /dev/urandom. Any path equal to or an ancestor of own_dir is dropped,
-    so no rule grants access to a sibling worker's directory.
+def _pth_directories() -> list[Path]:
+    """Directories named by the path lines of this interpreter's site-directory ``.pth`` files (editable installs).
+
+    Mirrors ``site.addpackage``: blank lines, ``#`` comments and ``import`` lines are skipped, and a relative line
+    resolves against its site directory. Unreadable files or directories are skipped.
+
+    Returns:
+        Resolved, existing directories, de-duplicated, in site-directory then sorted file order.
+    """
+    site_dirs = list(getattr(site, "getsitepackages", list)())
+    if site.ENABLE_USER_SITE:
+        site_dirs.append(site.getusersitepackages())
+    found: list[Path] = []
+    for raw_dir in site_dirs:
+        base = Path(raw_dir)
+        try:
+            pth_files = sorted(base.glob("*.pth"))
+        except OSError as exc:
+            logger.debug("fs_isolation: cannot list site directory %s: %s", base, exc)
+            continue
+        for pth in pth_files:
+            try:
+                lines = pth.read_text(encoding="utf-8").splitlines()
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.debug("fs_isolation: skipping unreadable %s: %s", pth, exc)
+                continue
+            for line in lines:
+                entry = line.strip()
+                if not entry or entry.startswith("#") or entry.startswith(("import ", "import\t")):
+                    continue
+                try:
+                    candidate = (base / entry).resolve()  # an absolute entry replaces base
+                except (OSError, RuntimeError):
+                    continue
+                if candidate.is_dir() and candidate not in found:
+                    found.append(candidate)
+    return found
+
+
+def exposing_root(app_root: Path, roots: Sequence[Path]) -> Path | None:
+    """Return the first root that is ``app_root`` or one of its ancestors, else ``None``.
+
+    Landlock has no deny rules, so an application root beneath a readable root is readable whatever else is granted.
+
+    Args:
+        app_root: The application root (navconfig ``BASE_DIR``).
+        roots: Read-only roots, normally :func:`worker_read_paths`.
+
+    Returns:
+        The covering root as given, or ``None``.
+    """
+    app = Path(app_root).resolve()
+    for root in roots:
+        resolved = Path(root).resolve()
+        if resolved == app or resolved in app.parents:
+            return Path(root)
+    return None
+
+
+def _existing_directories(entries: Sequence[object]) -> list[Path]:
+    """Resolve the ``str`` entries that name an existing directory, in order; ``""`` is the working directory."""
+    found: list[Path] = []
+    for entry in entries:
+        if not isinstance(entry, str):
+            continue
+        try:
+            path = Path(entry).resolve()
+            if path.is_dir():
+                found.append(path)
+        except (OSError, RuntimeError):
+            continue
+    return found
+
+
+def worker_read_paths(own_dir: Path, *, app_root: Path | None = None) -> list[Path]:
+    """Read-only roots a worker needs, chosen by provenance (FEAT-1065, issue:c21bdf08449d).
+
+    Candidates, in order: ``sys.prefix``, ``sys.base_prefix``, ``sys.exec_prefix``; ``sys.path`` directories equal to or
+    beneath one of them; ``sys.path`` directories declared by a site-directory ``.pth`` file or named in ``PYTHONPATH``;
+    /usr, /lib, /lib64, /etc, /dev/null, /dev/urandom. No other ``sys.path`` entry (the working directory, the
+    application root, settings/, agents/, plugins/) is granted. A path equal to or an ancestor of own_dir is dropped,
+    so no rule grants a sibling worker's directory. With ``app_root``, a declared directory equal to or an ancestor of
+    it, or equal to or beneath its env/ or settings/ directory, is dropped too.
 
     Args:
         own_dir: The worker's private directory.
+        app_root: The application root (navconfig ``BASE_DIR``), or ``None``.
 
     Returns:
         Resolved, existing, de-duplicated paths, in candidate order.
     """
     own = Path(own_dir).resolve()
-    candidates = [sys.prefix, sys.base_prefix, sys.exec_prefix]
-    candidates += [entry for entry in sys.path if isinstance(entry, str) and Path(entry).is_dir()]
-    candidates += list(_SYSTEM_READ_ROOTS)
-    paths: list[Path] = []
-    for raw in candidates:
+    prefixes: list[Path] = []
+    for raw_prefix in (sys.prefix, sys.base_prefix, sys.exec_prefix):
         try:
-            path = Path(raw).resolve()  # "" in sys.path is the working directory
+            prefixes.append(Path(raw_prefix).resolve())
+        except (OSError, RuntimeError):
+            continue
+    on_path = _existing_directories(sys.path)
+    installed = [path for path in on_path if any(path == root or root in path.parents for root in prefixes)]
+
+    # An empty PYTHONPATH part must not declare the working directory.
+    python_path = [part for part in os.environ.get("PYTHONPATH", "").split(os.pathsep) if part]
+    declared_set = set(_pth_directories()) | set(_existing_directories(python_path))
+    declared = [path for path in on_path if path in declared_set]
+    if app_root is not None:
+        app = Path(app_root).resolve()
+        private = (app / "env", app / "settings")
+        allowed: list[Path] = []
+        for path in declared:
+            covers_app = path == app or path in app.parents
+            if covers_app or any(path == root or root in path.parents for root in private):
+                logger.debug("fs_isolation: not granting %s (it would expose the application root's files)", path)
+                continue
+            allowed.append(path)
+        declared = allowed
+
+    paths: list[Path] = []
+    for raw in [*prefixes, *installed, *declared, *_SYSTEM_READ_ROOTS]:
+        try:
+            path = Path(raw).resolve()
         except (OSError, RuntimeError):
             continue
         if path == own or path in own.parents:
@@ -163,7 +266,7 @@ def _add_rule(ruleset_fd: int, path: Path, access: int) -> None:
         os.close(fd)
 
 
-def restrict_filesystem(own_dir: Path, readable: Sequence[Path]) -> None:
+def restrict_filesystem(own_dir: Path, readable: Sequence[Path], *, app_root: Path | None = None) -> None:
     """Restrict the CURRENT process: read and write own_dir, read and execute readable, nothing else.
 
     Landlock binds the calling thread and every thread or process it starts afterwards, so the call is refused while
@@ -173,9 +276,12 @@ def restrict_filesystem(own_dir: Path, readable: Sequence[Path]) -> None:
     Args:
         own_dir: The worker's private directory; it gets every handled right.
         readable: Read-only roots, normally :func:`worker_read_paths`. A path that no longer exists is skipped.
+        app_root: The application root (navconfig BASE_DIR); the call is refused when it lies beneath a readable
+            root.
 
     Raises:
-        FilesystemIsolationError: Another Python thread is alive, Landlock is unavailable, or a syscall fails.
+        FilesystemIsolationError: Another Python thread is alive, Landlock is unavailable, a syscall fails, or the
+            application root lies beneath a readable root.
     """
     if threading.active_count() > 1:
         others = sorted(thread.name for thread in threading.enumerate() if thread is not threading.current_thread())
@@ -187,6 +293,13 @@ def restrict_filesystem(own_dir: Path, readable: Sequence[Path]) -> None:
     roots = [Path(path).resolve() for path in readable]
     if any(root == own or root in own.parents for root in roots):
         raise FilesystemIsolationError("a readable root is or contains the worker's own directory")
+    if app_root is not None:
+        exposed = exposing_root(app_root, roots)
+        if exposed is not None:
+            # FEAT-1065 (issue:c21bdf08449d): Landlock cannot deny a path beneath a granted one.
+            raise FilesystemIsolationError(
+                f"the application root {Path(app_root).resolve()} lies beneath the readable root {exposed}"
+            )
     handled = _handled_access(abi)
     attr = _RulesetAttr(handled_access_fs=handled)
     try:

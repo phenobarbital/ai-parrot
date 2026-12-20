@@ -232,7 +232,7 @@ def test_a_landlock_failure_in_the_worker_is_fatal_before_ready(
     """serve() does not swallow a refused ruleset, and sends nothing: the host sees a bootstrap failure."""
     sent = io.BytesIO()
 
-    def refuse(own_dir: Path, readable: object) -> None:
+    def refuse(own_dir: Path, readable: object, *, app_root: Path | None = None) -> None:
         raise FilesystemIsolationError("ruleset refused")
 
     monkeypatch.setattr(worker_module, "restrict_filesystem", refuse)
@@ -285,5 +285,193 @@ async def test_register_refuses_agent_scope_without_landlock(
             await registry.register("analyst", _config())
         assert registry._pools == {}
         assert not (repl_output_dir.parent / "reports" / "repl_sessions").exists()
+    finally:
+        await registry.shutdown()
+
+#: Run by "python -I -c": load fs_isolation.py by path, restrict ITSELF against an app tree, report what works.
+#: argv: fs_isolation path, own dir, app dir, mode. TASK-6697 adds thread modes to this script.
+_ISOLATION_CHILD = """
+import importlib.util, json, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("fs_isolation_under_test", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+own, app, mode = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+
+
+def attempt(action):
+    try:
+        action()
+        return "ok"
+    except Exception as exc:
+        return type(exc).__name__
+
+
+if mode == "app-root":
+    sys.path[:0] = [str(app), str(app / "settings"), str(app / "agents")]
+    module.restrict_filesystem(own, module.worker_read_paths(own, app_root=app), app_root=app)
+    report = {
+        "write_own": attempt(lambda: (own / "written.txt").write_text("ok")),
+        "read_env": attempt((app / "env" / ".env").read_text),
+        "read_settings": attempt((app / "settings" / "settings.py").read_text),
+    }
+elif mode == "app-exposed":
+    try:
+        module.restrict_filesystem(own, [app.parent], app_root=app)
+        report = {"refused": None}
+    except module.FilesystemIsolationError as exc:
+        report = {"refused": type(exc).__name__, "names_app_root": "application root" in str(exc)}
+else:
+    raise SystemExit(f"unknown mode {mode}")
+sys.stdout.write(json.dumps(report))
+"""
+
+
+def _run_isolation_child(tmp_path: Path, mode: str) -> dict[str, object]:
+    """Run _ISOLATION_CHILD in a fresh interpreter and return its JSON report.
+
+    Layout: tmp_path/own (the child's directory, also its cwd) and tmp_path/apps/app holding env/.env,
+    settings/settings.py and agents/ (the app root lies outside the worker's directory, as with an external STATIC_DIR).
+    """
+    own, app = tmp_path / "own", tmp_path / "apps" / "app"
+    own.mkdir()
+    for name in ("env", "settings", "agents"):
+        (app / name).mkdir(parents=True)
+    (app / "env" / ".env").write_text("SECRET=1", encoding="utf-8")
+    (app / "settings" / "settings.py").write_text("SECRET = 1", encoding="utf-8")
+    argv = [sys.executable, "-I", "-c", _ISOLATION_CHILD, fs_isolation.__file__, str(own), str(app), mode]
+    completed = subprocess.run(argv, cwd=own, capture_output=True, text=True, timeout=120, check=False)
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+def _make_dirs(*paths: Path) -> list[Path]:
+    """Create each directory and return the resolved paths."""
+    for path in paths:
+        path.mkdir(parents=True, exist_ok=True)
+    return [path.resolve() for path in paths]
+
+
+def test_worker_read_paths_skip_app_tree_entries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """sys.path entries for the app root, settings/, agents/ and plugins/ are not granted (external STATIC_DIR)."""
+    app = tmp_path / "app"
+    entries = _make_dirs(app, app / "settings", app / "agents", app / "plugins")
+    (own,) = _make_dirs(tmp_path / "ext_static" / "w1")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setattr(sys, "path", [str(entry) for entry in entries] + sys.path)
+    monkeypatch.chdir(app)
+
+    paths = worker_read_paths(own, app_root=app)
+    assert not set(entries) & set(paths)
+    assert fs_isolation.exposing_root(app, paths) is None
+
+
+def test_worker_read_paths_grant_pth_directories(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Directories named by .pth path lines and on sys.path are granted; import lines and comments are not paths."""
+    site_dir, absolute, relative, unlisted, commented, imported, own = _make_dirs(
+        tmp_path / "site",
+        tmp_path / "absolute_src",
+        tmp_path / "site" / "relative_src",
+        tmp_path / "unlisted_src",
+        tmp_path / "site" / "#commented",
+        tmp_path / "site" / "import os",
+        tmp_path / "own",
+    )
+    lines = [str(absolute), "relative_src", "", "#commented", "import os", str(unlisted)]
+    (site_dir / "__editable__.pkg.pth").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(fs_isolation.site, "getsitepackages", lambda: [str(site_dir)])
+    monkeypatch.setattr(fs_isolation.site, "ENABLE_USER_SITE", False)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    on_path = [str(path) for path in (absolute, relative, commented, imported)]
+    monkeypatch.setattr(sys, "path", on_path + sys.path)
+
+    paths = worker_read_paths(own)
+    assert absolute in paths and relative in paths
+    assert not {unlisted, commented, imported} & set(paths)
+
+
+def test_worker_read_paths_drop_declared_app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A .pth or PYTHONPATH directory that is the app root, an ancestor, or under app/env or app/settings is dropped."""
+    app_parent, app, settings, env_child, source, off_path, site_dir, own = _make_dirs(
+        tmp_path / "apps",
+        tmp_path / "apps" / "app",
+        tmp_path / "apps" / "app" / "settings",
+        tmp_path / "apps" / "app" / "env" / "x",
+        tmp_path / "src",
+        tmp_path / "off_path",
+        tmp_path / "site",
+        tmp_path / "own",
+    )
+    (site_dir / "app.pth").write_text(f"{app}\n{app_parent}\n", encoding="utf-8")
+    monkeypatch.setattr(fs_isolation.site, "getsitepackages", lambda: [str(site_dir)])
+    monkeypatch.setattr(fs_isolation.site, "ENABLE_USER_SITE", False)
+    declared = [source, settings, env_child, off_path]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(["", *(str(path) for path in declared)]))
+    on_path = [str(path) for path in (app, app_parent, source, settings, env_child)]
+    monkeypatch.setattr(sys, "path", on_path + sys.path)
+
+    paths = worker_read_paths(own, app_root=app)
+    assert source in paths
+    assert not {app, app_parent, settings, env_child, off_path} & set(paths)
+
+
+def test_exposing_root_finds_the_covering_root(tmp_path: Path) -> None:
+    """exposing_root returns the root an app lies beneath, and None for an unrelated root."""
+    app, unrelated, child = _make_dirs(tmp_path / "apps" / "app", tmp_path / "other", tmp_path / "apps" / "app" / "src")
+    assert fs_isolation.exposing_root(app, [unrelated, app.parent]) == app.parent
+    assert fs_isolation.exposing_root(app, [app]) == app
+    assert fs_isolation.exposing_root(app, [unrelated, child]) is None
+
+
+@needs_landlock
+def test_restricted_child_cannot_read_the_app_tree(tmp_path: Path) -> None:
+    """A child restricted with app_root cannot read app/env/.env or app/settings/settings.py but writes its own dir."""
+    assert _run_isolation_child(tmp_path, "app-root") == {
+        "write_own": "ok",
+        "read_env": "PermissionError",
+        "read_settings": "PermissionError",
+    }
+
+
+@needs_landlock
+def test_restrict_filesystem_refuses_an_exposed_app_root(tmp_path: Path) -> None:
+    """With the app root beneath a readable root, restrict_filesystem raises before any Landlock syscall."""
+    assert _run_isolation_child(tmp_path, "app-exposed") == {
+        "refused": "FilesystemIsolationError",
+        "names_app_root": True,
+    }
+
+
+async def test_register_refuses_an_exposed_app_root(
+    repl_output_dir: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """register() raises RuntimeError and creates no pool when a readable root covers conf.BASE_DIR."""
+    readable = tmp_path.resolve() / "readable"
+    monkeypatch.setattr(fs_isolation, "landlock_abi", lambda: 8)
+    monkeypatch.setattr(conf, "BASE_DIR", readable / "app")
+    monkeypatch.setattr(fs_isolation, "worker_read_paths", lambda own_dir, *, app_root=None: [readable])
+    registry = ReplPoolRegistry()
+    try:
+        with pytest.raises(RuntimeError, match="application root"):
+            await registry.register("analyst", _config())
+        assert registry._pools == {}
+        assert not (repl_output_dir.parent / "reports" / "repl_sessions").exists()
+    finally:
+        await registry.shutdown()
+
+
+@needs_landlock
+async def test_registry_worker_cannot_read_the_app_root(repl_output_dir: Path) -> None:
+    """With STATIC_DIR outside BASE_DIR (repl_output_dir), a worker gets PermissionError on BASE_DIR/pyproject.toml."""
+    target = Path(conf.BASE_DIR).resolve() / "pyproject.toml"
+    if not target.is_file():
+        pytest.skip(f"{target} does not exist")
+    registry = ReplPoolRegistry()
+    await registry.register("analyst", _config(), {"setup_code": _PROBE_SETUP})
+    try:
+        async with registry.lease(_key("u1"), "r1") as handle:
+            await handle.execute(f"stolen = probe({str(target)!r})")
+            assert await handle.get_var("stolen") == "PermissionError"
     finally:
         await registry.shutdown()
