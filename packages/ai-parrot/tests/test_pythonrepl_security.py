@@ -305,12 +305,8 @@ class TestAllowlistGateInREPLDataIO:
         # AbstractTool's path-traversal guard requires report_dir under
         # STATIC_DIR/OUTPUT_DIR; the real STATIC_DIR is read-only in the
         # sandboxed worktree, so point the tool's allowed base at tmp_path.
-        monkeypatch.setattr(
-            "parrot.tools.abstract.STATIC_DIR", tmp_path, raising=True
-        )
-        monkeypatch.setattr(
-            "parrot.tools.abstract.OUTPUT_DIR", tmp_path, raising=True
-        )
+        monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path, raising=True)
+        monkeypatch.setattr("parrot.tools.abstract.OUTPUT_DIR", tmp_path, raising=True)
         base = tmp_path / "reports" / "test_io_gate"
         base.mkdir(parents=True, exist_ok=True)
         return base
@@ -327,18 +323,18 @@ class TestAllowlistGateInREPLDataIO:
         target = repl_dir / filename
         tool = PythonREPLTool(report_dir=repl_dir)
         result = tool.execute_sync(code.format(p=target))
-        assert result.startswith(("SecurityError:", "BlockedOperationError:")), (
-            f"Expected a denial prefix, got: {result!r}"
-        )
+        assert result.startswith(
+            ("SecurityError:", "BlockedOperationError:")
+        ), f"Expected a denial prefix, got: {result!r}"
         assert not target.exists(), f"IO side effect escaped the gate: {target}"
 
     def test_repl_blocks_io_data_analysis_profile(self, repl_dir):
         target = repl_dir / "io_gate_da.npy"
         tool = PythonREPLTool(report_dir=repl_dir, policy=data_analysis_profile())
         result = tool.execute_sync(f"import numpy as np; np.save(r'{target}', np.array([1]))")
-        assert result.startswith(("SecurityError:", "BlockedOperationError:")), (
-            f"Expected a denial prefix, got: {result!r}"
-        )
+        assert result.startswith(
+            ("SecurityError:", "BlockedOperationError:")
+        ), f"Expected a denial prefix, got: {result!r}"
         assert not target.exists(), f"IO side effect escaped the gate: {target}"
 
     def test_repl_opt_out_and_safe_compute(self, repl_dir):
@@ -351,9 +347,9 @@ class TestAllowlistGateInREPLDataIO:
         tool = PythonREPLTool(report_dir=repl_dir, policy=policy)
         target = repl_dir / "io_gate_optout.npy"
         result = tool.execute_sync(f"import numpy as np; np.save(r'{target}', np.array([1]))")
-        assert not result.startswith(("SecurityError:", "BlockedOperationError:")), (
-            f"Opt-out write was denied: {result!r}"
-        )
+        assert not result.startswith(
+            ("SecurityError:", "BlockedOperationError:")
+        ), f"Opt-out write was denied: {result!r}"
         assert target.exists(), f"Opt-out write did not happen: {result!r}"
 
         safe = tool.execute_sync("x = sum([1, 2, 3])\nprint(x)")
