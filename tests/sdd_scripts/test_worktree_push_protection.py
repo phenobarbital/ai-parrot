@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from parrot.sdd.scripts import worktree_push_protection as protection
+from parrot.sdd.scripts import worktree_signing as signing
 from parrot.sdd.scripts import worktree_sync
+
+
+def _git_version() -> tuple[int, int]:
+    out = subprocess.run(["git", "--version"], text=True, capture_output=True).stdout.split()[2]
+    major, minor = out.split(".")[:2]
+    return int(major), int(minor)
 
 
 def _run(path: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -168,3 +176,89 @@ def test_status_reports_common_pushurl(
     assert protection.main(["status", str(feature), "--json"]) == worktree_sync.EXIT_OK
     message = json.loads(capsys.readouterr().out)["message"]
     assert "common remote.origin.pushurl is set" in message
+
+
+@pytest.fixture
+def signed_repo(repo: tuple[Path, Path, Path], tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Same as repo but with ssh-format signing configured globally."""
+    if shutil.which("ssh-keygen") is None or _git_version() < (2, 34):
+        pytest.skip("needs ssh-keygen and git >= 2.34 for ssh commit signing")
+    primary, feature, sibling = repo
+    key = tmp_path / "signing_key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    for path in (primary, feature, sibling):
+        _run(path, "config", "gpg.format", "ssh")
+        _run(path, "config", "user.signingkey", str(key))
+        _run(path, "config", "commit.gpgsign", "true")
+    return primary, feature, sibling
+
+
+def test_disable_resigns_before_removing_guard(signed_repo: tuple[Path, Path, Path]) -> None:
+    """Deferred worktree: disable returns the joined message, commits signed, push URL removed (AC4)."""
+    primary, feature, sibling = signed_repo
+
+    # Enable push protection and defer signing
+    assert protection.enable(feature) == "push protection enabled"
+    assert signing.defer_signing(feature) == "commit signing deferred"
+
+    # Make a commit (unsigned due to deferral)
+    (feature / "file.txt").write_text("changed\n", encoding="utf-8")
+    _run(feature, "add", "file.txt")
+    _run(feature, "commit", "-m", "unsigned commit")
+
+    # Verify the commit is not signed
+    unsigned_sha = _run(feature, "rev-parse", "HEAD").stdout.strip()
+    cat = _run(feature, "cat-file", "commit", unsigned_sha)
+    assert "gpgsig" not in cat.stdout
+
+    # Disable should re-sign and remove guard
+    result = protection.disable(feature)
+    assert result.startswith("re-signed")
+    assert "push protection disabled" in result
+
+    # Verify the commit is now signed
+    signed_sha = _run(feature, "rev-parse", "HEAD").stdout.strip()
+    cat = _run(feature, "cat-file", "commit", signed_sha)
+    assert "gpgsig" in cat.stdout
+
+    # Verify push protection is disabled
+    assert not worktree_sync.push_protection_ok(feature)
+
+    # Verify the marker is gone
+    assert not signing._effective_true(feature, signing.SIGNING_DEFERRED_KEY)
+
+
+def test_disable_keeps_guard_when_resign_fails(signed_repo: tuple[Path, Path, Path]) -> None:
+    """Signing failure -> SyncError; remote.origin.pushurl=no_push still effective (AC4)."""
+    primary, feature, sibling = signed_repo
+
+    # Enable push protection and defer signing
+    assert protection.enable(feature) == "push protection enabled"
+    assert signing.defer_signing(feature) == "commit signing deferred"
+
+    # Make a commit (unsigned due to deferral)
+    (feature / "file.txt").write_text("changed\n", encoding="utf-8")
+    _run(feature, "add", "file.txt")
+    _run(feature, "commit", "-m", "unsigned commit")
+
+    # Get HEAD before
+    head_before = _run(feature, "rev-parse", "HEAD").stdout.strip()
+
+    # Point user.signingkey at a missing file to cause signing failure
+    _run(feature, "config", "user.signingkey", "/nonexistent/key")
+
+    # Disable should fail
+    with pytest.raises(worktree_sync.SyncError) as exc:
+        protection.disable(feature)
+    assert exc.value.exit_code == worktree_sync.EXIT_TARGET
+
+    # HEAD should be unchanged
+    head_after = _run(feature, "rev-parse", "HEAD").stdout.strip()
+    assert head_after == head_before
+
+    # Push protection should still be enabled
+    assert worktree_sync.push_protection_ok(feature)
+    assert _pushurls(feature) == ["no_push"]
+
+    # The marker should still be set
+    assert signing._effective_true(feature, signing.SIGNING_DEFERRED_KEY)
