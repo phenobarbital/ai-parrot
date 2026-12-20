@@ -16,7 +16,9 @@ from parrot.tools.pythonrepl import PythonREPLTool
 
 
 @pytest.fixture
-def repl(tmp_path):
+def repl(tmp_path, monkeypatch):
+    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path, raising=True)
+    monkeypatch.setattr("parrot.tools.abstract.OUTPUT_DIR", tmp_path, raising=True)
     return PythonREPLTool(report_dir=tmp_path)
 
 
@@ -184,8 +186,10 @@ class TestAllowlistGateInREPL:
         result = repl.execute_sync("x = sum([1, 2, 3])\nprint(x)")
         assert "6" in result
 
-    def test_custom_policy_accepted(self, tmp_path):
+    def test_custom_policy_accepted(self, tmp_path, monkeypatch):
         """PythonREPLTool accepts a custom policy kwarg."""
+        monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path, raising=True)
+        monkeypatch.setattr("parrot.tools.abstract.OUTPUT_DIR", tmp_path, raising=True)
         custom_policy = data_analysis_profile()
         tool = PythonREPLTool(report_dir=tmp_path, policy=custom_policy)
         assert tool._code_sanitizer.policy is custom_policy
@@ -241,6 +245,44 @@ _WILDCARD_IO_SPELLINGS = [
     "from pandas import *",
 ]
 
+_EXTENDED_IO_NAMES = [
+    "read_fwf",
+    "read_xml",
+    "ExcelFile",
+    "ExcelWriter",
+    "HDFStore",
+    "to_hdf",
+    "to_feather",
+    "to_xml",
+    "to_stata",
+    "to_markdown",
+    "to_html",
+    "to_string",
+    "write_array",
+    "fromtextfile",
+    "open_memmap",
+    "fromregex",
+    "DataSource",
+    "load_library",
+    "dump",
+    "loadmat",
+    "savemat",
+    "write_html",
+    "write_json",
+]
+
+_DOTTED_IO_IMPORTS = [
+    "import numpy.ctypeslib",
+    "import numpy.ctypeslib._internal as native_io",
+    "from numpy import ctypeslib as native_io",
+    "from numpy.ctypeslib import load_library as native_loader",
+    "import scipy.io as scipy_io",
+    "import scipy.io.matlab",
+    "from scipy import io as scipy_io",
+    "from scipy.io import savemat as matrix_writer",
+    "from scipy.io.matlab import savemat as nested_matrix_writer",
+]
+
 
 class TestDataIOGateGaps:
     """FEAT-1061: NumPy file read/write and pandas pickle write are denied
@@ -263,6 +305,32 @@ class TestDataIOGateGaps:
         assert gen.validate(code).is_denied, f"Expected DENY for: {code!r}"
         assert da.validate(code).is_denied, f"Expected DENY for: {code!r}"
 
+    @pytest.mark.parametrize("name", _EXTENDED_IO_NAMES)
+    def test_extended_io_names_and_captured_references_denied(self, gen, da, name):
+        """Every M1 IO name is denied when referenced, even without a call."""
+        code = f"captured = provider.{name}"
+        assert gen.validate(code).is_denied, f"Expected DENY for: {code!r}"
+        assert da.validate(code).is_denied, f"Expected DENY for: {code!r}"
+
+    @pytest.mark.parametrize("code", _DOTTED_IO_IMPORTS)
+    def test_dotted_io_imports_denied(self, gen, da, code):
+        """Native NumPy and SciPy IO regions are denied through every import spelling."""
+        assert gen.validate(code).is_denied, f"Expected DENY for: {code!r}"
+        assert da.validate(code).is_denied, f"Expected DENY for: {code!r}"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "import numpy as np; captured = np.ctypeslib",
+            "import numpy as np; captured = np.ctypeslib.load_library",
+            "import scipy.io as sio; captured = sio.savemat",
+        ],
+    )
+    def test_native_io_attributes_denied(self, gen, da, code):
+        """Native-library and SciPy IO attributes cannot be captured for later use."""
+        assert gen.validate(code).is_denied, f"Expected DENY for: {code!r}"
+        assert da.validate(code).is_denied, f"Expected DENY for: {code!r}"
+
     def test_json_load_denied_but_loads_allowed(self, gen, da):
         """json.load consumes a file-like object — ambiguous under deny_data_io
         and denied; json.loads/dumps stay allowed."""
@@ -276,7 +344,7 @@ class TestDataIOGateGaps:
     def test_opt_out_allows_io_names(self, tmp_path):
         """Explicit opt-out (deny_data_io=False) keeps the IO names usable."""
         policy = PythonExecutionPolicy(
-            allowed_imports=frozenset({"numpy", "pandas", "json"}),
+            allowed_imports=frozenset({"numpy", "pandas", "scipy", "json"}),
             allowed_builtins=frozenset(),
             deny_data_io=False,
         )
@@ -284,12 +352,16 @@ class TestDataIOGateGaps:
         assert san.validate("import numpy as np; np.save('x.npy', np.array([1]))").is_allowed
         assert san.validate("import pandas as pd; pd.DataFrame({'a': [1]}).to_pickle('x.pkl')").is_allowed
         assert san.validate("from numpy import *").is_allowed
+        assert san.validate("import numpy.ctypeslib as native_io").is_allowed
+        assert san.validate("from scipy import io as scipy_io").is_allowed
+        assert san.validate("frame.to_html('x.html')").is_allowed
 
     def test_safe_compute_still_allowed(self, gen, da):
         """Ordinary compute on materialised data stays allowed in both profiles."""
         for san in (gen, da):
             assert san.validate("import numpy as np; np.array([1, 2, 3]).sum()").is_allowed
             assert san.validate("import pandas as pd; pd.DataFrame({'a': [1]}).sum()").is_allowed
+            assert san.validate("import pandas as pd; pd.DataFrame({'a': [1]}).rename(columns={'a': 'b'})").is_allowed
 
 
 class TestAllowlistGateInREPLDataIO:
@@ -345,6 +417,27 @@ class TestAllowlistGateInREPLDataIO:
             ("SecurityError:", "BlockedOperationError:")
         ), f"Expected a denial prefix, got: {result!r}"
         assert not target.exists(), f"IO side effect escaped the gate: {target}"
+
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "import numpy as np; np.lib.format.open_memmap(r'{p}', mode='w+', dtype='uint8', shape=(1,))",
+            "import numpy as np; np.array([1]).dump(r'{p}')",
+            "import pandas as pd; pd.DataFrame({{'a': [1]}}).to_html(r'{p}')",
+            "import scipy.io as sio; sio.savemat(r'{p}', {{'a': [1]}})",
+        ],
+    )
+    @pytest.mark.parametrize("policy_factory", [general_profile, data_analysis_profile])
+    def test_repl_preserves_existing_sentinel_on_denied_write(self, repl_dir, code, policy_factory):
+        """Representative writers are rejected before they can replace existing data."""
+        target = repl_dir / "io_gate_sentinel.txt"
+        target.write_text("original sentinel")
+        tool = PythonREPLTool(report_dir=repl_dir, policy=policy_factory())
+        result = tool.execute_sync(code.format(p=target))
+        assert result.startswith(
+            ("SecurityError:", "BlockedOperationError:")
+        ), f"Expected a denial prefix, got: {result!r}"
+        assert target.read_text() == "original sentinel"
 
     def test_repl_opt_out_and_safe_compute(self, repl_dir):
         """Explicit opt-out executes the write; safe compute and json.loads work."""
