@@ -22,6 +22,7 @@ import pytest
 
 from parrot import conf
 from parrot.tools.repl_worker import fs_isolation
+from parrot.tools.repl_worker import handle as handle_module
 from parrot.tools.repl_worker import registry as registry_module
 from parrot.tools.repl_worker import worker as worker_module
 from parrot.tools.repl_worker.fs_isolation import FilesystemIsolationError, worker_read_paths
@@ -30,6 +31,7 @@ from parrot.tools.repl_worker.registry import ReplPoolRegistry, ReplSessionKey, 
 from parrot.tools.repl_worker.transport import encode_dataframe, unlink_shm
 
 needs_landlock = pytest.mark.skipif(fs_isolation.landlock_abi() < 1, reason="Linux Landlock is unavailable here")
+needs_tsync = pytest.mark.skipif(fs_isolation.landlock_abi() < 8, reason="Landlock TSYNC (ABI 8) is unavailable here")
 
 #: Run by ``python -I -c``: load fs_isolation.py by path (stdlib only), restrict ITSELF, report what still works.
 _RESTRICTED_CHILD = """
@@ -291,7 +293,7 @@ async def test_register_refuses_agent_scope_without_landlock(
 #: Run by "python -I -c": load fs_isolation.py by path, restrict ITSELF against an app tree, report what works.
 #: argv: fs_isolation path, own dir, app dir, mode. TASK-6697 adds thread modes to this script.
 _ISOLATION_CHILD = """
-import importlib.util, json, sys
+import _thread, importlib.util, json, sys
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("fs_isolation_under_test", sys.argv[1])
@@ -308,6 +310,26 @@ def attempt(action):
         return type(exc).__name__
 
 
+def start_native_reader():
+    release = _thread.allocate_lock()
+    release.acquire()
+    started = _thread.allocate_lock()
+    started.acquire()
+    finished = _thread.allocate_lock()
+    finished.acquire()
+    result = {}
+
+    def reader():
+        started.release()
+        release.acquire()
+        result["thread_read"] = attempt((app / "env" / ".env").read_text)
+        finished.release()
+
+    _thread.start_new_thread(reader, ())
+    started.acquire()
+    return release, finished, result
+
+
 if mode == "app-root":
     sys.path[:0] = [str(app), str(app / "settings"), str(app / "agents")]
     module.restrict_filesystem(own, module.worker_read_paths(own, app_root=app), app_root=app)
@@ -322,6 +344,28 @@ elif mode == "app-exposed":
         report = {"refused": None}
     except module.FilesystemIsolationError as exc:
         report = {"refused": type(exc).__name__, "names_app_root": "application root" in str(exc)}
+elif mode == "tsync-native":
+    release, finished, report = start_native_reader()
+    module.restrict_filesystem(own, module.worker_read_paths(own, app_root=app), app_root=app)
+    release.release()
+    finished.acquire()
+elif mode == "old-abi-native":
+    module.landlock_abi = lambda: 7
+    release, finished, thread_result = start_native_reader()
+    try:
+        module.restrict_filesystem(own, module.worker_read_paths(own, app_root=app), app_root=app)
+        report = {"refused": None, "names_native": False}
+    except module.FilesystemIsolationError as exc:
+        report = {"refused": type(exc).__name__, "names_native": "native threads" in str(exc)}
+    release.release()
+    finished.acquire()
+elif mode == "old-abi":
+    module.landlock_abi = lambda: 7
+    module.restrict_filesystem(own, module.worker_read_paths(own, app_root=app), app_root=app)
+    report = {
+        "write_own": attempt(lambda: (own / "written.txt").write_text("ok")),
+        "read_env": attempt((app / "env" / ".env").read_text),
+    }
 else:
     raise SystemExit(f"unknown mode {mode}")
 sys.stdout.write(json.dumps(report))
@@ -441,6 +485,92 @@ def test_restrict_filesystem_refuses_an_exposed_app_root(tmp_path: Path) -> None
         "refused": "FilesystemIsolationError",
         "names_app_root": True,
     }
+
+
+def test_native_thread_caps_depend_on_the_abi() -> None:
+    """ABI 8+ needs no caps; below it the caps are the seven NATIVE_THREAD_CAPS entries."""
+    assert fs_isolation.native_thread_caps(8) == {}
+    assert fs_isolation.native_thread_caps(7) == fs_isolation.NATIVE_THREAD_CAPS
+    assert len(fs_isolation.native_thread_caps(7)) == 7
+    assert fs_isolation.native_thread_caps(7) is not fs_isolation.NATIVE_THREAD_CAPS
+
+
+@needs_tsync
+def test_tsync_confines_a_pre_existing_native_thread(tmp_path: Path) -> None:
+    """On ABI 8+, a thread started before the restriction cannot read outside the worker's paths."""
+    assert _run_isolation_child(tmp_path, "tsync-native") == {"thread_read": "PermissionError"}
+
+
+@needs_landlock
+def test_old_abi_refuses_while_a_native_thread_runs(tmp_path: Path) -> None:
+    """Below ABI 8, a thread invisible to threading makes restrict_filesystem refuse, naming native threads."""
+    assert _run_isolation_child(tmp_path, "old-abi-native") == {
+        "refused": "FilesystemIsolationError",
+        "names_native": True,
+    }
+
+
+@needs_landlock
+def test_old_abi_restricts_a_single_threaded_process(tmp_path: Path) -> None:
+    """Below ABI 8 with no other thread, the restriction applies as before."""
+    assert _run_isolation_child(tmp_path, "old-abi") == {
+        "write_own": "ok",
+        "read_env": "PermissionError",
+    }
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/proc/self/task is Linux-only")
+def test_caps_keep_the_worker_bootstrap_single_threaded(tmp_path: Path) -> None:
+    """With NATIVE_THREAD_CAPS in its environment, a child that builds a WorkerNamespace has exactly one task."""
+    output_dir = tmp_path / "w"
+    code = """
+import os, sys
+from pathlib import Path
+from parrot.tools import abstract as abstract_module
+
+abstract_module.STATIC_DIR = Path(sys.argv[1])
+try:
+    import pandas
+except ImportError:
+    pass
+try:
+    import pyarrow
+except ImportError:
+    pass
+from parrot.tools.repl_worker import worker
+
+output_dir = Path(sys.argv[1]) / "w"
+output_dir.mkdir()
+worker.WorkerNamespace(output_dir=str(output_dir), repl_kwargs={})
+print(len(os.listdir("/proc/self/task")))
+"""
+    env = {**os.environ, **fs_isolation.NATIVE_THREAD_CAPS, "STATIC_DIR": str(tmp_path)}
+    completed = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines()[-1] == "1"
+    assert output_dir.is_dir()
+
+
+def test_spawn_env_is_none_unless_isolated_below_abi_8(monkeypatch: pytest.MonkeyPatch) -> None:
+    """_spawn_env: None for fs_isolation=False and for ABI 8; below ABI 8 the caps plus the inherited environment."""
+    monkeypatch.setenv("FEAT_1065_KEEP", "1")
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "8")
+    monkeypatch.setattr(fs_isolation, "landlock_abi", lambda: 8)
+    assert handle_module._spawn_env(_config()) is None
+    assert handle_module._spawn_env(_config(fs_isolation=True)) is None
+
+    monkeypatch.setattr(fs_isolation, "landlock_abi", lambda: 7)
+    env = handle_module._spawn_env(_config(fs_isolation=True))
+    assert env is not None
+    assert env["FEAT_1065_KEEP"] == "1"
+    assert all(env[name] == value for name, value in fs_isolation.NATIVE_THREAD_CAPS.items())
 
 
 async def test_register_refuses_an_exposed_app_root(

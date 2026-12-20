@@ -35,6 +35,7 @@ import time
 import uuid
 from typing import Any, BinaryIO, Optional
 
+from . import fs_isolation
 from .observer import ProcessObserver, read_proc_cpu_seconds, read_proc_status, read_proc_wchan
 from .protocol import (
     ErrorResponse,
@@ -110,6 +111,27 @@ def probe_process_state(pid: int | None) -> str:
         f"state={fields.get('State', '?')} threads={fields.get('Threads', '?')} "
         f"vmpeak={fields.get('VmPeak', '?')} wchan={wchan} cpu={cpu}"
     )
+
+
+def _spawn_env(config: WorkerConfig) -> dict[str, str] | None:
+    """Return the environment for a Landlock-isolated worker that needs native-pool caps, else None.
+
+    Below Landlock ABI 8 (no TSYNC) an isolated worker refuses to restrict itself while any other thread exists, so
+    it is spawned with fs_isolation.NATIVE_THREAD_CAPS; the caps win over values already in the environment. None
+    means "inherit the host environment unchanged" (every other worker).
+
+    Args:
+        config: The worker's configuration.
+
+    Returns:
+        The full child environment, or None.
+    """
+    if not config.fs_isolation:
+        return None
+    caps = fs_isolation.native_thread_caps(fs_isolation.landlock_abi())
+    if not caps:
+        return None
+    return {**os.environ, **caps}
 
 
 class WorkerBootstrapError(RuntimeError):
@@ -366,12 +388,16 @@ class WorkerHandle:
             if self._repl_kwargs:
                 argv.append(json.dumps(self._repl_kwargs))
 
+            env = _spawn_env(self._config)
+            env_kwargs: dict[str, Any] = {} if env is None else {"env": env}
+
             def _spawn() -> subprocess.Popen:
                 return subprocess.Popen(  # noqa: S603 - trusted, fixed argv; spawn-only per spec
                     argv,
                     pass_fds=(to_worker_r, from_worker_w),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
+                    **env_kwargs,
                 )
 
             spawn_future = loop.run_in_executor(self._executor, _spawn)

@@ -32,6 +32,10 @@ _SUPPORTED_MACHINES = frozenset({"x86_64", "aarch64"})
 _LANDLOCK_CREATE_RULESET_VERSION = 1
 _LANDLOCK_RULE_PATH_BENEATH = 1
 _PR_SET_NO_NEW_PRIVS = 38
+#: landlock_restrict_self() flag (linux/landlock.h, kernel 7.0): apply the new domain to every thread of the process.
+_LANDLOCK_RESTRICT_SELF_TSYNC = 1 << 3
+#: First Landlock ABI that accepts _LANDLOCK_RESTRICT_SELF_TSYNC.
+_TSYNC_MIN_ABI = 8
 
 # Filesystem access rights (linux/landlock.h).
 _EXECUTE = 1 << 0
@@ -48,6 +52,17 @@ _FILE_RIGHTS = _EXECUTE | _WRITE_FILE | _READ_FILE | _TRUNCATE | _IOCTL_DEV
 _READ_RIGHTS = _READ_FILE | _READ_DIR | _EXECUTE
 #: Readable system roots, on top of the interpreter prefixes and declared source directories.
 _SYSTEM_READ_ROOTS = ("/usr", "/lib", "/lib64", "/etc", "/dev/null", "/dev/urandom")
+#: Environment an isolated worker gets at spawn below Landlock ABI 8, so its bootstrap starts no native thread pool
+#: (OpenBLAS/OpenMP/MKL, numexpr, polars/rayon, Arrow's jemalloc background thread).
+NATIVE_THREAD_CAPS: dict[str, str] = {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_MAX_THREADS": "1",
+    "POLARS_MAX_THREADS": "1",
+    "RAYON_NUM_THREADS": "1",
+    "JE_ARROW_MALLOC_CONF": "background_thread:false",
+}
 
 
 class FilesystemIsolationError(RuntimeError):
@@ -266,12 +281,47 @@ def _add_rule(ruleset_fd: int, path: Path, access: int) -> None:
         os.close(fd)
 
 
+def native_thread_caps(abi: int) -> dict[str, str]:
+    """Environment caps an isolated worker needs at spawn on a kernel without TSYNC.
+
+    Args:
+        abi: The kernel's Landlock ABI (:func:`landlock_abi`).
+
+    Returns:
+        ``{}`` when ``abi >= 8`` (TSYNC confines every thread); otherwise a copy of :data:`NATIVE_THREAD_CAPS`.
+    """
+    return {} if abi >= _TSYNC_MIN_ABI else dict(NATIVE_THREAD_CAPS)
+
+
+def _foreign_tasks() -> list[tuple[int, str]]:
+    """Return ``(tid, comm)`` for every thread of this process except the calling one.
+
+    Raises:
+        FilesystemIsolationError: /proc/self/task cannot be listed.
+    """
+    own_tid = threading.get_native_id()
+    try:
+        tids = sorted(int(name) for name in os.listdir("/proc/self/task"))
+    except (OSError, ValueError) as exc:
+        raise FilesystemIsolationError(f"cannot list this process' threads: {exc}") from exc
+    tasks: list[tuple[int, str]] = []
+    for tid in tids:
+        if tid == own_tid:
+            continue
+        try:
+            comm = Path(f"/proc/self/task/{tid}/comm").read_text(encoding="utf-8").strip()
+        except OSError:
+            comm = "?"
+        tasks.append((tid, comm))
+    return tasks
+
+
 def restrict_filesystem(own_dir: Path, readable: Sequence[Path], *, app_root: Path | None = None) -> None:
     """Restrict the CURRENT process: read and write own_dir, read and execute readable, nothing else.
 
-    Landlock binds the calling thread and every thread or process it starts afterwards, so the call is refused while
-    any other Python thread is alive. Call it on the thread that runs untrusted code, after everything that needs
-    wider access has run.
+    On Landlock ABI 8+, TSYNC applies the domain to every thread in the process. Below ABI 8, the call is refused while
+    any other thread exists, including native threads; the Python-thread refusal still runs first. Call it on the
+    thread that runs untrusted code, after everything that needs wider access has run.
 
     Args:
         own_dir: The worker's private directory; it gets every handled right.
@@ -280,8 +330,8 @@ def restrict_filesystem(own_dir: Path, readable: Sequence[Path], *, app_root: Pa
             root.
 
     Raises:
-        FilesystemIsolationError: Another Python thread is alive, Landlock is unavailable, a syscall fails, or the
-            application root lies beneath a readable root.
+        FilesystemIsolationError: Another Python thread is alive, another native thread exists below Landlock ABI 8,
+            Landlock is unavailable, a syscall fails, or the application root lies beneath a readable root.
     """
     if threading.active_count() > 1:
         others = sorted(thread.name for thread in threading.enumerate() if thread is not threading.current_thread())
@@ -289,6 +339,14 @@ def restrict_filesystem(own_dir: Path, readable: Sequence[Path], *, app_root: Pa
     abi = landlock_abi()
     if abi < 1:
         raise FilesystemIsolationError("Linux Landlock is unavailable on this host")
+    tsync = abi >= _TSYNC_MIN_ABI
+    if not tsync:
+        foreign = _foreign_tasks()
+        if foreign:
+            listed = ", ".join(f"{tid}:{comm}" for tid, comm in foreign)
+            raise FilesystemIsolationError(
+                f"native threads would stay unrestricted (Landlock ABI {abi} has no TSYNC): {listed}"
+            )
     own = Path(own_dir).resolve()
     roots = [Path(path).resolve() for path in readable]
     if any(root == own or root in own.parents for root in roots):
@@ -323,9 +381,9 @@ def restrict_filesystem(own_dir: Path, readable: Sequence[Path], *, app_root: Pa
         if _libc().prctl(_PR_SET_NO_NEW_PRIVS, *no_new_privs) != 0:
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))
-        _syscall(_SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0)
+        _syscall(_SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, _LANDLOCK_RESTRICT_SELF_TSYNC if tsync else 0)
     except OSError as exc:
         raise FilesystemIsolationError(f"Landlock refused the worker ruleset: {exc}") from exc
     finally:
         os.close(ruleset_fd)
-    logger.info("fs_isolation: Landlock ABI %d enforced; %d readable roots", abi, len(roots))
+    logger.info("fs_isolation: Landlock ABI %d enforced (tsync=%s); %d readable roots", abi, tsync, len(roots))
