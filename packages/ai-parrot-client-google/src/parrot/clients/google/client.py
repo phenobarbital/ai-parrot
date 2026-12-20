@@ -12,6 +12,7 @@ import re
 import asyncio
 import inspect
 import logging
+import random
 import time
 from pathlib import Path
 import io
@@ -1205,19 +1206,26 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         )
         return any(marker in error_text for marker in capacity_markers)
 
-    def _retry_delay_from_error(self, retry_count: int, error: Union[Exception, str]) -> int:
-        """Compute retry delay using exponential backoff and retryDelay hints."""
+    def _retry_delay_from_error(self, retry_count: int, error: Union[Exception, str]) -> float:
+        """Return the seconds to wait before the next attempt.
+
+        Without a retry policy: the legacy ``min(2 ** n, 60)``. With one: the ``LLMRetryPolicy`` backoff (the formula of
+        ``AbstractClient._wait_with_backoff``), randomized to 50-100% when ``policy.jitter``. A server ``retryDelay`` hint
+        is a floor that is never jittered.
+        """
         error_text = str(error)
         policy = self.retry_policy
+        attempt = max(retry_count, 1)
         if policy is None:
-            delay = min(2 ** max(retry_count, 1), 60)
+            delay = float(min(2**attempt, 60))
         else:
-            delay = int(min(policy.base_delay * policy.backoff_factor ** (max(retry_count, 1) - 1), policy.max_delay))
+            delay = min(policy.base_delay * policy.backoff_factor ** (attempt - 1), policy.max_delay)
+            if policy.jitter:
+                delay *= 0.5 + random.random() * 0.5
         try:
             match = re.search(r"retryDelay.*?(\d+)s", error_text, re.IGNORECASE)
             if match:
-                hinted_delay = int(match.group(1)) + 1
-                delay = max(delay, hinted_delay)
+                delay = max(delay, float(int(match.group(1)) + 1))
         except Exception:
             pass
         return delay
@@ -6980,7 +6988,8 @@ class GoogleGenAIClient(AbstractClient, GoogleGeneration, GoogleAnalysis):
         is True and the model still requests tools after ``_invoke_max_tool_rounds`` rounds, raise
         ``InvokeError`` — an unfinished tool request is never a final answer.
         """
-        chat = self.client.aio.chats.create(model=model)
+        client = await self._ensure_client(model=model)
+        chat = client.aio.chats.create(model=model)
         current_response = await chat.send_message(prompt, config=gen_config)
         self._record_invoke_response_usage(current_response)
         for _ in range(self._invoke_max_tool_rounds):

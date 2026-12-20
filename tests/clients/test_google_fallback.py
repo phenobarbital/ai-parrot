@@ -114,13 +114,46 @@ def test_google_ask_attempts_from_policy():
     assert legacy._retry_delay_from_error(3, "boom") == 8
     assert legacy._retry_delay_from_error(10, "boom") == 60
 
-    policy = LLMRetryPolicy(max_attempts=4, base_delay=3, backoff_factor=2, max_delay=10)
+    policy = LLMRetryPolicy(max_attempts=4, base_delay=3, backoff_factor=2, max_delay=10, jitter=False)
     client = _make_google_client(retry_policy=policy)
     assert client._retry_delay_from_error(1, "boom") == 3
     assert client._retry_delay_from_error(2, "boom") == 6
     assert client._retry_delay_from_error(5, "boom") == 10
     # retryDelay hint (30s -> 31) still wins over the computed backoff
     assert client._retry_delay_from_error(1, "RESOURCE_EXHAUSTED retryDelay: '30s'") == 31
+
+
+def test_google_retry_delay_keeps_fractional_base():
+    """base_delay=0.5 without jitter waits 0.5 s, then 1.0 s (no int truncation)."""
+    from parrot.clients.models import LLMRetryPolicy
+
+    client = _make_google_client(retry_policy=LLMRetryPolicy(base_delay=0.5, backoff_factor=2, jitter=False))
+    assert client._retry_delay_from_error(1, "boom") == 0.5
+    assert client._retry_delay_from_error(2, "boom") == 1.0
+
+
+def test_google_retry_delay_applies_policy_jitter():
+    """With jitter the delay is 50 % (random 0.0) to 100 % (random 1.0) of the backoff."""
+    from unittest.mock import patch
+
+    from parrot.clients.models import LLMRetryPolicy
+
+    client = _make_google_client(retry_policy=LLMRetryPolicy(base_delay=4, backoff_factor=2, max_delay=60))
+    with patch("parrot.clients.google.client.random.random", return_value=0.0):
+        assert client._retry_delay_from_error(1, "boom") == 2.0
+    with patch("parrot.clients.google.client.random.random", return_value=1.0):
+        assert client._retry_delay_from_error(1, "boom") == 4.0
+
+
+def test_google_retry_delay_hint_beats_jitter():
+    """A retryDelay hint is an unjittered floor: '30s' gives 31.0 whatever the jitter draws."""
+    from unittest.mock import patch
+
+    from parrot.clients.models import LLMRetryPolicy
+
+    client = _make_google_client(retry_policy=LLMRetryPolicy(base_delay=3, backoff_factor=2, max_delay=10))
+    with patch("parrot.clients.google.client.random.random", return_value=0.0):
+        assert client._retry_delay_from_error(1, "RESOURCE_EXHAUSTED retryDelay: '30s'") == 31.0
 
 
 def _google_with_failing_chat(**kwargs):
