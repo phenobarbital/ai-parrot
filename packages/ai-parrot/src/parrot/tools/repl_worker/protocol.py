@@ -876,6 +876,9 @@ class WorkerConfig(BaseModel):
     drain_timeout_seconds: float = Field(default=10.0, gt=0, description="Total budget through final kill escalation.")
     #: FEAT-1046: run the worker inside its own output directory, so relative writes by user code stay private.
     chdir_to_output: bool = False
+    #: FEAT-1060: confine the worker with Linux Landlock to its own output directory (read/write) and the Python
+    #: install and system libraries (read) before it reports ready. Set only by ReplPoolRegistry; fails closed.
+    fs_isolation: bool = False
 
     # ------------------------------------------------------------------
     # FEAT-521 — observation, interrupt-before-kill, and memory guardrails.

@@ -17,6 +17,7 @@ from typing import Any, AsyncContextManager, AsyncIterator, Callable, Optional
 
 from pydantic import BaseModel, Field
 
+from . import fs_isolation
 from .handle import WorkerHandle
 from .pool import WorkerPool, WorkerPoolExhaustedError, _telemetry
 from .protocol import WorkerConfig
@@ -223,9 +224,13 @@ class ReplPoolRegistry:
 
     @staticmethod
     def _effective(config: WorkerConfig) -> WorkerConfig:
-        """The settings a shared pool really runs: at most one spare, a private working directory."""
+        """The settings a shared pool really runs: at most one spare, a private, Landlock-confined working directory."""
         return config.model_copy(
-            update={"prewarm_pool_size": min(1, config.prewarm_pool_size), "chdir_to_output": True}
+            update={
+                "prewarm_pool_size": min(1, config.prewarm_pool_size),
+                "chdir_to_output": True,
+                "fs_isolation": True,
+            }
         )
 
     async def register(self, agent: str, config: WorkerConfig, repl_kwargs: Optional[dict[str, Any]] = None) -> None:
@@ -237,7 +242,7 @@ class ReplPoolRegistry:
             repl_kwargs: Trusted ``PythonREPLTool`` settings (``setup_code``) every worker mirrors.
 
         Raises:
-            RuntimeError: The registry is shut down.
+            RuntimeError: The registry is shut down, or the host has no Linux Landlock (agent scope needs it).
             ValueError: Invalid settings, a conflicting live registration, or no
                 private output area can be created (the caller stays on turn scope).
         """
@@ -245,6 +250,10 @@ class ReplPoolRegistry:
             raise ValueError("agent must be a nonempty logical ID")
         if config.max_workers < 0 or config.prewarm_pool_size < 0 or config.idle_ttl_seconds <= 0:
             raise ValueError("REPL worker counts must be 0 or greater and the idle TTL positive")
+        if fs_isolation.landlock_abi() < 1:
+            # FEAT-1060 M3: a shared worker must be confined by the kernel. BotManager catches this RuntimeError
+            # and keeps the agent on turn scope (manager.py:1628-1629).
+            raise RuntimeError("REPL agent scope needs Linux Landlock filesystem isolation; this host has none")
         effective = self._effective(config)
         kwargs = dict(repl_kwargs or {})
         async with self._lock:
