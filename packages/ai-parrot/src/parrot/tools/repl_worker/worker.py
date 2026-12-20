@@ -27,10 +27,13 @@ import logging
 import os
 import signal
 import sys
+import tempfile
 import time
 import types
+from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
+from .fs_isolation import FilesystemIsolationError, restrict_filesystem, worker_read_paths
 from .protocol import (
     ErrorResponse,
     ExecRequest,
@@ -365,6 +368,19 @@ def serve(
     namespace = WorkerNamespace(output_dir=output_dir, repl_kwargs=repl_kwargs)
     if config.chdir_to_output and output_dir:
         os.chdir(output_dir)
+    if config.fs_isolation:
+        # FEAT-1060 M3 (issue:4195069b6453): confine this worker to its own directory BEFORE it reports ready.
+        # setup_code and the namespace bootstrap above ran unrestricted; every request below runs confined.
+        # Fail closed: any error propagates, the process exits without a ready frame, and the host raises
+        # WorkerBootstrapError.
+        if not output_dir:
+            raise FilesystemIsolationError("fs_isolation needs the worker's own output directory")
+        own_dir = Path(output_dir).resolve()
+        os.environ["TMPDIR"] = str(own_dir)
+        os.environ["MPLCONFIGDIR"] = str(own_dir)
+        tempfile.tempdir = str(own_dir)
+        _stage("restricting the filesystem to the worker's own directory (Landlock)")
+        restrict_filesystem(own_dir, worker_read_paths(own_dir))
     # FEAT-500 (G1): announce readiness as the very FIRST frame on the control
     # pipe, once the namespace (framework + pandas import + REPL bootstrap) is
     # fully built. The host refuses to write any request before it has read

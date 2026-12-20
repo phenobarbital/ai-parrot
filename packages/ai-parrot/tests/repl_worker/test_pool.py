@@ -26,11 +26,17 @@ from pydantic import ValidationError
 from parrot import conf
 from parrot.tools.repl_worker import pool as pool_module
 from parrot.tools.repl_worker import registry as registry_module
+from parrot.tools.repl_worker.fs_isolation import landlock_abi
 from parrot.tools.repl_worker.pool import WorkerPool, WorkerPoolExhaustedError
 from parrot.tools.repl_worker.protocol import WorkerConfig
 from parrot.tools.repl_worker.registry import ReplPoolRegistry, ReplSessionKey, ReplWorkerBudget
 
 abstract_module = importlib.import_module("parrot.tools.abstract")
+
+#: FEAT-1060: ReplPoolRegistry.register() refuses agent scope without Linux Landlock.
+needs_landlock = pytest.mark.skipif(
+    landlock_abi() < 1, reason="Linux Landlock unavailable: ReplPoolRegistry refuses agent scope (FEAT-1060)"
+)
 
 
 @pytest.fixture
@@ -1515,6 +1521,7 @@ async def _registry(clock=time.monotonic, **overrides) -> ReplPoolRegistry:
     return registry
 
 
+@needs_landlock
 class TestReplPoolRegistry:
     async def test_register_rejects_conflicts_and_clamps_spares(self, report_dir):
         registry = await _registry(prewarm_pool_size=3)
@@ -1740,6 +1747,7 @@ class TestReplPoolRegistry:
 class TestRegistryHardening:
     """FEAT-1046 ledger fixes: warm reuse, private cwd, revocation, expiry, settings and capacity."""
 
+    @needs_landlock
     async def test_shared_workers_run_in_their_private_directory(self, report_dir):
         registry = await _registry()
         try:
@@ -1748,6 +1756,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_logout_refuses_a_turn_that_has_not_leased_yet(self, report_dir):
         registry = await _registry()
         key = _session_key()
@@ -1762,6 +1771,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_known_expiry_invalidates_and_renewal_replaces_it(self, report_dir):
         registry = await _registry()
         key = _session_key()
@@ -1776,6 +1786,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_setup_code_reaches_shared_workers_and_must_match(self, report_dir):
         registry = ReplPoolRegistry()
         config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
@@ -1793,6 +1804,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_drain_uses_one_budget(self, report_dir):
         registry = await _registry(drain_timeout_seconds=5.0)
         pool = registry._pools["analyst"]
@@ -2001,6 +2013,7 @@ class TestRegistryHardening:
         assert borrowed._pending_slots == set() and process_budget.in_use == 0
 
 
+@needs_landlock
 class TestLeaseRetirement:
     """FEAT-1046 M5b: leased session retirement stays scoped and graceful."""
 
