@@ -1,0 +1,118 @@
+{
+  "feature": "repl-worker-registry-tech-debt",
+  "feature_id": "FEAT-1060",
+  "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-20T00:05:56Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/repl_worker/test_handle.py",
+          "packages/ai-parrot/tests/repl_worker/test_pool.py",
+          "packages/ai-parrot/tests/repl_worker/test_fs_isolation.py",
+          "packages/ai-parrot/tests/repl_worker/test_worker.py",
+          "packages/ai-parrot/tests/repl_worker/test_sandbox_docs.py",
+          "packages/ai-parrot/tests/repl_worker/test_transport.py",
+          "packages/ai-parrot/tests/tools/working_memory/task_memory/test_strict_worker_transport.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:d6e27a00550b46c19daec91e7661b597a7e174e00c343d3452e4df8a37b2a2f8"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6679",
+      "slug": "closed-loop-handle-teardown",
+      "title": "Closed-loop-safe WorkerHandle teardown and close_now()",
+      "feature_id": "FEAT-1060",
+      "feature": "repl-worker-registry-tech-debt",
+      "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: edits only repl_worker/handle.py and tests/repl_worker/test_handle.py, which no other FEAT-1060 task touches.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6679-closed-loop-handle-teardown.md"
+    },
+    {
+      "id": "TASK-6680",
+      "slug": "closed-loop-pool-reclaim",
+      "title": "Reclaim in-flight reservations and shut down pools of closed loops",
+      "feature_id": "FEAT-1060",
+      "feature": "repl-worker-registry-tech-debt",
+      "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6679"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs WorkerHandle.close_now() created by TASK-6679 (repl_worker/handle.py) for _reclaim_closed_loops(); owns pool.py and test_pool.py alone.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6680-closed-loop-pool-reclaim.md"
+    },
+    {
+      "id": "TASK-6681",
+      "slug": "landlock-worker-isolation",
+      "title": "Landlock filesystem isolation for agent-scope REPL workers",
+      "feature_id": "FEAT-1060",
+      "feature": "repl-worker-registry-tech-debt",
+      "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6680"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6680 because both modify tests/repl_worker/test_pool.py (TASK-6680 rewrites the closed-loop registry tests; this task only adds Landlock skip markers to the registry test classes); creates fs_isolation.py and edits protocol.py, worker.py, registry.py and transport.py, which no other FEAT-1060 task edits.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6681-landlock-worker-isolation.md"
+    },
+    {
+      "id": "TASK-6682",
+      "slug": "repl-ac4-amendment-docs",
+      "title": "Amend FEAT-1046 AC4 and document Landlock isolation",
+      "feature_id": "FEAT-1060",
+      "feature": "repl-worker-registry-tech-debt",
+      "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6681"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the Landlock behaviour (fs_isolation.py, WorkerConfig.fs_isolation, registry refusal) created by TASK-6681 in wiki/tools/repl-worker-sandbox.md §7.10.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6682-repl-ac4-amendment-docs.md"
+    }
+  ]
+}
