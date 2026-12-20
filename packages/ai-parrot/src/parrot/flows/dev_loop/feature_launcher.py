@@ -472,6 +472,23 @@ def _worktree_paths(primary: Path) -> list[Path]:
     return [Path(line[len("worktree ") :]) for line in result.stdout.splitlines() if line.startswith("worktree ")]
 
 
+def _repository_roots(primary: Path) -> tuple[Path, ...]:
+    """Resolved primary checkout plus every registered worktree of its repository.
+
+    Calls _worktree_paths once; a path that cannot be resolved is skipped. When Git fails, _worktree_paths
+    returns [] and the result is (primary.resolve(),), which is today's behaviour.
+    """
+    roots: list[Path] = [primary.resolve()]
+    for path in _worktree_paths(primary):
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return tuple(roots)
+
+
 def _brief_frontmatter_key(root: Path, spec: str) -> str | None:
     """Return the ``key:`` of a brief's frontmatter, ``None`` when unreadable or absent."""
     try:
@@ -698,8 +715,8 @@ def _session_path(name: str) -> Path | None:
 def _existing_session(primary: Path, ref: FeatureRef) -> str:
     """Return the session name to use for ``ref``: the new name, or a live legacy session of this repo.
 
-    A legacy ``sdd-<FEAT-ID>`` session is reused only when it was started inside ``primary`` (the feature
-    worktrees live under it); one from another repository is ignored, so it can never be attached to.
+    A legacy ``sdd-<FEAT-ID>`` session is reused only when it was started inside ``primary`` or one of its
+    registered worktrees; one from another repository is ignored, so it can never be attached to.
     """
     name = tmux_session_name(ref.feature_id, ref.slug)
     if tmux_session_exists(name):
@@ -707,7 +724,7 @@ def _existing_session(primary: Path, ref: FeatureRef) -> str:
     legacy = legacy_tmux_session_name(ref.feature_id)
     if tmux_session_exists(legacy):
         path = _session_path(legacy)
-        if path is not None and path.resolve().is_relative_to(primary.resolve()):
+        if path is not None and any(path.resolve().is_relative_to(root) for root in _repository_roots(primary)):
             return legacy
     return name
 
@@ -725,9 +742,9 @@ def tmux_session_exists(name: str) -> bool:
 def live_worker_sessions(primary: Path) -> list[str]:
     """Names (sorted) of this repository's live worker tmux sessions (FEAT-965).
 
-    A session counts when its name starts with ``sdd-``, its start directory is inside ``primary``
-    (``_session_path``) and its pane is not dead (``_dead_worker_status``). No tmux, or no server ⇒ ``[]``.
-    Read-only.
+    A session counts when its name starts with ``sdd-``, its start directory is inside ``primary`` or one
+    of the repository's registered worktrees (``git worktree list``), and its pane is not dead
+    (``_dead_worker_status``). No tmux, or no server ⇒ ``[]``. Read-only.
 
     Args:
         primary: The repository's primary checkout.
@@ -744,7 +761,7 @@ def live_worker_sessions(primary: Path) -> list[str]:
     if result.returncode != 0:
         return []
 
-    primary = primary.resolve()
+    roots = _repository_roots(primary)
     live: list[str] = []
     for name in result.stdout.splitlines():
         name = name.strip()
@@ -754,10 +771,10 @@ def live_worker_sessions(primary: Path) -> list[str]:
         if session_path is None:
             continue
         try:
-            in_primary = session_path.resolve().is_relative_to(primary)
+            in_repository = any(session_path.resolve().is_relative_to(root) for root in roots)
         except OSError:
             continue
-        if in_primary and _dead_worker_status(name) is None:
+        if in_repository and _dead_worker_status(name) is None:
             live.append(name)
     return sorted(live)
 
