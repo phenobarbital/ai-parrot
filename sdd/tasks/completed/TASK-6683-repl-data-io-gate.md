@@ -88,3 +88,9 @@ Implement only in the feature worktree. Verify source contracts and use the shar
 | validation_refs | 1 |
 | fix_commits | 1 |
 | seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 164.7s · Tokens: in 2546350 / out 12347 · Feedback: coder-feedback:8b76a8e4e4eb4131b3610aa2 |
+
+### Feature review (after task closure): done with issues
+
+- Fixed: `match` class patterns bound blocked attributes past the gate (second review-fix commit, pre-existing gap).
+- Open, critical (issue:6f0b8c5c2afd): `tests/repl_worker/test_e2e.py::test_e2e_data_analysis_session` fails because altair `.save` is now denied. Needs an owner decision.
+- Deferred: issue:39da06b861f6 and issue:38437ed5ab1a (file IO outside the listed names), issue:2612a87e2c82 (stale `chart.save` hint).

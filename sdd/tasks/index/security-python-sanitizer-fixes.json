@@ -36,7 +36,7 @@
       "feature_id": "FEAT-1061",
       "feature": "security-python-sanitizer-fixes",
       "spec": "sdd/specs/security-python-sanitizer-fixes.spec.md",
-      "status": "done",
+      "status": "done-with-issues",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
