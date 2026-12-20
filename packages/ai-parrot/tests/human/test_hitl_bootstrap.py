@@ -63,11 +63,11 @@ def test_hitl_audit_documentation_contract() -> None:
     )
     assert checked.returncode == 0, checked.stdout + checked.stderr
     for reference in (
-        "parrot.human.events.HitlLifecycleEvent",
-        "parrot.human.journal.HitlEventJournal",
-        "parrot.human.audit.PostgresHitlAuditSubscriber",
-        "parrot.human.ingress.hitl_message_scope",
-        "parrot.human.manager.HumanInteractionManager",
+        "parrot.human.events",
+        "parrot.human.journal",
+        "parrot.human.audit",
+        "parrot.human.ingress",
+        "parrot.human.manager",
     ):
         assert f"(ref:{reference})" in content
     for section in (

@@ -268,6 +268,7 @@ async def test_resume_forwards_trusted_identity(view, fake_agent, fake_manager, 
 
     trusted = object()
     view._session_identity = AsyncMock(return_value=trusted)
+    view.request = MagicMock()
     suspended = _make_suspended()
     winner = InteractionResult(interaction_id="iid-1", status=InteractionStatus.COMPLETED)
     hitl_resp = {"turn_id": "iid-1", "value": "approved"}
@@ -311,8 +312,11 @@ async def test_resume_forwards_trusted_identity(view, fake_agent, fake_manager, 
             )
 
         assert response.status == 200
-        fake_agent.session.assert_called_once()
-        assert fake_agent.session.call_args.kwargs["authorized_identity"] is trusted
+        # one authorization check before anything is consumed, then the resume itself
+        assert fake_agent.session.call_count == 2
+        for call in fake_agent.session.call_args_list:
+            assert call.kwargs["authorized_identity"] is trusted
+            assert call.kwargs["request"] is view.request
 
 
 @pytest.mark.asyncio

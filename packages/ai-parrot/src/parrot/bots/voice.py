@@ -839,20 +839,28 @@ class VoiceBot(A2AEnabledMixin, BaseBot):
             LiveVoiceResponse with generated audio
         """
         journal = getattr(self, "_hitl_journal", None)
+
+        def build_stream() -> AsyncIterator[LiveVoiceResponse]:
+            return VoiceBot._voice_ask(self, question, session_id=session_id, user_id=user_id, **kwargs)
+
+        scoped = build_stream()
         if journal is not None and current_hitl_message() is None:
             scoped = _stream_in_hitl_scope(
                 journal,
-                lambda: VoiceBot.ask(self, question, session_id=session_id, user_id=user_id, **kwargs),
+                build_stream,
                 question=question,
                 source_agent=self.name,
                 user_id=user_id,
                 session_id=session_id,
             )
-            async with aclosing(scoped):
-                async for response in scoped:
-                    yield response
-            return
+        async with aclosing(scoped):
+            async for response in scoped:
+                yield response
 
+    async def _voice_ask(
+        self, question: str, session_id: Optional[str] = None, user_id: Optional[str] = None, **kwargs
+    ) -> AsyncIterator[LiveVoiceResponse]:
+        """Run one voice turn inside the ingress scope opened by :meth:`ask`."""
         session_id = session_id or str(uuid.uuid4())
         user_id = user_id or "anonymous"
 

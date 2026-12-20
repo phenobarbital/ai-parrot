@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 from fnmatch import fnmatch
 import pytest
+from aiohttp import web
 import pytest_asyncio
 from datetime import datetime, timezone
 from typing import Any
@@ -511,6 +512,45 @@ async def test_failed_identity_hook_allows_a_retry(manager, sus_store, fake_redi
 
     assert response.status == 200
     bot_mock.resume.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_denied_identity_leaves_the_turn_resumable(manager, sus_store, fake_redis, view):
+    """A trusted identity is evaluated with the request, and a denial consumes nothing (FEAT-1058)."""
+    interaction = _make_interaction(interaction_id="iid-denied")
+    await manager._persist_interaction(interaction)
+    await sus_store.save(_make_suspended("iid-denied"), ttl=manager._compute_ttl(interaction))
+    await _record_delivery(fake_redis, interaction_id="iid-denied", delivery_id="delivery-denied")
+
+    session_ctx = MagicMock()
+    session_ctx.__aenter__ = AsyncMock(side_effect=web.HTTPUnauthorized(reason="denied"))
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+    agent = MagicMock()
+    agent.session = MagicMock(return_value=session_ctx)
+    identity, request = MagicMock(), MagicMock()
+    view._session_identity = AsyncMock(return_value=identity)
+    view.request = request
+
+    with patch("parrot.human.get_default_human_manager", return_value=manager):
+        with pytest.raises(web.HTTPUnauthorized):
+            await view._handle_hitl_resume(
+                hitl_response={
+                    "turn_id": "iid-denied",
+                    "value": "yes",
+                    "delivery_id": "delivery-denied",
+                    "response_id": "response-denied",
+                },
+                agent=agent,
+                session_id="sess-1",
+                user_id="user-1",
+                request_session={"user_id": "user-1"},
+            )
+
+    agent.session.assert_called_once_with(
+        session_id="sess-1", user_id="user-1", authorized_identity=identity, request=request
+    )
+    assert await fake_redis.get("hitl:result:iid-denied") is None
+    assert await sus_store.load("iid-denied") is not None
 
 
 @pytest.mark.asyncio

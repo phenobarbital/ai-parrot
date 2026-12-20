@@ -146,7 +146,7 @@ class TestVoiceBotLazyClientWiring:
         assert "_create_llm_client" in src
 
     def test_ask_lazy_creates_client(self):
-        src = _get_voicebot_method("ask")
+        src = _get_voicebot_method("_voice_ask")
         assert "self._llm is None" in src
         assert "_resolve_llm_config" in src
         assert "_create_llm_client" in src

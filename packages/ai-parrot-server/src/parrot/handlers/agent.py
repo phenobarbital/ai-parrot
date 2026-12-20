@@ -2176,6 +2176,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
         # write is one-shot, so a hook failure after it would strand the
         # suspended turn as "already_answered" (FEAT-1058).
         authorized_identity = await self._session_identity()
+        # session() evaluates an identity only when it can reach the app, so
+        # hand it the request, and let a denial surface before anything is consumed.
+        identity_kwargs: Dict[str, Any] = {"authorized_identity": authorized_identity}
+        if authorized_identity is not None:
+            identity_kwargs["request"] = self.request
+            async with agent.session(session_id=session_id, user_id=user_id, **identity_kwargs):
+                pass
 
         # ── 6. Record the response in the HITL ledger ─────────────────────
         response_type: "InteractionType" = interaction_alive.interaction_type
@@ -2284,7 +2291,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 async with agent.session(
                     session_id=suspended.session_id,
                     user_id=suspended.user_id or user_id,
-                    authorized_identity=authorized_identity,
+                    **identity_kwargs,
                 ) as bot:
                     ai_message = await bot.resume(
                         session_id=suspended.session_id,
@@ -2304,7 +2311,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
                     async with agent.session(
                         session_id=suspended.session_id,
                         user_id=suspended.user_id or user_id,
-                        authorized_identity=authorized_identity,
+                        **identity_kwargs,
                     ) as bot:
                         ai_message = await bot.resume(
                             session_id=suspended.session_id,

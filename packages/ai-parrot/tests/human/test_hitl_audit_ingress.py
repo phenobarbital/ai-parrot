@@ -461,6 +461,7 @@ class TestAgentTalkIngress:
         from parrot.handlers.agent import AgentTalk
 
         request = SimpleNamespace(
+            app={},
             match_info={"agent_id": "agent:reviewer"},
             session={"user_id": authenticated_user_id},
         )
@@ -776,7 +777,9 @@ class TestAgentTalkIngress:
         assert recorder is not None
         assert recorder.writes[0] == b"started"
         assert recorder.writes[1].startswith(b"\n\x00")
-        assert b"stream audit unavailable" in recorder.writes[1]
+        # the wire never carries the internal exception text
+        assert b"Internal streaming error" in recorder.writes[1]
+        assert b"stream audit unavailable" not in recorder.writes[1]
         assert recorder.eof is True
         assert stream_bot.calls == 1
 
