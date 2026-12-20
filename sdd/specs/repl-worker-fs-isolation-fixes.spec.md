@@ -56,8 +56,9 @@ right before its ready frame. The FEAT-1060 review filed two major vulnerabiliti
 
 ## 2. Scope and worktree
 
-One worktree from `origin/dev`, two modules applied in order. M2 depends on M1 because both edit `fs_isolation.py`,
-`test_fs_isolation.py` and the wiki page.
+One worktree from `origin/dev`, two modules applied in order. M2 depends on M1 because both edit `fs_isolation.py`
+and `test_fs_isolation.py`. Because `docs.policy` is `required`, one documentation task after both delivers the wiki
+edits described under M1 and M2, together with a content check in `test_sandbox_docs.py`.
 
 Unchanged: turn-scope workers (`fs_isolation=False`), the code gate, the Python-thread refusal in
 `restrict_filesystem()` (it still runs first), the own-directory grant, the `/dev/shm` file rule and `/dev/null`.
@@ -81,13 +82,16 @@ issue:c21bdf08449d
   - `worker_read_paths(own_dir, *, app_root=None)`. Candidates, in this order:
     1. `sys.prefix`, `sys.base_prefix`, `sys.exec_prefix`;
     2. each `sys.path` entry (a `str` naming an existing directory) that is equal to or beneath one of those prefixes;
-    3. each directory from `_pth_directories()` that is also on `sys.path` (both sides resolved);
+    3. each operator-declared directory that is also on `sys.path` (both sides resolved): a directory from
+       `_pth_directories()` (editable installs), or one named in the `PYTHONPATH` environment variable (split on
+       `os.pathsep`). A child started with `python -I` has no `PYTHONPATH` entries on `sys.path`, so none are granted.
     4. `_SYSTEM_READ_ROOTS`.
 
     Any other `sys.path` entry is never granted: the cwd or script entry, `BASE_DIR`, `settings/`, `agents/`,
     `plugins/`. The existing rule still drops a candidate that is equal to or an ancestor of `own_dir`. New rule: when
-    `app_root` is given, a category-3 candidate that is equal to or an ancestor of `app_root` is dropped, with a debug
-    log. Results stay resolved, existing, de-duplicated and in candidate order.
+    `app_root` is given, a category-3 candidate is dropped, with a debug log, when it is equal to or an ancestor of
+    `app_root`, or equal to or beneath `app_root/env` or `app_root/settings` (the directories the issue names).
+    Results stay resolved, existing, de-duplicated and in candidate order.
   - New `_pth_directories()`: for each directory in `site.getsitepackages()`, plus `site.getusersitepackages()` when
     `site.ENABLE_USER_SITE` is true, read every `*.pth` file in sorted order. Skip blank lines, lines starting with
     `#`, and lines starting with `import` followed by a space or tab. Resolve a relative line against the site
@@ -195,6 +199,7 @@ simulated with `_thread.start_new_thread`: it is a real OS thread that `threadin
 | non-provenance entries dropped | M1 | with `sys.path` monkeypatched to hold `tmp/app`, `tmp/app/settings`, `tmp/app/agents`, `tmp/app/plugins` and `own = tmp/ext_static/w1`, `worker_read_paths(own, app_root=tmp/app)` grants none of them |
 | .pth directories granted | M1 | `site.getsitepackages` monkeypatched to a tmp site directory with `ENABLE_USER_SITE` false. Its `.pth` holds an absolute directory, a relative one, an `import os` line and a comment. Both directories on `sys.path` are granted; a `.pth` directory that is not on `sys.path` is not |
 | .pth app root dropped | M1 | a `.pth` directory equal to `app_root`, or an ancestor of it, is not granted |
+| PYTHONPATH directories | M1 | with `PYTHONPATH` monkeypatched to name `tmp/src`, `tmp/app/settings` and `tmp/app/env/x`, all on `sys.path`, only `tmp/src` is granted (`app_root=tmp/app`); a `PYTHONPATH` directory that is not on `sys.path` is not granted |
 | exposing_root | M1 | returns the covering root for an app beneath a root, and `None` otherwise |
 | app root unreadable in a child | M1 | the child puts `tmp/app` (with `env/.env` and `settings/settings.py`) on its `sys.path`, restricts with `worker_read_paths(own, app_root=app)` and `app_root=app`, and reports `PermissionError` for both files while writing its own directory still works |
 | exposed app root refused | M1 | in a child, `restrict_filesystem(own, [tmp], app_root=tmp/app)` raises `FilesystemIsolationError` |
@@ -232,8 +237,9 @@ main checkout's read-only `static/`. Tests that need an output directory therefo
 
 - [ ] An agent-scope worker cannot read `BASE_DIR`, `BASE_DIR/settings`, `BASE_DIR/agents`, `BASE_DIR/plugins` or
   `BASE_DIR/env` when `STATIC_DIR` lies outside `BASE_DIR` (c21bdf08449d).
-- [ ] Granted read roots are the interpreter prefixes, `sys.path` directories beneath them, editable-install directories
-  declared by `.pth` files, and the system roots. No other `sys.path` entry is granted (c21bdf08449d).
+- [ ] Granted read roots are the interpreter prefixes, `sys.path` directories beneath them, `sys.path` directories
+  declared by `.pth` files or named in `PYTHONPATH` (never the app root, an ancestor of it, or its `env/` or
+  `settings/` trees), and the system roots. No other `sys.path` entry is granted (c21bdf08449d).
 - [ ] When the app root lies beneath a readable root, `register` raises `RuntimeError` (the agent stays on turn scope)
   and a worker refuses to restrict itself, before any Landlock syscall.
 - [ ] On Landlock ABI 8+, every thread of the worker, including native threads started before the call, is confined
@@ -307,3 +313,4 @@ No new packages. Risks:
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-20 | agent:sdd-fix:ce11575f | From issue:c21bdf08449d and issue:4ac999aa6abd (/sdd-fix, `fixgroup:50398db80817`); adds the app-root-beneath-a-readable-root case found while writing it |
+| 0.2 | 2026-12-20 | agent:sdd-fix:ce11575f | Task decomposition: grant `PYTHONPATH` directories like `.pth` ones and drop `env/`/`settings/` beneath the app root; wiki edits move to one documentation task |
