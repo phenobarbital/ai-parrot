@@ -41,14 +41,14 @@
       "feature_id": "FEAT-1065",
       "feature": "repl-worker-fs-isolation-fixes",
       "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: first task; edits fs_isolation.py, worker.py, registry.py and test_fs_isolation.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T10:53:31+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6696-fs-isolation-app-root-grants.md"
     },
@@ -59,7 +59,7 @@
       "feature_id": "FEAT-1065",
       "feature": "repl-worker-fs-isolation-fixes",
       "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -68,7 +68,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6696: both modify fs_isolation.py (restrict_filesystem) and test_fs_isolation.py, and this task extends the _ISOLATION_CHILD script and _run_isolation_child helper TASK-6696 creates; owns handle.py alone.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T10:53:31+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6697-landlock-native-threads.md"
     },
@@ -79,7 +79,7 @@
       "feature_id": "FEAT-1065",
       "feature": "repl-worker-fs-isolation-fixes",
       "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -89,7 +89,7 @@
       "parallel": true,
       "parallelism_notes": "Documents exposing_root/worker_read_paths(app_root=) from TASK-6696 and NATIVE_THREAD_CAPS/TSYNC from TASK-6697 in wiki §7.10; owns the wiki page and test_sandbox_docs.py alone.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T10:53:31+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6698-fs-isolation-fixes-docs.md"
     }
