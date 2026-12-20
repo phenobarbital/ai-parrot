@@ -15,6 +15,7 @@ from sqlglot import exp
 
 from parrot.knowledge.ontology.guarded_tools import (
     GuardFactory,
+    NamedGuard,
     SourceUnavailable,
     ToolBuildRequest,
     ToolkitFactory,
@@ -60,6 +61,41 @@ _JQL_DATE_BOUND = re.compile(
     re.IGNORECASE,
 )
 _JQL_MAX_DAYS = 31
+
+_FINANCE_SQL_FUNCTIONS: tuple[type[exp.Func], ...] = (
+    exp.Sum,
+    exp.Count,
+    exp.Avg,
+    exp.Min,
+    exp.Max,
+    exp.Round,
+    exp.Abs,
+    exp.Coalesce,
+    exp.Nullif,
+    exp.Cast,
+    exp.Extract,
+    exp.TimestampTrunc,
+    exp.DateTrunc,
+    exp.TimeToStr,
+    exp.Upper,
+    exp.Lower,
+    exp.Case,
+    exp.If,
+    exp.CurrentDate,
+)
+"""SQL functions a finance summary may use; row-packing aggregates and file/remote readers are refused."""
+
+
+def _check_sql_functions(tree: exp.Expression) -> None:
+    """Refuse every SQL function outside the finance allowlist, including functions sqlglot does not model."""
+    for node in tree.find_all(exp.Func):
+        if isinstance(node, exp.Connector) or isinstance(node, _FINANCE_SQL_FUNCTIONS):
+            continue
+        if isinstance(node, exp.Anonymous):
+            name = node.name
+        else:
+            name = node.sql(dialect="postgres").split("(", 1)[0].strip()
+        raise PermissionError(f"Access denied: SQL function {name.upper()} is not allowed in finance queries.")
 
 
 def _jql_conjuncts(jql: str) -> list[str] | None:
@@ -152,6 +188,7 @@ def _cap_sql_rows(sql: str, max_rows: int) -> str:
         raise ValueError("sql could not be parsed.") from None
     if not isinstance(tree, exp.Query):
         raise PermissionError("Access denied: only read-only SELECT queries are allowed.")
+    _check_sql_functions(tree)
     limit = tree.args.get("limit")
     value = limit.expression if isinstance(limit, exp.Limit) else None
     if isinstance(value, exp.Literal) and value.is_int and int(value.this) <= max_rows:
@@ -239,12 +276,10 @@ def company_toolkit_factories(config: CompanyAgentConfig, assets_dir: Path) -> d
 
 
 def company_guard_factories() -> dict[str, GuardFactory]:
-    """Named guards the company ontology references: ``readonly_sql`` and ``jql_projects``."""
+    """Build the ``readonly_sql``, ``jql_projects`` and ``workforce_scope`` named guards."""
 
-    def _readonly_sql(
-        grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
-    ) -> Callable[[dict[str, Any]], None]:
-        del grant, principal
+    def _readonly_sql(grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal) -> NamedGuard:
+        del grant
         max_rows = max((policy.max_rows for policy in policies), default=1)
 
         def _check(kwargs: dict[str, Any]) -> None:
@@ -259,7 +294,26 @@ def company_guard_factories() -> dict[str, GuardFactory]:
             _validate_readonly_sql(sql)
             kwargs["sql"] = _cap_sql_rows(sql, max_rows)
 
-        return _check
+        def _check_rows(kwargs: dict[str, Any], result: Any) -> None:
+            del kwargs
+            if isinstance(result, dict) and "error" in result:
+                return
+            if not isinstance(result, dict):
+                raise PermissionError("Access denied: the finance result has an unexpected shape.")
+            shape = result.get("shape")
+            total = shape.get("rows") if isinstance(shape, dict) else None
+            if isinstance(total, int) and total > max_rows:
+                raise PermissionError(f"Access denied: the finance result exceeds the policy limit of {max_rows} rows.")
+            rows = result.get("data") if result.get("complete") else result.get("sample_rows")
+            for row in rows or []:
+                if not isinstance(row, dict):
+                    raise PermissionError("Access denied: the finance result has an unexpected row shape.")
+                if "tenant_id" in row and row["tenant_id"] != principal.tenant_id:
+                    raise PermissionError("Access denied: the finance result holds rows of another tenant.")
+                if any(isinstance(value, (list, dict)) for value in row.values()):
+                    raise PermissionError("Access denied: the finance result packs rows into one value.")
+
+        return NamedGuard(arguments=_check, result=_check_rows)
 
     def _jql_projects(
         grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal
@@ -290,7 +344,41 @@ def company_guard_factories() -> dict[str, GuardFactory]:
 
         return _check
 
-    return {"readonly_sql": _readonly_sql, "jql_projects": _jql_projects}
+    def _workforce_scope(grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal) -> NamedGuard:
+        del grant, principal
+        max_rows = max((policy.max_rows for policy in policies), default=1)
+
+        def _check(kwargs: dict[str, Any], result: Any) -> None:
+            records = [result] if isinstance(result, dict) else result
+            if not isinstance(records, list) or len(records) > max_rows:
+                raise PermissionError(
+                    f"Access denied: the workforce result exceeds the policy limit of {max_rows} records."
+                )
+            employee_id = kwargs.get("employee_id")
+            for record in records:
+                if (
+                    not isinstance(record, dict)
+                    or record.get("synthetic") is not True
+                    or record.get("source") != "demo_workforce"
+                ):
+                    raise PermissionError("Access denied: the workforce result lacks synthetic provenance.")
+                if employee_id is not None and record.get("employee_id", employee_id) != employee_id:
+                    raise PermissionError("Access denied: the workforce result crosses the requested employee.")
+                nested = record.get("records")
+                if nested is None:
+                    continue
+                if not isinstance(nested, list) or len(nested) > max_rows:
+                    raise PermissionError(
+                        f"Access denied: the workforce result exceeds the policy limit of {max_rows} records."
+                    )
+                if employee_id is not None and any(
+                    not isinstance(item, dict) or item.get("employee_id") != employee_id for item in nested
+                ):
+                    raise PermissionError("Access denied: the workforce result crosses the requested employee.")
+
+        return NamedGuard(result=_check)
+
+    return {"readonly_sql": _readonly_sql, "jql_projects": _jql_projects, "workforce_scope": _workforce_scope}
 
 
 __all__ = [
