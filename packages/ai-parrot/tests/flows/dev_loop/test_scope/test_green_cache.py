@@ -233,3 +233,17 @@ def test_a_target_edited_while_it_ran_is_not_recorded(git_repo):
 
     _green(git_repo, plan, launched=gc.target_keys(git_repo, plan))
     assert gc.filter_cached(git_repo, plan, namespace=NS).cached == (TEST,)
+
+
+def test_a_changed_file_the_test_reads_is_a_miss(git_repo):
+    """A tracked document named by the test is a cache input (issue:664d284ee42e)."""
+    (git_repo / "wiki").mkdir()
+    (git_repo / "wiki/page.md").write_text("before\n")
+    (git_repo / TEST).write_text('PAGE = ("wiki", "page.md")\n\ndef test_v():\n    pass\n')
+    _git(git_repo, "add", "-A")
+    plan = _plan(git_repo, TEST)
+    _green(git_repo, plan)
+    assert gc.filter_cached(git_repo, _plan(git_repo, TEST), namespace=NS).cached == (TEST,)
+
+    (git_repo / "wiki/page.md").write_text("after\n")
+    assert gc.filter_cached(git_repo, _plan(git_repo, TEST), namespace=NS).cached == ()
