@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-19T10:23:20Z",
-  "completed_at": null,
+  "completed_at": "2026-12-20T18:36:18+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -49,16 +49,17 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "test-only: test_human_node.py and the openai multiround-usage test; no other task touches either file",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6647-stale-hitl-and-openai-tests.md"
+      "started_at": "2026-12-20T18:02:52+00:00",
+      "completed_at": "2026-12-20T18:14:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6647-stale-hitl-and-openai-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6648",
@@ -67,16 +68,17 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "owns tool_loop_guard.py, clients/base.py, bots/abstract.py, bots/data.py, tools/manager.py and their three tests; first writer of google client.py (TASK-6649 follows)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6648-tool-efficiency-public-surface.md"
+      "started_at": "2026-12-20T18:02:52+00:00",
+      "completed_at": "2026-12-20T18:14:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6648-tool-efficiency-public-surface.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6649",
@@ -85,7 +87,7 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -94,9 +96,10 @@
       "parallel": true,
       "parallelism_notes": "needs TASK-6648 first: both edit packages/ai-parrot-client-google/src/parrot/clients/google/client.py (TASK-6648 adds _close_efficiency_round_and_stop)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6649-google-invoke-client-and-retry-delay.md"
+      "started_at": "2026-12-20T18:02:52+00:00",
+      "completed_at": "2026-12-20T18:21:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6649-google-invoke-client-and-retry-delay.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6650",
@@ -105,16 +108,17 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "owns clients/openai_base.py and test_openai_base_max_iterations.py; no other task touches either file",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6650-round-limit-single-final-instruction.md"
+      "started_at": "2026-12-20T18:02:52+00:00",
+      "completed_at": "2026-12-20T18:21:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6650-round-limit-single-final-instruction.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6651",
@@ -123,16 +127,17 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "owns knowledge/ontology/guarded_tools.py, test_guarded_tools.py and wiki/knowledge/ontology-governed-operations.md",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6651-ontology-result-guards.md"
+      "started_at": "2026-12-20T18:02:52+00:00",
+      "completed_at": "2026-12-20T18:28:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6651-ontology-result-guards.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6652",
@@ -141,7 +146,7 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -150,9 +155,10 @@
       "parallel": true,
       "parallelism_notes": "needs NamedGuard and PolicyGuardedTool result_guards from TASK-6651 (packages/ai-parrot/src/parrot/knowledge/ontology/guarded_tools.py)",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6652-company-finance-workforce-result-guards.md"
+      "started_at": "2026-12-20T18:02:52+00:00",
+      "completed_at": "2026-12-20T18:36:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6652-company-finance-workforce-result-guards.md",
+      "verification": "verified"
     }
   ]
 }

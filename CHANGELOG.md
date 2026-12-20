@@ -7,15 +7,88 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+---
+
+## [3.1.0] — 2026-12-20 — Semantic data access, Landlock-confined REPL workers, leaner agent-server startup
+
 ### Added
+- **Semantic data access** (FEAT-1049, `ai-parrot-semantic`): an agent declares a semantic model in its existing
+  dataset configuration (local alias, catalog reference, optional default query). Using it requires the catalog
+  publication and every physical table in the model graph for the current subject and tenant. Discovery lists only
+  declared, authorized models and visible members, and actual and saved queries pass the same checks. Credential
+  targets and the final SQL are verified at dispatch and audited. Governed results materialize through
+  `DatasetManager`, with permission rechecks that drop stale or cross-subject frames, in the REPL too. See
+  `wiki/tools/semantic-layer.md`.
+- **REPL worker pool lifecycle** (FEAT-1046, FEAT-1060): a private pool closes at its last consumer on every exit
+  path, under a process-wide worker budget. Opt-in per-agent shared pools (`PYTHON_REPL_POOL_SCOPE=agent` or the
+  agent's `repl_pool_scope`) are leased per session and confined with Landlock. Shutdown is supervised with a drain
+  budget, pools of closed event loops are reclaimed, and an opt-in tool (`enable_repl_retirement_tool`) lets an
+  authorized LLM retire its own worker.
 - `OdooFieldServiceToolkit`: field-service activities (OCA `fieldservice_activity`). `get_fso_detail` returns the
   order's activities and pending required ones; `complete_fso` refuses before approval while a required activity
   would stay open and accepts `activity_ids` to complete them under the same approval; new
   `complete_fso_activities` tool. Activity writes are read back and attributed to the representative's Odoo user.
+- `FileEnvelope.photo_uuid` (FEAT-1045, `parrot-formdesigner`): optional client-generated UUID, published in the
+  JSON schema (`format: uuid`) and format-checked at submit for every upload shape.
+- `AgentTalk` gets a read-only journal, and the authorized host identity is propagated at session entry on every
+  request path (FEAT-1058). Dataset refresh status is exposed, turn summaries are typed and the first AgentTalk
+  chunk is timed (FEAT-1057).
+- `export_chart` helper in the REPL, so chart export keeps working under the file-IO gate (FEAT-1061).
+- Settings to cut agent-server startup memory (`docs/config.md`): `PARROT_INJECTION_DETECTION_ENABLED`
+  (process-wide off switch for prompt-injection detection, on by default), `PARROT_INJECTION_ONNX_DIR`
+  (memory-mapped ONNX export of the classifier, ~570 MB of extra disk), `SKILL_EMBEDDING_MODEL`,
+  `PYTHON_REPL_MAX_WORKERS`, `PYTHON_REPL_PREWARM_WORKERS`, `PYTHON_REPL_IDLE_TTL_SECONDS`. Startup RSS of a
+  two-agent app went from 2,247 MB to 1,870 MB (1,423 MB with detection off).
 - `DatabaseQueryToolkit` and `QuerySourceToolkit` log a startup warning when no `data_catalog` is
   configured (every call is denied since 3.0.0).
+- SDD tooling: `parrot sdd spec-ladder check`, run before the manual Lean Review in `/sdd-spec` (FEAT-909); a
+  cheap-tier utility seat for `sdd-coder` with routing bands derived from measured evidence (FEAT-1047); recovery
+  metrics in `delivery_report` and one reviewed recovery handoff per task (FEAT-1050, FEAT-1055); portable Jira and
+  QA instructions for the SDD agents (FEAT-1054); worktree commit signing and tmux env transport for the dev-loop
+  launcher (FEAT-1059).
+
+### Changed
+- **REPL file-IO gate** (FEAT-1061, FEAT-1066): the categorical deny now covers NumPy, pandas, SciPy and Plotly
+  file APIs (`save`, `load`, `savetxt`, `genfromtxt`, `tofile`, `fromfile`, `to_pickle`, `memmap`,
+  `open_memmap`, `fromregex`, `DataSource`, `ndarray.dump`, pandas writers such as `ExcelWriter`/`HDFStore`),
+  including aliased and wildcard imports. Served REPL report HTML is sandboxed.
+- **Private (turn-scope) REPL workers are confined by Landlock** (FEAT-1065, FEAT-1066) to their own directory under
+  `static/reports/repl_sessions/<session id>`. Read roots are granted by provenance; the application root and its
+  `env/`, `settings/`, `agents/` and `plugins/` trees are never readable. `PARROT_REPL_REPORT_RETENTION_DAYS`
+  (default 30) prunes unused session directories.
+- Idle REPL pools now stop their prewarmed spares once unused for the TTL.
+- Routing runs after `BeforeInvokeEvent`, so a failed route no longer leaves an orphan `InvokeFailedEvent`; direct
+  clarification replies are stored before they return (FEAT-1056).
+- `AgentTalk` preserves HTTP errors (410/503) and records a paused turn's status before finishing (FEAT-1058).
+- `DatasetManager.seed_public_snapshot` is no longer exposed as an LLM tool, even with `expose_admin_tools=True`
+  (FEAT-1063).
+- SDD: a repository without its own `.agent/rules/codebase-conventions.md` no longer receives ai-parrot's
+  conventions (FEAT-1042); installs work in other repositories (project-venv rung, coder gate fails closed,
+  FEAT-1043); the `sdd-worker` coder fallback gate uses a fail-closed Bash allowlist (FEAT-1064).
+
+### Fixed
+- Data catalog: `DataCatalog.from_config()` shares one `PgCatalogStore` per DSN and pools its connections, so
+  scoped `BotManager` instances borrow the startup snapshot cache instead of rebuilding it, and adoption no longer
+  opens a connection per read.
+- GraphIndex: Postgres extension bootstrap takes one database-wide lock and is race-safe across tenants; extension
+  failures are reported instead of hidden by an `asyncpg` `NameError` (FEAT-1062).
+- Skills: shared encoder pins and borrowing, clean store setup, agent identity and routing trust boundary; a rebuild
+  fail-open deadlock is fixed and trigger conflicts are reported at load (FEAT-1053).
+- `AgentTalk` streams no longer drop DataFrame payloads when normalizing labels (FEAT-1058). Catalog loading is
+  bounded and adopted frames are isolated from shared snapshots (FEAT-1057).
+- Experience index: generation publishing resumes, and wiki federation opens generation-published stores read-only.
+- SDD: `migrate-index` honours `sdd/config.json` and the spec frontmatter (FEAT-1041); `finalize_task` accepts a
+  review recorded after the task commit and the merge gate resolves `ruff` like the lint gate (FEAT-1052).
 
 ### Upgrade notes
+- **Breaking — `PythonREPLTool` workers require Linux Landlock.** In the default `worker` execution mode the tool
+  (and `PythonPandasTool`, used by `PandasAgent`) refuses to start its pool unless the host provides Landlock:
+  Linux 5.13+ on x86_64 or aarch64, not blocked by a seccomp profile. macOS, Windows and older kernels raise
+  `RuntimeError`. For trusted code only, use `execution_mode="inprocess"` or
+  `PYTHON_REPL_EXECUTION_MODE=inprocess` (no OS sandbox). Below Landlock ABI 8 (Linux < 7.0), a worker whose
+  `setup_code` starts a native thread pool (polars, for example) fails its bootstrap.
+- Generated REPL code can no longer write or read files through the NumPy/pandas/SciPy/Plotly APIs above; export
+  charts with `export_chart`.
 - **Breaking — `ai-parrot-loaders[audio]` no longer installs WhisperX.** `whisperx` moved out of the
   `audio` extra (and so out of `all`) into its own `whisperx` extra: `whisperx==3.8.7rc1` contradicts
   the torch>=2.10 security floor and requires `pyannote-audio>=4` (whose `lightning` dependency was

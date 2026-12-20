@@ -839,6 +839,14 @@ class OpenAIBaseClient(AbstractClient):
                     **selected_args,
                 )
             except BudgetExhausted:
+                # Finalization owns the final-answer instruction: drop the round-limit one this request
+                # appended, so the final request carries the sentence once (FEAT-1051 P5).
+                if (
+                    terminal_request
+                    and messages
+                    and messages[-1] == {"role": "user", "content": ROUND_LIMIT_INSTRUCTION}
+                ):
+                    messages.pop()
                 # Collect partial text from messages
                 partial_text = ""
                 for msg in messages:
@@ -1238,6 +1246,8 @@ class OpenAIBaseClient(AbstractClient):
 
         turn_id = str(uuid.uuid4())
 
+        # Set before the first completion on purpose: the resumed call's first wire request is round 1 of a
+        # budgeted call, the same frame ask() sets before its first request.
         _BUDGET_CALL_CTX.set({"call_id": str(uuid.uuid4()), "round_number": 1, "phase": "work"})
 
         response = await self._chat_completion(model=model_str, messages=messages, use_tools=True)

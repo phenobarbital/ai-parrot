@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-20T00:05:56Z",
-  "completed_at": null,
+  "completed_at": "2026-12-20T02:51:59+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,16 +43,17 @@
       "feature_id": "FEAT-1060",
       "feature": "repl-worker-registry-tech-debt",
       "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: edits only repl_worker/handle.py and tests/repl_worker/test_handle.py, which no other FEAT-1060 task touches.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6679-closed-loop-handle-teardown.md"
+      "started_at": "2026-12-20T00:33:31+00:00",
+      "completed_at": "2026-12-20T00:53:02+00:00",
+      "file": "sdd/tasks/completed/TASK-6679-closed-loop-handle-teardown.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6680",
@@ -61,7 +62,7 @@
       "feature_id": "FEAT-1060",
       "feature": "repl-worker-registry-tech-debt",
       "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,9 +71,10 @@
       "parallel": true,
       "parallelism_notes": "Needs WorkerHandle.close_now() created by TASK-6679 (repl_worker/handle.py) for _reclaim_closed_loops(); owns pool.py and test_pool.py alone.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6680-closed-loop-pool-reclaim.md"
+      "started_at": "2026-12-20T00:33:31+00:00",
+      "completed_at": "2026-12-20T01:57:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6680-closed-loop-pool-reclaim.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6681",
@@ -81,7 +83,7 @@
       "feature_id": "FEAT-1060",
       "feature": "repl-worker-registry-tech-debt",
       "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -90,9 +92,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6680 because both modify tests/repl_worker/test_pool.py (TASK-6680 rewrites the closed-loop registry tests; this task only adds Landlock skip markers to the registry test classes); creates fs_isolation.py and edits protocol.py, worker.py, registry.py and transport.py, which no other FEAT-1060 task edits.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6681-landlock-worker-isolation.md"
+      "started_at": "2026-12-20T00:33:31+00:00",
+      "completed_at": "2026-12-20T02:48:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6681-landlock-worker-isolation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6682",
@@ -101,7 +104,7 @@
       "feature_id": "FEAT-1060",
       "feature": "repl-worker-registry-tech-debt",
       "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -110,9 +113,10 @@
       "parallel": true,
       "parallelism_notes": "Documents the Landlock behaviour (fs_isolation.py, WorkerConfig.fs_isolation, registry refusal) created by TASK-6681 in wiki/tools/repl-worker-sandbox.md §7.10.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6682-repl-ac4-amendment-docs.md"
+      "started_at": "2026-12-20T00:33:31+00:00",
+      "completed_at": "2026-12-20T02:51:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6682-repl-ac4-amendment-docs.md",
+      "verification": "verified"
     }
   ]
 }

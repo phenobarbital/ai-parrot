@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 import pytest
+import yaml
 
 from parrot.clients.base import AbstractClient
 from parrot.knowledge.ontology.schema import ContextEnvelope
@@ -182,15 +183,13 @@ async def _configured_agent(
 async def test_identity_files_loaded_and_rendered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """IdentityMixin loads identity/*.md, preserves the tools/capabilities stack, and logs unguarded grants."""
+    """IdentityMixin loads identity/*.md, preserves the tools stack, and logs only genuinely unguarded grants."""
     with caplog.at_level("WARNING"):
         _module, agent, _client = await _configured_agent(tmp_path, monkeypatch)
 
     unguarded_warnings = [record.message for record in caplog.records if "unguarded tool" in record.message]
-    assert len(unguarded_warnings) == 3
-    assert any("employee_profile" in msg for msg in unguarded_warnings)
-    assert any("employees_by_department" in msg for msg in unguarded_warnings)
-    assert any("jira_aggregate_data" in msg for msg in unguarded_warnings)
+    assert len(unguarded_warnings) == 1
+    assert "jira_aggregate_data" in unguarded_warnings[0]
 
     assert agent.enable_identity is True
     assert agent.agent_id == "ontology_agent"
@@ -1107,7 +1106,7 @@ async def test_company_toolkit_factories(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
-    """readonly_sql and jql_projects deny mutating SQL, multi-statements, negated/unauthorized projects."""
+    """Company guards deny unsafe finance SQL and negated or unauthorized Jira projects."""
     _load_agent_module(monkeypatch)
     from ontology_agent_support.tools import company_guard_factories
 
@@ -1116,7 +1115,7 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     from parrot.knowledge.ontology.schema import AuthorizationRule, AuthorizationSpec, ToolGrant
 
     factories = company_guard_factories()
-    assert set(factories) == {"readonly_sql", "jql_projects"}
+    assert set(factories) == {"readonly_sql", "jql_projects", "workforce_scope"}
 
     principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["finance_reader", "operations_reader"])
     auth = AuthorizationSpec(rules=[AuthorizationRule(rule="always")], default_deny=True)
@@ -1132,7 +1131,8 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
         max_rows=100,
     )
     sql_grant = ToolGrant(toolkit="DatasetManager", method="fetch_dataset", guards=["readonly_sql"])
-    readonly_sql = factories["readonly_sql"](sql_grant, [finance_policy], principal)
+    readonly_sql = factories["readonly_sql"](sql_grant, [finance_policy], principal).arguments
+    assert readonly_sql is not None
 
     # Allowed SQL shapes (including absent/None)
     readonly_sql({})
@@ -1260,6 +1260,165 @@ def test_company_named_guards(monkeypatch: pytest.MonkeyPatch) -> None:
         readonly_sql({"sql": "SELECT amount FROM finance_actuals", "conditions": {"sql": "DELETE FROM x"}})
 
 
+def test_finance_sql_function_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Plain aggregates pass; row-packing aggregates, file/remote readers and unmodelled functions are refused."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import company_guard_factories
+
+    from parrot.knowledge.ontology.policy import GraphPolicy
+    from parrot.knowledge.ontology.principal import Principal
+    from parrot.knowledge.ontology.schema import AuthorizationRule, AuthorizationSpec, ToolGrant
+
+    principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["finance_reader"])
+    finance_policy = GraphPolicy(
+        policy_id="policy-finance",
+        operation_id="finance_monthly_summary",
+        revision=1,
+        enabled=True,
+        knowledge_ids=["finance-guide"],
+        authorization=AuthorizationSpec(rules=[AuthorizationRule(rule="always")], default_deny=True),
+        scope={"datasets": ["finance_actuals"]},
+        max_rows=100,
+    )
+    sql_grant = ToolGrant(toolkit="DatasetManager", method="fetch_dataset", guards=["readonly_sql"])
+    readonly_sql = company_guard_factories()["readonly_sql"](sql_grant, [finance_policy], principal).arguments
+    assert readonly_sql is not None
+
+    for sql in (
+        "SELECT ROUND(SUM(amount), 2), COUNT(*), AVG(amount), MIN(amount), MAX(amount) FROM finance_actuals",
+        "SELECT DATE_TRUNC('month', period_start), COALESCE(SUM(amount), 0) FROM finance_actuals GROUP BY 1",
+        "SELECT EXTRACT(YEAR FROM period_start), TO_CHAR(period_start, 'YYYY-MM'), "
+        "CAST(amount AS numeric) FROM finance_actuals",
+        "SELECT CASE WHEN category = 'revenue' THEN amount ELSE 0 END "
+        "FROM finance_actuals WHERE amount > 0 AND currency = 'EUR'",
+        "SELECT SUM(amount) FILTER (WHERE category = 'revenue') FROM finance_actuals",
+    ):
+        readonly_sql({"sql": sql})
+    for sql, name in (
+        ("SELECT json_agg(f) FROM finance_actuals f", "JSON_AGG"),
+        ("SELECT jsonb_agg(f) FROM finance_actuals f", "JSONB_AGG"),
+        ("SELECT array_agg(amount) FROM finance_actuals", "ARRAY_AGG"),
+        ("SELECT string_agg(account, ',') FROM finance_actuals", "STRING_AGG"),
+        ("SELECT xmlagg(account) FROM finance_actuals", "XMLAGG"),
+        ("SELECT json_object_agg(account, amount) FROM finance_actuals", "JSON_OBJECT_AGG"),
+        ("SELECT ARRAY(SELECT amount FROM finance_actuals)", "ARRAY"),
+        ("SELECT query_to_xml('select * from finance_actuals', true, true, '')", "QUERY_TO_XML"),
+        ("SELECT pg_read_file('/etc/passwd')", "PG_READ_FILE"),
+        ("SELECT * FROM dblink('host=x', 'select 1') AS t(a int)", "DBLINK"),
+        ("SELECT row_to_json(f) FROM finance_actuals f", "ROW_TO_JSON"),
+    ):
+        with pytest.raises(PermissionError, match=f"Access denied: SQL function {name} "):
+            readonly_sql({"sql": sql})
+
+
+def test_finance_result_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Foreign tenant rows, rows above the cap and packed cells are refused; error envelopes and clean rows pass."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import company_guard_factories
+
+    from parrot.knowledge.ontology.policy import GraphPolicy
+    from parrot.knowledge.ontology.principal import Principal
+    from parrot.knowledge.ontology.schema import AuthorizationRule, AuthorizationSpec, ToolGrant
+
+    principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["finance_reader"])
+    finance_policy = GraphPolicy(
+        policy_id="policy-finance",
+        operation_id="finance_monthly_summary",
+        revision=1,
+        enabled=True,
+        knowledge_ids=["finance-guide"],
+        authorization=AuthorizationSpec(rules=[AuthorizationRule(rule="always")], default_deny=True),
+        scope={"datasets": ["finance_actuals"]},
+        max_rows=3,
+    )
+    sql_grant = ToolGrant(toolkit="DatasetManager", method="fetch_dataset", guards=["readonly_sql"])
+    check = company_guard_factories()["readonly_sql"](sql_grant, [finance_policy], principal).result
+    assert check is not None
+
+    check({}, {"error": "dataset unavailable"})
+    check(
+        {},
+        {
+            "shape": {"rows": 2, "columns": 2},
+            "complete": True,
+            "data": [
+                {"tenant_id": "demo-company", "amount": "1.00"},
+                {"period_start": "2026-01-01", "total": "2.00"},
+            ],
+        },
+    )
+    for bad in (
+        "not a dict",
+        {"shape": {"rows": 4, "columns": 1}, "complete": True, "data": []},
+        {
+            "shape": {"rows": 1, "columns": 2},
+            "complete": True,
+            "data": [{"tenant_id": "other-company", "amount": "1.00"}],
+        },
+        {"shape": {"rows": 1, "columns": 1}, "complete": True, "data": [{"packed": [{"amount": "1.00"}]}]},
+        {
+            "shape": {"rows": 1, "columns": 1},
+            "complete": False,
+            "sample_rows": [{"packed": {"amount": "1.00"}}],
+        },
+        {"shape": {"rows": 1, "columns": 1}, "complete": True, "data": ["row"]},
+    ):
+        with pytest.raises(PermissionError, match="Access denied"):
+            check({}, bad)
+
+
+def test_workforce_result_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Missing provenance, crossed employees (top level or nested) and over-cap results are refused."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import company_guard_factories
+
+    from parrot.knowledge.ontology.policy import GraphPolicy
+    from parrot.knowledge.ontology.principal import Principal
+    from parrot.knowledge.ontology.schema import AuthorizationRule, AuthorizationSpec, ToolGrant
+
+    principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["employee"])
+    hr_policy = GraphPolicy(
+        policy_id="policy-workforce",
+        operation_id="labor_records",
+        revision=1,
+        enabled=True,
+        knowledge_ids=["labor-guide"],
+        authorization=AuthorizationSpec(rules=[AuthorizationRule(rule="always")], default_deny=True),
+        scope={},
+        max_rows=2,
+    )
+    grant = ToolGrant(
+        toolkit="DemoWorkforceToolkit",
+        method="labor_records",
+        principal_argument="employee_id",
+        guards=["workforce_scope"],
+    )
+    named = company_guard_factories()["workforce_scope"](grant, [hr_policy], principal)
+    assert named.arguments is None
+    check = named.result
+    assert check is not None
+    meta = {"synthetic": True, "source": "demo_workforce"}
+    check({"employee_id": "E001"}, {"employee_id": "E001", "status": "ok", **meta})
+    check({"department": "Finance"}, [{"employee_id": "E001", **meta}, {"employee_id": "E002", **meta}])
+    check(
+        {"employee_id": "E001"},
+        {"employee_id": "E001", "records": [{"employee_id": "E001", **meta}], **meta},
+    )
+    for kwargs, bad in (
+        ({"employee_id": "E001"}, {"employee_id": "E001", "status": "ok"}),
+        ({"employee_id": "E001"}, {"employee_id": "E002", **meta}),
+        ({"employee_id": "E001"}, {"employee_id": "E001", "records": [{"employee_id": "E002", **meta}], **meta}),
+        ({"department": "Finance"}, [{"employee_id": f"E00{i}", **meta} for i in range(3)]),
+        (
+            {"employee_id": "E001"},
+            {"employee_id": "E001", "records": [{"employee_id": "E001", **meta}] * 3, **meta},
+        ),
+        ({}, "not a record"),
+    ):
+        with pytest.raises(PermissionError, match="Access denied"):
+            check(kwargs, bad)
+
+
 @pytest.mark.asyncio
 async def test_connected_finance_sql_is_confined_to_table_and_tenant(monkeypatch: pytest.MonkeyPatch) -> None:
     """A catalog-confined finance source cannot be steered to other tables or other tenants' rows."""
@@ -1286,3 +1445,88 @@ async def test_connected_finance_sql_is_confined_to_table_and_tenant(monkeypatch
         with pytest.raises((CatalogAccessDenied, ValueError)):
             await source.fetch(sql=escape)
     run_query.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT CAST(f.json_agg AS TEXT) FROM finance_actuals f",
+        "SELECT f.to_json FROM finance_actuals AS f",
+        "SELECT CAST(finance_actuals.row_to_json AS TEXT) FROM finance_actuals",
+        "SELECT CAST(f AS TEXT) FROM finance_actuals f",
+        "SELECT 1 AS f, CAST(f AS TEXT) FROM finance_actuals f",
+        "SELECT CAST(account AS TEXT) FROM (SELECT amount FROM finance_actuals) account",
+        "SELECT CAST(f.* AS TEXT) FROM finance_actuals f",
+        "SELECT CAST((f).amount AS TEXT) FROM finance_actuals f",
+        "SELECT 1 AS json_agg, CAST(f.json_agg AS TEXT) FROM finance_actuals f",
+    ],
+)
+def test_finance_sql_refuses_whole_row_references(sql: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Attribute notation and whole-row references pack rows without a function call."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import _cap_sql_rows
+
+    with pytest.raises(PermissionError, match="Access denied"):
+        _cap_sql_rows(sql, 100)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM finance_actuals",
+        "SELECT f.account, f.amount, COUNT(f.*) FROM finance_actuals f GROUP BY 1, 2",
+        "SELECT category, SUM(amount) AS total FROM finance_actuals GROUP BY category ORDER BY total",
+        "SELECT total FROM (SELECT SUM(amount) AS total FROM finance_actuals) AS t",
+    ],
+)
+def test_finance_sql_accepts_column_and_alias_references(sql: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finance columns, plain stars and unqualified query aliases stay usable."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import _cap_sql_rows
+
+    assert _cap_sql_rows(sql, 100)
+
+
+async def test_finance_metadata_returns_no_row_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame the result guard refused cannot be read back through get_metadata."""
+    _load_agent_module(monkeypatch)
+    import pandas as pd
+    from ontology_agent_support.tools import company_guard_factories
+
+    from parrot.knowledge.ontology.principal import Principal
+    from parrot.knowledge.ontology.schema import ToolGrant
+    from parrot.tools.dataset_manager import DatasetManager
+
+    principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["finance_reader"])
+    grant = ToolGrant(toolkit="DatasetManager", method="get_metadata", guards=["readonly_sql"])
+    guard = company_guard_factories()["readonly_sql"](grant, [], principal)
+    datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
+    datasets.add_dataframe("finance_actuals", pd.DataFrame([{"tenant_id": "OTHER", "account": "secret"}]))
+    kwargs: dict[str, Any] = {
+        "name": "finance_actuals",
+        "include_eda": True,
+        "include_samples": True,
+        "include_column_stats": True,
+        "include_metrics_guide": True,
+        "column": "account",
+    }
+
+    guard.arguments(kwargs)
+    result = await datasets.get_metadata(**kwargs)
+
+    assert not {"sample_rows", "eda_summary", "column_statistics", "metrics_guide", "statistics"} & set(result)
+    assert "secret" not in str(result)
+    await datasets.cleanup()
+
+
+def test_finance_metadata_grants_are_guarded() -> None:
+    """Every finance get_metadata grant carries readonly_sql, which strips row values."""
+    ontology = Path(__file__).parents[4] / "agents" / "ontology_agent" / "company.ontology.yaml"
+    operations = yaml.safe_load(ontology.read_text(encoding="utf-8"))["operations"]
+    guards = [
+        tool.get("guards", [])
+        for operation in operations.values()
+        for tool in operation["tools"]
+        if tool["method"] == "get_metadata"
+    ]
+    assert guards == [["readonly_sql"], ["readonly_sql"]]

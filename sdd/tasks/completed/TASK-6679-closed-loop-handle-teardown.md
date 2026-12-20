@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1060 — REPL worker closed-loop lifecycle and stage B filesystem isolation
 **Spec**: `sdd/specs/repl-worker-registry-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -584,10 +584,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6679
+- Feature: repl-worker-registry-tech-debt
+- Implementation SHA: f150560f3c148d06f78dbd167774f5cc1c546b72
+- Closed at (UTC): 2026-12-20T00:53:01+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 334.6s · Tokens: 2244527 in / 11132 out |

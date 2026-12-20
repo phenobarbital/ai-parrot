@@ -35,6 +35,7 @@ import time
 import uuid
 from typing import Any, BinaryIO, Optional
 
+from . import fs_isolation
 from .observer import ProcessObserver, read_proc_cpu_seconds, read_proc_status, read_proc_wchan
 from .protocol import (
     ErrorResponse,
@@ -110,6 +111,27 @@ def probe_process_state(pid: int | None) -> str:
         f"state={fields.get('State', '?')} threads={fields.get('Threads', '?')} "
         f"vmpeak={fields.get('VmPeak', '?')} wchan={wchan} cpu={cpu}"
     )
+
+
+def _spawn_env(config: WorkerConfig) -> dict[str, str] | None:
+    """Return the environment for a Landlock-isolated worker that needs native-pool caps, else None.
+
+    Below Landlock ABI 8 (no TSYNC) an isolated worker refuses to restrict itself while any other thread exists, so
+    it is spawned with fs_isolation.NATIVE_THREAD_CAPS; the caps win over values already in the environment. None
+    means "inherit the host environment unchanged" (every other worker).
+
+    Args:
+        config: The worker's configuration.
+
+    Returns:
+        The full child environment, or None.
+    """
+    if not config.fs_isolation:
+        return None
+    caps = fs_isolation.native_thread_caps(fs_isolation.landlock_abi())
+    if not caps:
+        return None
+    return {**os.environ, **caps}
 
 
 class WorkerBootstrapError(RuntimeError):
@@ -366,12 +388,16 @@ class WorkerHandle:
             if self._repl_kwargs:
                 argv.append(json.dumps(self._repl_kwargs))
 
+            env = _spawn_env(self._config)
+            env_kwargs: dict[str, Any] = {} if env is None else {"env": env}
+
             def _spawn() -> subprocess.Popen:
                 return subprocess.Popen(  # noqa: S603 - trusted, fixed argv; spawn-only per spec
                     argv,
                     pass_fds=(to_worker_r, from_worker_w),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
+                    **env_kwargs,
                 )
 
             spawn_future = loop.run_in_executor(self._executor, _spawn)
@@ -567,10 +593,18 @@ class WorkerHandle:
     def _fail_ready(self, message: str) -> None:
         """Resolve the readiness future with a `WorkerBootstrapError`.
 
+        Leaves the future untouched when its event loop is already closed
+        (FEAT-1060 M1, issue:06a7086360d5): resolving it would schedule its
+        callbacks on that loop and raise ``RuntimeError``. Nobody can await it
+        any more.
+
         Args:
             message: Non-empty, human-readable cause (spec G3).
         """
         if self._ready is None or self._ready.done():
+            return
+        if self._ready.get_loop().is_closed():
+            logger.debug("WorkerHandle: readiness future belongs to a closed event loop; left unresolved")
             return
         self._ready.set_exception(WorkerBootstrapError(message))
         # Mark the exception as retrieved: `wait_ready()` may legitimately
@@ -941,6 +975,67 @@ class WorkerHandle:
         except subprocess.TimeoutExpired:
             return False
         return True
+
+    def close_now(self) -> bool:
+        """Kill, reap and close the host side without an event loop (the owning loop is closed).
+
+        Returns:
+            True once no child process is left; the control pipes are closed either way.
+        """
+        # FEAT-1060 M1 (issue:0d6a736cd5cd): kill and reap first, so the child's pipe ends close and an
+        # executor thread still reading `self._from_worker` sees EOF before the host side is closed under it.
+        reaped = self.kill_now()
+        for stream in (self._to_worker, self._from_worker):
+            if stream is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    stream.close()
+        self._to_worker = None
+        self._from_worker = None
+        # Same ownership rule as kill(): an injected executor belongs to its owner (e.g. WorkerPool).
+        if self._owns_executor:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+        self._stdio_executor.shutdown(wait=False, cancel_futures=True)
+        self._lifecycle_executor.shutdown(wait=False, cancel_futures=True)
+        logger.debug(
+            "WorkerHandle: closed pid=%s without an event loop (child left: %s)",
+            self._proc.pid if self._proc is not None else None,
+            not reaped,
+        )
+        return reaped
+
+    def _drop_closed_loop_state(self) -> None:
+        """Forget every task, future and lock that belongs to an already closed event loop.
+
+        FEAT-1060 M1 (issue:06a7086360d5): a handle started on loop A can be torn
+        down by :meth:`kill` or :meth:`retire` on a running loop B after A closed.
+        Cancelling, awaiting or resolving an object of A schedules a callback on A
+        and raises ``RuntimeError('Event loop is closed')``, and a contended
+        ``asyncio.Lock`` bound to A raises ``RuntimeError`` on B. Such tasks and
+        futures are dropped (never cancelled, awaited or resolved) and such locks
+        are replaced. ``self._ready`` is kept: :meth:`_fail_ready` leaves it alone.
+        Objects of a live loop are never touched, so teardown on the handle's own
+        loop is unchanged.
+        """
+        for name in (
+            "_late_spawn_task",
+            "_ready_task",
+            "_bootstrap_stall_task",
+            "_observer_task",
+            "_stdio_task",
+            "_pending_reply",
+        ):
+            # `_late_spawn_task` exists only after a start() cancelled mid-spawn.
+            future = getattr(self, name, None)
+            if future is not None and future.get_loop().is_closed():
+                logger.debug("WorkerHandle: dropping %s of a closed event loop", name)
+                setattr(self, name, None)
+        for name in ("_lock", "_kill_lock"):
+            # asyncio.Lock records the loop of its first contended acquire in `_loop`
+            # (asyncio.mixins._LoopBoundMixin, CPython >= 3.10); None means unbound.
+            bound = getattr(getattr(self, name), "_loop", None)
+            if bound is not None and bound.is_closed():
+                logger.debug("WorkerHandle: replacing %s bound to a closed event loop", name)
+                setattr(self, name, asyncio.Lock())
 
     async def _kill_process(self) -> None:
         """SIGKILL the worker (POSIX) / TerminateProcess (Windows, AC16).
@@ -1346,11 +1441,18 @@ class WorkerHandle:
         New operations are rejected from this call on. Concurrent and repeated
         calls join one retained task, so the first caller's deadline applies.
         A concurrent :meth:`kill` preempts the graceful path.
+        A retirement left unfinished by a closed event loop restarts on the
+        caller's loop (FEAT-1060 M1).
 
         Args:
             deadline: Absolute ``time.monotonic()`` deadline for the forced kill.
         """
         task = getattr(self, "_retire_task", None)
+        if task is not None and task.get_loop().is_closed() and (task.cancelled() or not task.done()):
+            # FEAT-1060 M1: a retirement retained by a closed loop never finished and cannot be joined from
+            # this loop; start a fresh one here. A finished one is joined below as before.
+            logger.debug("WorkerHandle: restarting a retirement left unfinished by a closed event loop")
+            task = self._retire_task = None
         if task is None:
             self._retiring = True  # fences _send() for this generation
             task = self._retire_task = asyncio.get_event_loop().create_task(
@@ -1367,6 +1469,9 @@ class WorkerHandle:
         """
         loop = asyncio.get_event_loop()
         escalate_at = started + _RETIRE_TERMINATE_FRACTION * max(0.0, deadline - started)
+        # FEAT-1060 M1: drop a closed start loop's tasks, futures and locks before draining (`_lock`,
+        # `_pending_reply`) or killing (`_kill_lock`) touches them on this loop.
+        self._drop_closed_loop_state()
         term_sent = forced = overdue = False
         proc = self._proc
         try:
@@ -1478,6 +1583,9 @@ class WorkerHandle:
         by that same handler. Only the OS-level kill matters for
         correctness; the stream-close below is opportunistic cleanup.
         """
+        # FEAT-1060 M1 (issue:06a7086360d5): on a loop other than the closed one this handle started on,
+        # forget that loop's tasks, futures and locks before the steps below cancel, await or acquire them.
+        self._drop_closed_loop_state()
         # FEAT-1046 M2/AC6: a start() cancelled mid-spawn left a retained
         # reaper task behind — join it first so owner shutdown leaves zero
         # children and zero owned tasks.

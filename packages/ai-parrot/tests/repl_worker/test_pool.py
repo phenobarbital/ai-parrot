@@ -26,11 +26,17 @@ from pydantic import ValidationError
 from parrot import conf
 from parrot.tools.repl_worker import pool as pool_module
 from parrot.tools.repl_worker import registry as registry_module
+from parrot.tools.repl_worker.fs_isolation import landlock_abi
 from parrot.tools.repl_worker.pool import WorkerPool, WorkerPoolExhaustedError
 from parrot.tools.repl_worker.protocol import WorkerConfig
 from parrot.tools.repl_worker.registry import ReplPoolRegistry, ReplSessionKey, ReplWorkerBudget
 
 abstract_module = importlib.import_module("parrot.tools.abstract")
+
+#: FEAT-1060: ReplPoolRegistry.register() refuses agent scope without Linux Landlock.
+needs_landlock = pytest.mark.skipif(
+    landlock_abi() < 1, reason="Linux Landlock unavailable: ReplPoolRegistry refuses agent scope (FEAT-1060)"
+)
 
 
 @pytest.fixture
@@ -1453,6 +1459,8 @@ class TestAdmissionAccounting:
             spare = pool._prewarmed[0]
             assert process_budget.in_use == 3
 
+            # The sweep runs the same eviction every few seconds; stop it so it cannot consume a reading.
+            pool._maintenance_task.cancel()
             readings = iter([0, 10])  # short before the spares go, fine afterwards
             monkeypatch.setattr(pool_module, "_effective_host_available_bytes", lambda: next(readings))
             await pool._evict_under_pressure()
@@ -1515,6 +1523,7 @@ async def _registry(clock=time.monotonic, **overrides) -> ReplPoolRegistry:
     return registry
 
 
+@needs_landlock
 class TestReplPoolRegistry:
     async def test_register_rejects_conflicts_and_clamps_spares(self, report_dir):
         registry = await _registry(prewarm_pool_size=3)
@@ -1740,6 +1749,7 @@ class TestReplPoolRegistry:
 class TestRegistryHardening:
     """FEAT-1046 ledger fixes: warm reuse, private cwd, revocation, expiry, settings and capacity."""
 
+    @needs_landlock
     async def test_shared_workers_run_in_their_private_directory(self, report_dir):
         registry = await _registry()
         try:
@@ -1748,6 +1758,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_logout_refuses_a_turn_that_has_not_leased_yet(self, report_dir):
         registry = await _registry()
         key = _session_key()
@@ -1762,6 +1773,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_known_expiry_invalidates_and_renewal_replaces_it(self, report_dir):
         registry = await _registry()
         key = _session_key()
@@ -1776,6 +1788,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_setup_code_reaches_shared_workers_and_must_match(self, report_dir):
         registry = ReplPoolRegistry()
         config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
@@ -1793,6 +1806,7 @@ class TestRegistryHardening:
         finally:
             await registry.shutdown()
 
+    @needs_landlock
     async def test_drain_uses_one_budget(self, report_dir):
         registry = await _registry(drain_timeout_seconds=5.0)
         pool = registry._pools["analyst"]
@@ -1808,7 +1822,7 @@ class TestRegistryHardening:
         await registry.shutdown()
         assert deadlines and deadlines[0] <= started + 5.5
 
-    def test_a_pool_that_moved_to_another_loop_is_not_reclaimed(self, report_dir, monkeypatch):
+    def test_a_pool_that_moved_to_another_loop_is_not_reclaimed(self, report_dir, monkeypatch, process_budget):
         from parrot import conf
 
         monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 1)
@@ -1836,10 +1850,13 @@ class TestRegistryHardening:
             finally:
                 await moved.release("s")
                 await other.shutdown()
-                # The handle still belongs to the closed loop, so it cannot be retired through shutdown().
-                assert handle.kill_now()
+                # Started on the closed first loop: shutdown() on this loop must retire it (issue:06a7086360d5).
+                await moved.shutdown()
+            return handle
 
-        asyncio.run(borrow_while_another_pool_asks())
+        handle = asyncio.run(borrow_while_another_pool_asks())
+        assert not handle.is_alive
+        assert process_budget.in_use == 0
 
     def test_pool_of_a_closed_loop_gives_its_slot_back(self, report_dir, monkeypatch):
         from parrot import conf
@@ -1871,7 +1888,133 @@ class TestRegistryHardening:
         asyncio.run(replacement())
         assert not orphan.is_alive
 
+    def test_a_spawn_in_flight_when_its_loop_closed_returns_its_slot_once(
+        self, report_dir, monkeypatch, process_budget, caplog
+    ):
+        """A slot reserved by a spawn in flight when its loop closed comes back at the next ceiling check, once."""
+        monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 1)
+        monkeypatch.setattr(pool_module, "_slot_owners", set())
+        config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+        abandoned = WorkerPool(config=config, output_dir=str(report_dir))
+        entered, _gate, _spawned = _gate_spawn(abandoned)
+        loop = asyncio.new_event_loop()
+        owner = loop.create_task(abandoned.acquire("s"))
+        loop.run_until_complete(entered.wait())
+        assert process_budget.in_use == 1 and len(abandoned._pending_slots) == 1
+        stranded = list(asyncio.all_tasks(loop))  # keep the frames alive: their cleanup runs later, by hand
+        loop.close()  # no cancel: the spawn stays in flight
 
+        async def replacement():
+            pool = WorkerPool(config=config, output_dir=str(report_dir))
+            third = WorkerPool(config=config, output_dir=str(report_dir))
+            try:
+                assert (await pool.acquire("t")).is_alive  # the ceiling check returns the stranded slot
+                assert process_budget.in_use == 1
+                assert abandoned._pending_slots == set() and abandoned._local_budget.in_use == 0
+                owner.get_coro().close()  # the abandoned spawn's own failure path runs late ...
+                assert process_budget.in_use == 1  # ... and returns nothing a second time
+                with pytest.raises(WorkerPoolExhaustedError):
+                    await third.acquire("u")
+                await pool.release("t")
+            finally:
+                await third.shutdown()
+                await pool.shutdown()
+
+        asyncio.run(replacement())
+        del stranded
+        gc.collect()
+        assert process_budget.in_use == 0
+        assert "release without a reservation" not in caplog.text
+
+    def test_a_reclaimed_worker_has_its_control_pipes_closed(self, report_dir, monkeypatch, process_budget):
+        """The reclaim tears a worker down with close_now(): no child and no open control pipe."""
+        monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 1)
+        monkeypatch.setattr(pool_module, "_slot_owners", set())
+        config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+
+        async def take(pool):
+            handle = await pool.acquire("s")
+            await pool.release("s")
+            return handle
+
+        abandoned = WorkerPool(config=config, output_dir=str(report_dir))
+        loop = asyncio.new_event_loop()
+        orphan = loop.run_until_complete(take(abandoned))
+        for task in asyncio.all_tasks(loop):
+            task.cancel()
+        loop.run_until_complete(asyncio.sleep(0.1))
+        loop.close()
+        assert orphan.is_alive
+        # Capture BEFORE the reclaim: close_now() closes both pipes, then sets the attributes to None (as kill() does).
+        pipes = (orphan._to_worker, orphan._from_worker)
+        assert all(pipe is not None and not pipe.closed for pipe in pipes)
+
+        async def replacement():
+            pool = WorkerPool(config=config, output_dir=str(report_dir))
+            try:
+                assert (await take(pool)).is_alive  # a replacement pool's acquire() at the ceiling reclaims the orphan
+            finally:
+                await pool.shutdown()
+
+        asyncio.run(replacement())
+        assert not orphan.is_alive
+        assert all(pipe.closed for pipe in pipes)  # the captured objects, never orphan._to_worker
+        assert process_budget.in_use == 0
+
+    async def test_a_pool_on_a_live_loop_keeps_its_pending_reservation(self, report_dir, monkeypatch, process_budget):
+        """A ceiling check never takes the pending reservation of a pool whose loop is alive."""
+        monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 1)
+        config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+        busy = WorkerPool(config=config, output_dir=str(report_dir))
+        other = WorkerPool(config=config, output_dir=str(report_dir))
+        entered, _gate, spawned = _gate_spawn(busy)
+        owner = asyncio.create_task(busy.acquire("s"))
+        try:
+            await entered.wait()
+            with pytest.raises(WorkerPoolExhaustedError):
+                await other.acquire("t")
+            assert process_budget.in_use == 1 and len(busy._pending_slots) == 1
+        finally:
+            owner.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await owner
+            await other.shutdown()
+            await busy.shutdown()
+        assert spawned == [] and busy._pending_slots == set() and process_budget.in_use == 0
+
+    def test_a_borrowed_pool_keeps_its_pending_reservation_until_its_shutdown(
+        self, report_dir, monkeypatch, process_budget
+    ):
+        """A borrowed pool of a closed loop is not reclaimed; its shutdown() on a new loop cleans everything up."""
+        monkeypatch.setattr(conf, "PYTHON_REPL_MAX_WORKERS", 2)
+        monkeypatch.setattr(pool_module, "_slot_owners", set())
+        config = WorkerConfig(max_workers=2, prewarm_pool_size=0)
+        borrowed = WorkerPool(config=config, output_dir=str(report_dir))
+        loop = asyncio.new_event_loop()
+        handle = loop.run_until_complete(borrowed.acquire("s"))  # real worker; the borrow is never released
+        entered, _gate, _spawned = _gate_spawn(borrowed)
+        loop.create_task(borrowed.acquire("t"))
+        loop.run_until_complete(entered.wait())
+        stranded = list(asyncio.all_tasks(loop))  # maintenance task and the gated spawn stay pending
+        loop.close()
+
+        async def ask_then_shut_down():
+            other = WorkerPool(config=config, output_dir=str(report_dir))
+            try:
+                with pytest.raises(WorkerPoolExhaustedError):
+                    await other.acquire("u")
+                assert process_budget.in_use == 2 and len(borrowed._pending_slots) == 1 and handle.is_alive
+            finally:
+                await other.shutdown()
+                await borrowed.shutdown()  # closed-loop tasks dropped, pending slot returned, worker retired
+
+        asyncio.run(asyncio.wait_for(ask_then_shut_down(), 60))
+        del stranded
+        assert not handle.is_alive
+        assert borrowed._pending_slots == set() and process_budget.in_use == 0
+
+
+@needs_landlock
 class TestLeaseRetirement:
     """FEAT-1046 M5b: leased session retirement stays scoped and graceful."""
 

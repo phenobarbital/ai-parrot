@@ -17,6 +17,7 @@ from typing import Any, AsyncContextManager, AsyncIterator, Callable, Optional
 
 from pydantic import BaseModel, Field
 
+from . import fs_isolation
 from .handle import WorkerHandle
 from .pool import WorkerPool, WorkerPoolExhaustedError, _telemetry
 from .protocol import WorkerConfig
@@ -223,9 +224,13 @@ class ReplPoolRegistry:
 
     @staticmethod
     def _effective(config: WorkerConfig) -> WorkerConfig:
-        """The settings a shared pool really runs: at most one spare, a private working directory."""
+        """The settings a shared pool really runs: at most one spare, a private, Landlock-confined working directory."""
         return config.model_copy(
-            update={"prewarm_pool_size": min(1, config.prewarm_pool_size), "chdir_to_output": True}
+            update={
+                "prewarm_pool_size": min(1, config.prewarm_pool_size),
+                "chdir_to_output": True,
+                "fs_isolation": True,
+            }
         )
 
     async def register(self, agent: str, config: WorkerConfig, repl_kwargs: Optional[dict[str, Any]] = None) -> None:
@@ -237,7 +242,8 @@ class ReplPoolRegistry:
             repl_kwargs: Trusted ``PythonREPLTool`` settings (``setup_code``) every worker mirrors.
 
         Raises:
-            RuntimeError: The registry is shut down.
+            RuntimeError: The registry is shut down, the host has no Linux Landlock (agent scope needs it), or a
+                confined worker could still read the application root.
             ValueError: Invalid settings, a conflicting live registration, or no
                 private output area can be created (the caller stays on turn scope).
         """
@@ -245,6 +251,18 @@ class ReplPoolRegistry:
             raise ValueError("agent must be a nonempty logical ID")
         if config.max_workers < 0 or config.prewarm_pool_size < 0 or config.idle_ttl_seconds <= 0:
             raise ValueError("REPL worker counts must be 0 or greater and the idle TTL positive")
+        if fs_isolation.landlock_abi() < 1:
+            # FEAT-1060 M3: a shared worker must be confined by the kernel. BotManager catches this RuntimeError
+            # and keeps the agent on turn scope (manager.py:1628-1629).
+            raise RuntimeError("REPL agent scope needs Linux Landlock filesystem isolation; this host has none")
+        # Off the event loop: the preflight resolves paths and reads every site-directory .pth file.
+        app_root, exposed = await asyncio.to_thread(self._exposed_app_root)
+        if exposed is not None:
+            # FEAT-1065 (issue:c21bdf08449d): BotManager catches this and keeps the agent on turn scope
+            # (manager.py:1628-1629).
+            raise RuntimeError(
+                f"REPL agent scope would leave the application root {app_root} readable through {exposed}"
+            )
         effective = self._effective(config)
         kwargs = dict(repl_kwargs or {})
         async with self._lock:
@@ -281,19 +299,31 @@ class ReplPoolRegistry:
             and self._repl_kwargs.get(agent) == dict(repl_kwargs or {})
         )
 
+    def _exposed_app_root(self) -> tuple[Path, Optional[Path]]:
+        """Return the application root and the readable root that would expose it, if any."""
+        from parrot import conf  # noqa: PLC0415 - read at call time so tests can patch BASE_DIR
+
+        app_root = Path(conf.BASE_DIR).resolve()
+        readable = fs_isolation.worker_read_paths(self._output_parent(), app_root=app_root)
+        return app_root, fs_isolation.exposing_root(app_root, readable)
+
+    @staticmethod
+    def _output_parent() -> Path:
+        """Return the directory holding every generation's private output root (STATIC_DIR/reports/repl_sessions)."""
+        from ..abstract import STATIC_DIR  # noqa: PLC0415 - read at call time
+
+        return Path(STATIC_DIR).resolve() / "reports" / "repl_sessions"
+
     @staticmethod
     def _create_output_root() -> Path:
         """Create the private directory holding one generation's per-worker output areas."""
         from ..abstract import STATIC_DIR  # noqa: PLC0415 - read at call time
+        from .output_area import create_output_area  # noqa: PLC0415
 
-        parent = Path(STATIC_DIR).resolve() / "reports" / "repl_sessions"
-        root = parent / secrets.token_hex(16)
         try:
-            parent.mkdir(parents=True, exist_ok=True)
-            root.mkdir(mode=0o700)
-        except OSError as exc:
+            return create_output_area(Path(STATIC_DIR), secrets.token_hex(16))
+        except (OSError, ValueError) as exc:
             raise ValueError(f"no private REPL output area can be created: {exc}") from exc
-        return root
 
     def _is_registered(self, agent: str) -> bool:
         """Private, lock-free read for the HTTP binder (TASK-6588): an accepted, live registration exists."""

@@ -215,10 +215,12 @@ _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
         "read_clipboard",
         "read_csv",
         "read_excel",
+        "read_fwf",
         "read_json",
         "read_parquet",
         "read_sql",
         "read_html",
+        "read_xml",
         "read_feather",
         "read_hdf",
         "read_orc",
@@ -227,13 +229,30 @@ _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
         "read_spss",
         "read_stata",
         "read_table",
+        "ExcelFile",
+        "ExcelWriter",
+        "HDFStore",
         "to_csv",
         "to_excel",
+        "to_feather",
+        "to_hdf",
+        "to_html",
+        "to_markdown",
         "to_sql",
         "to_json",
         "to_parquet",
         "to_pickle",
+        "to_stata",
+        "to_string",
+        "to_xml",
         # NumPy file IO
+        "DataSource",
+        "ctypeslib",
+        "dump",
+        "fromregex",
+        "fromtextfile",
+        "load_library",
+        "open_memmap",
         "save",
         "savez",
         "savez_compressed",
@@ -244,8 +263,43 @@ _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
         "fromfile",
         "tofile",
         "memmap",
+        "write_array",
+        # SciPy / Plotly file IO
+        "loadmat",
+        "savemat",
+        "write_html",
+        "write_json",
+        "write_image",
+        # Further readers/writers, including the file helpers behind them
+        "to_orc",
+        "to_latex",
+        "to_gbq",
+        "to_clipboard",
+        "read_sql_query",
+        "read_sql_table",
+        "get_handle",
+        "zipfile_factory",
+        "save_npz",
+        "load_npz",
+        # The rest of the scipy.io surface, reachable as scipy.io.<name>
+        "FortranFile",
+        "arff",
+        "hb_read",
+        "hb_write",
+        "loadarff",
+        "matlab",
+        "mminfo",
+        "mmread",
+        "mmwrite",
+        "netcdf",
+        "netcdf_file",
+        "readsav",
+        "wavfile",
+        "whosmat",
     }
 )
+#: Allowed-package module regions whose purpose is native or data IO.
+_DATA_IO_MODULE_PREFIXES: FrozenSet[str] = frozenset({"numpy.ctypeslib", "scipy.io"})
 #: Builtins / names categorically denied for data-IO.
 _DATA_IO_NAMES: FrozenSet[str] = frozenset({"open", "file"})
 #: os attribute names denied when os access is blocked.
@@ -424,6 +478,14 @@ class PythonCodeSanitizer:
         """Walk the AST and return a list of denial reasons (empty = OK)."""
         reasons: List[str] = []
         p = self.policy
+        # Names bound to the scipy package, so that its ``.io`` region cannot be reached through them.
+        scipy_names = {
+            alias.asname or "scipy"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+            if alias.name == "scipy" or (alias.name.startswith("scipy.") and not alias.asname)
+        }
 
         for node in ast.walk(tree):
             # ── Import statements ──────────────────────────────────────────
@@ -433,15 +495,23 @@ class PythonCodeSanitizer:
                     denial = self._check_import_root(root)
                     if denial:
                         reasons.append(denial)
+                    if p.deny_data_io and self._matches_module_prefix(alias.name, _DATA_IO_MODULE_PREFIXES):
+                        reasons.append(f"denied: data-IO import '{alias.name}' is categorically denied")
 
             elif isinstance(node, ast.ImportFrom):
-                module = (node.module or "").split(".")[0]
-                denial = self._check_import_root(module)
+                full_module = node.module or ""
+                root = full_module.split(".")[0]
+                denial = self._check_import_root(root)
                 if denial:
                     reasons.append(denial)
+                if p.deny_data_io and self._matches_module_prefix(full_module, _DATA_IO_MODULE_PREFIXES):
+                    reasons.append(f"denied: data-IO import '{full_module}' is categorically denied")
                 # Also check function-level data IO (e.g. from pandas import read_csv)
                 if p.deny_data_io:
                     for alias in node.names:
+                        imported_module = f"{full_module}.{alias.name}" if full_module else alias.name
+                        if self._matches_module_prefix(imported_module, _DATA_IO_MODULE_PREFIXES):
+                            reasons.append(f"denied: data-IO import '{imported_module}' is categorically denied")
                         if alias.name == "*":
                             # Wildcard imports re-export the module's IO
                             # functions under bare names the walker cannot
@@ -470,6 +540,8 @@ class PythonCodeSanitizer:
                 denial = self._check_attribute(node)
                 if denial:
                     reasons.append(denial)
+                if p.deny_data_io and node.attr == "io" and getattr(node.value, "id", None) in scipy_names:
+                    reasons.append("denied: data-IO module 'scipy.io' is categorically denied")
 
             # ── Attribute capture by class pattern ─────────────────────────
             elif isinstance(node, ast.MatchClass):
@@ -479,6 +551,11 @@ class PythonCodeSanitizer:
                     reasons.append("denied: class patterns with sub-patterns may not be used")
 
         return list(dict.fromkeys(reasons))  # deduplicate while preserving order
+
+    @staticmethod
+    def _matches_module_prefix(module: str, prefixes: FrozenSet[str]) -> bool:
+        """Return whether *module* is a prefix itself or one of its submodules."""
+        return any(module == prefix or module.startswith(f"{prefix}.") for prefix in prefixes)
 
     def _check_import_root(self, root: str) -> Optional[str]:
         """Return a denial reason if *root* module is not allowed."""
@@ -544,7 +621,8 @@ class PythonCodeSanitizer:
 
         # Categorical: pandas IO methods
         if p.deny_data_io and attr in _PANDAS_IO_NAMES:
-            return f"denied: data-IO attribute '.{attr}' is categorically denied"
+            hint = "; print the object itself instead" if attr in ("to_string", "to_markdown") else ""
+            return f"denied: data-IO attribute '.{attr}' is categorically denied{hint}"
 
         # Introspection dunder attributes
         if p.deny_introspection and attr in _INTROSPECTION_ATTR_NAMES:

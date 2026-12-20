@@ -1,4 +1,5 @@
 """Unit tests for DatasetManager."""
+import inspect
 import pytest
 import pandas as pd
 import numpy as np
@@ -758,4 +759,13 @@ def test_dataset_manager_expose_admin_tools_opt_in():
     assert DatasetManager.exclude_tools == (
         DatasetManager._BASE_EXCLUDED_TOOLS + DatasetManager._ADMIN_AND_INTERNAL_TOOLS
     )
+
+
+def test_seed_public_snapshot_is_never_an_llm_tool():
+    """FEAT-1034 snapshot seeding is host-only: never an LLM tool, still callable from Python (FEAT-1063)."""
+    assert "seed_public_snapshot" in DatasetManager._BASE_EXCLUDED_TOOLS
+    for manager in (DatasetManager(), DatasetManager(expose_admin_tools=True)):
+        names = {tool.name for tool in manager.get_tools()}
+        assert "dataset_seed_public_snapshot" not in names
+    assert inspect.iscoroutinefunction(DatasetManager.seed_public_snapshot)
 

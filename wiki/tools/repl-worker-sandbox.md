@@ -19,10 +19,12 @@ and — **read this if you deploy on Windows** — the degraded guarantees
 there.
 
 > **What this is not.** The worker is a resource-bounding sandbox, not an
-> adversarial security boundary. It shares the kernel, network, and
-> filesystem with the host process. It buys bounded resource consumption and
-> blast-radius reduction (a runaway loop or a memory bomb kills the worker,
-> never the server) — it does **not** buy containment against a
+> adversarial security boundary. It shares the kernel and network with the
+> host process. A turn-scope (stage A) worker also runs with the host's file
+> permissions; an agent-scope (stage B) worker is confined by Landlock to its
+> own directory plus read-only system paths (§7.10). It buys bounded resource
+> consumption and blast-radius reduction (a runaway loop or a memory bomb kills
+> the worker, never the server) — it does **not** buy containment against a
 > deliberately malicious actor. Full container isolation (one container per
 > session) is a documented future evolution, not implemented here.
 
@@ -804,8 +806,11 @@ private (A). The provider is attached only for a worker-mode agent whose limits
 and `setup_code` match the registration under its name. A changed revision
 retires the old worker.
 
-A worker that ran code is replaced at the end of the turn: a reset cannot prove
-the process is clean. Only a worker the host read from or wrote to is reused.
+A worker that ran code is retired at the end of the turn, by design: a reset
+cannot prove the process is clean (a patched `DataFrame` method survives it).
+Only a worker the host read from or wrote to is reused. The next turn takes the
+prewarmed spare, or starts a worker when none is ready, so a turn that ran code
+gets no warm reuse (FEAT-1060, issue:3c894c96d7d1).
 
 ### 7.5 Invalidation limitations
 
@@ -864,12 +869,51 @@ variables are lost. It ends a worker; it does not log the user out.
 
 ### 7.10 Before enabling stage B
 
-- Separation between sessions is not enforced by the operating system. A shared
-  worker runs inside its own output directory, so relative writes stay there,
-  but every worker has the host process's file permissions, and the code gate
-  lets some file calls through (`np.save`, `np.load`, `to_pickle`).
-- A turn that ran code does not hand its worker to a later turn, so warm reuse
-  is limited.
+- Separation between agent-scope sessions is enforced by Linux Landlock. A
+  shared worker can read and write its own output directory. It can also read
+  the Python install (`sys.prefix`, `sys.base_prefix`, `sys.exec_prefix` and
+  the `sys.path` directories beneath them), the source directories that `.pth`
+  files or `PYTHONPATH` put on `sys.path` (editable installs), `/usr`, `/lib`,
+  `/lib64`, `/etc`, `/dev/null` (also writable) and `/dev/urandom`. Other
+  `sys.path` entries are not granted, wherever `STATIC_DIR` points: the
+  application root (`BASE_DIR`) and the working directory among them. `.pth` or
+  `PYTHONPATH` never grant the application root, its ancestors, or its `env/`,
+  `settings/`, `agents/` and `plugins/` trees. For Arrow DataFrame injection the
+  worker can open files beneath `/dev/shm` for reading and writing but cannot
+  list that directory, and the host names each block with 96 random bits.
+  Nothing else can be opened. `TMPDIR` and `MPLCONFIGDIR` point at its own
+  directory. A path that contains a worker's directory is never readable, so a
+  lazy import from such a path fails after the restriction; that is fail-closed
+  by design. Turn-scope (A) workers are restricted the same way (FEAT-1066):
+  each tool instance writes to `static/reports/repl_sessions/<session id>`, and
+  the worker does not start on a host without Landlock.
+  `PARROT_REPL_REPORT_RETENTION_DAYS` (default 30, `0` keeps everything) removes
+  turn-scope directories, with their reports, once unused for that long.
+  `/dev/shm` stays a known limit: a worker can open a block whose name it
+  knows, including one another program created under a predictable name.
+- Agent scope needs Landlock. Where it is unavailable (not Linux on x86_64 or
+  aarch64, a kernel older than 5.13, or a seccomp profile that blocks the
+  syscalls), `ReplPoolRegistry.register()` refuses the agent and `BotManager`
+  keeps it on turn scope (A).
+  It also refuses the agent when the application root lies beneath a readable
+  root, for example an app in `/usr/src/app` or inside an interpreter prefix:
+  Landlock cannot deny a path beneath a granted one.
+- A Landlock failure inside a worker, a Python thread other than the main
+  thread when the restriction is applied, or, below Landlock ABI 8, any other
+  thread at all fails its bootstrap with `WorkerBootstrapError`; the worker
+  never serves without the restriction.
+- The code gate still lets some file calls through (`np.save`, `np.load`,
+  `to_pickle`). Landlock limits them to the paths above; the gate gap is
+  tracked as issue:ebb0fe50bccb.
+- Threads: on Landlock ABI 8 or later (Linux 7.0+) the restriction is applied
+  to every thread of the worker with `LANDLOCK_RESTRICT_SELF_TSYNC`, native
+  thread pools included. Below ABI 8 an isolated worker is started with
+  `NATIVE_THREAD_CAPS` (`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`,
+  `MKL_NUM_THREADS=1`, `NUMEXPR_MAX_THREADS=1`, `POLARS_MAX_THREADS=1`,
+  `RAYON_NUM_THREADS=1`, `JE_ARROW_MALLOC_CONF=background_thread:false`), so its
+  bootstrap starts no native pool, and it refuses to serve while any other
+  thread exists. A `setup_code` that starts a native pool (polars, for example)
+  therefore makes such a worker fail closed; on ABI 8+ the pool is confined.
 
 ### 7.11 Staging procedure and rollback
 

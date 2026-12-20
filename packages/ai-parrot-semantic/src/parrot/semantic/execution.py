@@ -144,6 +144,11 @@ class Executor:
         No driver defaults or ``PARROT_SEMANTIC_CONN_*`` overrides are consulted: the value the
         catalog grants were written against is the value dispatched.
 
+        By design (FEAT-1049, issue:b7577e64da63) this does not reuse ConnectionResolver.resolve /
+        get_default_credentials or DatabaseQueryTool._get_credentials: those start from driver defaults and
+        accept environment overrides or caller-provided credentials, which could send a bound plan to a target
+        the catalog grants were not written against.
+
         Args:
             binding: The semantic binding carrying the catalog ``connection_env`` name.
             driver: The governed plan's database driver.
