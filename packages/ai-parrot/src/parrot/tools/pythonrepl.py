@@ -1016,6 +1016,11 @@ print("Use 'execution_results' dict to store intermediate results.")
             await self._return_repl_lease()
             if pool is not None:
                 await pool.shutdown()
+            private_dir = getattr(self, "_private_output_dir", None)
+            if private_dir is not None:
+                # Only an unused directory is removed: exported reports must keep their URLs.
+                with contextlib.suppress(OSError):
+                    private_dir.rmdir()
         finally:
             if getattr(self, "_owns_repl_executor", False):
                 self._repl_executor.shutdown(wait=False)
