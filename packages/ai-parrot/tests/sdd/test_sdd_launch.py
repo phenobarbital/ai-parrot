@@ -1659,9 +1659,7 @@ def test_launch_defers_commit_signing_before_worker(
     assert "launch-worker: commit.gpgsign=true: signing deferred in this worktree" in capsys.readouterr().err
 
 
-def test_launch_refuses_worker_when_signing_cannot_be_deferred(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_launch_refuses_worker_when_signing_cannot_be_deferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A required but failed deferral exits 2 and starts no worker."""
     from parrot.sdd.scripts import worktree_signing
 
