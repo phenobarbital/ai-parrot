@@ -744,8 +744,12 @@ def test_cli_env_help_and_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
     assert list(seen["claude_args"]) == ["--verbose", "--env", "X=1"]
 
 
-def test_worker_environment_techwiki() -> None:
-    """Require the declared wiki page to pass the real documentation check."""
+@pytest.mark.parametrize(
+    "spec",
+    ["sdd/specs/env-vars-sdd-worker-launch.spec.md", "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md"],
+)
+def test_worker_environment_techwiki(spec: str) -> None:
+    """Require the declared wiki page to pass the real documentation check for both launcher specs."""
     root = Path(__file__).resolve().parents[4]
     result = subprocess.run(
         [
@@ -754,7 +758,7 @@ def test_worker_environment_techwiki() -> None:
             "techwiki",
             "check",
             "--spec",
-            "sdd/specs/env-vars-sdd-worker-launch.spec.md",
+            spec,
             "--root",
             ".",
             "--json",
