@@ -2015,9 +2015,12 @@ class ToolManager(MCPToolManagerMixin):
     def _success_key(self, tool: AbstractTool, arguments: Mapping[str, Any], scope: Optional[str]) -> Optional[str]:
         """After permission checks, return an opaque key or ``None`` for any uncertain or unsafe read.
 
-        The key binds the registered tool identity (class + name), the canonical validated inputs and the
+        The key binds the registered tool identity (class + name), the canonical raw call arguments and the
         authorization/dataset scope (FEAT-1036 spec §2). Arguments carrying private context keys (names
         starting with ``_``) or arguments that cannot be canonically serialized never produce a key.
+
+        The key is built from the raw parameters, not the schema-validated input: an equivalent call spelled
+        differently only misses the memo, it never gets a wrong hit (FEAT-1051 P6.5).
         """
         from ..clients.tool_loop_guard import canonical_call_signature  # lazy: avoids clients<->tools cycle
 
@@ -2446,9 +2449,9 @@ class ToolManager(MCPToolManagerMixin):
                 # guards are both absent — they run inside `_call_tool_execute`/`tool.execute`, so a
                 # hit that skipped execution could skip them too (spec §2: when authorization and
                 # output controls cannot both run on a hit, the memo is bypassed).
-                from ..clients.tool_loop_guard import _active_efficiency_guard  # lazy: avoids clients<->tools cycle
+                from ..clients.tool_loop_guard import active_efficiency_guard  # lazy: avoids clients<->tools cycle
 
-                _eff_guard = _active_efficiency_guard()
+                _eff_guard = active_efficiency_guard()
                 _memo_key: Optional[str] = None
                 _memo_hit: Optional[ToolResult] = None
                 # ToolOutputGuards is a NamedTuple (always truthy): the guards only count when
@@ -2470,7 +2473,7 @@ class ToolManager(MCPToolManagerMixin):
                         )
                         _memo_key = self._success_key(tool, parameters, f"{_evidence_scope}|{_auth_scope}")
                         if _memo_key is not None:
-                            _memo_hit = _eff_guard._memo_get(_memo_key)
+                            _memo_hit = _eff_guard.memo_get(_memo_key)
 
                 # Propagate permission context and resolver to tool.execute()
                 # for Layer 2 enforcement
@@ -2506,10 +2509,10 @@ class ToolManager(MCPToolManagerMixin):
                     # FEAT-1036: store a qualifying success, invalidate the memo on any mutation and
                     # record every trusted dispatch for the round coverage decision (spec §2).
                     if _memo_hit is None and _memo_key is not None and isinstance(result, ToolResult):
-                        _eff_guard._memo_put(_memo_key, result)
+                        _eff_guard.memo_put(_memo_key, result)
                     if not getattr(tool, "read_only", False):
-                        _eff_guard._memo_invalidate()
-                    _eff_guard._record_round_result(tool, result)
+                        _eff_guard.memo_invalidate()
+                    _eff_guard.record_round_result(tool, result)
 
                 if return_tool_result:
                     # Opt-in complete-result mode (TASK-2937): use the same

@@ -2299,6 +2299,9 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         """Return the request-only prompt flag for tool-enabled requests, ``{}`` otherwise.
 
         A caller-supplied ``tool_efficiency_active`` is discarded so it can never force the layer on.
+
+        The pop also runs when the policy is off: it is the one intended difference from the FEAT-1036 AC1
+        baseline, so a caller can never force the efficiency layer on (FEAT-1051 P6.4).
         """
         kwargs.pop("tool_efficiency_active", None)
         if use_tools and self._tool_efficiency_policy() is not None and self.has_tools():
@@ -2331,11 +2334,17 @@ class AbstractBot(MCPEnabledMixin, DBInterface, LocalKBMixin, EventEmitterMixin,
         target = _policy_round_target(policy)
         ceiling = min(target, caller_max_rounds) if caller_max_rounds else target
         guard = ToolLoopGuard(getattr(client, "_tool_loop_guard_config", None))
-        guard._attach_efficiency(
+        guard.attach_efficiency(
             policy,
             max_rounds=ceiling,
             coverage=lambda records: self.tool_result_covers_request(question, records),
         )
+        if not guard.enabled and not getattr(self, "_tool_efficiency_disabled_warned", False):
+            self._tool_efficiency_disabled_warned = True
+            self.logger.warning(
+                "Tool efficiency policy of %r only shapes the prompt: the client's tool-loop guard is disabled.",
+                self.name,
+            )
         return guard
 
     def _bind_tool_efficiency(
