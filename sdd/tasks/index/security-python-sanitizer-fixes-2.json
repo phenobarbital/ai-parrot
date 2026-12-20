@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-20T10:59:01.958063+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-20T16:00:40+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -77,7 +77,7 @@
       "feature_id": "FEAT-1066",
       "feature": "security-python-sanitizer-fixes-2",
       "spec": "sdd/specs/security-python-sanitizer-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -85,8 +85,9 @@
       "parallelism_notes": "M3: report response sandbox: modifies its own source and regression test files independently.",
       "assigned_to": null,
       "started_at": "2026-12-20T16:41:00+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6701-repl-report-csp.md"
+      "completed_at": "2026-12-20T16:00:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6701-repl-report-csp.md",
+      "verification": "verified"
     }
   ]
 }
