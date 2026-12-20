@@ -100,6 +100,24 @@ def process_budget(monkeypatch: pytest.MonkeyPatch) -> ReplWorkerBudget:
     return budget
 
 
+@pytest.fixture
+def child_imports_code_under_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every child of the test (a real worker or a ``subprocess.run``) import the ``parrot`` under test.
+
+    The pytest process may run from another directory than it started in (``conf.BASE_DIR``, the primary checkout,
+    when the suite runs in a worktree), so a relative ``PYTHONPATH`` part such as the worktree form
+    ``PYTHONPATH=packages/ai-parrot/src`` resolves against another checkout in a child, which then imports that
+    checkout's sources. Prepending the absolute source root of the in-process ``fs_isolation`` module, and dropping
+    the relative parts, pins the child to the code this test imported.
+
+    Args:
+        monkeypatch: pytest's monkeypatch fixture; restores ``PYTHONPATH`` after the test.
+    """
+    source_root = Path(fs_isolation.__file__).resolve().parents[3]
+    inherited = [part for part in os.environ.get("PYTHONPATH", "").split(os.pathsep) if os.path.isabs(part)]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(source_root), *inherited]))
+
+
 def _config(**overrides: object) -> WorkerConfig:
     """A small real-worker config, with the values test_pool.py::_registry uses."""
     values: dict[str, object] = {
@@ -244,6 +262,7 @@ def test_a_landlock_failure_in_the_worker_is_fatal_before_ready(
 
 
 @needs_landlock
+@pytest.mark.usefixtures("child_imports_code_under_test")
 async def test_registry_worker_cannot_read_another_workers_directory(repl_output_dir: Path) -> None:
     """An agent-scope worker reads its own directory but gets PermissionError on another worker's file."""
     registry = ReplPoolRegistry()
@@ -264,6 +283,7 @@ async def test_registry_worker_cannot_read_another_workers_directory(repl_output
 
 
 @needs_landlock
+@pytest.mark.usefixtures("child_imports_code_under_test")
 async def test_isolated_registry_worker_accepts_an_arrow_dataframe(repl_output_dir: Path) -> None:
     """Arrow inject_dataframe (shared memory) still works for a confined registry worker."""
     registry = ReplPoolRegistry()
@@ -580,6 +600,7 @@ def test_old_abi_restricts_a_single_threaded_process(tmp_path: Path) -> None:
 
 
 @needs_landlock
+@pytest.mark.usefixtures("child_imports_code_under_test")
 def test_real_bootstrap_restricts_itself_below_abi_8(tmp_path: Path) -> None:
     """The real bootstrap, spawned with the caps, confines itself with landlock_abi forced to 7."""
     code = """
@@ -620,6 +641,7 @@ except PermissionError:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="/proc/self/task is Linux-only")
+@pytest.mark.usefixtures("child_imports_code_under_test")
 def test_caps_keep_the_worker_bootstrap_single_threaded(tmp_path: Path) -> None:
     """With NATIVE_THREAD_CAPS in its environment, a child that builds a WorkerNamespace has exactly one task."""
     output_dir = tmp_path / "w"
@@ -692,6 +714,7 @@ async def test_register_refuses_an_exposed_app_root(
 
 
 @needs_landlock
+@pytest.mark.usefixtures("child_imports_code_under_test")
 async def test_registry_worker_cannot_read_the_app_root(repl_output_dir: Path) -> None:
     """With STATIC_DIR outside BASE_DIR (repl_output_dir), a worker gets PermissionError on BASE_DIR/pyproject.toml."""
     target = Path(conf.BASE_DIR).resolve() / "pyproject.toml"
