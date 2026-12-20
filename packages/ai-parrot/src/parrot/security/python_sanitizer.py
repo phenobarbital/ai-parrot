@@ -191,7 +191,9 @@ _DATA_IO_IMPORTS: FrozenSet[str] = frozenset(
         "threading",
     }
 )
-#: pandas IO function names that are categorically denied even when pandas is allowed.
+#: pandas/NumPy IO function names that are categorically denied even when
+#: pandas/numpy are allowed (FEAT-1061: NumPy file read/write and pandas
+#: pickle write were confirmed reachable in the secure REPL).
 _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
     {
         "read_clipboard",
@@ -214,6 +216,18 @@ _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
         "to_sql",
         "to_json",
         "to_parquet",
+        "to_pickle",
+        # NumPy file IO
+        "save",
+        "savez",
+        "savez_compressed",
+        "savetxt",
+        "load",
+        "loadtxt",
+        "genfromtxt",
+        "fromfile",
+        "tofile",
+        "memmap",
     }
 )
 #: Builtins / names categorically denied for data-IO.
@@ -412,6 +426,14 @@ class PythonCodeSanitizer:
                 # Also check function-level data IO (e.g. from pandas import read_csv)
                 if p.deny_data_io:
                     for alias in node.names:
+                        if alias.name == "*":
+                            # Wildcard imports re-export the module's IO
+                            # functions under bare names the walker cannot
+                            # attribute — deny them categorically.
+                            reasons.append(
+                                f"denied: wildcard import from '{node.module or ''}' may not be used "
+                                "under deny_data_io"
+                            )
                         if alias.name in _PANDAS_IO_NAMES:
                             reasons.append(
                                 f"denied: data-IO function '{alias.name}' may not be imported"

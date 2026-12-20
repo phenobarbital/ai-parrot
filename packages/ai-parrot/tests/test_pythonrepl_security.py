@@ -7,6 +7,9 @@ updated in FEAT-252 / TASK-1614 to also accept the new allowlist-first
 
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 import pytest
 
 from parrot.tools.pythonrepl import PythonREPLTool
@@ -186,3 +189,170 @@ class TestAllowlistGateInREPL:
         custom_policy = data_analysis_profile()
         tool = PythonREPLTool(report_dir=tmp_path, policy=custom_policy)
         assert tool._code_sanitizer.policy is custom_policy
+
+
+# =============================================================================
+# FEAT-1061 / TASK-6683 — REPL data IO gate gap regressions
+# =============================================================================
+
+#: Every IO operation the FEAT-1046 review confirmed reachable, in every
+#: spelling the sanitizer must deny: attribute call, aliased from-import and
+#: captured attribute reference (no call needed — the reference itself is denied).
+_NUMPY_IO_SPELLINGS = [
+    # np.save / np.load family — NumPy file read/write
+    "import numpy as np; np.save('x.npy', np.array([1]))",
+    "import numpy as np; np.savez('x.npz', np.array([1]))",
+    "import numpy as np; np.savez_compressed('x.npz', np.array([1]))",
+    "import numpy as np; np.savetxt('x.txt', np.array([1]))",
+    "import numpy as np; np.load('x.npy')",
+    "import numpy as np; np.loadtxt('x.txt')",
+    "import numpy as np; np.genfromtxt('x.txt')",
+    "import numpy as np; np.fromfile('x.bin')",
+    "import numpy as np; np.memmap('x.bin', dtype='int32', mode='w+', shape=(1,))",
+    "import numpy as np; np.array([1]).tofile('x.bin')",
+    # aliased from-imports
+    "from numpy import save; save('x.npy', None)",
+    "from numpy import savez; savez('x.npz', None)",
+    "from numpy import savez_compressed; savez_compressed('x.npz', None)",
+    "from numpy import savetxt; savetxt('x.txt', None)",
+    "from numpy import load; load('x.npy')",
+    "from numpy import loadtxt; loadtxt('x.txt')",
+    "from numpy import genfromtxt; genfromtxt('x.txt')",
+    "from numpy import fromfile; fromfile('x.bin')",
+    "from numpy import memmap; memmap('x.bin', dtype='int32', mode='w+', shape=(1,))",
+    # captured attribute reference without a call
+    "import numpy as np; f = np.save",
+    "import numpy as np; f = np.load",
+]
+
+_PANDAS_IO_SPELLINGS = [
+    "import pandas as pd; pd.DataFrame({'a': [1]}).to_pickle('x.pkl')",
+    "import pandas as pd; pd.read_pickle('x.pkl')",
+    "from pandas import to_pickle; to_pickle(None, 'x.pkl')",
+    "from pandas import read_pickle; read_pickle('x.pkl')",
+    "import pandas as pd; f = pd.DataFrame.to_pickle",
+]
+
+_WILDCARD_IO_SPELLINGS = [
+    "from numpy import *",
+    "from pandas import *",
+]
+
+
+class TestDataIOGateGaps:
+    """FEAT-1061: NumPy file read/write and pandas pickle write are denied
+    under both default profiles, in every spelling, without real external
+    data access (all paths point into tmp_path and are never reached)."""
+
+    @pytest.mark.parametrize("code", _NUMPY_IO_SPELLINGS + _PANDAS_IO_SPELLINGS)
+    def test_io_denied_general_profile(self, gen, code):
+        result = gen.validate(code)
+        assert result.is_denied, f"Expected DENY for: {code!r}, got: {result.reasons}"
+
+    @pytest.mark.parametrize("code", _NUMPY_IO_SPELLINGS + _PANDAS_IO_SPELLINGS)
+    def test_io_denied_data_analysis_profile(self, da, code):
+        result = da.validate(code)
+        assert result.is_denied, f"Expected DENY for: {code!r}, got: {result.reasons}"
+
+    @pytest.mark.parametrize("code", _WILDCARD_IO_SPELLINGS)
+    def test_wildcard_import_denied(self, gen, da, code):
+        """Wildcard imports re-export IO functions under bare names — denied."""
+        assert gen.validate(code).is_denied, f"Expected DENY for: {code!r}"
+        assert da.validate(code).is_denied, f"Expected DENY for: {code!r}"
+
+    def test_json_load_denied_but_loads_allowed(self, gen, da):
+        """json.load consumes a file-like object — ambiguous under deny_data_io
+        and denied; json.loads/dumps stay allowed."""
+        for san in (gen, da):
+            assert san.validate("import json; json.load(open('x.json'))").is_denied
+            assert san.validate("import json; json.loads('{\"a\": 1}')").is_allowed
+            assert san.validate("import json; json.dumps({'a': 1})").is_allowed
+
+    def test_opt_out_allows_io_names(self, tmp_path):
+        """Explicit opt-out (deny_data_io=False) keeps the IO names usable."""
+        policy = PythonExecutionPolicy(
+            allowed_imports=frozenset({"numpy", "pandas", "json"}),
+            allowed_builtins=frozenset(),
+            deny_data_io=False,
+        )
+        san = PythonCodeSanitizer(policy)
+        assert san.validate("import numpy as np; np.save('x.npy', np.array([1]))").is_allowed
+        assert san.validate("import pandas as pd; pd.DataFrame({'a': [1]}).to_pickle('x.pkl')").is_allowed
+        assert san.validate("from numpy import *").is_allowed
+
+    def test_safe_compute_still_allowed(self, gen, da):
+        """Ordinary compute on materialised data stays allowed in both profiles."""
+        for san in (gen, da):
+            assert san.validate("import numpy as np; np.array([1, 2, 3]).sum()").is_allowed
+            assert san.validate("import pandas as pd; pd.DataFrame({'a': [1]}).sum()").is_allowed
+
+
+class TestAllowlistGateInREPLDataIO:
+    """FEAT-1061: the secure REPL blocks representative IO operations before
+    any side effect, in both profiles; opt-out and safe compute still work.
+
+    ``report_dir`` must live under the deployment's STATIC_DIR/OUTPUT_DIR
+    (AbstractTool path-traversal guard), so these tests build it under
+    ``parrot.conf.STATIC_DIR`` and clean up afterwards — no real external
+    data access: every IO target is a fresh path inside that directory and
+    the denial must fire before the file is ever created.
+    """
+
+    @pytest.fixture
+    def repl_dir(self, tmp_path, monkeypatch):
+        from parrot.conf import STATIC_DIR
+
+        # AbstractTool's path-traversal guard requires report_dir under
+        # STATIC_DIR/OUTPUT_DIR; the real STATIC_DIR is read-only in the
+        # sandboxed worktree, so point the tool's allowed base at tmp_path.
+        monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path, raising=True)
+        monkeypatch.setattr("parrot.tools.abstract.OUTPUT_DIR", tmp_path, raising=True)
+        base = tmp_path / "reports" / "test_io_gate"
+        base.mkdir(parents=True, exist_ok=True)
+        return base
+
+    @pytest.mark.parametrize(
+        "code, filename",
+        [
+            ("import numpy as np; np.save(r'{p}', np.array([1]))", "io_gate_save.npy"),
+            ("import numpy as np; np.savetxt(r'{p}', np.array([1]))", "io_gate_savetxt.txt"),
+            ("import pandas as pd; pd.DataFrame({{'a': [1]}}).to_pickle(r'{p}')", "io_gate_pickle.pkl"),
+        ],
+    )
+    def test_repl_blocks_io_before_side_effects(self, repl_dir, code, filename):
+        target = repl_dir / filename
+        tool = PythonREPLTool(report_dir=repl_dir)
+        result = tool.execute_sync(code.format(p=target))
+        assert result.startswith(
+            ("SecurityError:", "BlockedOperationError:")
+        ), f"Expected a denial prefix, got: {result!r}"
+        assert not target.exists(), f"IO side effect escaped the gate: {target}"
+
+    def test_repl_blocks_io_data_analysis_profile(self, repl_dir):
+        target = repl_dir / "io_gate_da.npy"
+        tool = PythonREPLTool(report_dir=repl_dir, policy=data_analysis_profile())
+        result = tool.execute_sync(f"import numpy as np; np.save(r'{target}', np.array([1]))")
+        assert result.startswith(
+            ("SecurityError:", "BlockedOperationError:")
+        ), f"Expected a denial prefix, got: {result!r}"
+        assert not target.exists(), f"IO side effect escaped the gate: {target}"
+
+    def test_repl_opt_out_and_safe_compute(self, repl_dir):
+        """Explicit opt-out executes the write; safe compute and json.loads work."""
+        policy = PythonExecutionPolicy(
+            allowed_imports=frozenset({"numpy", "pandas", "json", "math"}),
+            allowed_builtins=frozenset(),
+            deny_data_io=False,
+        )
+        tool = PythonREPLTool(report_dir=repl_dir, policy=policy)
+        target = repl_dir / "io_gate_optout.npy"
+        result = tool.execute_sync(f"import numpy as np; np.save(r'{target}', np.array([1]))")
+        assert not result.startswith(
+            ("SecurityError:", "BlockedOperationError:")
+        ), f"Opt-out write was denied: {result!r}"
+        assert target.exists(), f"Opt-out write did not happen: {result!r}"
+
+        safe = tool.execute_sync("x = sum([1, 2, 3])\nprint(x)")
+        assert "6" in safe
+        loaded = tool.execute_sync("import json; json.loads('{\"a\": 1}')")
+        assert "'a': 1" in loaded
