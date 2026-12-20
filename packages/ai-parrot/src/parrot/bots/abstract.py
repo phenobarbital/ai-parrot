@@ -14,7 +14,7 @@ import re
 import uuid
 from pathlib import Path
 import contextlib
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from string import Template
 import asyncio
 from contextvars import ContextVar
@@ -194,8 +194,9 @@ def measured_turn(*, streaming: bool):
             @functools.wraps(func)
             async def stream_wrapper(self, *args, **kwargs):
                 if not getattr(self, "collect_turn_performance", False) or current_turn_recorder() is not None:
-                    async for item in func(self, *args, **kwargs):
-                        yield item
+                    async with aclosing(func(self, *args, **kwargs)) as stream:
+                        async for item in stream:
+                            yield item
                     return
                 recorder = TurnPerformanceRecorder(boundary="direct", streaming=True)
                 stream = func(self, *args, **kwargs)

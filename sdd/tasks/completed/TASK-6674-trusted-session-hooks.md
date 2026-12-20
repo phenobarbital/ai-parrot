@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1058 — AgentTalk outcomes, session identity and journal ingress
 **Spec**: `sdd/specs/handlers-agent-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6673
@@ -27,6 +27,7 @@ provider APIs and existing event keys unchanged. No external data or live client
 | `packages/ai-parrot-server/src/parrot/handlers/testing_handler.py` | MODIFY | BotConfigTestHandler.post |
 | `packages/ai-parrot-server/tests/handlers/test_agenttalk_session_identity.py` | MODIFY | test_default_hook_passes_none, test_body_identity_ignored |
 | `packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py` | MODIFY | _FakeAgentTalk, test_alive_records_then_resumes |
+| `packages/ai-parrot-server/tests/test_hitl_web_suspend_resume.py` | MODIFY | Added at review: the `view` fixture `_FakeView` also calls the resume path and needs the default hook |
 
 ## Codebase Contract
 
@@ -67,6 +68,10 @@ No trusted identity can be inferred from caller payloads.
     },
     {
       "path": "packages/ai-parrot-server/tests/test_agenttalk_resume_unit.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/test_hitl_web_suspend_resume.py",
       "action": "MODIFY"
     }
   ],
@@ -161,3 +166,17 @@ Provide the default hook on the fake. Test both resume branches with a trusted o
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6674
+- Feature: handlers-agent-tech-debt
+- Implementation SHA: 1da5e76229a17149d11fa7a436de419c47576f99
+- Closed at (UTC): 2026-12-19T23:03:54+00:00
+- Fix commits: 2b4d649b8e3f92bd683aec6341a07c7a4f05a092
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 3 (2 failed task validation, salvaged) · Duration: 668s · Tokens: n/a. Review added tests/test_hitl_web_suspend_resume.py (_FakeView hook), missed by the task file list; all 43 tests of the three affected files pass. |

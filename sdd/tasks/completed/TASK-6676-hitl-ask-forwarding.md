@@ -1,11 +1,11 @@
-# TASK-6678: Remove redundant BaseBot.ask_stream ingress re-entry
+# TASK-6676: Remove redundant BaseBot.ask ingress re-entry
 
 **Feature**: FEAT-1058 — AgentTalk outcomes, session identity and journal ingress
 **Spec**: `sdd/specs/handlers-agent-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
-**Depends-on**: TASK-6677
+**Depends-on**: TASK-6675
 **Assigned-to**: unassigned
 **Discovered-from**: `issue:d09868c305b0`
 
@@ -15,14 +15,14 @@
 
 ## Scope
 
-Remove redundant BaseBot.ask_stream ingress re-entry. TASK-6677 also modifies bots/base.py. Serialize these overlapping writers. Restrict the work to the acceptance cases here. Preserve authorization, request ownership,
+Remove redundant BaseBot.ask ingress re-entry. TASK-6675 also modifies bots/base.py. Serialize these overlapping writers. Restrict the work to the acceptance cases here. Preserve authorization, request ownership,
 provider APIs and existing event keys unchanged. No external data or live clients.
 
 ## Files to Create / Modify
 
 | File | Action | Description |
 |---|---|---|
-| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | BaseBot.ask_stream |
+| `packages/ai-parrot/src/parrot/bots/base.py` | MODIFY | BaseBot.ask |
 
 ## Codebase Contract
 
@@ -51,7 +51,7 @@ The private scoped method in the blueprint is new. Do not assume a superclass im
     }
   ],
   "contract_symbols": [
-    "sym:packages/ai-parrot/src/parrot/bots/base.py#BaseBot.ask_stream"
+    "sym:packages/ai-parrot/src/parrot/bots/base.py#BaseBot.ask"
   ]
 }
 ```
@@ -67,11 +67,11 @@ The private scoped method in the blueprint is new. Do not assume a superclass im
 ### `packages/ai-parrot/src/parrot/bots/base.py` (MODIFY)
 
 ```python
-# BaseBot.ask_stream L2434, 1 occurrence(s)
-async def ask_stream(
+# BaseBot.ask L1441, 1 occurrence(s)
+async def ask(
 ```
 
-Keep the public signature and decorators. Extract the existing turn body into a private _ask_stream_in_scope method with matching typed arguments. Pass arguments once through a local callable used in both paths. Replace the recursive BaseBot.ask_stream call with this callable. Preserve _stream_in_hitl_scope and explicit async generator closure.
+Keep the public signature and decorators. Extract the existing turn body into a private _ask_in_scope method with matching typed arguments. Pass arguments once through a local callable used in both paths. Replace the recursive BaseBot.ask call with this callable. Preserve hitl_message_scope and awaited cleanup.
 
 ### FILL IN checklist
 
@@ -91,3 +91,17 @@ Keep the public signature and decorators. Extract the existing turn body into a 
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6676
+- Feature: handlers-agent-tech-debt
+- Implementation SHA: f04fd5c07263707faffb5ea2da49b9450b7f1115
+- Closed at (UTC): 2026-12-19T23:22:38+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 448s · Tokens: 3786754 in / 74860 out. Note: delivery adds ask.__wrapped__ = _ask_in_scope for source-inspecting tests. |

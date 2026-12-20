@@ -17,6 +17,7 @@ import time
 import inspect
 import uuid
 import asyncio
+from contextlib import nullcontext
 from aiohttp import web
 import pandas as pd
 from pydantic import BaseModel, ValidationError
@@ -66,6 +67,7 @@ from parrot.security.vault_utils import retrieve_vault_credential
 from parrot.tools.spec import agent_tooling_ref, hydrate_params
 from parrot.human.ingress import HitlMessageContext, hitl_message_scope
 from parrot.human.journal import HitlAuditUnavailable
+from parrot.observability.turn import current_turn_recorder
 
 # Canonical PBAC EvalContext builder (FEAT-446) — single source of truth.
 from parrot.auth.eval_context import build_eval_context as _core_build_eval_context
@@ -166,13 +168,28 @@ def _stream_data_payload(message: Any) -> tuple[Any, Optional[str]]:
     Pydantic model its ``model_dump(mode="json")``; any other value is returned as is. The payload
     is trial-encoded with ``json_encoder``; when that raises, returns
     ``(None, "not_serializable")``. Never raises.
+
+    DataFrame column labels are normalized to strings; if normalization would
+    create duplicate column names, the data is omitted to prevent data loss.
+    The original DataFrame is never mutated.
     """
     data = getattr(message, "data", None)
     if data is None:
         return None, None
     try:
         if isinstance(data, pd.DataFrame):
-            payload: Any = data.to_dict(orient="records")
+            # Normalize column labels to strings, detecting collisions
+            original_columns = list(data.columns)
+            string_columns = [str(c) for c in original_columns]
+            if len(string_columns) != len(set(string_columns)):
+                # Collision detected: omit data to prevent loss
+                return None, "not_serializable"
+            # Create a view with string column labels without mutating original
+            if string_columns != original_columns:
+                frame_view = data.set_axis(string_columns, axis=1)
+            else:
+                frame_view = data
+            payload: Any = frame_view.to_dict(orient="records")
         elif isinstance(data, BaseModel):
             payload = data.model_dump(mode="json")
         else:
@@ -401,6 +418,23 @@ def _repl_access_revision(
     except Exception:  # noqa: BLE001 - an incomplete authorization view must keep the turn on private scope
         return None
     return hashlib.sha256(canonical).hexdigest()
+
+
+def _resume_session(agent: Any, authorized_bot: Any, session_id: str, user_id: str) -> Any:
+    """Reuse the already authorized session, or open the default one.
+
+    Args:
+        agent: Agent whose turn is being resumed.
+        authorized_bot: Bot bound by the trusted-identity session, or ``None``.
+        session_id: Suspended session identifier.
+        user_id: Suspended user identifier.
+
+    Returns:
+        An async context manager yielding the bot to resume.
+    """
+    if authorized_bot is not None:
+        return nullcontext(authorized_bot)
+    return agent.session(session_id=session_id, user_id=user_id, authorized_identity=None)
 
 
 @is_authenticated()
@@ -2156,174 +2190,190 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 status=403,
             )
 
-        # ── 6. Record the response in the HITL ledger ─────────────────────
-        response_type: "InteractionType" = interaction_alive.interaction_type
-        if response_type_raw:
-            try:
-                response_type = InteractionType(response_type_raw)
-            except ValueError:
-                response_type = InteractionType.FREE_TEXT
-
-        human_response = HumanResponse(
-            interaction_id=interaction_id,
-            respondent=respondent,
-            response_type=response_type,
-            value=value,
-            response_id=hitl_response.get("response_id"),
-            delivery_id=hitl_response.get("delivery_id"),
-        )
-        try:
-            await hitl_manager.receive_response(human_response)
-        except HitlAuditUnavailable:
-            self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
-            return web.json_response(
-                {"status": "error", "message": "HITL audit unavailable"},
-                status=503,
-            )
-        self.logger.info(
-            "AgentTalk resume: recorded response for interaction %s by %s",
-            interaction_id,
-            respondent,
-        )
-
-        # A recorded submission is not necessarily a winning answer. Partial,
-        # ignored, and escalating responses must leave the suspended tool loop
-        # available for the eventual terminal result.
-        result = await hitl_manager.get_result(interaction_id)
-        if result is None:
-            return web.json_response(
-                {"status": "pending", "interaction_id": interaction_id},
-                status=202,
-            )
-        # Another outcome (a timeout, or a concurrent responder) may have won
-        # between the tombstone check above and this submission.
-        lost = result.status != InteractionStatus.COMPLETED or (
-            (bool(result.responses) or result.escalated)
-            and all(item.response_id != human_response.response_id for item in result.responses)
-        )
-        if lost:
-            return web.json_response(
-                {"status": "already_answered", "interaction_id": interaction_id},
-                status=200,
-            )
-
-        # ── 7. Load suspended state and resume the agent ──────────────────
+        # Resolve the trusted host identity BEFORE recording the response: that
+        # write is one-shot, so a hook failure after it would strand the
+        # suspended turn as "already_answered" (FEAT-1058).
+        authorized_identity = await self._session_identity()
         redis_client = await hitl_manager._get_redis()
         sus_store = SuspendedExecutionStore(redis_client)
-        suspended = await sus_store.load(interaction_id)
-        if suspended is None:
-            self.logger.error(
-                "AgentTalk resume: SuspendedExecution missing for %s — " "cannot resume tool-loop",
-                interaction_id,
+        authorization = nullcontext()
+        if authorized_identity is not None:
+            held = await sus_store.load(interaction_id)
+            # session() evaluates an identity only when it can reach the app.
+            authorization = agent.session(
+                request=self.request,
+                session_id=held.session_id if held else session_id,
+                user_id=(held.user_id if held else None) or user_id,
+                authorized_identity=authorized_identity,
             )
-            return web.json_response(
-                {"status": "error", "message": "suspended state not found"},
-                status=500,
+
+        # Entered once and held through the resume: a denial surfaces before
+        # anything is consumed, and no second evaluation can fail after it.
+        async with authorization as authorized_bot:
+            # ── 6. Record the response in the HITL ledger ─────────────────────
+            response_type: "InteractionType" = interaction_alive.interaction_type
+            if response_type_raw:
+                try:
+                    response_type = InteractionType(response_type_raw)
+                except ValueError:
+                    response_type = InteractionType.FREE_TEXT
+
+            human_response = HumanResponse(
+                interaction_id=interaction_id,
+                respondent=respondent,
+                response_type=response_type,
+                value=value,
+                response_id=hitl_response.get("response_id"),
+                delivery_id=hitl_response.get("delivery_id"),
             )
-
-        resume_state = {
-            "session_id": suspended.session_id,
-            "messages": suspended.messages,
-            "tool_call_id": suspended.tool_call_id,
-            "agent_name": suspended.agent_name,
-        }
-
-        self.logger.info(
-            "AgentTalk resume: calling agent.resume for session %s " "(interaction=%s, tool_call_id=%s)",
-            suspended.session_id,
-            interaction_id,
-            suspended.tool_call_id,
-        )
-
-        try:
-            resume_context: HitlMessageContext | None = None
-            resume_journal = None
-            if (
-                interaction_alive.correlation_id is not None
-                and interaction_alive.source_message_id is not None
-                and interaction_alive.source_message_received_at is not None
-                and interaction_alive.source_agent is not None
-            ):
-                resume_context = HitlMessageContext(
-                    correlation_id=interaction_alive.correlation_id,
-                    source_message_id=interaction_alive.source_message_id,
-                    received_at=interaction_alive.source_message_received_at,
-                    source_agent=interaction_alive.source_agent,
-                    user_id=interaction_alive.originator,
-                    session_id=interaction_alive.session_id,
-                    channel=interaction_alive.channel,
+            try:
+                await hitl_manager.receive_response(human_response)
+            except HitlAuditUnavailable:
+                self.logger.exception("AgentTalk resume: durable response receipt failed for %s", interaction_id)
+                return web.json_response(
+                    {"status": "error", "message": "HITL audit unavailable"},
+                    status=503,
                 )
-                resume_journal = await hitl_manager.get_event_journal()
+            self.logger.info(
+                "AgentTalk resume: recorded response for interaction %s by %s",
+                interaction_id,
+                respondent,
+            )
 
-            # Terminal ownership and trusted context are established before
-            # consuming the one-shot suspended state.
-            await sus_store.delete(interaction_id)
+            # A recorded submission is not necessarily a winning answer. Partial,
+            # ignored, and escalating responses must leave the suspended tool loop
+            # available for the eventual terminal result.
+            result = await hitl_manager.get_result(interaction_id)
+            if result is None:
+                return web.json_response(
+                    {"status": "pending", "interaction_id": interaction_id},
+                    status=202,
+                )
+            # Another outcome (a timeout, or a concurrent responder) may have won
+            # between the tombstone check above and this submission.
+            lost = result.status != InteractionStatus.COMPLETED or (
+                (bool(result.responses) or result.escalated)
+                and all(item.response_id != human_response.response_id for item in result.responses)
+            )
+            if lost:
+                return web.json_response(
+                    {"status": "already_answered", "interaction_id": interaction_id},
+                    status=200,
+                )
 
-            if resume_context is None:
-                async with agent.session(
-                    session_id=suspended.session_id,
-                    user_id=suspended.user_id or user_id,
-                ) as bot:
-                    ai_message = await bot.resume(
-                        session_id=suspended.session_id,
-                        user_input=str(value) if value is not None else "",
-                        state=resume_state,
-                    )
-            else:
-                async with hitl_message_scope(
-                    resume_journal,
-                    question=interaction_alive.question,
-                    source_agent=interaction_alive.source_agent,
-                    user_id=interaction_alive.originator,
-                    session_id=interaction_alive.session_id,
-                    channel=interaction_alive.channel,
-                    resume_context=resume_context,
+            # ── 7. Load suspended state and resume the agent ──────────────────
+            suspended = await sus_store.load(interaction_id)
+            if suspended is None:
+                self.logger.error(
+                    "AgentTalk resume: SuspendedExecution missing for %s — " "cannot resume tool-loop",
+                    interaction_id,
+                )
+                return web.json_response(
+                    {"status": "error", "message": "suspended state not found"},
+                    status=500,
+                )
+
+            resume_state = {
+                "session_id": suspended.session_id,
+                "messages": suspended.messages,
+                "tool_call_id": suspended.tool_call_id,
+                "agent_name": suspended.agent_name,
+            }
+
+            self.logger.info(
+                "AgentTalk resume: calling agent.resume for session %s " "(interaction=%s, tool_call_id=%s)",
+                suspended.session_id,
+                interaction_id,
+                suspended.tool_call_id,
+            )
+
+            try:
+                resume_context: HitlMessageContext | None = None
+                resume_journal = None
+                if (
+                    interaction_alive.correlation_id is not None
+                    and interaction_alive.source_message_id is not None
+                    and interaction_alive.source_message_received_at is not None
+                    and interaction_alive.source_agent is not None
                 ):
-                    async with agent.session(
-                        session_id=suspended.session_id,
-                        user_id=suspended.user_id or user_id,
+                    resume_context = HitlMessageContext(
+                        correlation_id=interaction_alive.correlation_id,
+                        source_message_id=interaction_alive.source_message_id,
+                        received_at=interaction_alive.source_message_received_at,
+                        source_agent=interaction_alive.source_agent,
+                        user_id=interaction_alive.originator,
+                        session_id=interaction_alive.session_id,
+                        channel=interaction_alive.channel,
+                    )
+                    resume_journal = await hitl_manager.get_event_journal()
+
+                # Terminal ownership and trusted context are established before
+                # consuming the one-shot suspended state.
+                await sus_store.delete(interaction_id)
+
+                if resume_context is None:
+                    async with _resume_session(
+                        agent, authorized_bot, suspended.session_id, suspended.user_id or user_id
                     ) as bot:
                         ai_message = await bot.resume(
                             session_id=suspended.session_id,
                             user_input=str(value) if value is not None else "",
                             state=resume_state,
                         )
-        except HumanInteractionInterrupt:
-            # A second ask_human during resume → let the TASK-1382 catch handle it
-            # by re-raising (the suspend handler of AgentTalk._post_with_agent catches it).
-            raise
-        except HitlAuditUnavailable:
-            self.logger.exception("AgentTalk resume: durable HITL audit failed for %s", interaction_id)
-            return web.json_response(
-                {"status": "error", "message": "HITL audit unavailable"},
-                status=503,
-            )
-        except Exception as exc:
-            public = self._public_error_response(exc)
-            if public is not None:
-                return public
-            self.logger.exception(
-                "AgentTalk resume: agent.resume failed for session %s: %s",
-                suspended.session_id,
-                exc,
-            )
-            return web.json_response(
-                {"status": "error", "message": f"resume failed: {exc}"},
-                status=500,
-            )
+                else:
+                    async with hitl_message_scope(
+                        resume_journal,
+                        question=interaction_alive.question,
+                        source_agent=interaction_alive.source_agent,
+                        user_id=interaction_alive.originator,
+                        session_id=interaction_alive.session_id,
+                        channel=interaction_alive.channel,
+                        resume_context=resume_context,
+                    ):
+                        async with _resume_session(
+                            agent, authorized_bot, suspended.session_id, suspended.user_id or user_id
+                        ) as bot:
+                            ai_message = await bot.resume(
+                                session_id=suspended.session_id,
+                                user_input=str(value) if value is not None else "",
+                                state=resume_state,
+                            )
+            except HumanInteractionInterrupt:
+                # A second ask_human during resume → let the TASK-1382 catch handle it
+                # by re-raising (the suspend handler of AgentTalk._post_with_agent catches it).
+                raise
+            except HitlAuditUnavailable:
+                self.logger.exception("AgentTalk resume: durable HITL audit failed for %s", interaction_id)
+                return web.json_response(
+                    {"status": "error", "message": "HITL audit unavailable"},
+                    status=503,
+                )
+            except Exception as exc:
+                public = self._public_error_response(exc)
+                if public is not None:
+                    return public
+                self.logger.exception(
+                    "AgentTalk resume: agent.resume failed for session %s: %s",
+                    suspended.session_id,
+                    exc,
+                )
+                return web.json_response(
+                    {"status": "error", "message": f"resume failed: {exc}"},
+                    status=500,
+                )
 
-        # Return the resumed response as a normal success reply.
-        return self._format_response(
-            ai_message,
-            "json",
-            {},
-            user_id=suspended.user_id or user_id,
-            user_session=session_id,
-            response_time_ms=None,
-            agent_name=suspended.agent_name or (agent.name if agent else ""),
-            session_id=session_id,
-            client_message_id=None,
-        )
+            # Return the resumed response as a normal success reply.
+            return self._format_response(
+                ai_message,
+                "json",
+                {},
+                user_id=suspended.user_id or user_id,
+                user_session=session_id,
+                response_time_ms=None,
+                agent_name=suspended.agent_name or (agent.name if agent else ""),
+                session_id=session_id,
+                client_message_id=None,
+            )
 
     @with_request_caller
     async def post(self):
@@ -2456,7 +2506,7 @@ class AgentTalk(SafeUploadMixin, BaseView):
             return await continuation
 
         question = data.get("query")
-        journal = getattr(agent, "_hitl_journal", None)
+        journal = getattr(agent, "hitl_journal", None)
         if data.get("hitl_response") is not None or journal is None or not isinstance(question, str):
             return await continue_request()
 
@@ -2986,11 +3036,13 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 turn_auth = self._turn_auth_requirement(response)
         except SessionDeletedError as exc:
             turn_error = exc
-            return self.error(response={"message": "This conversation was deleted"}, status=410)
+            # BaseHandler.error maps only 400/401/403/404/406/412/428; a 410/503
+            # through it would answer 400, so use json_response directly.
+            return self.json_response({"message": "This conversation was deleted"}, status=410)
         except HydrationUnavailableError as exc:
             turn_error = exc
             self.logger.error("AgentTalk: conversation history unavailable (fail closed): %s", exc)
-            return self.error(response={"message": "Conversation history is temporarily unavailable"}, status=503)
+            return self.json_response({"message": "Conversation history is temporarily unavailable"}, status=503)
         except (AuthorizationRequired, CredentialRequired) as exc:
             turn_error = exc
             # Translate the exception into a structured envelope so the web
@@ -3118,7 +3170,14 @@ class AgentTalk(SafeUploadMixin, BaseView):
                 source_agent=_agent_name or None,
                 delivery_id=delivery_id,
             )
-            return web.json_response(paused.model_dump(), status=200)
+            # Build the paused response before finishing the active recorder as
+            # paused, so the outer _run_agent_request finish() stays an idempotent
+            # no-op and never reclassifies this 200 as a success.
+            paused_response = web.json_response(paused.model_dump(), status=200)
+            recorder = current_turn_recorder()
+            if recorder is not None:
+                recorder.finish("paused")
+            return paused_response
         except Exception as exc:
             turn_error = exc
             public = self._public_error_response(exc)

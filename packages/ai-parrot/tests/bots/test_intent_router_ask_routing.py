@@ -18,6 +18,7 @@ from parrot.clients.base import AbstractClient
 from parrot.core.events.lifecycle import TraceContext
 from parrot.core.events.lifecycle.events import AfterInvokeEvent, BeforeInvokeEvent, InvokeFailedEvent
 from parrot.human.events import HitlLifecycleEvent
+from parrot.human.ingress import current_hitl_message, hitl_message_scope
 from parrot.human.journal import HitlEventJournal
 from parrot.memory.hydration import SessionDeletedError
 from parrot.models import AIMessage
@@ -479,13 +480,82 @@ async def test_invoke_routes() -> None:
 
 @pytest.mark.asyncio
 async def test_hitl_journal_reentry_routes_once() -> None:
-    """Spec §7: with a journal bound, ask() re-enters BaseBot.ask and the hook runs exactly once."""
+    """The public accessor exposes one bound journal; every ingress path keeps one scope."""
     bot, _ = _bot()
+    journal = _RecordingJournal()
     bot._resolve_routed_context = AsyncMock(return_value=_routed(context="ROUTED-MARKER"))
-    bot.bind_hitl_journal(_RecordingJournal())
-    response = await bot.ask("q", **_KWARGS)
+
+    # Unbound bots expose no journal and keep the pre-journal behaviour.
+    assert bot.hitl_journal is None
+    unbound = await bot.ask("q", **_KWARGS)
+    assert unbound.output == "ok"
+    assert journal.events == []
+    assert current_hitl_message() is None
+
+    bot.bind_hitl_journal(journal)
+    assert bot.hitl_journal is journal
+
+    # Normal ingress opens one audit scope, retains the caller identity, routes once.
+    bot._resolve_routed_context.reset_mock()
+    response = await bot.ask("q", user_id="human:ada", session_id="session-1", **_KWARGS)
     assert bot._resolve_routed_context.await_count == 1
     assert response.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+    assert len(journal.events) == 1
+    receipt = journal.events[0]
+    assert receipt.event_name == "hitl.message.received"
+    assert receipt.actor_id == "human:ada"
+    assert receipt.session_id == "session-1"
+    assert receipt.source_agent == bot.name
+    assert current_hitl_message() is None
+
+    # Nested ingress reuses the active scope instead of appending a receipt.
+    async with hitl_message_scope(
+        journal,
+        question="Outer trusted ingress",
+        source_agent="agent:http",
+        user_id="human:grace",
+        session_id="session-outer",
+    ) as outer:
+        bot._resolve_routed_context.reset_mock()
+        nested = await bot.ask("nested", user_id="human:mallory", session_id="session-nested", **_KWARGS)
+        assert current_hitl_message() is outer
+        assert nested.metadata["routing_decision"]["routing_type"] == RoutingType.GRAPH_PAGEINDEX
+        assert bot._resolve_routed_context.await_count == 1
+    assert len(journal.events) == 2
+    assert current_hitl_message() is None
+
+    # Cancellation restores the scope on the way out.
+    cancellation_journal = _RecordingJournal()
+    cancellation_bot, _ = _bot()
+    cancellation_bot.bind_hitl_journal(cancellation_journal)
+    entered = asyncio.Event()
+    observed: list[Any] = []
+
+    async def blocking_hook(question: str) -> None:
+        observed.append(current_hitl_message())
+        entered.set()
+        await asyncio.Event().wait()
+
+    cancellation_bot._resolve_routed_context = blocking_hook
+    request_task = asyncio.create_task(cancellation_bot.ask("cancel", **_KWARGS))
+    await entered.wait()
+    request_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request_task
+    assert observed[0] is not None
+    assert current_hitl_message() is None
+    assert len(cancellation_journal.events) == 1
+
+    # Closing a partially consumed stream also releases its scope.
+    stream_journal = _RecordingJournal()
+    stream_bot, _ = _bot()
+    stream_bot.bind_hitl_journal(stream_journal)
+    stream = stream_bot.ask_stream("stream", **_KWARGS)
+    assert await anext(stream) == "ok"
+    assert current_hitl_message() is None
+    await stream.aclose()
+    assert current_hitl_message() is None
+    assert len(stream_journal.events) == 1
 
 
 class _RouterBot(IntentRouterMixin, BaseBot):

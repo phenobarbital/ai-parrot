@@ -411,8 +411,8 @@ class TestAskPassesPermissionContext:
 
         from parrot.bots.base import BaseBot as _BaseBot
 
-        ask_source = inspect.getsource(_BaseBot.ask)
-        stream_source = inspect.getsource(_BaseBot.ask_stream)
+        ask_source = inspect.getsource(_BaseBot._ask_in_scope)
+        stream_source = inspect.getsource(_BaseBot._ask_stream_in_scope)
         assert "permission_context=permission_context," in ask_source
         assert "permission_context=permission_context," in stream_source
 

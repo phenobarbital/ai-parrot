@@ -461,6 +461,7 @@ class TestAgentTalkIngress:
         from parrot.handlers.agent import AgentTalk
 
         request = SimpleNamespace(
+            app={},
             match_info={"agent_id": "agent:reviewer"},
             session={"user_id": authenticated_user_id},
         )
@@ -474,6 +475,7 @@ class TestAgentTalkIngress:
             _get_user_session=AsyncMock(return_value=("body:mallory", "session-original")),
             _resolve_bot=AsyncMock(return_value=(agent, False)),
             _run_agent_request=run_request,
+            _session_identity=AsyncMock(return_value=None),
         )
         # Other suites may stub the auth decorators, which then add no wrapper.
         handler.post = inspect.unwrap(AgentTalk.post).__get__(handler)
@@ -504,7 +506,7 @@ class TestAgentTalkIngress:
         """Commit authenticated original-message evidence before lock acquisition."""
 
         journal = RecordingJournal()
-        agent = SimpleNamespace(name="agent:reviewer", _hitl_journal=journal)
+        agent = SimpleNamespace(name="agent:reviewer", hitl_journal=journal)
         observed: list[HitlMessageContext | None] = []
 
         async def run_request(*args: object, **kwargs: object) -> web.Response:
@@ -580,6 +582,7 @@ class TestAgentTalkIngress:
         view = SimpleNamespace(
             logger=MagicMock(),
             _format_response=lambda *args, **kwargs: web.json_response({"status": "success"}),
+            _session_identity=AsyncMock(return_value=None),
         )
 
         with (
@@ -652,6 +655,7 @@ class TestAgentTalkIngress:
         view = SimpleNamespace(
             logger=MagicMock(),
             _format_response=lambda *args, **kwargs: web.json_response({"status": "success"}),
+            _session_identity=AsyncMock(return_value=None),
         )
 
         with (
@@ -692,7 +696,7 @@ class TestAgentTalkIngress:
         from parrot.handlers import agent as agent_module
 
         journal = RecordingJournal(failure=HitlAuditUnavailable("journal unavailable"))
-        agent = SimpleNamespace(name="agent:reviewer", _hitl_journal=journal)
+        agent = SimpleNamespace(name="agent:reviewer", hitl_journal=journal)
         run_request = AsyncMock(return_value=web.json_response({"status": "unexpected"}))
         handler = self._handler(
             data={"query": "Must not start"},
@@ -773,7 +777,9 @@ class TestAgentTalkIngress:
         assert recorder is not None
         assert recorder.writes[0] == b"started"
         assert recorder.writes[1].startswith(b"\n\x00")
-        assert b"stream audit unavailable" in recorder.writes[1]
+        # the wire never carries the internal exception text
+        assert b"Internal streaming error" in recorder.writes[1]
+        assert b"stream audit unavailable" not in recorder.writes[1]
         assert recorder.eof is True
         assert stream_bot.calls == 1
 
@@ -791,7 +797,7 @@ class TestAgentTalkIngress:
 
         cancellation_handler = self._handler(
             data={"query": "Cancelled stream request"},
-            agent=SimpleNamespace(name="agent:reviewer", _hitl_journal=cancellation_journal),
+            agent=SimpleNamespace(name="agent:reviewer", hitl_journal=cancellation_journal),
             run_request=AsyncMock(side_effect=running_request),
         )
         request_task = asyncio.create_task(cancellation_handler.post())

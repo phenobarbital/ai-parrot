@@ -274,6 +274,15 @@ class BaseBot(AbstractBot):
 
         self._hitl_journal = journal
 
+    @property
+    def hitl_journal(self) -> Optional[HitlEventJournal]:
+        """Return the bound HITL journal without exposing writable storage.
+
+        Unbound bots return ``None`` so journal-aware ingress stays a no-op.
+        """
+
+        return getattr(self, "_hitl_journal", None)
+
     def _bind_call_tenant(self, tenant: Optional[str], ctx: Any) -> Optional[Token]:
         """Bind the tenant resolved for a call, preserving an enclosing value."""
         call_tenant = _resolve_call_tenant(tenant, ctx)
@@ -507,6 +516,30 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage: The response from the LLM
         """
+        async def run_in_scope() -> AIMessage:
+            return await self._conversation_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                return_context=return_context,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                mode=mode,
+                ctx=ctx,
+                output_mode=output_mode,
+                format_kwargs=format_kwargs,
+                system_prompt=system_prompt,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
             async with hitl_message_scope(
@@ -516,30 +549,33 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             ):
-                return await BaseBot.conversation(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    return_context=return_context,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    mode=mode,
-                    ctx=ctx,
-                    output_mode=output_mode,
-                    format_kwargs=format_kwargs,
-                    system_prompt=system_prompt,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    **kwargs,
-                )
+                return await run_in_scope()
+        return await run_in_scope()
 
+    async def _conversation_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        return_context: bool = False,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        mode: str = "adaptive",
+        ctx: Optional[RequestContext] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        format_kwargs: dict = None,
+        system_prompt: Optional[str] = None,
+        use_tools: Optional[bool] = None,
+        trace_context=None,
+        **kwargs,
+    ) -> AIMessage:
+        """Run one conversation turn after public ingress has resolved its HITL scope."""
         # FEAT-525: default the ids HERE, before binding, so
         # current_user_id/current_session_id/current_memory_key_id never
         # observe a call that hasn't been scoped yet (binding-order hazard,
@@ -1566,6 +1602,33 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage or formatted output based on output_mode
         """
+        async def run_in_scope() -> AIMessage:
+            return await self._ask_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                ctx=ctx,
+                permission_context=permission_context,
+                a2ui_surface_state=a2ui_surface_state,
+                structured_output=structured_output,
+                system_prompt=system_prompt,
+                output_mode=output_mode,
+                format_kwargs=format_kwargs,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                tenant=tenant,
+                persist_turn=persist_turn,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
             async with hitl_message_scope(
@@ -1575,33 +1638,37 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             ):
-                return await BaseBot.ask(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    ctx=ctx,
-                    permission_context=permission_context,
-                    a2ui_surface_state=a2ui_surface_state,
-                    structured_output=structured_output,
-                    system_prompt=system_prompt,
-                    output_mode=output_mode,
-                    format_kwargs=format_kwargs,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    tenant=tenant,
-                    persist_turn=persist_turn,
-                    **kwargs,
-                )
+                return await run_in_scope()
+        return await run_in_scope()
 
+    async def _ask_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        ctx: Optional[RequestContext] = None,
+        permission_context: Optional[Any] = None,
+        a2ui_surface_state: Optional[Any] = None,
+        structured_output: Optional[Union[Type[BaseModel], StructuredOutputConfig]] = None,
+        system_prompt: Optional[str] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        format_kwargs: dict = None,
+        use_tools: bool = True,
+        trace_context=None,
+        tenant: Optional[str] = None,
+        *,
+        persist_turn: bool = True,
+        **kwargs,
+    ) -> AIMessage:
+        """Run one ask turn after public ingress has resolved its HITL scope."""
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
@@ -2536,36 +2603,35 @@ class BaseBot(AbstractBot):
                 lifecycle events, usage) is unchanged. For internal passes such as a repair
                 prompt; never set it from a client request.
         """
+        def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
+            """Build the turn stream with the caller's arguments."""
+            return self._ask_stream_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                ctx=ctx,
+                permission_context=permission_context,
+                structured_output=structured_output,
+                output_mode=output_mode,
+                system_prompt=system_prompt,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                persist_turn=persist_turn,
+                tenant=tenant,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
-
-            def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
-                return BaseBot.ask_stream(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    ctx=ctx,
-                    permission_context=permission_context,
-                    structured_output=structured_output,
-                    output_mode=output_mode,
-                    system_prompt=system_prompt,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    persist_turn=persist_turn,
-                    tenant=tenant,
-                    **kwargs,
-                )
-
-            scoped = _stream_in_hitl_scope(
+            stream = _stream_in_hitl_scope(
                 journal,
                 build_stream,
                 question=question,
@@ -2573,11 +2639,38 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             )
-            async with aclosing(scoped):
-                async for item in scoped:
-                    yield item
-            return
+        else:
+            stream = build_stream()
+        async with aclosing(stream):
+            async for item in stream:
+                yield item
 
+    async def _ask_stream_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        ctx: Optional[RequestContext] = None,
+        permission_context: Optional[Any] = None,
+        structured_output: Optional[Union[Type[BaseModel], StructuredOutputConfig]] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        system_prompt: Optional[str] = None,
+        use_tools: bool = True,
+        trace_context=None,
+        *,
+        persist_turn: bool = True,
+        tenant: Optional[str] = None,
+        **kwargs,
+    ) -> AsyncIterator[Union[str, AIMessage]]:
+        """Run one streamed turn after public ingress has resolved its HITL scope."""
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
