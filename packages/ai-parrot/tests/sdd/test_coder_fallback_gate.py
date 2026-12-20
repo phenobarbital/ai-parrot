@@ -71,6 +71,27 @@ DENIED_BASH = [
     "ripgrep x",
     "date -s 2020-01-01",
     "date --set=2020-01-01",
+    # issue:2e87824c98f9: the six reproduced bypasses (C1-C6) and their neighbours.
+    "printf -v x 'a[\\x24(echo pwned >packages/a.py)]'; test -v 'b[x]'",
+    "printf -vx 'a[\\x24(touch packages/a.py)]'",
+    "printf -v HOME %s sdd; git status",
+    "test -v 'b[x]'",
+    "[ -v 'b[x]' ]",
+    "[ ! -R x ]",
+    "git grep --no-index -lO'cp packages/a.py packages/b.py;true' orig -- packages/a.py",
+    "git grep -n x",
+    "git log -pOcat",
+    "find ../packages -delet?",
+    "find . -name x",
+    "rg --pr* x run.sh",
+    "rg -n x",
+    "ls sdd/*",
+    "cat sdd/?",
+    "jq .tasks[] sdd/x.json",
+    "git -C sdd/r status",
+    "cd sdd/r && git status",
+    "cd sdd && python3 -c 'import uuid; print(uuid.uuid4())'",
+    "cd . && parrot sdd lint check",
 ]
 ALLOWED_BASH = [
     "git status",
@@ -96,6 +117,13 @@ ALLOWED_BASH = [
     "echo ''",
     "date -u +%Y-%m-%dT%H:%M:%S+00:00",
     "date -Iseconds",
+    "grep -n '[a-z]*' packages/a.py",
+    "echo '*' \\? \\[",
+    "[ -d sdd ] && echo yes",
+    "printf '%s\\n' -v",
+    "printf -- -v",
+    "git log --oneline HEAD~3",
+    "cd sdd",
 ]
 
 
@@ -447,3 +475,54 @@ def test_pre_engine_rules_off_when_inactive_or_unlocked(git_worktree: Path, comm
     mark_path.parent.mkdir(parents=True, exist_ok=True)
     mark_path.write_text(json.dumps(_mark()))
     assert gate.gate_decision(_bash(git_worktree, command), environ=ACTIVE) == {}
+
+
+def test_tools_run_only_from_the_root(git_worktree: Path) -> None:
+    """git, parrot and python start only in the worktree root (issue:2e87824c98f9 C2, C4).
+
+    A cwd under sdd/ could hold a nested repository with a core.fsmonitor or a planted uuid.py; git -C back to the
+    root stays allowed.
+    """
+    sdd = git_worktree / "sdd"
+    sdd.mkdir()
+    for command in ("git status", "python3 -c 'import uuid; print(uuid.uuid4())'", "parrot sdd lint check"):
+        moved = {**_bash(git_worktree, command), "cwd": str(sdd)}
+        assert _denied(gate.gate_decision(moved, environ=ACTIVE)), command
+        assert gate.gate_decision(_bash(git_worktree, command), environ=ACTIVE) == {}, command
+    back = {**_bash(git_worktree, f"git -C {git_worktree} status"), "cwd": str(sdd)}
+    assert gate.gate_decision(back, environ=ACTIVE) == {}
+
+
+def test_glob_deny_reason(git_worktree: Path) -> None:
+    out = gate.gate_decision(_bash(git_worktree, "rg --pr* x run.sh"), environ=ACTIVE)
+    assert "unquoted glob" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def _tool(root: Path, tool: str, tool_input: dict, session: str = "s1") -> dict:
+    return {"session_id": session, "cwd": str(root), "tool_name": tool, "tool_input": tool_input}
+
+
+def test_monitor_command_judged_like_bash(git_worktree: Path) -> None:
+    """issue:0ec48d1391e6: Monitor runs a shell command, so the Bash allowlist judges it."""
+    base = {"description": "x", "timeout_ms": 1000}
+    bad = _tool(git_worktree, "Monitor", {**base, "command": "echo x > packages/a.py"})
+    out = gate.gate_decision(bad, environ=ACTIVE)
+    assert _denied(out)
+    assert out["hookSpecificOutput"]["permissionDecisionReason"].startswith("coder fallback gate:")
+    assert gate.gate_decision(_tool(git_worktree, "Monitor", {**base, "command": "sleep 15"}), environ=ACTIVE) == {}
+    ws = _tool(git_worktree, "Monitor", {**base, "ws": {"url": "ws://localhost:1"}})
+    assert gate.gate_decision(ws, environ=ACTIVE) == {}
+    assert gate.gate_decision(bad, environ={}) == {}
+
+
+def test_agent_waits_for_the_engine(git_worktree: Path) -> None:
+    """issue:0ec48d1391e6: a subagent's own tool calls never reach this gate, so Agent waits for the engine."""
+    call = _tool(git_worktree, "Agent", {"description": "x", "prompt": "edit packages/a.py"})
+    out = gate.gate_decision(call, environ=ACTIVE)
+    assert _denied(out)
+    assert "Agent" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert gate.gate_decision(call, environ={}) == {}
+    path = gate.mark_path(git_worktree, "s1")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(_mark()))
+    assert gate.gate_decision(call, environ=ACTIVE) == {}

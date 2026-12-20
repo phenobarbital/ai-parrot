@@ -231,17 +231,23 @@ def test_worker_prompt_fallback_requires_verified_unreachable():
 def test_worker_frontmatter_wires_the_coder_fallback_gate():
     """The Claude worker registers the gate (PreToolUse) and the engine mark (PostToolUse) next to the guard.
 
-    The legacy shell-prefix policy allowlists every ``command:`` in the agent's ``hooks:`` block, so all three
-    lines must be found there; the PostToolUse matcher must cover exactly the tools the mark parses.
+    The legacy shell-prefix policy allowlists every ``command:`` in the agent's ``hooks:`` block, so every hook
+    line must be found there (the gate twice); the PostToolUse matcher must cover exactly the tools the mark parses.
     """
     path = _repo_agents_dir() / "sdd-worker.md"
     assert native_claude_sandbox._agent_hook_commands(path) == [
         installer.GUARD_HOOK_LINE,
         installer.CODER_GATE_HOOK_LINE,
+        installer.CODER_GATE_HOOK_LINE,
         installer.CODER_MARK_HOOK_LINE,
     ]
     frontmatter = path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
-    post = frontmatter.split("\n  PostToolUse:\n", 1)[1]
+    pre, post = frontmatter.split("\n  PreToolUse:\n", 1)[1].split("\n  PostToolUse:\n", 1)
+    # Monitor and Agent reach the gate alone: the shared guard treats any other tool as a file tool (issue:0ec48d1391e6).
+    extra = "|".join((*coder_fallback_gate.SHELL_TOOLS[1:], *coder_fallback_gate.SUBAGENT_TOOLS))
+    entry = pre.split(f'matcher: "{extra}"', 1)[1]
+    assert entry.count("command:") == 1
+    assert installer.CODER_GATE_HOOK_LINE in entry
     assert f'matcher: "{"|".join(coder_fallback_gate.ENGINE_TOOLS)}"' in post
     assert installer.CODER_MARK_HOOK_LINE in post
 
@@ -405,7 +411,9 @@ def test_sdd_worker_prompt_twins_are_identical():
     """A prompt edit applied to one twin only drifts silently."""
     root = Path(__file__).resolve().parents[5]
     live = root / ".claude" / "agents" / "sdd-worker.md"
-    asset = root / "packages" / "ai-parrot" / "src" / "parrot" / "sdd" / "_assets" / "claude" / "agents" / "sdd-worker.md"
+    asset = (
+        root / "packages" / "ai-parrot" / "src" / "parrot" / "sdd" / "_assets" / "claude" / "agents" / "sdd-worker.md"
+    )
     assert live.read_text(encoding="utf-8") == asset.read_text(encoding="utf-8")
 
 

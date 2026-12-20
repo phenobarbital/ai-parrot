@@ -9,6 +9,9 @@ Both modes use the worktree root the launcher froze in ``PARROT_SDD_SANDBOX_ROOT
 or nesting a repository under ``sdd/`` cannot move it. The gate lifts only for a mark that names this session and an
 engine tool, read without following symlinks.
 
+While the gate is active, a Monitor command is judged by the same Bash allowlist and the Agent tool is refused: both
+would otherwise start work that the gate never sees (issue:0ec48d1391e6).
+
 """
 
 from __future__ import annotations
@@ -39,6 +42,10 @@ ENGINE_TOOLS = (
 )
 FALLBACK_ERROR_CODES = frozenset({"roster_empty"})
 EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+#: Tools whose ``command`` the pre-engine Bash allowlist judges: Monitor runs a shell command too.
+SHELL_TOOLS = ("Bash", "Monitor")
+#: Tools refused outright until the engine answers: a subagent's own tool calls never reach this gate.
+SUBAGENT_TOOLS = ("Agent",)
 #: Raw-text backstop of the pre-engine Bash allowlist: refused anywhere in a command once quotes and backslashes are
 #: removed (FEAT-1064). Covers the fallback-only commands and the gate's own mark directory.
 RAW_DENY_PATTERNS: tuple[str, ...] = (
@@ -55,6 +62,7 @@ PRE_ENGINE_PROGRAMS: frozenset[str] = frozenset(
     "stat cut tr diff cmp grep jq date".split()
 )
 #: Read-only git subcommands; ``branch --show-current`` and ``worktree list [--porcelain]`` are allowed separately.
+#: ``grep`` is not one of them: ``git grep -O<cmd>`` runs a command, even inside a short-option cluster.
 PRE_ENGINE_GIT: tuple[str, ...] = (
     "status",
     "log",
@@ -70,7 +78,6 @@ PRE_ENGINE_GIT: tuple[str, ...] = (
     "show-ref",
     "for-each-ref",
     "cat-file",
-    "grep",
 )
 #: The three words after ``parrot`` that Bash may run before the engine answers.
 PRE_ENGINE_PARROT: tuple[tuple[str, str, str], ...] = (
@@ -84,10 +91,11 @@ UUID_ONE_LINERS: tuple[str, ...] = (
     "import uuid;print(uuid.uuid4())",
 )
 ALLOWED_SUMMARY = (
-    "Until coder_begin_execution succeeds, Bash may run only read-only commands (printenv, sleep, echo, cat, ls, grep, "
-    "jq, read-only git, `parrot sdd coder preflight`, `parrot sdd worktree root`, `parrot sdd lint check`, the "
-    "execution-id one-liner), may write only to /dev/null or into sdd/, and may use no substitution, heredoc, comment "
-    "or multi-line command."
+    "Until coder_begin_execution succeeds, Bash and Monitor may run only read-only commands (printenv, sleep, echo, "
+    "cat, ls, grep, jq, read-only git, `parrot sdd coder preflight`, `parrot sdd worktree root`, "
+    "`parrot sdd lint check`, the execution-id one-liner), may write only to /dev/null or into sdd/, and may use no "
+    "substitution, heredoc, comment, unquoted glob, variable assignment or multi-line command. git, parrot and python "
+    "run only from the worktree root, in a command without cd. The Agent tool waits for the engine too."
 )
 _OPAQUE_CONSTRUCTS: tuple[str, ...] = ("\n", "\r", "`", "$(", "<(", ">(", "<<")
 _SEPARATORS = frozenset({";", "&&", "||", "|"})
@@ -95,7 +103,12 @@ _REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>", "<", ">&", "<&"})
 _OPERATOR_CHARS = frozenset("();<>|&")
 _DEV_SINKS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 _UNSAFE_TARGET_CHARS = frozenset("$~*?[]{}")
-_FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
+#: Unquoted, these let a file name planted under sdd/ become an argument (``find . -delet?``, ``rg --pr*``).
+_GLOB_CHARS = frozenset("*?[")
+#: Characters _scan_quotes replaces by ``_`` when quoted or escaped, so the shape shows only live syntax.
+_MASKED_CHARS = _OPERATOR_CHARS | _GLOB_CHARS
+#: ``test`` operators that look a variable up by name: ``test -v 'a[x]'`` evaluates the subscript arithmetically.
+_VARIABLE_TESTS = frozenset({"-v", "-R"})
 _SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SimpleCommand = tuple[list[str], list[tuple[str, str]]]
@@ -307,8 +320,8 @@ def _fail_closed(exc: BaseException) -> dict[str, Any]:
 def _scan_quotes(command: str) -> tuple[str, str | None]:
     """Walk ``command`` once, tracking bash quoting; return a masked copy and a short reason or ``None``.
 
-    The mask replaces every character of ``();<>|&`` that is quoted or escaped by ``_``, and leaves every other
-    character unchanged. The reason is ``None`` unless an unquoted ``$`` is followed by a quote, or by a letter,
+    The mask replaces every character of ``();<>|&`` or ``*?[`` that is quoted or escaped by ``_``, and leaves every
+    other character unchanged. The reason is ``None`` unless an unquoted ``$`` is followed by a quote, or by a letter,
     digit, ``_``, ``{``, ``[``, ``@``, ``*``, ``#``, ``?``, ``$``, ``!`` or ``-`` (an expansion), or an unquoted ``{`` (brace
     expansion). ``$`` inside single quotes and ``grep 'x$' f`` / ``grep "x$" f`` stay allowed.
     """
@@ -325,7 +338,7 @@ def _scan_quotes(command: str) -> tuple[str, str | None]:
                 in_single = False
                 masked.append(c)
             else:
-                masked.append("_" if c in _OPERATOR_CHARS else c)
+                masked.append("_" if c in _MASKED_CHARS else c)
         elif in_double:
             if c == '"':
                 in_double = False
@@ -339,7 +352,7 @@ def _scan_quotes(command: str) -> tuple[str, str | None]:
                 return "".join(masked) + command[i:], f"expansion ${command[i + 1]}"
             else:
                 # A '$' not starting an expansion (e.g. "x$", "a$|b") is literal.
-                masked.append("_" if c in _OPERATOR_CHARS else c)
+                masked.append("_" if c in _MASKED_CHARS else c)
         else:
             if c == "'":
                 in_single = True
@@ -413,13 +426,48 @@ def _short_has(arg: str, letter: str) -> bool:
     return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]
 
 
-def _git_violation(args: Sequence[str]) -> str | None:
-    """Why a ``git`` call may not run before the engine answers, or ``None``."""
+def _outside_root(name: str, where: Path, *, root: Path, has_cd: bool) -> str | None:
+    """Why ``name`` may not start in ``where`` before the engine answers, or ``None`` (FEAT-1064).
+
+    git, parrot and python pick up configuration and code from the directory they start in (a nested repository's
+    ``core.fsmonitor``, a ``uuid.py`` next to ``python -c``), and ``sdd/`` is writable while the gate is active. So they
+    run only from the worktree root itself, in a command without ``cd``.
+
+    Args:
+        name: The program, for the reason.
+        where: The directory the program starts in: the payload cwd, or git's ``-C`` target.
+        root: The canonical worktree root.
+        has_cd: Whether the command changes directory.
+
+    Returns:
+        A short reason, or ``None``.
+    """
+    if has_cd:
+        return f"{name} in a command with cd (it runs only from the worktree root)"
+    if Path(os.path.realpath(where)) != Path(os.path.realpath(root)):
+        return f"{name} outside the worktree root"
+    return None
+
+
+def _git_violation(args: Sequence[str], *, root: Path, cwd: Path, has_cd: bool) -> str | None:
+    """Why a ``git`` call may not run before the engine answers, or ``None``.
+
+    Args:
+        args: The arguments after ``git``.
+        root: The canonical worktree root.
+        cwd: The directory the command starts in; ``-C`` moves git from there.
+        has_cd: Whether the command changes directory.
+
+    Returns:
+        A short reason, or ``None``.
+    """
     rest = list(args)
+    where = cwd
     while rest and rest[0].startswith("-"):
         if rest[0] == "--no-pager":
             rest = rest[1:]
         elif rest[0] == "-C" and len(rest) > 1:
+            where = where / rest[1]
             rest = rest[2:]
         else:
             return f"git option {rest[0]}"
@@ -427,17 +475,30 @@ def _git_violation(args: Sequence[str]) -> str | None:
         return "git without a subcommand"
     sub, sub_args = rest[0], rest[1:]
     for arg in sub_args:
-        if arg.startswith("-O") or _long_prefix(arg, "--output") or _long_prefix(arg, "--open-files-in-pager"):
+        if _short_has(arg, "O") or _long_prefix(arg, "--output") or _long_prefix(arg, "--open-files-in-pager"):
             return f"git {sub} {arg}"
-    if sub in PRE_ENGINE_GIT or (sub == "branch" and sub_args == ["--show-current"]):
-        return None
-    if sub == "worktree" and sub_args in (["list"], ["list", "--porcelain"]):
-        return None
-    return f"git {sub}"
+    read_only = (
+        sub in PRE_ENGINE_GIT
+        or (sub == "branch" and sub_args == ["--show-current"])
+        or (sub == "worktree" and sub_args in (["list"], ["list", "--porcelain"]))
+    )
+    if not read_only:
+        return f"git {sub}"
+    return _outside_root("git", where, root=root, has_cd=has_cd)
 
 
-def _program_violation(argv: Sequence[str]) -> str | None:
-    """Why one simple command's program and arguments may not run before the engine answers, or ``None``."""
+def _program_violation(argv: Sequence[str], *, root: Path, cwd: Path, has_cd: bool) -> str | None:
+    """Why one simple command's program and arguments may not run before the engine answers, or ``None``.
+
+    Args:
+        argv: The simple command's words, quotes removed.
+        root: The canonical worktree root.
+        cwd: The directory the command starts in.
+        has_cd: Whether the whole command changes directory.
+
+    Returns:
+        A short reason, or ``None``.
+    """
     if not argv:
         return None
     name, args = argv[0], list(argv[1:])
@@ -446,14 +507,25 @@ def _program_violation(argv: Sequence[str]) -> str | None:
     if name == "cd":
         return None if len(args) <= 1 else "cd with more than one argument"
     if name == "git":
-        return _git_violation(args)
+        return _git_violation(args, root=root, cwd=cwd, has_cd=has_cd)
     if name == "parrot":
-        return None if tuple(args[:3]) in PRE_ENGINE_PARROT else "parrot " + " ".join(args[:3])
+        if tuple(args[:3]) not in PRE_ENGINE_PARROT:
+            return "parrot " + " ".join(args[:3])
+        return _outside_root(name, cwd, root=root, has_cd=has_cd)
     if name == "python" or name == "python3":
-        if args and args[0] == "-c":
-            code = args[1] if len(args) > 1 else ""
-            return None if code in UUID_ONE_LINERS else f"{name} -c ..."
-        return f"{name} ..."
+        if not args or args[0] != "-c":
+            return f"{name} ..."
+        code = args[1] if len(args) > 1 else ""
+        if code not in UUID_ONE_LINERS:
+            return f"{name} -c ..."
+        return _outside_root(name, cwd, root=root, has_cd=has_cd)
+    if name == "printf" and args and args[0].startswith("-") and args[0] != "--":
+        # printf -v NAME (or -vNAME) assigns a variable, and NAME may carry an arithmetic subscript.
+        return f"printf {args[0]} (printf may not assign a variable)"
+    if name in ("test", "["):
+        hit = next((a for a in args if a in _VARIABLE_TESTS), None)
+        if hit is not None:
+            return f"{name} {hit} (a variable test evaluates subscripts arithmetically)"
     if name == "date":
         hit = next(
             (a for a in args if (_short_has(a, "s") and not a.startswith("-I")) or _long_prefix(a, "--set")),
@@ -464,19 +536,6 @@ def _program_violation(argv: Sequence[str]) -> str | None:
         write_options = ("--output", "--compress-program")
         hit = next((a for a in args if _short_has(a, "o") or any(_long_prefix(a, o) for o in write_options)), None)
         return None if hit is None else f"sort {hit}"
-    if name == "find":
-        hit = next((a for a in args if a in _FIND_ACTIONS), None)
-        return None if hit is None else f"find {hit}"
-    if name == "rg":
-        hit = next(
-            (
-                a
-                for a in args
-                if a == "--pre" or a.startswith("--pre=") or a == "--hostname-bin" or a.startswith("--hostname-bin=")
-            ),
-            None,
-        )
-        return None if hit is None else f"rg {hit}"
     if name in PRE_ENGINE_PROGRAMS:
         return None
     return f"{name!r} is not allowed before the engine answers"
@@ -505,11 +564,11 @@ def bash_violation(command: str, *, root: Path, cwd: Path) -> str | None:
     """Return why the command may not run before the engine answered, or None when it may (FEAT-1064).
 
     Rules, the first hit denies: the raw-text backstop (``RAW_DENY_PATTERNS``), opaque constructs (substitutions,
-    heredocs, newlines), comments and shell operators, then per simple command the program allowlist and the
-    redirection targets.
+    heredocs, newlines), comments, unquoted globs and shell operators, then per simple command the program allowlist
+    (git, parrot and python only from the root, never after ``cd``) and the redirection targets.
 
     Args:
-        command: The Bash tool's command string.
+        command: The Bash or Monitor command string.
         root: The canonical worktree root (``project_root``).
         cwd: The directory the command runs in (the payload ``cwd``).
 
@@ -535,12 +594,15 @@ def bash_violation(command: str, *, root: Path, cwd: Path) -> str | None:
         raise ValueError(f"quote scan produced {len(shape)} tokens, expected {len(tokens)}")
     if any(token.startswith("#") for token in tokens):
         return "a comment"
+    glob = next((i for i, word in enumerate(shape) if word != "[" and set(word) & _GLOB_CHARS), None)
+    if glob is not None:
+        return f"unquoted glob in {tokens[glob]!r} (a file name could become an argument; quote it)"
     commands, problem = _simple_commands(tokens, shape)
     if problem is not None:
         return problem
     has_cd = any(argv[:1] == ["cd"] for argv, _ in commands)
     for argv, redirects in commands:
-        problem = _program_violation(argv)
+        problem = _program_violation(argv, root=root, cwd=cwd, has_cd=has_cd)
         for operator, target in redirects:
             problem = problem or _redirect_violation(operator, target, root=root, cwd=cwd, has_cd=has_cd)
         if problem is not None:
@@ -578,7 +640,9 @@ def _evaluate(payload: dict[str, Any], environ: Mapping[str, str]) -> dict[str, 
         if resolved == sdd_dir or sdd_dir in resolved.parents:
             return {}
         return _deny()
-    if tool == "Bash":
+    if tool in SUBAGENT_TOOLS:
+        return _deny(f"coder fallback gate: the {tool} tool waits for the engine. {ALLOWED_SUMMARY} {REASON}")
+    if tool in SHELL_TOOLS:
         command = (payload.get("tool_input") or {}).get("command")
         if isinstance(command, str):
             problem = bash_violation(command, root=root, cwd=Path(cwd))

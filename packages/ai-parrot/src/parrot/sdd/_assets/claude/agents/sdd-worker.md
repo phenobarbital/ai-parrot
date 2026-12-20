@@ -35,6 +35,11 @@ hooks:
         - type: command
           command: 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
           timeout: 10
+    - matcher: "Monitor|Agent"
+      hooks:
+        - type: command
+          command: 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
+          timeout: 10
   PostToolUse:
     - matcher: "mcp__parrot-sdd-coder__coder_begin_execution|mcp__parrot-sdd-coder__coder_plan"
       hooks:
