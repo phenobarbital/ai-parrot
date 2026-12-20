@@ -223,6 +223,9 @@ _NUMPY_IO_SPELLINGS = [
     # captured attribute reference without a call
     "import numpy as np; f = np.save",
     "import numpy as np; f = np.load",
+    # captured by a class pattern (no ast.Attribute node)
+    "import numpy as np\nmatch np:\n    case object(save=f):\n        f('x.npy', None)",
+    "import numpy as np\nmatch np:\n    case object(load=f):\n        f('x.npy')",
 ]
 
 _PANDAS_IO_SPELLINGS = [
@@ -319,6 +322,10 @@ class TestAllowlistGateInREPLDataIO:
             ("import numpy as np; np.save(r'{p}', np.array([1]))", "io_gate_save.npy"),
             ("import numpy as np; np.savetxt(r'{p}', np.array([1]))", "io_gate_savetxt.txt"),
             ("import pandas as pd; pd.DataFrame({{'a': [1]}}).to_pickle(r'{p}')", "io_gate_pickle.pkl"),
+            (
+                "import numpy as np\nmatch np:\n    case object(save=f):\n        f(r'{p}', np.array([1]))",
+                "io_gate_match.npy",
+            ),
         ],
     )
     def test_repl_blocks_io_before_side_effects(self, repl_dir, code, filename):

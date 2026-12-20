@@ -455,6 +455,14 @@ class PythonCodeSanitizer:
                 if denial:
                     reasons.append(denial)
 
+            # ── Attribute capture by class pattern ─────────────────────────
+            elif isinstance(node, ast.MatchClass):
+                # ``case object(save=f)`` reads ``.save`` without an ast.Attribute node.
+                for attr in node.kwd_attrs:
+                    denial = self._check_attribute(ast.Attribute(value=node.cls, attr=attr, ctx=ast.Load()))
+                    if denial:
+                        reasons.append(denial)
+
         return list(dict.fromkeys(reasons))  # deduplicate while preserving order
 
     def _check_import_root(self, root: str) -> Optional[str]:
