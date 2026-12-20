@@ -1,8 +1,14 @@
-"""Coder fallback gate: PreToolUse gate and PostToolUse engine mark for ``sdd-worker`` sessions.
+"""
+Coder fallback gate: PreToolUse gate and PostToolUse engine mark for ``sdd-worker`` sessions.
 
 While the launcher verified ``parrot-sdd-coder`` reachable (``PARROT_SDD_CODER_PREFLIGHT=reachable``), the sequential
 fallback (editing code, closing tasks) is refused until the engine has answered in this session. The PostToolUse
 ``mark`` mode records the engine outcome; the PreToolUse ``gate`` mode consults it.
+
+Both modes use the worktree root the launcher froze in ``PARROT_SDD_SANDBOX_ROOTS`` (FEAT-1064), so changing directory
+or nesting a repository under ``sdd/`` cannot move it. The gate lifts only for a mark that names this session and an
+engine tool, read without following symlinks.
+
 """
 
 from __future__ import annotations
@@ -13,6 +19,7 @@ import logging
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,8 +51,11 @@ REASON = (
     "parrot-sdd-coder was verified reachable when this worker was launched (PARROT_SDD_CODER_PREFLIGHT=reachable) "
     "and no coder_begin_execution has succeeded in this session yet, so the sequential fallback is not allowed. "
     "MCP servers connect asynchronously: wait for the mcp__parrot-sdd-coder__ tools (one `sleep 15` Bash call, "
-    "then check again, at most 2 minutes), then call coder_begin_execution. If they never arrive, STOP and report."
+    "then check again, at most 2 minutes), then call coder_begin_execution. If they never arrive, STOP and report. "
 )
+ROOTS_ENV = "PARROT_SDD_SANDBOX_ROOTS"
+_PROJECT_DIR_ENV = "CLAUDE_PROJECT_DIR"
+_MARK_STATES = ("engine", "engine_fallback")
 
 
 def worktree_root(cwd: str | Path) -> Path:
@@ -64,6 +74,31 @@ def worktree_root(cwd: str | Path) -> Path:
     except (OSError, subprocess.SubprocessError):
         pass
     return Path(cwd)
+
+
+def project_root(payload: Mapping[str, Any], environ: Mapping[str, str]) -> Path:
+    """Return the canonical worktree root the gate and the mark use.
+
+    Order (FEAT-1064): the first part of the launcher's frozen ``PARROT_SDD_SANDBOX_ROOTS`` (exactly three non-empty
+    ``os.pathsep`` parts, used whatever the payload ``cwd``), then ``CLAUDE_PROJECT_DIR`` when it names a directory,
+    then the git top-level of the payload ``cwd``. The session can write ``sdd/`` and change directory, so a root
+    derived from ``cwd`` alone can be steered.
+
+    Args:
+        payload: The hook payload; ``cwd`` is read only by the last fallback.
+        environ: The hook process environment.
+
+    Returns:
+        The root as an absolute, symlink-free path.
+    """
+    raw = environ.get(ROOTS_ENV, "")
+    parts = raw.split(os.pathsep) if raw else []
+    if len(parts) == 3 and all(parts):
+        return Path(os.path.realpath(parts[0]))
+    project_dir = environ.get(_PROJECT_DIR_ENV, "")
+    if project_dir and Path(project_dir).is_dir():
+        return Path(os.path.realpath(project_dir))
+    return Path(os.path.realpath(worktree_root(payload.get("cwd") or os.getcwd())))
 
 
 def mark_path(root: Path, session_id: str) -> Path:
@@ -113,24 +148,71 @@ def engine_outcome(tool_name: str, tool_response: Any) -> tuple[str, str] | None
 
 
 def _read_mark(path: Path) -> dict[str, Any] | None:
+    """Read a mark without following symlinks; ``None`` for a symlink, a non-regular file or unreadable content.
+
+    Also ``None`` when a directory on the mark's path is a symlink (``path.parent`` is not symlink-free): a file
+    written under ``sdd/`` must never count as the mark (FEAT-1064).
+    """
+    if os.path.realpath(path.parent) != str(path.parent):
+        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                return None
+            data = json.loads(fh.read())
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
 
-def record_mark(payload: dict[str, Any]) -> Path | None:
-    """PostToolUse: persist the engine outcome for this session atomically; ``None`` when nothing to record."""
+def _valid_mark(mark: Mapping[str, Any], session_id: str) -> bool:
+    """Whether ``mark`` is one record_mark wrote for ``session_id`` (FEAT-1064).
+
+    Args:
+        mark: The parsed mark file.
+        session_id: The session the hook is serving.
+
+    Returns:
+        True only for schema 1, this session, an engine state and an engine tool.
+    """
+    return (
+        mark.get("schema") == 1
+        and mark.get("session_id") == session_id
+        and mark.get("state") in _MARK_STATES
+        and mark.get("tool") in ENGINE_TOOLS
+    )
+
+
+def record_mark(payload: dict[str, Any], *, environ: Mapping[str, str] | None = None) -> Path | None:
+    """PostToolUse: persist the engine outcome for this session atomically; ``None`` when nothing to record.
+
+    Args:
+        payload: The PostToolUse hook payload.
+        environ: The hook environment (root resolution and the recorded preflight); ``None`` means ``os.environ``.
+
+    Returns:
+        The mark path, or ``None`` when the tool result is not an engine outcome.
+
+    Raises:
+        ValueError: The session id is unsafe, or a directory on the mark path is a symlink.
+    """
+    env = os.environ if environ is None else environ
     outcome = engine_outcome(str(payload.get("tool_name") or ""), payload.get("tool_response"))
     if outcome is None:
         return None
     state, reason = outcome
-    root = worktree_root(payload.get("cwd") or os.getcwd())
-    path = mark_path(root, str(payload.get("session_id") or ""))
+    root = project_root(payload, env)
+    session_id = str(payload.get("session_id") or "")
+    path = mark_path(root, session_id)
+    if os.path.realpath(path.parent) != str(path.parent):
+        raise ValueError("symlinked mark directory")
     if state == "engine":
         existing = _read_mark(path)
-        if existing is not None and existing.get("state") in ("engine", "engine_fallback"):
+        if existing is not None and _valid_mark(existing, session_id):
             return path
     record = {
         "schema": 1,
@@ -138,7 +220,7 @@ def record_mark(payload: dict[str, Any]) -> Path | None:
         "state": state,
         "reason": reason,
         "tool": payload.get("tool_name"),
-        "preflight": os.environ.get(PREFLIGHT_ENV, ""),
+        "preflight": env.get(PREFLIGHT_ENV, ""),
         "recorded_at": datetime.now(timezone.utc).isoformat(),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -202,12 +284,12 @@ def _edit_target(payload: dict[str, Any]) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _evaluate(payload: dict[str, Any]) -> dict[str, Any]:
+def _evaluate(payload: dict[str, Any], environ: Mapping[str, str]) -> dict[str, Any]:
     session_id = str(payload.get("session_id") or "")
     cwd = payload.get("cwd") or os.getcwd()
-    root = worktree_root(cwd)
+    root = project_root(payload, environ)
     mark = _read_mark(mark_path(root, session_id))
-    if mark is not None and mark.get("state") in ("engine", "engine_fallback"):
+    if mark is not None and _valid_mark(mark, session_id):
         return {}
     tool = payload.get("tool_name")
     if tool in EDIT_TOOLS:
@@ -218,7 +300,7 @@ def _evaluate(payload: dict[str, Any]) -> dict[str, Any]:
         if not resolved.is_absolute():
             resolved = Path(cwd) / resolved
         resolved = Path(os.path.realpath(resolved))
-        real_root = Path(os.path.realpath(root))
+        real_root = root
         if resolved != real_root and real_root not in resolved.parents:
             return {}
         sdd_dir = real_root / "sdd"
@@ -237,7 +319,7 @@ def gate_decision(payload: dict[str, Any], *, environ: Mapping[str, str]) -> dic
     if environ.get(PREFLIGHT_ENV) != "reachable":
         return {}
     try:
-        return _evaluate(payload)
+        return _evaluate(payload, environ)
     except Exception as exc:  # noqa: BLE001 — fail closed while the gate is active
         return _fail_closed(exc)
 
@@ -252,7 +334,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         try:
             payload = json.load(sys.stdin)
             if isinstance(payload, dict):
-                record_mark(payload)
+                record_mark(payload, environ=os.environ)
         except Exception as exc:  # noqa: BLE001 — a mark failure must never break the session
             sys.stderr.write(f"coder fallback gate: mark skipped ({type(exc).__name__}: {exc})\n")
         sys.stdout.write("{}\n")
