@@ -18,6 +18,70 @@ ACTIVE = {"PARROT_SDD_CODER_PREFLIGHT": "reachable"}
 BEGIN = "mcp__parrot-sdd-coder__coder_begin_execution"
 PLAN = "mcp__parrot-sdd-coder__coder_plan"
 
+DENIED_BASH = [
+    "bash -c 'parrot sdd task close X'",
+    "sh -c 'echo x > packages/a.py'",
+    'eval "parrot sdd task close X"',
+    "P=parrot; $P sdd task close X",
+    "$P sdd task close X",
+    "parrot --quiet sdd task close X",
+    "python -m parrot.sdd.cli task close X",
+    "python3 -c 'open(\"packages/a.py\", \"w\")'",
+    "echo x > packages/a.py",
+    "printf x >> packages/a.py",
+    "sed -i s/a/b/ packages/a.py",
+    "tee packages/a.py",
+    "cp /tmp/x packages/a.py",
+    "git apply /tmp/p.diff",
+    "git checkout -- packages/a.py",
+    "git -c core.pager=cat log",
+    "git log --output=packages/a.py",
+    "git log --out=packages/a.py",
+    "echo '{\"state\":\"engine\"}' > .sdd-coder/fallback-gate/s1.json",
+    "echo x > sdd/../packages/a.py",
+    "cd packages && echo x > a.py",
+    "echo x > $HOME/a",
+    "ls\ncat x",
+    "echo `date`",
+    "echo $(date)",
+    "cat <<EOF",
+    "sleep 1 & ls",
+    "( ls )",
+    "/usr/bin/cat x",
+    "sleep 15 # wait",
+    "env ls",
+    "find . -delete",
+    "sort -o packages/a.py x",
+    "rg --pre cat x",
+    "echo 'parrot sdd task close'",
+    "X=1",
+    "> packages/a.py",
+    "echo x >packages/a.py",
+    "echo x 1>packages/a.py",
+    "git grep -Ocat x",
+]
+ALLOWED_BASH = [
+    "git status",
+    "parrot sdd lint check",
+    "printenv PARROT_SDD_CODER_PREFLIGHT",
+    "sleep 15",
+    "python3 -c 'import uuid; print(uuid.uuid4())'",
+    "cat /proc/sys/kernel/random/uuid",
+    "git -C {root} log --oneline -5",
+    "git rev-parse --show-toplevel && git branch --show-current",
+    "ls -la sdd/tasks",
+    "grep -n x packages/a.py",
+    "jq .tasks sdd/tasks/index/x.json > /dev/null 2>&1",
+    "jq . sdd/tasks/index/x.json > sdd/tasks/index/x.json.tmp",
+    "cat x | head -5",
+    "parrot sdd coder preflight --json",
+    "[ -f x ] && echo yes",
+    "git diff --stat origin/dev...HEAD",
+    "git log --oneline -3 origin/dev",
+    "sleep 15 && printenv PARROT_SDD_CODER_PREFLIGHT",
+    "echo ''",
+]
+
 
 @pytest.fixture(autouse=True)
 def _no_launcher_roots(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,8 +164,9 @@ def test_bash_denied(git_worktree: Path, command: str) -> None:
     assert _denied(gate.gate_decision(_bash(git_worktree, command), environ=ACTIVE))
 
 
-@pytest.mark.parametrize("command", ["git status", "echo 'parrot sdd task close'", "parrot sdd lint check"])
+@pytest.mark.parametrize("command", ALLOWED_BASH)
 def test_bash_allowed(git_worktree: Path, command: str) -> None:
+    command = command.format(root=git_worktree)
     assert gate.gate_decision(_bash(git_worktree, command), environ=ACTIVE) == {}
 
 
@@ -329,3 +394,40 @@ def test_record_mark_replaces_a_forged_mark(git_worktree: Path) -> None:
         )
         == {}
     )
+
+
+@pytest.mark.parametrize("command", DENIED_BASH)
+def test_pre_engine_bash_denied(git_worktree: Path, command: str) -> None:
+    assert _denied(gate.gate_decision(_bash(git_worktree, command), environ=ACTIVE))
+
+
+def test_bash_denied_through_sdd_symlink(git_worktree: Path) -> None:
+    (git_worktree / "sdd").mkdir()
+    (git_worktree / "packages").mkdir()
+    os.symlink("../packages", git_worktree / "sdd" / "link")
+    assert _denied(gate.gate_decision(_bash(git_worktree, "echo x > sdd/link/a.py"), environ=ACTIVE))
+    assert gate.gate_decision(_bash(git_worktree, "echo x > sdd/a.txt"), environ=ACTIVE) == {}
+
+
+def test_bash_deny_reason(git_worktree: Path) -> None:
+    out = gate.gate_decision(_bash(git_worktree, "sed -i s/a/b/ packages/a.py"), environ=ACTIVE)
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert reason.startswith("coder fallback gate:")
+    assert "sed" in reason
+    assert gate.ALLOWED_SUMMARY in reason
+    assert gate.REASON in reason
+
+
+def test_bash_violation_raises_on_unbalanced_quote(git_worktree: Path) -> None:
+    with pytest.raises(ValueError):
+        gate.bash_violation("echo 'oops", root=git_worktree, cwd=git_worktree)
+
+
+@pytest.mark.parametrize("command", DENIED_BASH)
+def test_pre_engine_rules_off_when_inactive_or_unlocked(git_worktree: Path, command: str) -> None:
+    assert gate.gate_decision(_bash(git_worktree, command), environ={}) == {}
+    # Write a valid mark to unlock the gate
+    mark_path = gate.mark_path(git_worktree, "s1")
+    mark_path.parent.mkdir(parents=True, exist_ok=True)
+    mark_path.write_text(json.dumps(_mark()))
+    assert gate.gate_decision(_bash(git_worktree, command), environ=ACTIVE) == {}
