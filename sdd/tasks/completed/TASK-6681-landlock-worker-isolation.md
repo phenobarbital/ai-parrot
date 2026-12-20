@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1060 — REPL worker closed-loop lifecycle and stage B filesystem isolation
 **Spec**: `sdd/specs/repl-worker-registry-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L (4-8h)
 **Depends-on**: TASK-6680
@@ -1076,10 +1076,16 @@ Task-specific rules:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6681
+- Feature: repl-worker-registry-tech-debt
+- Implementation SHA: ac38d64981bea805548e5edd0d418ced200ca33a
+- Closed at (UTC): 2026-12-20T02:48:47+00:00
+- Fix commits: ac38d64981bea805548e5edd0d418ced200ca33a
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| reviewer_note | No model feedback filed for the test correction: the originating attempt was held for an output-validation failure, not an implementation defect. |
+| seat_summary | Seat: ergo (attempt 1, output-schema failure, adopted) then sonnet · Backend: nova / native · Model: us.amazon.ergo-1.0 / sonnet · Attempts: 2 · Duration: 1436.5s · Tokens: ergo 3136028 in / 41963 out; sonnet subagent 115522 total |

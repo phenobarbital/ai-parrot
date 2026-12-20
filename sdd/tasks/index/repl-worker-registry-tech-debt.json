@@ -83,7 +83,7 @@
       "feature_id": "FEAT-1060",
       "feature": "repl-worker-registry-tech-debt",
       "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -93,8 +93,9 @@
       "parallelism_notes": "Depends on TASK-6680 because both modify tests/repl_worker/test_pool.py (TASK-6680 rewrites the closed-loop registry tests; this task only adds Landlock skip markers to the registry test classes); creates fs_isolation.py and edits protocol.py, worker.py, registry.py and transport.py, which no other FEAT-1060 task edits.",
       "assigned_to": null,
       "started_at": "2026-12-20T00:33:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6681-landlock-worker-isolation.md"
+      "completed_at": "2026-12-20T02:48:47+00:00",
+      "file": "sdd/tasks/completed/TASK-6681-landlock-worker-isolation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6682",
