@@ -51,7 +51,7 @@ class FakeConnection:
         elif sql == _UNLOCK:
             self.server.lock_for(args[0]).release()
         elif sql.startswith(_CREATE):
-            name = sql[len(_CREATE):]
+            name = sql[len(_CREATE) :]
             queued = self._fail.get(name)
             if queued:
                 raise queued.pop(0)
