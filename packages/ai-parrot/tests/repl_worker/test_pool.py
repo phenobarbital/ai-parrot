@@ -1886,7 +1886,6 @@ class TestRegistryHardening:
         asyncio.run(replacement())
         assert not orphan.is_alive
 
-
     def test_a_spawn_in_flight_when_its_loop_closed_returns_its_slot_once(
         self, report_dir, monkeypatch, process_budget, caplog
     ):
