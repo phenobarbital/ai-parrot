@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1063 — DatasetManager tool fixes: hide seed_public_snapshot, record FEAT-1049 by-design choices
 **Spec**: `sdd/specs/dataset-manager-tool-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -215,10 +215,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6689
+- Feature: dataset-manager-tool-fixes
+- Implementation SHA: efbd2af3a502039401f2fb84c19da173ddf92ea6
+- Closed at (UTC): 2026-12-20T01:47:14+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 184s · Tokens: 244338 in / 4055 out |
