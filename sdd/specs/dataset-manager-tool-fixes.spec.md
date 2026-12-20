@@ -42,10 +42,11 @@ This spec covers `fixgroup:197524ecee69`, which holds two ledger issues on
      close fails closed, because bound frames are hidden while no active scope holds them. Nested operations join
      through `_semantic_operation`, which does use a token.
   3. `Executor._resolve_bound_credentials` (`packages/ai-parrot-semantic/src/parrot/semantic/execution.py:141`) overlaps
-     DatabaseQueryToolkit credential resolution. It is kept separate on purpose: the general path
-     (`DatabaseQueryToolkit._get_credentials` / `get_default_credentials`, used by the unbound `ConnectionResolver`)
-     falls back to driver defaults and caller-supplied credentials. Through that path a bound query could reach a target
-     that the catalog grants were not written against.
+     the general credential resolvers. It is kept separate on purpose: `ConnectionResolver.resolve` (the unbound path,
+     `execution.py:46`) starts from `get_default_credentials(driver)` and overlays `PARROT_SEMANTIC_CONN_*`
+     variables, and `DatabaseQueryTool._get_credentials` (`packages/ai-parrot/src/parrot/tools/databasequery/tool.py:341`)
+     merges defaults with caller-provided credentials. Through either path a bound query could reach a target that the
+     catalog grants were not written against.
 
 ### Goals
 - `seed_public_snapshot` is never an LLM tool, with or without `expose_admin_tools=True`, and stays callable from Python.
@@ -123,8 +124,9 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
     `_post_execute` when the tool raises. The close fails closed. Nested operations join through
     `_semantic_operation`, which keeps a token.
   - `packages/ai-parrot-semantic/src/parrot/semantic/execution.py` (`Executor._resolve_bound_credentials` docstring).
-    Explain that it intentionally does not reuse `DatabaseQueryToolkit._get_credentials` / `get_default_credentials`
-    (the `ConnectionResolver` path), because those fall back to driver defaults and caller-supplied credentials.
+    Explain that it intentionally does not reuse `ConnectionResolver.resolve` / `get_default_credentials` or
+    `DatabaseQueryTool._get_credentials`, because those start from driver defaults and accept environment overrides
+    or caller-provided credentials.
 - **Tests**: none new, because no behaviour changes. The Validation Contract files must pass on the final HEAD.
 - **Depends on**: M1 (same file, sequential edits in one worktree).
 
@@ -223,4 +225,5 @@ None. The owner settled the scope of issue:b7577e64da63 on 2026-12-20 (record as
 
 | Version | Date | Author | Change |
 |---|---|---|---|
+| 0.2 | 2026-12-20 | agent:sdd-fix:3a14e137 | /sdd-task: the general resolvers are `ConnectionResolver.resolve` and `DatabaseQueryTool._get_credentials` (not `DatabaseQueryToolkit`) |
 | 0.1 | 2026-12-20 | agent:sdd-fix:3a14e137 | From `fixgroup:197524ecee69` (issue:0f6e2bc2936c, issue:b7577e64da63); owner decision: the remaining FEAT-1049 items are by design |
