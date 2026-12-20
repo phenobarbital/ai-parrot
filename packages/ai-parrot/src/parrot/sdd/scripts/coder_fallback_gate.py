@@ -82,8 +82,8 @@ PRE_ENGINE_PARROT: tuple[tuple[str, str, str], ...] = (
 UUID_ONE_LINERS: tuple[str, ...] = (
     "import uuid; print(uuid.uuid4())",
     "import uuid;print(uuid.uuid4())",
-    'import uuid; print(uuid.uuid4())',
-    'import uuid;print(uuid.uuid4())',
+    "import uuid; print(uuid.uuid4())",
+    "import uuid;print(uuid.uuid4())",
 )
 ALLOWED_SUMMARY = (
     "Until coder_begin_execution succeeds, Bash may run only read-only commands (printenv, sleep, echo, cat, ls, grep, "
