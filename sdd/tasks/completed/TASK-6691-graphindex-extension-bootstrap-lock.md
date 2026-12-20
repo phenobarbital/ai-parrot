@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1062 — GraphIndex Postgres extension bootstrap is race-safe across tenants
 **Spec**: `sdd/specs/graphindex-pg-schema-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -408,10 +408,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6691
+- Feature: graphindex-pg-schema-fixes
+- Implementation SHA: e73c7e5bf560408094dd8d84f08878e848b5d59d
+- Closed at (UTC): 2026-12-20T01:48:09+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 140.99s · Tokens: 901414 in / 11582 out |

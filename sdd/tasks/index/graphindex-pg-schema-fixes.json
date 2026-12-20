@@ -37,7 +37,7 @@
       "feature_id": "FEAT-1062",
       "feature": "graphindex-pg-schema-fixes",
       "spec": "sdd/specs/graphindex-pg-schema-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -45,8 +45,9 @@
       "parallelism_notes": "No dependency: owns pg_schema.py and the new test_pg_schema_extensions.py alone.",
       "assigned_to": null,
       "started_at": "2026-12-20T01:42:56+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6691-graphindex-extension-bootstrap-lock.md"
+      "completed_at": "2026-12-20T01:48:09+00:00",
+      "file": "sdd/tasks/completed/TASK-6691-graphindex-extension-bootstrap-lock.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6692",
