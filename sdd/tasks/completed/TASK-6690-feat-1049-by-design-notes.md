@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1063 — DatasetManager tool fixes: hide seed_public_snapshot, record FEAT-1049 by-design choices
 **Spec**: `sdd/specs/dataset-manager-tool-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6689
@@ -241,10 +241,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6690
+- Feature: dataset-manager-tool-fixes
+- Implementation SHA: c41c06a3c2658632736d273a2ed4b3207ae631ba
+- Closed at (UTC): 2026-12-20T01:52:56+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: mistral · Backend: nova · Model: mistral.devstral-2-123b · Attempts: 1 · Duration: 99s · Tokens: 444739 in / 1949 out |

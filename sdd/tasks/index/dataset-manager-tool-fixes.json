@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-20T01:36:57Z",
-  "completed_at": null,
+  "completed_at": "2026-12-20T01:52:56+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,16 +39,17 @@
       "feature_id": "FEAT-1063",
       "feature": "dataset-manager-tool-fixes",
       "spec": "sdd/specs/dataset-manager-tool-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: first task; edits DatasetManager._BASE_EXCLUDED_TOOLS in dataset_manager/tool.py and tests/test_dataset_manager.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6689-hide-seed-public-snapshot.md"
+      "started_at": "2026-12-20T01:38:56+00:00",
+      "completed_at": "2026-12-20T01:47:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6689-hide-seed-public-snapshot.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6690",
@@ -57,7 +58,7 @@
       "feature_id": "FEAT-1063",
       "feature": "dataset-manager-tool-fixes",
       "spec": "sdd/specs/dataset-manager-tool-fixes.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -66,9 +67,10 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6689: both modify packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py (serialized, lower id first).",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6690-feat-1049-by-design-notes.md"
+      "started_at": "2026-12-20T01:38:56+00:00",
+      "completed_at": "2026-12-20T01:52:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6690-feat-1049-by-design-notes.md",
+      "verification": "verified"
     }
   ]
 }

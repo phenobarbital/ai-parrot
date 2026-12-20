@@ -871,6 +871,9 @@ class DatasetManager(AbstractToolkit):
         # expose_admin_tools=True restores the ordinary registration helpers.
         "add_semantic",
         "set_semantic_toolkit",
+        # FEAT-1034: host-only public-snapshot adoption, called from Python by the server
+        # (parrot/bots/data.py). Never an LLM tool, even with expose_admin_tools=True.
+        "seed_public_snapshot",
     )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
@@ -4831,6 +4834,10 @@ class DatasetManager(AbstractToolkit):
             self._pctx_tokens[id(task)] = token
 
         if self._semantic_bindings:
+            # By design (FEAT-1049, issue:b7577e64da63): every tool call revalidates each bound alias from uncached
+            # store reads (DataCatalog._resolve_fresh); a bound fetch_dataset revalidates again in its own private
+            # scope, the executor reauthorizes the plan, and _finish_fetch rechecks authority. Each is a required
+            # authorization boundary: never memoize or cache semantic authority across calls or boundaries.
             _semantic_scope.set(_SemanticScope())
             await self._revalidate_semantic_frames()
 
@@ -4865,7 +4872,13 @@ class DatasetManager(AbstractToolkit):
 
     @staticmethod
     def _close_semantic_scope() -> None:
-        """Expire the tool call's validated scope (also one left open by a failed call)."""
+        """Expire the tool call's validated scope (also one left open by a failed call).
+
+        By design (FEAT-1049, issue:b7577e64da63) the scope is closed on entry instead of restored with a ContextVar
+        reset token: ToolkitTool._execute skips _post_execute when the tool raises, so a scope can outlive its call,
+        and closing it here keeps a later call from inheriting it. The close fails closed (bound frames are hidden
+        without an active scope). Nested operations join through _semantic_operation, which keeps a token.
+        """
         scope = _semantic_scope.get()
         if scope is not None:
             scope.active = False
