@@ -335,9 +335,7 @@ class OntologyToolBuilder:
                         sorted(policies_by_pair[pair].values(), key=lambda policy: policy.policy_id)
                     )
                     guards, result_guards, policy_note = self._guards_for(grant, granting_policies, principal)
-                    wrapped = PolicyGuardedTool(
-                        original, guards, result_guards=result_guards, policy_note=policy_note
-                    )
+                    wrapped = PolicyGuardedTool(original, guards, result_guards=result_guards, policy_note=policy_note)
                     if wrapped.name in exposed_names:
                         raise ValueError(f"Duplicate exposed ontology tool name {wrapped.name!r}")
                     exposed_names.add(wrapped.name)
