@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1057 — Dataset refresh isolation and turn measurements
 **Spec**: `sdd/specs/bots-data-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -194,3 +194,18 @@ Convert the typed summary with model_dump before reading mapping keys. Keep miss
 
 Use existing fixtures in the declared tests for each acceptance criterion. Control concurrency with events and
 clock doubles. Preserve cleanup on failure and cancellation and avoid wall-clock sleeps.
+
+## Completion Note
+
+- Task: TASK-6670
+- Feature: bots-data-tech-debt
+- Implementation SHA: cbb889b6539e315cde54e32d8d10cc9b895013da
+- Closed at (UTC): 2026-12-19T22:36:41+00:00
+- Fix commits: ab1dca5cc8404f7c950e9cc99407b84c9634d2db
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| review_fix | coder-feedback:2fb884b1b3bb7aa9e871a8a3 - to_dict now delegates to LifecycleEvent.to_dict; 18 + 55 tests pass at ab1dca5cc8 (the merge-tier rerun reported cached targets). |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 670s · Tokens: 6491041 in / 133226 out |

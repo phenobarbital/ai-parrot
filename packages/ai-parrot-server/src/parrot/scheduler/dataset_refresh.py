@@ -98,6 +98,9 @@ class DatasetRefreshScheduler:
         self._owns_job = True
         self.logger.info("Dataset refresh polling job %s registered", self._job_id)
 
+    # shortcut: five-second process-local polling, so a due refresh starts within one poll
+    # interval plus the queueing delay of the attempts already running; revisit for
+    # cross-worker coordination or a push-based trigger when that latency matters.
     @schedule(ScheduleType.INTERVAL, seconds=5)
     async def refresh_due(self) -> None:
         """Dispatch due bindings or cache refreshes without awaiting their source fetches."""

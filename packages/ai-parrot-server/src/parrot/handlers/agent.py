@@ -3874,6 +3874,11 @@ class AgentTalk(SafeUploadMixin, BaseView):
             stream_headers["X-Parrot-Stream"] = "sse"
         stream_resp = web.StreamResponse(status=200, reason="OK", headers=stream_headers)
         await stream_resp.prepare(self.request)
+        # FEAT-1057: the handler owns the AgentTalk recorder. Mark the first user-visible
+        # content chunk once; empty streams and error/metadata frames record nothing.
+        from parrot.observability.turn import current_turn_recorder
+
+        turn_recorder = current_turn_recorder()
         start_time = time.perf_counter()
         ai_message: Optional[AIMessage] = None
         # FEAT-242 Phase A: if an avatar session is active for this session_id,
@@ -3920,6 +3925,8 @@ class AgentTalk(SafeUploadMixin, BaseView):
                             else:
                                 await stream_resp.write(chunk.encode("utf-8"))
                             await stream_resp.drain()
+                            if turn_recorder is not None and isinstance(chunk, str) and chunk:
+                                turn_recorder.mark_first_chunk()
                         except ConnectionError:
                             if not getattr(bot, "finish_turn_on_disconnect", False):
                                 raise
