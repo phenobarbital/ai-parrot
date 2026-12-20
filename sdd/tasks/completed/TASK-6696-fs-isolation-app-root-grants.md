@@ -526,3 +526,9 @@ When you pick up this task:
 | reuse | Reuse Assessment: edited FEAT-1060 worker_read_paths/restrict_filesystem in place; no existing helper reads .pth path lines. Decision: R6/R7 edit at existing function plus stdlib site. |
 | seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 718s · Tokens: 122829 total |
 | validation | merge tier: 191 passed, exit 0 |
+
+### Feature review corrections
+
+- Fix commit eceb4d1690: symlinked env/ and settings/ targets are guarded; read paths are computed before chdir; the register preflight runs off the event loop; lint and format fixed.
+- Model feedback: coder-feedback:228cdc3dc504b9870a237dec.
+- Validation: fs_isolation, handle, sandbox_docs, transport and worker tests green. test_pool.py: 100 passed, 1 failed, the same failure as with dev source (issue:a0ce9393c01a).
