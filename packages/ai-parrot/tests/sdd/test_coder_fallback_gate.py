@@ -239,48 +239,13 @@ def test_forged_mark_is_ignored(git_worktree: Path) -> None:
             environ=ACTIVE,
         )
     )
-    # A mark with the wrong session_id does not lift the gate
-    gate.record_mark(
-        {
-            "session_id": "s2",
-            "cwd": str(git_worktree),
-            "tool_name": BEGIN,
-            "tool_response": _text({"status": "ok", "data": {"fallback_required": False}}),
-        },
-        environ=ACTIVE,
-    )
-    assert _denied(
-        gate.gate_decision(
-            {
-                "session_id": "s1",
-                "cwd": str(git_worktree),
-                "tool_name": "Edit",
-                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
-            },
-            environ=ACTIVE,
-        )
-    )
-    # A mark with the wrong tool does not lift the gate
-    gate.record_mark(
-        {
-            "session_id": "s1",
-            "cwd": str(git_worktree),
-            "tool_name": "Bash",
-            "tool_response": _text({"status": "ok", "data": {"fallback_required": False}}),
-        },
-        environ=ACTIVE,
-    )
-    assert _denied(
-        gate.gate_decision(
-            {
-                "session_id": "s1",
-                "cwd": str(git_worktree),
-                "tool_name": "Edit",
-                "tool_input": {"file_path": str(git_worktree / "packages" / "x.py")},
-            },
-            environ=ACTIVE,
-        )
-    )
+    # A complete mark carrying another session_id, or a non-engine tool, at this session's path does not lift it either
+    for forged in (_mark(session="s2"), _mark(tool="Bash")):
+        forged_path.write_text(json.dumps(forged))
+        assert _denied(gate.gate_decision(_edit(git_worktree, "packages/x.py"), environ=ACTIVE))
+    # The same mark with this session and an engine tool does lift it, so the denials above come from validation
+    forged_path.write_text(json.dumps(_mark()))
+    assert gate.gate_decision(_edit(git_worktree, "packages/x.py"), environ=ACTIVE) == {}
 
 
 def test_symlinked_mark_is_ignored(git_worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
