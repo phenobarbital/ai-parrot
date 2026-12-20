@@ -890,6 +890,16 @@ variables are lost. It ends a worker; it does not log the user out.
 - The code gate still lets some file calls through (`np.save`, `np.load`,
   `to_pickle`). Landlock limits them to the paths above; the gate gap is
   tracked as issue:ebb0fe50bccb.
+- Known limit: the `sys.path` directories normally include the application root.
+  It stays unreadable only while it contains the worker's own directory, as with
+  the default `BASE_DIR/static`. With `STATIC_DIR` outside the application root,
+  a worker can read the application's source, settings and `env/` files. Keep
+  `STATIC_DIR` inside the application root before enabling stage B.
+- Known limit: the restriction covers the main thread and what it starts later.
+  Native threads that already exist (numpy/BLAS, jemalloc, or a pool warmed by
+  `setup_code`) are not restricted, and a library that opens files on such a
+  thread can read outside the paths above. Landlock here is not a boundary
+  against arbitrary native code.
 
 ### 7.11 Staging procedure and rollback
 
