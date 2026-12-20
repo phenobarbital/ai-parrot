@@ -494,10 +494,10 @@ def test_tmux_session_restores_operator_path_and_home(handoff_dir: Path, monkeyp
     for name, value in (("PATH", "/usr/bin:/bin"), ("HOME", "/home/x")):
         marker = ["set-environment", "-t", session, name, value]
         assert any(new_session[i : i + 5] == marker for i in range(len(new_session)))
-        assert not any(new_session[i : i + 5] == ["set-environment", "-t", session, "-r", name] for i in range(len(new_session)))
-    assert any(
-        new_session[i : i + 5] == ["set-environment", "-t", session, "-r", "A"] for i in range(len(new_session))
-    )
+        assert not any(
+            new_session[i : i + 5] == ["set-environment", "-t", session, "-r", name] for i in range(len(new_session))
+        )
+    assert any(new_session[i : i + 5] == ["set-environment", "-t", session, "-r", "A"] for i in range(len(new_session)))
     assert not any(SECRET in item or "/forwarded" in item for item in new_session)
 
 
