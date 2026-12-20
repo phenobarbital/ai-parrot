@@ -19,10 +19,12 @@ and — **read this if you deploy on Windows** — the degraded guarantees
 there.
 
 > **What this is not.** The worker is a resource-bounding sandbox, not an
-> adversarial security boundary. It shares the kernel, network, and
-> filesystem with the host process. It buys bounded resource consumption and
-> blast-radius reduction (a runaway loop or a memory bomb kills the worker,
-> never the server) — it does **not** buy containment against a
+> adversarial security boundary. It shares the kernel and network with the
+> host process. A turn-scope (stage A) worker also runs with the host's file
+> permissions; an agent-scope (stage B) worker is confined by Landlock to its
+> own directory plus read-only system paths (§7.10). It buys bounded resource
+> consumption and blast-radius reduction (a runaway loop or a memory bomb kills
+> the worker, never the server) — it does **not** buy containment against a
 > deliberately malicious actor. Full container isolation (one container per
 > session) is a documented future evolution, not implemented here.
 
@@ -804,8 +806,11 @@ private (A). The provider is attached only for a worker-mode agent whose limits
 and `setup_code` match the registration under its name. A changed revision
 retires the old worker.
 
-A worker that ran code is replaced at the end of the turn: a reset cannot prove
-the process is clean. Only a worker the host read from or wrote to is reused.
+A worker that ran code is retired at the end of the turn, by design: a reset
+cannot prove the process is clean (a patched `DataFrame` method survives it).
+Only a worker the host read from or wrote to is reused. The next turn takes the
+prewarmed spare, or starts a worker when none is ready, so a turn that ran code
+gets no warm reuse (FEAT-1060, issue:3c894c96d7d1).
 
 ### 7.5 Invalidation limitations
 
@@ -864,12 +869,37 @@ variables are lost. It ends a worker; it does not log the user out.
 
 ### 7.10 Before enabling stage B
 
-- Separation between sessions is not enforced by the operating system. A shared
-  worker runs inside its own output directory, so relative writes stay there,
-  but every worker has the host process's file permissions, and the code gate
-  lets some file calls through (`np.save`, `np.load`, `to_pickle`).
-- A turn that ran code does not hand its worker to a later turn, so warm reuse
-  is limited.
+- Separation between agent-scope sessions is enforced by Linux Landlock. A
+  shared worker can read and write its own output directory. It can also read
+  the Python install (`sys.prefix`, `sys.base_prefix`, `sys.exec_prefix` and
+  the `sys.path` directories), `/usr`, `/lib`, `/lib64`, `/etc`, `/dev/null`
+  (also writable) and `/dev/urandom`. For Arrow DataFrame injection it can open
+  files beneath `/dev/shm` for reading and writing but cannot list that
+  directory, and the host names each block with 96 random bits. Nothing else
+  can be opened. `TMPDIR` and `MPLCONFIGDIR` point at its own directory. A path
+  that contains a worker's directory is never readable, so a lazy import from
+  such a path fails after the restriction; that is fail-closed by design.
+  Turn-scope (A) workers are not restricted.
+- Agent scope needs Landlock. Where it is unavailable (not Linux on x86_64 or
+  aarch64, a kernel older than 5.13, or a seccomp profile that blocks the
+  syscalls), `ReplPoolRegistry.register()` refuses the agent and `BotManager`
+  keeps it on turn scope (A).
+- A Landlock failure inside a worker, or a Python thread other than the main
+  thread when the restriction is applied, fails its bootstrap with
+  `WorkerBootstrapError`; the worker never serves without the restriction.
+- The code gate still lets some file calls through (`np.save`, `np.load`,
+  `to_pickle`). Landlock limits them to the paths above; the gate gap is
+  tracked as issue:ebb0fe50bccb.
+- Known limit: the `sys.path` directories normally include the application root.
+  It stays unreadable only while it contains the worker's own directory, as with
+  the default `BASE_DIR/static`. With `STATIC_DIR` outside the application root,
+  a worker can read the application's source, settings and `env/` files. Keep
+  `STATIC_DIR` inside the application root before enabling stage B.
+- Known limit: the restriction covers the main thread and what it starts later.
+  Native threads that already exist (numpy/BLAS, jemalloc, or a pool warmed by
+  `setup_code`) are not restricted, and a library that opens files on such a
+  thread can read outside the paths above. Landlock here is not a boundary
+  against arbitrary native code.
 
 ### 7.11 Staging procedure and rollback
 

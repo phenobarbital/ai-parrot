@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1060 — REPL worker closed-loop lifecycle and stage B filesystem isolation
 **Spec**: `sdd/specs/repl-worker-registry-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6681
@@ -537,10 +537,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6682
+- Feature: repl-worker-registry-tech-debt
+- Implementation SHA: 35c868bae8991c427329b97be065d53eb6fe4fe6
+- Closed at (UTC): 2026-12-20T02:51:59+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 61.3s · Tokens: 96085 total |

@@ -923,3 +923,92 @@ class TestGracefulRetirement:
             _assert_torn_down(handle)
         finally:
             await handle.kill()
+
+
+def _start_on_a_closed_loop(config: WorkerConfig, report_dir: str, *, ready: bool, **kwargs) -> WorkerHandle:
+    """Start a real worker on a throwaway ``asyncio.run()`` loop and return it once that loop is closed.
+
+    ``ready=False`` boots with ``SLOW_BOOTSTRAP``, so the readiness future is still pending when the loop closes.
+    """
+    if ready:
+        return asyncio.run(_ready_handle(config, report_dir, **kwargs))
+    handle = WorkerHandle(config, output_dir=report_dir, repl_kwargs=SLOW_BOOTSTRAP, **kwargs)
+    asyncio.run(handle.start())
+    return handle
+
+
+class TestClosedLoopTeardown:
+    """FEAT-1060 M1: a handle whose start loop closed is torn down from another loop, or without one.
+
+    Sync tests on purpose: each ``asyncio.run()`` owns one loop (same pattern as test_pool.py's moved-pool test).
+    """
+
+    def test_fail_ready_leaves_a_closed_loops_future_alone(self, real_worker_config):
+        """``_fail_ready()`` neither raises nor resolves a readiness future of a closed loop."""
+        handle = WorkerHandle(real_worker_config)
+        try:
+            loop = asyncio.new_event_loop()
+            handle._ready = loop.create_future()
+            loop.close()
+            handle._fail_ready("x")
+            assert not handle._ready.done()
+        finally:
+            handle.close_now()
+
+    @pytest.mark.parametrize("ready", [False, True], ids=["booting", "ready"])
+    def test_kill_from_a_second_loop_after_the_first_closed(self, real_worker_config, report_dir, ready):
+        """``kill()`` on loop B raises nothing and leaves no child for a handle started on closed loop A."""
+        handle = _start_on_a_closed_loop(real_worker_config, report_dir, ready=ready)
+        proc = handle._proc
+        try:
+            if not ready:
+                assert not handle._ready.done()
+            asyncio.run(handle.kill())
+            assert proc.returncode is not None
+            _assert_torn_down(handle)
+            if not ready:
+                assert not handle._ready.done()
+                assert handle.is_ready is False
+        finally:
+            handle.kill_now()
+
+    @pytest.mark.parametrize("ready", [False, True], ids=["booting", "ready"])
+    def test_retire_from_a_second_loop_after_the_first_closed(self, real_worker_config, report_dir, ready):
+        """``retire()`` on loop B raises nothing, records an outcome and tears the handle down."""
+        handle = _start_on_a_closed_loop(real_worker_config, report_dir, ready=ready)
+        proc = handle._proc
+        try:
+            asyncio.run(handle.retire(deadline=time.monotonic() + 5))
+            assert proc.returncode is not None
+            _assert_torn_down(handle)
+            if ready:
+                assert handle._retirement_outcome == "graceful"
+            else:
+                # EOF or SIGTERM, timing-dependent on a still-booting worker.
+                assert handle._retirement_outcome is not None
+        finally:
+            handle.kill_now()
+
+    def test_close_now_closes_both_pipes_and_is_idempotent(self, real_worker_config, report_dir):
+        """``close_now()`` reaps the child, closes both pipes and the owned executors; a second call is a no-op."""
+        injected = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        handle = _start_on_a_closed_loop(real_worker_config, report_dir, ready=True, executor=injected)
+        proc = handle._proc
+        to_worker = handle._to_worker
+        from_worker = handle._from_worker
+        try:
+            assert handle.close_now() is True
+            assert to_worker.closed and from_worker.closed
+            assert handle._to_worker is None and handle._from_worker is None
+            assert proc.returncode is not None
+            with pytest.raises(RuntimeError):
+                handle._lifecycle_executor.submit(int)
+            with pytest.raises(RuntimeError):
+                handle._stdio_executor.submit(int)
+            # An injected executor belongs to its owner — never shut down.
+            assert injected.submit(int, "1").result(timeout=5) == 1
+            assert handle.close_now() is True
+            assert handle._to_worker is None and handle._from_worker is None
+        finally:
+            handle.kill_now()
+            injected.shutdown(wait=False)
