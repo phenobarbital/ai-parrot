@@ -11,7 +11,9 @@ from importlib import import_module
 from pathlib import Path
 import contextlib
 import weakref
+import mimetypes
 import os
+import posixpath
 import time
 import asyncio
 import copy
@@ -64,6 +66,7 @@ from ..handlers.database import (
     DatabaseSchemasHandler,
 )
 from ..handlers.chat_interaction import ChatInteractionHandler
+from ..handlers.csp import build_report_csp_headers
 from ..storage import (
     ChatStorage,
     ArtifactStore,
@@ -3224,6 +3227,25 @@ Available documentation UIs:
             return await self._repl_session_end(request, handler)
 
         app.middlewares.append(repl_session_end)
+
+        report_headers = build_report_csp_headers()
+
+        async def sandbox_report_html(request: web.Request, response: web.StreamResponse) -> None:
+            path = posixpath.normpath("/" + request.path.lstrip("/"))
+            if not path.startswith("/static/reports/"):
+                return
+            # A 304 carries no content type, so the file name is checked too.
+            content_types = {response.content_type, mimetypes.guess_type(path)[0]}
+            if content_types.isdisjoint({"text/html", "application/xhtml+xml"}):
+                return
+            for name, value in report_headers.items():
+                if name == "Content-Security-Policy":
+                    # A separate header: an existing policy stays enforced.
+                    response.headers.add(name, value)
+                else:
+                    response.headers[name] = value
+
+        app.on_response_prepare.append(sandbox_report_html)
 
     def _wire_agent_mount(
         self,
