@@ -735,3 +735,11 @@ When you pick up this task:
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 3 · Duration: 763s total · Tokens: 2579639 in / 10163 out (attempt 3). Attempt 1 (kimi) merged with three confirmed allowlist bypasses inherited from the blueprint; attempt 2 (mistral) held for recovery; attempt 3 merged. Stricter than spec: every shell expansion and unquoted brace is refused; rg --hostname-bin is refused. Feedback: coder-feedback:5c1c048c97d67d583df1472b, coder-feedback:8032b0217b3234a9eb760d29. Reuse: extends the existing gate module; no new module or dependency. |
+
+## Post-close code review (done-with-issues)
+
+The independent review ran after this task was closed as verified. Six bypasses of `bash_violation` were reproduced
+with real bash: each command was allowed and changed files outside `sdd/`. Acceptance criterion 1 of the spec is NOT
+met. They are filed as `issue:2e87824c98f9` (critical, blocks `/sdd-done`), with commands and suggested fixes. They
+were not fixed here: the attempt budget is exhausted and the module is a native-sandbox control file (host only).
+No external `codex` cross-check was run.
