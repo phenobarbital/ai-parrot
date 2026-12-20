@@ -41,6 +41,19 @@ def _require_linked(wt: Path) -> None:
         raise SyncError(EXIT_TARGET, f"{wt} is the primary checkout; signing is deferred in linked worktrees only")
 
 
+def _refuse_unsafe_layout(wt: Path) -> None:
+    """Refuse a common core.worktree or core.bare=true, as push protection's enable() does (exit 2).
+
+    Turning on extensions.worktreeConfig with either of them in the common config breaks the linked worktrees.
+    """
+    common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir").stdout.strip()
+    config = str(Path(common) / "config")
+    for key, unsafe in (("core.worktree", None), ("core.bare", "true")):
+        values = _git(wt, "config", "--file", config, "--get-all", key).stdout.split("\n")
+        if any(value and (unsafe is None or value.lower() == unsafe) for value in values):
+            raise SyncError(EXIT_TARGET, f"common {key} is set; migrate it by hand (docs/sdd/worktree-sync-base.md)")
+
+
 def _set(wt: Path, *args: str) -> None:
     """Run one git config write; raise SyncError(EXIT_TARGET) naming the step on failure."""
     proc = _git(wt, "config", *args)
@@ -72,7 +85,7 @@ def defer_signing(wt: Path) -> str | None:
     Reads "git -C wt config --type=bool commit.gpgsign" first: anything but true (including a Git error, e.g.
     wt is not a repository) returns None and writes nothing. When the marker is already set, returns
     "commit signing already deferred". Otherwise sets extensions.worktreeConfig=true if it is not effectively
-    true, writes commit.gpgsign=false and SIGNING_DEFERRED_KEY=true with "git config --worktree", and verifies
+    true, writes SIGNING_DEFERRED_KEY=true and then commit.gpgsign=false with "git config --worktree", and verifies
     the effective commit.gpgsign is now false.
 
     Returns:
@@ -80,18 +93,20 @@ def defer_signing(wt: Path) -> str | None:
 
     Raises:
         SyncError: EXIT_TRANSPORT inside a sandbox (in_sandbox()); EXIT_TARGET when wt is the primary checkout
-            (--git-dir equals --git-common-dir), a git config write fails, or the effective value is still true
-            afterwards. Never writes commit.gpgsign outside config.worktree.
+            (--git-dir equals --git-common-dir), the common config sets core.worktree or core.bare=true, a git
+            config write fails, or the effective value is still true afterwards. Never writes commit.gpgsign outside config.worktree.
     """
     if not _effective_true(wt, "commit.gpgsign"):
         # Already deferred: the override reads false and the marker is set.
         return "commit signing already deferred" if _effective_true(wt, SIGNING_DEFERRED_KEY) else None
     _require_host("deferral")
     _require_linked(wt)
+    _refuse_unsafe_layout(wt)
     if not _effective_true(wt, "extensions.worktreeConfig"):
         _set(wt, "extensions.worktreeConfig", "true")
-    _set(wt, "--worktree", "commit.gpgsign", "false")
+    # Marker first: an override without a marker would never be re-signed.
     _set(wt, "--worktree", SIGNING_DEFERRED_KEY, "true")
+    _set(wt, "--worktree", "commit.gpgsign", "false")
     if _effective_true(wt, "commit.gpgsign"):
         raise SyncError(EXIT_TARGET, "commit signing is still required in this worktree; inspect its Git config")
     return "commit signing deferred"

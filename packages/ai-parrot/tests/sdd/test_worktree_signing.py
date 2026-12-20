@@ -119,6 +119,39 @@ def test_defer_signing_refuses_primary_and_sandbox(repo, monkeypatch: pytest.Mon
     assert not signing._effective_true(feature, signing.SIGNING_DEFERRED_KEY)
 
 
+@pytest.mark.parametrize("key,value", [("core.bare", "true"), ("core.worktree", "/nonexistent")])
+def test_defer_signing_refuses_unsafe_common_layout(repo, key: str, value: str) -> None:
+    """A common core.bare/core.worktree -> exit_code 2 and the extension is never turned on."""
+    primary, feature, _sibling = repo
+    config = str(primary / ".git" / "config")
+    _git(primary, "config", "--file", config, key, value)
+    with pytest.raises(worktree_sync.SyncError) as exc:
+        signing.defer_signing(feature)
+    assert exc.value.exit_code == worktree_sync.EXIT_TARGET
+    assert key in str(exc.value)
+    proc = _git(primary, "config", "--file", config, "--get", "extensions.worktreeConfig", check=False)
+    assert proc.returncode != 0
+
+
+def test_partial_deferral_never_leaves_signing_off_without_marker(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed override write keeps signing on, and a retry completes the deferral."""
+    _primary, feature, _sibling = repo
+    real_set = signing._set
+
+    def fail_override(wt: Path, *args: str) -> None:
+        if "commit.gpgsign" in args:
+            raise worktree_sync.SyncError(worktree_sync.EXIT_TARGET, "boom")
+        real_set(wt, *args)
+
+    monkeypatch.setattr(signing, "_set", fail_override)
+    with pytest.raises(worktree_sync.SyncError):
+        signing.defer_signing(feature)
+    assert signing._effective_true(feature, "commit.gpgsign")
+    monkeypatch.setattr(signing, "_set", real_set)
+    assert signing.defer_signing(feature) == "commit signing deferred"
+    assert signing._effective_true(feature, signing.SIGNING_DEFERRED_KEY)
+
+
 def test_resign_rewrites_only_unpushed_commits(repo) -> None:
     """Defer; two commits + a --no-ff merge in feature; the pushed dev commit keeps its SHA; every new
     commit has a gpgsig header and the same tree/author/message; the merge keeps 2 parents; status clean;
