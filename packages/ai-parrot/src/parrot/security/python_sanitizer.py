@@ -269,6 +269,33 @@ _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
         "savemat",
         "write_html",
         "write_json",
+        "write_image",
+        # Further readers/writers, including the file helpers behind them
+        "to_orc",
+        "to_latex",
+        "to_gbq",
+        "to_clipboard",
+        "read_sql_query",
+        "read_sql_table",
+        "get_handle",
+        "zipfile_factory",
+        "save_npz",
+        "load_npz",
+        # The rest of the scipy.io surface, reachable as scipy.io.<name>
+        "FortranFile",
+        "arff",
+        "hb_read",
+        "hb_write",
+        "loadarff",
+        "matlab",
+        "mminfo",
+        "mmread",
+        "mmwrite",
+        "netcdf",
+        "netcdf_file",
+        "readsav",
+        "wavfile",
+        "whosmat",
     }
 )
 #: Allowed-package module regions whose purpose is native or data IO.
@@ -451,6 +478,14 @@ class PythonCodeSanitizer:
         """Walk the AST and return a list of denial reasons (empty = OK)."""
         reasons: List[str] = []
         p = self.policy
+        # Names bound to the scipy package, so that its ``.io`` region cannot be reached through them.
+        scipy_names = {
+            alias.asname or "scipy"
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Import)
+            for alias in node.names
+            if alias.name == "scipy" or (alias.name.startswith("scipy.") and not alias.asname)
+        }
 
         for node in ast.walk(tree):
             # ── Import statements ──────────────────────────────────────────
@@ -505,6 +540,8 @@ class PythonCodeSanitizer:
                 denial = self._check_attribute(node)
                 if denial:
                     reasons.append(denial)
+                if p.deny_data_io and node.attr == "io" and getattr(node.value, "id", None) in scipy_names:
+                    reasons.append("denied: data-IO module 'scipy.io' is categorically denied")
 
             # ── Attribute capture by class pattern ─────────────────────────
             elif isinstance(node, ast.MatchClass):

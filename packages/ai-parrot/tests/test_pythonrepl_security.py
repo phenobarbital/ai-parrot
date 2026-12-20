@@ -331,6 +331,26 @@ class TestDataIOGateGaps:
         assert gen.validate(code).is_denied, f"Expected DENY for: {code!r}"
         assert da.validate(code).is_denied, f"Expected DENY for: {code!r}"
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "import scipy; scipy.io.mmwrite('x.mtx', [[1]])",
+            "import scipy as sp; captured = sp.io",
+            "import scipy.stats; captured = scipy.io",
+            "import scipy; s = scipy; s.io.mmwrite('x.mtx', [[1]])",
+            "import scipy; scipy.io.wavfile.write('x.wav', 1, [0])",
+            "frame.to_latex('x.tex')",
+            "frame.to_orc('x.orc')",
+            "import pandas as pd; pd.io.common.get_handle('x.svg', 'w')",
+            "import scipy.sparse as sparse; sparse.save_npz('x.npz', matrix)",
+            "figure.write_image('x.svg')",
+        ],
+    )
+    def test_reviewed_io_bypasses_denied(self, gen, da, code):
+        """Parent-module access to scipy.io and the remaining file writers are denied."""
+        assert gen.validate(code).is_denied, f"Expected DENY for: {code!r}"
+        assert da.validate(code).is_denied, f"Expected DENY for: {code!r}"
+
     def test_json_load_denied_but_loads_allowed(self, gen, da):
         """json.load consumes a file-like object — ambiguous under deny_data_io
         and denied; json.loads/dumps stay allowed."""
