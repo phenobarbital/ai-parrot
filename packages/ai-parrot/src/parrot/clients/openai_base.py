@@ -841,7 +841,11 @@ class OpenAIBaseClient(AbstractClient):
             except BudgetExhausted:
                 # Finalization owns the final-answer instruction: drop the round-limit one this request
                 # appended, so the final request carries the sentence once (FEAT-1051 P5).
-                if terminal_request and messages and messages[-1] == {"role": "user", "content": ROUND_LIMIT_INSTRUCTION}:
+                if (
+                    terminal_request
+                    and messages
+                    and messages[-1] == {"role": "user", "content": ROUND_LIMIT_INSTRUCTION}
+                ):
                     messages.pop()
                 # Collect partial text from messages
                 partial_text = ""
