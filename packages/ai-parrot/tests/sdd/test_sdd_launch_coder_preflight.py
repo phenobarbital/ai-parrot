@@ -131,6 +131,7 @@ def _launch_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(launcher, "tmux_session_exists", lambda name: False)
     monkeypatch.setattr(launcher, "ensure_feature_worktree", lambda checkout, ref: worktree)
     monkeypatch.setattr(launcher, "_enable_push_protection", lambda wt: "push protection stubbed")
+    monkeypatch.setattr(launcher, "_defer_commit_signing", lambda wt: None)
     return worktree
 
 

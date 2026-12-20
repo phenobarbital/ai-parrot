@@ -350,6 +350,7 @@ def _host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, session: bool | No
     monkeypatch.setattr(launcher.native_claude_sandbox, "sandbox_platform", lambda: "linux")
     # Host-only git step; stubbed so the subprocess spy sees only tmux clients on any host.
     monkeypatch.setattr(launcher, "_enable_push_protection", lambda worktree: "push protection stubbed")
+    monkeypatch.setattr(launcher, "_defer_commit_signing", lambda worktree: None)
     return worktree
 
 

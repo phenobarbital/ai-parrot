@@ -1021,6 +1021,35 @@ def _enable_push_protection(worktree: Path) -> str:
         return f"launch-worker: push protection skipped: {exc}"
 
 
+def _defer_commit_signing(worktree: Path) -> str | None:
+    """Defer commit signing in the worker worktree (worktree_signing.defer_signing), host only.
+
+    Imports parrot.sdd.scripts.worktree_signing inside the function, like _enable_push_protection, because the
+    tmux child runs this file under python -S.
+
+    Returns:
+        None when signing is not required; otherwise the operator line to print on stderr.
+
+    Raises:
+        LaunchError: exit 2 with the SyncError / OSError text when signing is required but could not be deferred.
+    """
+    # Host-only; imported here because the tmux child runs under python -S.
+    from parrot.sdd.scripts import worktree_signing
+
+    try:
+        summary = worktree_signing.defer_signing(worktree)
+    except (worktree_signing.SyncError, OSError, subprocess.SubprocessError) as exc:
+        raise LaunchError(2, f"commit.gpgsign=true but signing could not be deferred: {exc}") from exc
+    if summary is None:
+        return None
+    if summary == "commit signing deferred":
+        return (
+            "launch-worker: commit.gpgsign=true: signing deferred in this worktree (the sandbox cannot reach your "
+            "key); 'parrot sdd worktree push-protection disable' re-signs the worker's commits before /sdd-done pushes"
+        )
+    return f"launch-worker: {summary}"
+
+
 _SESSION_RESTORED_NAMES: tuple[str, ...] = ("PATH", "HOME")
 """Forwarded names whose operator value is set in the new session instead of being removed (later windows)."""
 
@@ -1145,6 +1174,9 @@ def _launch(
 
         print(stale_base_summary(worktree), file=sys.stderr)
     print(_enable_push_protection(worktree), file=sys.stderr)
+    signing = _defer_commit_signing(worktree)
+    if signing is not None:
+        print(signing, file=sys.stderr)
     if extra_env:
         sys.stderr.write(f"launch-worker: worker environment: {', '.join(sorted(extra_env))}\n")
     domain_args = (
