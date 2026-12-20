@@ -498,6 +498,9 @@ class PythonREPLTool(AbstractTool):
                 entries.append(entry)
             return entries
 
+        # An immutable copy: user code can mutate the Path object it is given.
+        export_directory = str(self.output_dir)
+
         def export_chart(chart: Any, filename: str) -> str:
             """Write ``chart`` as a new HTML file in the report directory.
 
@@ -524,11 +527,14 @@ class PythonREPLTool(AbstractTool):
                 html = chart.get_root().render()
             else:
                 raise TypeError(f"cannot export a {type(chart).__name__} as HTML")
-            # self.output_dir, not the user-reassignable `report_directory` variable.
-            target = self.output_dir / name
+            if not isinstance(html, str):
+                raise TypeError("the chart did not render to HTML text")
+            # Encode first, so a bad string cannot leave an empty file behind.
+            data = str.encode(html, "utf-8")
+            target = Path(export_directory) / name
             # "x" creates exclusively: it refuses existing files and symlinks.
-            with open(target, "x", encoding="utf-8") as handle:
-                handle.write(html)
+            with open(target, "xb") as handle:
+                handle.write(data)
             return str(target)
 
         # Update locals with essential libraries and tools
@@ -546,7 +552,7 @@ class PythonREPLTool(AbstractTool):
                     "loads": json_decoder,
                 },
                 # Directory and results management
-                "report_directory": self.output_dir,
+                "report_directory": Path(self.output_dir),
                 "execution_results": {},
                 "list_variables": list_variables,
                 "store_result": store_result,

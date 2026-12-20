@@ -191,6 +191,22 @@ _DATA_IO_IMPORTS: FrozenSet[str] = frozenset(
         "threading",
     }
 )
+#: Attributes that expose an object's class, globals or closed-over state.
+_INTROSPECTION_ATTR_NAMES: FrozenSet[str] = frozenset(
+    {
+        "__class__",
+        "__bases__",
+        "__subclasses__",
+        "__mro__",
+        "__dict__",
+        "__closure__",
+        "cell_contents",
+        "__globals__",
+        "__code__",
+        "__self__",
+        "__func__",
+    }
+)
 #: pandas/NumPy IO function names that are categorically denied even when
 #: pandas/numpy are allowed (FEAT-1061: NumPy file read/write and pandas
 #: pickle write were confirmed reachable in the secure REPL).
@@ -457,11 +473,10 @@ class PythonCodeSanitizer:
 
             # ── Attribute capture by class pattern ─────────────────────────
             elif isinstance(node, ast.MatchClass):
-                # ``case object(save=f)`` reads ``.save`` without an ast.Attribute node.
-                for attr in node.kwd_attrs:
-                    denial = self._check_attribute(ast.Attribute(value=node.cls, attr=attr, ctx=ast.Load()))
-                    if denial:
-                        reasons.append(denial)
+                # Sub-patterns read attributes without an ast.Attribute node: by keyword, or by
+                # position through a user-defined ``__match_args__``. Only ``case T():`` is safe.
+                if (p.deny_data_io or p.deny_introspection) and (node.patterns or node.kwd_attrs):
+                    reasons.append("denied: class patterns with sub-patterns may not be used")
 
         return list(dict.fromkeys(reasons))  # deduplicate while preserving order
 
@@ -532,7 +547,7 @@ class PythonCodeSanitizer:
             return f"denied: data-IO attribute '.{attr}' is categorically denied"
 
         # Introspection dunder attributes
-        if p.deny_introspection and attr in {"__class__", "__bases__", "__subclasses__", "__mro__", "__dict__"}:
+        if p.deny_introspection and attr in _INTROSPECTION_ATTR_NAMES:
             return f"denied: introspection attribute '.{attr}' is categorically denied"
 
         return None

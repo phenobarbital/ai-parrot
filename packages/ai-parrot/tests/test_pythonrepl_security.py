@@ -419,6 +419,42 @@ class TestExportChart:
         assert (report_dir / "taken.html").read_text() == "original"
         assert not (tmp_path / "outside.html").exists()
 
+    @pytest.mark.parametrize(
+        "code",
+        [
+            "match report_directory:\n    case object(read_text=r):\n        pass",
+            "match export_chart:\n    case object(__globals__=g):\n        pass",
+            "match np:\n    case C(f):\n        pass",
+            "export_chart.__closure__",
+            "export_chart.__closure__[0].cell_contents",
+            "export_chart.__globals__",
+        ],
+    )
+    def test_escape_routes_denied(self, gen, da, code):
+        assert gen.validate(code).is_denied
+        assert da.validate(code).is_denied
+
+    def test_bare_class_pattern_allowed(self, gen, da):
+        code = "match 1:\n    case int():\n        pass"
+        assert gen.validate(code).is_allowed
+        assert da.validate(code).is_allowed
+
+    def test_mutating_report_directory_does_not_redirect(self, export, tmp_path):
+        tool, report_dir = export
+        tool.locals["report_directory"]._raw_paths = [str(tmp_path)]
+        result = tool.locals["export_chart"](_FakeChart(), "chart.html")
+        assert result == str(report_dir / "chart.html")
+
+    def test_failed_render_leaves_no_file(self, export):
+        class Broken:
+            def to_html(self) -> str:
+                return "\udcff"
+
+        tool, report_dir = export
+        with pytest.raises(UnicodeEncodeError):
+            tool.locals["export_chart"](Broken(), "chart.html")
+        assert not list(report_dir.iterdir())
+
     def test_usable_through_the_secure_repl(self, export):
         """Reassigning ``report_directory`` does not move the export."""
         tool, report_dir = export
