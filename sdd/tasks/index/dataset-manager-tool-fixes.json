@@ -39,14 +39,14 @@
       "feature_id": "FEAT-1063",
       "feature": "dataset-manager-tool-fixes",
       "spec": "sdd/specs/dataset-manager-tool-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: first task; edits DatasetManager._BASE_EXCLUDED_TOOLS in dataset_manager/tool.py and tests/test_dataset_manager.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T01:38:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6689-hide-seed-public-snapshot.md"
     },
@@ -57,7 +57,7 @@
       "feature_id": "FEAT-1063",
       "feature": "dataset-manager-tool-fixes",
       "spec": "sdd/specs/dataset-manager-tool-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "low",
       "effort": "S",
       "depends_on": [
@@ -66,7 +66,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6689: both modify packages/ai-parrot/src/parrot/tools/dataset_manager/tool.py (serialized, lower id first).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T01:38:56+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6690-feat-1049-by-design-notes.md"
     }
