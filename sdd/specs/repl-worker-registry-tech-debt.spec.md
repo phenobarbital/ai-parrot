@@ -66,9 +66,6 @@ issue:06a7086360d5, issue:0d6a736cd5cd
 - Add `WorkerHandle.close_now() -> bool`: loop-free teardown for a handle whose loop is closed. It kills and reaps the
   child like `kill_now()`, closes the host-side control pipe file objects (`self._to_worker`, `self._from_worker`)
   and shuts down the handle's executors without waiting. Idempotent. Returns `True` once no child is left.
-- `packages/ai-parrot/tests/repl_worker/test_pool.py`
-  (TestRegistryHardening.test_a_pool_that_moved_to_another_loop_is_not_reclaimed). Clean up with
-  `WorkerPool.shutdown()` on the second loop instead of `kill_now()`, and assert it raises nothing and leaves no child.
 - `packages/ai-parrot/tests/repl_worker/test_handle.py`. Add tests: `kill()` from a second loop after the first
   closed; `close_now()` closes both pipes and is idempotent.
 
@@ -91,7 +88,11 @@ issue:0d6a736cd5cd
   Every budget returned by `_reserve()` is tracked as pending until it is bound to a handle in `self._slots` or released
   on the existing failure paths. `_reclaim_closed_loops()` also releases the pending reservations of a pool whose loop is
   closed and which has no borrows, and tears reclaimed handles down with `close_now()` instead of `kill_now()`. A slot is
-  released at most once, whichever path runs first.
+  released at most once, whichever path runs first. `WorkerPool.shutdown()` called on a running loop tolerates tasks
+  bound to the pool's closed former loop (maintenance and background tasks): they are dropped, never cancelled or awaited.
+- `packages/ai-parrot/tests/repl_worker/test_pool.py`
+  (TestRegistryHardening.test_a_pool_that_moved_to_another_loop_is_not_reclaimed). Clean up with
+  `WorkerPool.shutdown()` on the second loop instead of `kill_now()`, and assert it raises nothing and leaves no child.
 - `packages/ai-parrot/tests/repl_worker/test_pool.py`. Add tests: a pool whose loop closes while a spawn is in flight
   gives its slot back on the next process-ceiling check; a reclaimed handle's pipes are closed; a pool that moved to a live
   loop or has borrows keeps its pending reservations.
@@ -116,6 +117,15 @@ issue:4195069b6453
   `_effective()` also sets `fs_isolation=True`. `register()` raises `RuntimeError` before creating a pool when
   `landlock_abi() < 1`; `BotManager._register_repl_agent` already catches it and keeps the agent on turn scope
   (`packages/ai-parrot-server/src/parrot/manager/manager.py:1628-1629`, unchanged).
+- Arrow DataFrame injection attaches `/dev/shm/<name>` from the worker (`transport.py` `decode_dataframe_from_shm`), so
+  the ruleset grants file-only access beneath `/dev/shm` (read and write, no listing, no create or remove), and
+  `packages/ai-parrot/src/parrot/tools/repl_worker/transport.py` (encode_dataframe) names each block
+  `psm_` + `secrets.token_hex(12)` (96 random bits) instead of the default 32-bit name, so a confined worker cannot guess
+  another worker's block.
+- `restrict_filesystem()` fails closed when a Python thread other than the main thread exists, because threads started
+  before the restriction stay unrestricted.
+- `packages/ai-parrot/tests/repl_worker/test_pool.py`: registry test classes skip when `landlock_abi() < 1` (no other
+  change), because `register()` now refuses agent scope on such hosts.
 - New `packages/ai-parrot/tests/repl_worker/test_fs_isolation.py`.
 
 ```python
@@ -149,7 +159,8 @@ issue:3c894c96d7d1, issue:4195069b6453 (docs)
 - `wiki/tools/repl-worker-sandbox.md` (§7.4, §7.10). §7.4 states that retiring after code is by design. §7.10 replaces
   the "not enforced by the operating system" bullet with the Landlock behaviour: what a worker can read and write, that
   agent scope is refused without Landlock, and that the code gate gap is tracked as issue:ebb0fe50bccb. The warm-reuse
-  bullet leaves "Before enabling stage B".
+  bullet leaves "Before enabling stage B". The "What this is not" note near the top says agent-scope workers are confined
+  by Landlock to their own directory, while turn-scope workers keep the host's file permissions.
 - New `packages/ai-parrot/tests/repl_worker/test_sandbox_docs.py`: the wiki §7.10 names Landlock, and the amended AC4
   says a worker that ran code is retired.
 
@@ -165,7 +176,7 @@ throwaway `python -c` subprocess or a registry worker, never the pytest process.
 |---|---|---|
 | kill from a second loop | M1 | `kill()` on loop B for a handle started on closed loop A raises nothing and leaves no child |
 | close_now | M1 | both pipes closed, child reaped, second call is a no-op |
-| moved-pool shutdown | M1 | the FEAT-1046 loop-move test cleans up with `shutdown()` |
+| moved-pool shutdown | M2 | the FEAT-1046 loop-move test cleans up with `shutdown()` |
 | in-flight reservation reclaim | M2 | loop closed mid-spawn → slot back on the next ceiling check, released once |
 | reclaim closes pipes | M2 | a reclaimed handle's `_to_worker`/`_from_worker` are closed |
 | live or borrowed pool untouched | M2 | pending reservations of a live-loop or borrowed pool are kept |
@@ -184,6 +195,8 @@ tests:
 - packages/ai-parrot/tests/repl_worker/test_fs_isolation.py
 - packages/ai-parrot/tests/repl_worker/test_worker.py
 - packages/ai-parrot/tests/repl_worker/test_sandbox_docs.py
+- packages/ai-parrot/tests/repl_worker/test_transport.py
+- packages/ai-parrot/tests/tools/working_memory/task_memory/test_strict_worker_transport.py
 - packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py
 markers: none
 
@@ -203,6 +216,7 @@ workers; it has run green on this host.
 - [ ] Turn-scope workers and the default `WorkerConfig` behave as before.
 - [ ] FEAT-1046 AC4 and the wiki say a worker that ran code is retired by design (3c894c96d7d1).
 - [ ] `parrot sdd techwiki check` passes for `wiki/tools/repl-worker-sandbox.md`.
+- [ ] A confined worker can attach an injected Arrow block but cannot list `/dev/shm`; block names carry 96 random bits.
 - [ ] No new dependency, no change to `python_sanitizer.py` or `manager.py`.
 
 ## 6. Codebase contract
@@ -233,9 +247,19 @@ No new packages. Risks:
 - CI or container hosts without Landlock (kernel < 5.13, or a seccomp profile that blocks the syscalls): agent scope is
   refused there; Landlock-dependent tests skip.
 - Native libraries may open files lazily (fonts, locale, zoneinfo). `/usr`, `/lib*` and `/etc` are readable for that.
+- A child spawned by a `start()` still in flight when its loop closes is not reachable by the pool; only its slot is
+  returned (M2). `PR_SET_PDEATHSIG` still kills it when the server process exits.
+
+### Known Shortcuts
+
+| Module | Shortcut | Limit | Upgrade when |
+|---|---|---|---|
+| M3 | file-only access beneath `/dev/shm` for Arrow injection | blocks have 96-bit random names and live only during injection; other same-uid segments with guessable names stay reachable | an fd-passing transport replaces named shared memory |
 
 ## Revision History
 
 | Version | Date | Author | Change |
 |---|---|---|---|
+| 0.3 | 2026-12-20 | agent:sdd-fix:ad801468 | /sdd-task: M3 adds `/dev/shm` file access, 96-bit block names (`transport.py`), a thread guard and Landlock skips in `test_pool.py`; M4 adds the wiki "What this is not" note |
+| 0.2 | 2026-12-20 | agent:sdd-fix:ad801468 | /sdd-task: the moved-loop `test_pool.py` cleanup and pool-level shutdown move to M2 (owner of `pool.py`) |
 | 0.1 | 2026-12-20 | agent:sdd-fix:ad801468 | From `fixgroup:370261233cfd` after closing its four issues already fixed by `fb2cd2c4c2`/`8da09b3930`; owner decisions: amend AC4, Landlock |
