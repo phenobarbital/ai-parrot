@@ -64,7 +64,7 @@ def test_parse_env_assignments_sets_and_forwards() -> None:
 
 
 @pytest.mark.parametrize(
-    "raw,shown", [("=x", "<empty>"), ("1A=x", "1A"), ("A-B=x", "A-B"), ("", "<empty>"), ("A\n=x", "A\n")]
+    "raw,shown", [("=x", "<empty>"), ("1A=x", "1A"), ("A-B=x", "A-B"), ("", "argument 1"), ("A\n=x", "A\n")]
 )
 def test_parse_env_assignments_rejects_invalid_names(raw: str, shown: str) -> None:
     """Reject malformed names without echoing assignment values."""
@@ -74,6 +74,15 @@ def test_parse_env_assignments_rejects_invalid_names(raw: str, shown: str) -> No
     assert exc.value.exit_code == 2
     assert shown in str(exc.value)
     assert SECRET not in str(exc.value)
+
+
+def test_parse_env_assignments_bare_invalid_argument_not_echoed() -> None:
+    """A bare malformed argument is reported by position, never by its text (AC12)."""
+    with pytest.raises(launcher.LaunchError) as exc:
+        launcher.parse_env_assignments(["ok=1", "sk-secret-123"], {})
+    assert exc.value.exit_code == 2
+    assert "argument 2" in str(exc.value)
+    assert "sk-secret-123" not in str(exc.value)
 
 
 def test_parse_env_assignments_rejects_reserved_names() -> None:
@@ -185,9 +194,11 @@ def test_read_env_handoff_refuses_unsafe_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Refuse symlinks, nonregular files, ownership/mode errors and invalid payloads."""
+    private = handoff_dir / "parrot-sdd-env-test"
+    private.mkdir(mode=0o700)
 
     def make(name: str, body: str, mode: int = 0o600) -> Path:
-        target = handoff_dir / name
+        target = private / name
         target.write_text(body)
         target.chmod(mode)
         return target
@@ -201,22 +212,22 @@ def test_read_env_handoff_refuses_unsafe_files(
     good = json.dumps({"A": SECRET})
     # Symlink: refused, target preserved, only the link removed.
     target = make("target.json", good)
-    link = handoff_dir / "link.json"
+    link = private / "link.json"
     link.symlink_to(target)
     refuse(link)
     assert target.read_text() == good and not link.is_symlink()
     # Group/other permission bits.
     refuse(make("open.json", good, 0o644))
     # Nonregular: FIFO must not block; directory is not removed.
-    fifo = handoff_dir / "fifo.json"
+    fifo = private / "fifo.json"
     os.mkfifo(fifo)
     refuse(fifo)
-    directory = handoff_dir / "dir.json"
+    directory = private / "dir.json"
     directory.mkdir()
     refuse(directory)
     assert directory.is_dir()
     # Missing file.
-    refuse(handoff_dir / "missing.json")
+    refuse(private / "missing.json")
     # Malformed payloads: JSON syntax, non-object, non-str value, non-str-safe name, reserved, NUL.
     bad_bodies = [
         f"{{not json {SECRET}",
@@ -241,6 +252,61 @@ def test_read_env_handoff_refuses_unsafe_files(
     # Oversized payload.
     big = make("big.json", json.dumps({"A": "x" * (launcher._ENV_HANDOFF_MAX_BYTES + 1)}))
     refuse(big)
+
+
+@posix_only
+def test_read_env_handoff_refuses_unsafe_parent(handoff_dir: Path) -> None:
+    """A symlinked, group-accessible or unprefixed parent is refused; nothing inside it is deleted (AC10)."""
+    good = json.dumps({"A": SECRET})
+    # Symlinked parrot-sdd-env- parent.
+    real = handoff_dir / "real-target"
+    real.mkdir(mode=0o700)
+    (real / launcher.ENV_HANDOFF_NAME).write_text(good)
+    (real / launcher.ENV_HANDOFF_NAME).chmod(0o600)
+    link = handoff_dir / "parrot-sdd-env-link"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(launcher.LaunchError) as exc:
+        launcher.read_env_handoff(link / launcher.ENV_HANDOFF_NAME)
+    assert exc.value.exit_code == 2 and SECRET not in str(exc.value)
+    assert (real / launcher.ENV_HANDOFF_NAME).read_text() == good  # nothing deleted in a failed parent
+    # Group/other-accessible parrot-sdd-env- parent.
+    open_dir = handoff_dir / "parrot-sdd-env-open"
+    open_dir.mkdir(mode=0o750)
+    (open_dir / launcher.ENV_HANDOFF_NAME).write_text(good)
+    (open_dir / launcher.ENV_HANDOFF_NAME).chmod(0o600)
+    with pytest.raises(launcher.LaunchError) as exc:
+        launcher.read_env_handoff(open_dir / launcher.ENV_HANDOFF_NAME)
+    assert exc.value.exit_code == 2 and SECRET not in str(exc.value)
+    assert (open_dir / launcher.ENV_HANDOFF_NAME).read_text() == good
+    # Unprefixed parent, even with a private mode.
+    plain = handoff_dir / "plain"
+    plain.mkdir(mode=0o700)
+    (plain / launcher.ENV_HANDOFF_NAME).write_text(good)
+    (plain / launcher.ENV_HANDOFF_NAME).chmod(0o600)
+    with pytest.raises(launcher.LaunchError) as exc:
+        launcher.read_env_handoff(plain / launcher.ENV_HANDOFF_NAME)
+    assert exc.value.exit_code == 2 and SECRET not in str(exc.value)
+    assert (plain / launcher.ENV_HANDOFF_NAME).read_text() == good
+
+
+@posix_only
+def test_handoff_parent_reads_runtime_dir_from_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The snapshot's XDG_RUNTIME_DIR places the handoff; base_env=None keeps os.environ (AC11)."""
+    from_env = tmp_path / "from-environ"
+    from_env.mkdir()
+    from_snapshot = tmp_path / "from-snapshot"
+    from_snapshot.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(from_env))
+    path = launcher.write_env_handoff({"A": "1"}, base_env={"XDG_RUNTIME_DIR": str(from_snapshot)})
+    try:
+        assert path.parent.parent == from_snapshot
+    finally:
+        launcher._discard_env_handoff(path)
+    path = launcher.write_env_handoff({"A": "1"})
+    try:
+        assert path.parent.parent == from_env
+    finally:
+        launcher._discard_env_handoff(path)
 
 
 # --- launcher transport ------------------------------------------------------------------------------------
@@ -359,6 +425,7 @@ def test_tmux_launch_hands_off_env_without_argv_or_client_env(
         "VIRTUAL_ENV": "/v",
         "HOME": "/home/x",
         "DISPLAY": ":7",
+        "XDG_RUNTIME_DIR": str(handoff_dir),
         "SCRATCH_DSN": SECRET,
         "PARROT_SDD_OPERATOR": "kept",
     }
@@ -380,8 +447,13 @@ def test_tmux_launch_hands_off_env_without_argv_or_client_env(
     assert not any(SECRET in item or "/srv/site" in item for item in new_session)
     assert "PATH=/usr/bin:/bin" in new_session and "VIRTUAL_ENV=/v" in new_session
     assignments = dict(item.split("=", 1) for item in new_session if item.startswith("PARROT_SDD_"))
-    assert json.loads(assignments["PARROT_SDD_NOTIFY_DESKTOP"]) == {"PATH": "/usr/bin:/bin", "HOME": "/home/x"}
-    assert not any("DISPLAY" in item for item in new_session if item.startswith("PARROT_SDD_NOTIFY"))
+    assert json.loads(assignments["PARROT_SDD_NOTIFY_DESKTOP"]) == {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/home/x",
+        "DISPLAY": ":7",
+        "XDG_RUNTIME_DIR": str(handoff_dir),
+    }
+    assert not any(":9" in item for item in new_session)
     for name in extra:
         marker = ["set-environment", "-t", "=sdd-feat-768-sandbox:", "-r", name]
         assert any(new_session[i : i + 5] == marker for i in range(len(new_session)))
@@ -392,6 +464,86 @@ def test_tmux_launch_hands_off_env_without_argv_or_client_env(
     assert execs and execs[0][0] == "/opt/bin/tmux" and "-E" in execs[0][1]
     assert not set(extra) & set(execs[0][2]) and execs[0][2]["PATH"] == "/usr/bin:/bin"
     assert "--env-file" in new_session
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX tmux transport")
+def test_tmux_desktop_metadata_keeps_operator_values(handoff_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A forwarded DISPLAY never reaches the notification metadata or the tmux argv (AC7)."""
+    _host(handoff_dir, monkeypatch, session=None)
+    calls = _tmux_spy(monkeypatch)
+    monkeypatch.setattr(launcher.os, "execvpe", lambda file, argv, env: None)
+    base = {"PATH": "/usr/bin:/bin", "HOME": "/home/x", "DISPLAY": ":7", "XDG_RUNTIME_DIR": str(handoff_dir)}
+    assert _go(detach=True, base_env=base, extra_env={"DISPLAY": ":9"}) == 0
+    new_session = [argv for argv, _ in calls if argv[1] == "new-session"][0]
+    assignments = dict(item.split("=", 1) for item in new_session if item.startswith("PARROT_SDD_"))
+    assert json.loads(assignments["PARROT_SDD_NOTIFY_DESKTOP"])["DISPLAY"] == ":7"
+    assert not any(":9" in item for item in new_session)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX tmux transport")
+def test_tmux_session_restores_operator_path_and_home(handoff_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forwarded PATH/HOME restore the operator value in the session; other names keep -r (AC8)."""
+    _host(handoff_dir, monkeypatch, session=None)
+    calls = _tmux_spy(monkeypatch)
+    monkeypatch.setattr(launcher.os, "execvpe", lambda file, argv, env: None)
+    base = {"PATH": "/usr/bin:/bin", "HOME": "/home/x", "XDG_RUNTIME_DIR": str(handoff_dir)}
+    extra = {"PATH": "/forwarded", "HOME": "/forwarded-home", "A": SECRET}
+    assert _go(detach=True, base_env=base, extra_env=extra) == 0
+    new_session = [argv for argv, _ in calls if argv[1] == "new-session"][0]
+    session = "=sdd-feat-768-sandbox:"
+    for name, value in (("PATH", "/usr/bin:/bin"), ("HOME", "/home/x")):
+        marker = ["set-environment", "-t", session, name, value]
+        assert any(new_session[i : i + 5] == marker for i in range(len(new_session)))
+        assert not any(
+            new_session[i : i + 5] == ["set-environment", "-t", session, "-r", name] for i in range(len(new_session))
+        )
+    assert any(new_session[i : i + 5] == ["set-environment", "-t", session, "-r", "A"] for i in range(len(new_session)))
+    assert not any(SECRET in item or "/forwarded" in item for item in new_session)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX tmux transport")
+def test_detach_interrupt_keeps_handoff_for_live_child(handoff_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An interrupt after a successful new-session keeps the handoff for the live child (AC9)."""
+    _host(handoff_dir, monkeypatch, session=None)
+    calls = _tmux_spy(monkeypatch)
+    monkeypatch.setattr(launcher.os, "execvpe", lambda file, argv, env: None)
+    monkeypatch.setattr(
+        launcher, "tmux_session_exists", lambda name: any(argv[1] == "new-session" for argv, _ in calls)
+    )
+    monkeypatch.setattr(launcher, "_dead_worker_status", lambda name: None)
+
+    def interrupt(name: str) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(launcher, "_await_worker_start", interrupt)
+    base = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": str(handoff_dir)}
+    with pytest.raises(KeyboardInterrupt):
+        _go(detach=True, base_env=base, extra_env={"A": SECRET})
+    leftovers = _leftover_handoffs(handoff_dir)
+    assert len(leftovers) == 1
+    assert (leftovers[0] / launcher.ENV_HANDOFF_NAME).is_file()
+    launcher._discard_env_handoff(leftovers[0] / launcher.ENV_HANDOFF_NAME)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX tmux transport")
+def test_detach_dead_pane_discards_handoff(handoff_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dead pane after a successful new-session lets the launcher remove the handoff (AC9)."""
+    _host(handoff_dir, monkeypatch, session=None)
+    calls = _tmux_spy(monkeypatch)
+    monkeypatch.setattr(launcher.os, "execvpe", lambda file, argv, env: None)
+    monkeypatch.setattr(
+        launcher, "tmux_session_exists", lambda name: any(argv[1] == "new-session" for argv, _ in calls)
+    )
+    monkeypatch.setattr(launcher, "_dead_worker_status", lambda name: "status 1")
+
+    def dead(name: str) -> None:
+        raise launcher.LaunchError(1, "the worker in tmux session exited (status 1)")
+
+    monkeypatch.setattr(launcher, "_await_worker_start", dead)
+    base = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": str(handoff_dir)}
+    with pytest.raises(launcher.LaunchError, match="exited"):
+        _go(detach=True, base_env=base, extra_env={"A": SECRET})
+    assert _leftover_handoffs(handoff_dir) == []
 
 
 @pytest.mark.parametrize("host", ["claude", "google"])
@@ -430,12 +582,13 @@ def test_tmux_new_session_failure_removes_handoff(
     """Creation failure and detached dead-worker failure leave no owned handoff."""
     _host(handoff_dir, monkeypatch, session=False)
     _tmux_spy(monkeypatch, new_session_code=1)
+    base = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": str(handoff_dir)}
     with pytest.raises(launcher.LaunchError):
-        _go(base_env={"PATH": "/usr/bin"}, extra_env={"A": SECRET})
+        _go(base_env=base, extra_env={"A": SECRET})
     assert _leftover_handoffs(handoff_dir) == []
     _tmux_spy(monkeypatch, pane="1|3||python")
     with pytest.raises(launcher.LaunchError, match="exited"):
-        _go(base_env={"PATH": "/usr/bin"}, extra_env={"A": SECRET})
+        _go(base_env=base, extra_env={"A": SECRET})
     assert _leftover_handoffs(handoff_dir) == []
     assert SECRET not in capsys.readouterr().err
 
@@ -446,7 +599,7 @@ def test_tmux_transport_context_restored(
     """Subsequent launches do not retain exclusions after returns or exceptions."""
     _host(handoff_dir, monkeypatch, session=False)
     calls = _tmux_spy(monkeypatch)
-    base = {"PATH": "/usr/bin"}
+    base = {"PATH": "/usr/bin", "XDG_RUNTIME_DIR": str(handoff_dir)}
     assert _go(base_env=base, extra_env={"A": "1"}) == 0
     assert launcher._TMUX_TRANSPORT.get() is None
     _tmux_spy(monkeypatch, new_session_code=1)
