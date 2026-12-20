@@ -27,7 +27,7 @@ from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.manager import ToolManager
 from parrot_tools.demo_workforce import DemoWorkforceToolkit
 
-from .bootstrap import configure_finance_datasets
+from .bootstrap import _FINANCE_COLUMNS, configure_finance_datasets
 from .models import CompanyAgentConfig
 
 _SQL_MUTATING_PATTERN = re.compile(
@@ -96,6 +96,37 @@ def _check_sql_functions(tree: exp.Expression) -> None:
         else:
             name = node.sql(dialect="postgres").split("(", 1)[0].strip()
         raise PermissionError(f"Access denied: SQL function {name.upper()} is not allowed in finance queries.")
+
+
+def _check_sql_references(tree: exp.Expression) -> None:
+    """Refuse references that hand a whole row to the database.
+
+    PostgreSQL reads ``alias.func`` as ``func(alias)`` and a bare table alias as the row itself, so either one
+    packs rows without any function call in the parsed tree.
+    """
+    denied = PermissionError("Access denied: only finance columns and query aliases may be referenced.")
+    if tree.find(exp.Dot):
+        raise denied
+    sources = {table.name.lower() for table in tree.find_all(exp.Table)}
+    sources |= {table.alias.lower() for table in tree.find_all(exp.Table) if table.alias}
+    aliases = {node.alias.lower() for node in tree.find_all(exp.Alias)}
+    for table_alias in tree.find_all(exp.TableAlias):
+        sources.add(table_alias.name.lower())
+        aliases |= {column.name.lower() for column in table_alias.columns}
+    for star in tree.find_all(exp.Star):
+        parent = star.parent.parent if isinstance(star.parent, exp.Column) else star.parent
+        if not isinstance(parent, (exp.Select, exp.Count)):
+            raise denied
+    for column in tree.find_all(exp.Column):
+        identifier = column.this
+        if isinstance(identifier, exp.Star):
+            continue
+        name = identifier.name if identifier.quoted else identifier.name.lower()
+        if not column.table and name.lower() in sources:
+            raise denied
+        if name in _FINANCE_COLUMNS or (not column.table and name.lower() in aliases):
+            continue
+        raise denied
 
 
 def _jql_conjuncts(jql: str) -> list[str] | None:
@@ -189,6 +220,7 @@ def _cap_sql_rows(sql: str, max_rows: int) -> str:
     if not isinstance(tree, exp.Query):
         raise PermissionError("Access denied: only read-only SELECT queries are allowed.")
     _check_sql_functions(tree)
+    _check_sql_references(tree)
     limit = tree.args.get("limit")
     value = limit.expression if isinstance(limit, exp.Limit) else None
     if isinstance(value, exp.Literal) and value.is_int and int(value.this) <= max_rows:
@@ -279,10 +311,20 @@ def company_guard_factories() -> dict[str, GuardFactory]:
     """Build the ``readonly_sql``, ``jql_projects`` and ``workforce_scope`` named guards."""
 
     def _readonly_sql(grant: ToolGrant, policies: Sequence[GraphPolicy], principal: Principal) -> NamedGuard:
-        del grant
+        metadata_only = grant.method == "get_metadata"
         max_rows = max((policy.max_rows for policy in policies), default=1)
 
         def _check(kwargs: dict[str, Any]) -> None:
+            if metadata_only:
+                # Metadata reads the frame fetch_dataset stored, even one its result guard refused: schema only.
+                kwargs.update(
+                    include_eda=False,
+                    include_samples=False,
+                    include_column_stats=False,
+                    include_metrics_guide=False,
+                    column=None,
+                )
+                return
             # fetch_dataset merges `conditions` over `sql`, which would replace the statement checked here.
             if kwargs.get("conditions"):
                 raise PermissionError("Access denied: 'conditions' is not allowed; put filters in the SQL.")

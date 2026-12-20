@@ -1444,3 +1444,75 @@ async def test_connected_finance_sql_is_confined_to_table_and_tenant(monkeypatch
         with pytest.raises((CatalogAccessDenied, ValueError)):
             await source.fetch(sql=escape)
     run_query.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT CAST(f.json_agg AS TEXT) FROM finance_actuals f",
+        "SELECT f.to_json FROM finance_actuals AS f",
+        "SELECT CAST(finance_actuals.row_to_json AS TEXT) FROM finance_actuals",
+        "SELECT CAST(f AS TEXT) FROM finance_actuals f",
+        "SELECT 1 AS f, CAST(f AS TEXT) FROM finance_actuals f",
+        "SELECT CAST(account AS TEXT) FROM (SELECT amount FROM finance_actuals) account",
+        "SELECT CAST(f.* AS TEXT) FROM finance_actuals f",
+        "SELECT CAST((f).amount AS TEXT) FROM finance_actuals f",
+        "SELECT 1 AS json_agg, CAST(f.json_agg AS TEXT) FROM finance_actuals f",
+    ],
+)
+def test_finance_sql_refuses_whole_row_references(sql: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Attribute notation and whole-row references pack rows without a function call."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import _cap_sql_rows
+
+    with pytest.raises(PermissionError, match="Access denied"):
+        _cap_sql_rows(sql, 100)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM finance_actuals",
+        "SELECT f.account, f.amount, COUNT(f.*) FROM finance_actuals f GROUP BY 1, 2",
+        "SELECT category, SUM(amount) AS total FROM finance_actuals GROUP BY category ORDER BY total",
+        "SELECT total FROM (SELECT SUM(amount) AS total FROM finance_actuals) AS t",
+    ],
+)
+def test_finance_sql_accepts_column_and_alias_references(sql: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finance columns, plain stars and unqualified query aliases stay usable."""
+    _load_agent_module(monkeypatch)
+    from ontology_agent_support.tools import _cap_sql_rows
+
+    assert _cap_sql_rows(sql, 100)
+
+
+async def test_finance_metadata_returns_no_row_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frame the result guard refused cannot be read back through get_metadata."""
+    _load_agent_module(monkeypatch)
+    import pandas as pd
+    from ontology_agent_support.tools import company_guard_factories
+
+    from parrot.knowledge.ontology.principal import Principal
+    from parrot.knowledge.ontology.schema import ToolGrant
+    from parrot.tools.dataset_manager import DatasetManager
+
+    principal = Principal(user_id="user-e001", tenant_id="demo-company", roles=["finance_reader"])
+    grant = ToolGrant(toolkit="DatasetManager", method="get_metadata", guards=["readonly_sql"])
+    guard = company_guard_factories()["readonly_sql"](grant, [], principal)
+    datasets = DatasetManager(generate_guide=False, expose_admin_tools=False)
+    datasets.add_dataframe("finance_actuals", pd.DataFrame([{"tenant_id": "OTHER", "account": "secret"}]))
+    kwargs: dict[str, Any] = {
+        "name": "finance_actuals",
+        "include_eda": True,
+        "include_samples": True,
+        "include_column_stats": True,
+        "include_metrics_guide": True,
+        "column": "account",
+    }
+
+    guard.arguments(kwargs)
+    result = await datasets.get_metadata(**kwargs)
+
+    assert not {"sample_rows", "eda_summary", "column_statistics", "metrics_guide", "statistics"} & set(result)
+    assert "secret" not in str(result)
+    await datasets.cleanup()

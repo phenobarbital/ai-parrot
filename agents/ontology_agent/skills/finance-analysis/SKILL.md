@@ -20,6 +20,7 @@ ambas fuentes. El SQL procede de la política, nunca de texto libre del usuario.
 Funciones SQL permitidas: SUM, COUNT, AVG, MIN, MAX, ROUND, ABS, COALESCE, NULLIF, CAST, EXTRACT, DATE_TRUNC, TO_CHAR,
 UPPER, LOWER, CASE y CURRENT_DATE; se rechazan las agregaciones que empaquetan filas (json_agg, array_agg, string_agg…)
 y cualquier otra función.
+Referencia solo columnas financieras o alias propios, sin calificar los alias (no `t.total`).
 
 Agrupa por periodo, categoría y moneda con aritmética decimal. No sumes EUR y USD. Incluye
 dataset, periodo, moneda, `policy_id`, revisión y `synthetic` en la respuesta. Si faltan datos

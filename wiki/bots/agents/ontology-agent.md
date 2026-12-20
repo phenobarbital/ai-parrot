@@ -129,6 +129,11 @@ aggregates such as `json_agg` and every function sqlglot does not model; on the 
 `tenant_id` on every row and no packed cells), `jql_projects` and `workforce_scope` (synthetic provenance, the requested
 employee and the row cap).
 
+`readonly_sql` also confines column references to the finance columns and the query's own aliases, because PostgreSQL
+reads `alias.func` as `func(alias)`; a derived table's computed column is therefore referenced unqualified. It is applied
+to `get_metadata` too, which then returns the schema only (no samples or statistics), so a refused frame cannot be read
+back.
+
 ### Demo and connected modes
 
 | Aspect | `demo` | `connected` |

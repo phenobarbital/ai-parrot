@@ -87,6 +87,7 @@ operations:
       - toolkit: DatasetManager
         method: get_metadata
         allowed_from: {name: datasets}
+        guards: [readonly_sql]
       - toolkit: DatasetManager
         method: fetch_dataset
         allowed_from: {name: datasets}
@@ -99,6 +100,7 @@ operations:
       - toolkit: DatasetManager
         method: get_metadata
         allowed_from: {name: datasets}
+        guards: [readonly_sql]
       - toolkit: DatasetManager
         method: fetch_dataset
         allowed_from: {name: datasets}
