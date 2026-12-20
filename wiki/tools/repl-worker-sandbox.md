@@ -872,34 +872,41 @@ variables are lost. It ends a worker; it does not log the user out.
 - Separation between agent-scope sessions is enforced by Linux Landlock. A
   shared worker can read and write its own output directory. It can also read
   the Python install (`sys.prefix`, `sys.base_prefix`, `sys.exec_prefix` and
-  the `sys.path` directories), `/usr`, `/lib`, `/lib64`, `/etc`, `/dev/null`
-  (also writable) and `/dev/urandom`. For Arrow DataFrame injection it can open
-  files beneath `/dev/shm` for reading and writing but cannot list that
-  directory, and the host names each block with 96 random bits. Nothing else
-  can be opened. `TMPDIR` and `MPLCONFIGDIR` point at its own directory. A path
-  that contains a worker's directory is never readable, so a lazy import from
-  such a path fails after the restriction; that is fail-closed by design.
-  Turn-scope (A) workers are not restricted.
+  the `sys.path` directories beneath them), the source directories that `.pth`
+  files or `PYTHONPATH` put on `sys.path` (editable installs), `/usr`, `/lib`,
+  `/lib64`, `/etc`, `/dev/null` (also writable) and `/dev/urandom`. The
+  application root (`BASE_DIR`), its `settings/`, `agents/`, `plugins/` and
+  `env/` directories and the working directory are never granted, wherever
+  `STATIC_DIR` points. For Arrow DataFrame injection it can open files beneath
+  `/dev/shm` for reading and writing but cannot list that directory, and the
+  host names each block with 96 random bits. Nothing else can be opened.
+  `TMPDIR` and `MPLCONFIGDIR` point at its own directory. A path that contains a
+  worker's directory is never readable, so a lazy import from such a path fails
+  after the restriction; that is fail-closed by design. Turn-scope (A) workers
+  are not restricted.
 - Agent scope needs Landlock. Where it is unavailable (not Linux on x86_64 or
   aarch64, a kernel older than 5.13, or a seccomp profile that blocks the
   syscalls), `ReplPoolRegistry.register()` refuses the agent and `BotManager`
   keeps it on turn scope (A).
-- A Landlock failure inside a worker, or a Python thread other than the main
-  thread when the restriction is applied, fails its bootstrap with
-  `WorkerBootstrapError`; the worker never serves without the restriction.
+  It also refuses the agent when the application root lies beneath a readable
+  root, for example an app in `/usr/src/app` or inside an interpreter prefix:
+  Landlock cannot deny a path beneath a granted one.
+- A Landlock failure inside a worker, a Python thread other than the main
+  thread when the restriction is applied, or, below Landlock ABI 8, any other
+  thread at all fails its bootstrap with `WorkerBootstrapError`; the worker
+  never serves without the restriction.
 - The code gate still lets some file calls through (`np.save`, `np.load`,
   `to_pickle`). Landlock limits them to the paths above; the gate gap is
   tracked as issue:ebb0fe50bccb.
-- Known limit: the `sys.path` directories normally include the application root.
-  It stays unreadable only while it contains the worker's own directory, as with
-  the default `BASE_DIR/static`. With `STATIC_DIR` outside the application root,
-  a worker can read the application's source, settings and `env/` files. Keep
-  `STATIC_DIR` inside the application root before enabling stage B.
-- Known limit: the restriction covers the main thread and what it starts later.
-  Native threads that already exist (numpy/BLAS, jemalloc, or a pool warmed by
-  `setup_code`) are not restricted, and a library that opens files on such a
-  thread can read outside the paths above. Landlock here is not a boundary
-  against arbitrary native code.
+- Threads: on Landlock ABI 8 or later (Linux 7.0+) the restriction is applied
+  to every thread of the worker with `LANDLOCK_RESTRICT_SELF_TSYNC`, native
+  thread pools included. Below ABI 8 an isolated worker is started with
+  `NATIVE_THREAD_CAPS` (`OPENBLAS_NUM_THREADS=1`, `OMP_NUM_THREADS=1`,
+  `MKL_NUM_THREADS=1`, `NUMEXPR_MAX_THREADS=1`, `POLARS_MAX_THREADS=1`,
+  `RAYON_NUM_THREADS=1`, `JE_ARROW_MALLOC_CONF=background_thread:false`), so its
+  bootstrap starts no native pool, and it refuses to serve while any other
+  thread exists. A `setup_code` that starts a native pool (polars, for example)
+  therefore makes such a worker fail closed; on ABI 8+ the pool is confined.
 
 ### 7.11 Staging procedure and rollback
 
