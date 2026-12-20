@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1051 — google-client tech debt
 **Spec**: `sdd/specs/google-client-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6651
@@ -405,4 +405,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6652
+- Feature: google-client-tech-debt
+- Implementation SHA: 24dc15efbb47fd591ad0453912f0d51cd01883a7
+- Closed at (UTC): 2026-12-20T18:36:18+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 349.8s · Tokens: n/a |
