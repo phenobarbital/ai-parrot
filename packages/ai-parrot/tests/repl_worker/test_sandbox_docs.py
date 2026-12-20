@@ -1,4 +1,4 @@
-"""Content checks for the REPL worker sandbox docs amended by FEAT-1060 (TASK-6682).
+"""Content checks for the REPL worker sandbox docs amended by FEAT-1060 and FEAT-1065.
 
 ``wiki/tools/repl-worker-sandbox.md`` (the "What this is not" note, §7.4, §7.10) and AC4 of the FEAT-1046
 spec must describe the shipped behaviour: Landlock isolation of agent-scope workers, and retirement of a
@@ -126,3 +126,20 @@ def test_ac4_retires_a_worker_that_ran_code(ac4_line: str) -> None:
         "Revocation kills the child",
     ):
         assert clause in ac4_line
+
+
+def test_section_7_10_states_the_feat_1065_rules(wiki_text: str) -> None:
+    """§7.10 states the FEAT-1065 grants, app-root refusal and thread rules without a known limit."""
+    body = " ".join(_section(wiki_text, SECTION_7_10).split())
+    for phrase in (
+        ".pth",
+        "PYTHONPATH",
+        "BASE_DIR",
+        "/usr/src/app",
+        "LANDLOCK_RESTRICT_SELF_TSYNC",
+        "ABI 8",
+        "NATIVE_THREAD_CAPS",
+        "turn scope",
+    ):
+        assert phrase in body
+    assert "Known limit" not in body

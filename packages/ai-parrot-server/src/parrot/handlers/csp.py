@@ -66,6 +66,53 @@ def _origin_of(url: str) -> str:
     return f"{parsed.scheme}://{parsed.hostname}"
 
 
+def build_report_csp_headers() -> Mapping[str, str]:
+    """Build the sandbox headers for report HTML served from ``/static/reports/``.
+
+    Report HTML is rendered from caller-controlled objects, so it must not run
+    with the application origin. ``sandbox allow-scripts`` without
+    ``allow-same-origin`` gives the document an opaque origin: chart scripts
+    run, but cannot reach the application's DOM, storage or cookies.
+    ``connect-src 'none'`` blocks network calls from scripts, which also blocks
+    charts that fetch their data or tiles at view time (for example plotly geo and
+    mapbox traces). ``allow-downloads`` keeps the chart toolbar export buttons working.
+
+    The hosts below are the ones referenced by the HTML of the supported
+    renderers (altair, plotly, folium). ``'unsafe-eval'`` is required by Vega's
+    expression compiler.
+
+    aiohttp applies these headers through the hook that ``BotManager``
+    registers. A reverse proxy that serves these files directly must send the
+    same headers, or serve them from a separate origin.
+
+    Returns:
+        Dict mapping header name to header value. ``Content-Security-Policy``
+        must be *added* to a response, so that an existing policy stays
+        enforced.
+    """
+    cdn = "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com"
+    styles = f"{cdn} https://netdna.bootstrapcdn.com"
+    tiles = "https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com"
+    csp = (
+        "sandbox allow-scripts allow-downloads; "
+        "default-src 'none'; "
+        f"script-src 'unsafe-inline' 'unsafe-eval' {cdn} https://cdn.plot.ly https://code.jquery.com; "
+        f"style-src 'unsafe-inline' {styles}; "
+        f"font-src data: {styles}; "
+        f"img-src data: blob: {cdn} {tiles}; "
+        "worker-src blob:; "
+        "connect-src 'none'; "
+        "object-src 'none'; "
+        "base-uri 'none'; "
+        "form-action 'none'"
+    )
+    return {
+        "Content-Security-Policy": csp,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    }
+
+
 def build_csp_headers(
     *,
     js_bundles: Iterable[object] = (),

@@ -366,6 +366,12 @@ def serve(
     """
     _stage("building namespace (importing parrot.tools.pythonrepl + REPL bootstrap)")
     namespace = WorkerNamespace(output_dir=output_dir, repl_kwargs=repl_kwargs)
+    if config.fs_isolation and output_dir:
+        from parrot import conf  # noqa: PLC0415 - read at call time; the namespace bootstrap already imported it
+
+        app_root = Path(conf.BASE_DIR).resolve()
+        # Computed before the chdir below: a relative PYTHONPATH part resolves against the startup directory.
+        readable = worker_read_paths(Path(output_dir).resolve(), app_root=app_root)
     if config.chdir_to_output and output_dir:
         os.chdir(output_dir)
     if config.fs_isolation:
@@ -380,7 +386,7 @@ def serve(
         os.environ["MPLCONFIGDIR"] = str(own_dir)
         tempfile.tempdir = str(own_dir)
         _stage("restricting the filesystem to the worker's own directory (Landlock)")
-        restrict_filesystem(own_dir, worker_read_paths(own_dir))
+        restrict_filesystem(own_dir, readable, app_root=app_root)
     # FEAT-500 (G1): announce readiness as the very FIRST frame on the control
     # pipe, once the namespace (framework + pandas import + REPL bootstrap) is
     # fully built. The host refuses to write any request before it has read

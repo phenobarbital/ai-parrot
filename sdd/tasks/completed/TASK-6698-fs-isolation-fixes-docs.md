@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1065 — REPL worker filesystem isolation fixes (app root grants, unconfined native threads)
 **Spec**: `sdd/specs/repl-worker-fs-isolation-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6696, TASK-6697
@@ -242,10 +242,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6698
+- Feature: repl-worker-fs-isolation-fixes
+- Implementation SHA: 269f57f0622d3c873f84c0903dbdcadaf088c7ac
+- Closed at (UTC): 2026-12-20T11:56:14+00:00
+- Fix commits: 269f57f0622d3c873f84c0903dbdcadaf088c7ac
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:37f52a757f56d701ee73b5d6: corrected an overstated grant claim in §7.10 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 247s · Tokens: n/a |
+| validation | Engine run (before the review fix): 6 passed. After the fix the engine run skipped everything as cached, so test_sandbox_docs.py was run directly at this SHA: 6 passed (issue:664d284ee42e). |

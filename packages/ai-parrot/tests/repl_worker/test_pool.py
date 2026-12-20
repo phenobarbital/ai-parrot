@@ -1459,6 +1459,8 @@ class TestAdmissionAccounting:
             spare = pool._prewarmed[0]
             assert process_budget.in_use == 3
 
+            # The sweep runs the same eviction every few seconds; stop it so it cannot consume a reading.
+            pool._maintenance_task.cancel()
             readings = iter([0, 10])  # short before the spares go, fine afterwards
             monkeypatch.setattr(pool_module, "_effective_host_available_bytes", lambda: next(readings))
             await pool._evict_under_pressure()

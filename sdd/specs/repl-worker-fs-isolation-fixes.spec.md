@@ -90,7 +90,8 @@ issue:c21bdf08449d
     Any other `sys.path` entry is never granted: the cwd or script entry, `BASE_DIR`, `settings/`, `agents/`,
     `plugins/`. The existing rule still drops a candidate that is equal to or an ancestor of `own_dir`. New rule: when
     `app_root` is given, a category-3 candidate is dropped, with a debug log, when it is equal to or an ancestor of
-    `app_root`, or equal to or beneath `app_root/env` or `app_root/settings` (the directories the issue names).
+    `app_root`, or equal to or beneath `app_root/env`, `app_root/settings`, `app_root/agents` or
+    `app_root/plugins` (resolved, so a symlinked one is covered; `exposing_root` checks the same directories).
     Results stay resolved, existing, de-duplicated and in candidate order.
   - New `_pth_directories()`: for each directory in `site.getsitepackages()`, plus `site.getusersitepackages()` when
     `site.ENABLE_USER_SITE` is true, read every `*.pth` file in sorted order. Skip blank lines, lines starting with
@@ -238,8 +239,8 @@ main checkout's read-only `static/`. Tests that need an output directory therefo
 - [ ] An agent-scope worker cannot read `BASE_DIR`, `BASE_DIR/settings`, `BASE_DIR/agents`, `BASE_DIR/plugins` or
   `BASE_DIR/env` when `STATIC_DIR` lies outside `BASE_DIR` (c21bdf08449d).
 - [ ] Granted read roots are the interpreter prefixes, `sys.path` directories beneath them, `sys.path` directories
-  declared by `.pth` files or named in `PYTHONPATH` (never the app root, an ancestor of it, or its `env/` or
-  `settings/` trees), and the system roots. No other `sys.path` entry is granted (c21bdf08449d).
+  declared by `.pth` files or named in `PYTHONPATH` (never the app root, an ancestor of it, or its `env/`,
+  `settings/`, `agents/` or `plugins/` trees), and the system roots. No other `sys.path` entry is granted (c21bdf08449d).
 - [ ] When the app root lies beneath a readable root, `register` raises `RuntimeError` (the agent stays on turn scope)
   and a worker refuses to restrict itself, before any Landlock syscall.
 - [ ] On Landlock ABI 8+, every thread of the worker, including native threads started before the call, is confined
@@ -314,3 +315,4 @@ No new packages. Risks:
 |---|---|---|---|
 | 0.1 | 2026-12-20 | agent:sdd-fix:ce11575f | From issue:c21bdf08449d and issue:4ac999aa6abd (/sdd-fix, `fixgroup:50398db80817`); adds the app-root-beneath-a-readable-root case found while writing it |
 | 0.2 | 2026-12-20 | agent:sdd-fix:ce11575f | Task decomposition: grant `PYTHONPATH` directories like `.pth` ones and drop `env/`/`settings/` beneath the app root; wiki edits move to one documentation task |
+| 0.3 | 2026-12-20 | agent:sdd-worker | Review: `agents/` and `plugins/` are private like `env/` and `settings/`, resolving the conflict between the first two acceptance criteria |

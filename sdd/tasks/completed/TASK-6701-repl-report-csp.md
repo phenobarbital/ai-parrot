@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1066 — REPL I/O gate and filesystem confinement
 **Spec**: `sdd/specs/security-python-sanitizer-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -79,3 +79,17 @@ Implement only this module and listed tests. Related modules have separate tasks
 ## Validation Commands
 
 - `pytest packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py -q`
+
+## Completion Note
+
+- Task: TASK-6701
+- Feature: security-python-sanitizer-fixes-2
+- Implementation SHA: 97d70547b31afef8ee823cf2eda46bdce621b119
+- Closed at (UTC): 2026-12-20T16:00:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 124s · Tokens: 100825 total |

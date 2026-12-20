@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1065 — REPL worker filesystem isolation fixes (app root grants, unconfined native threads)
 **Spec**: `sdd/specs/repl-worker-fs-isolation-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -509,10 +509,26 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6696
+- Feature: repl-worker-fs-isolation-fixes
+- Implementation SHA: 36c4fcaec82d56425bda7bcac60a1ef5ff591409
+- Closed at (UTC): 2026-12-20T11:21:56+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| deviations | Updated one existing test stub for the new app_root keyword; added private helper _existing_directories(); updated the _SYSTEM_READ_ROOTS comment. |
+| lint_residual | fs_isolation.py:154 PIE810; registry.py:260 ASYNC240 (reported debt) |
+| residual_risk | An editable install declared only through an import-hook .pth gets no read grant (spec Known Shortcuts). |
+| reuse | Reuse Assessment: edited FEAT-1060 worker_read_paths/restrict_filesystem in place; no existing helper reads .pth path lines. Decision: R6/R7 edit at existing function plus stdlib site. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 718s · Tokens: 122829 total |
+| validation | merge tier: 191 passed, exit 0 |
+
+### Feature review corrections
+
+- Fix commit eceb4d1690: symlinked env/ and settings/ targets are guarded; read paths are computed before chdir; the register preflight runs off the event loop; lint and format fixed.
+- Model feedback: coder-feedback:228cdc3dc504b9870a237dec.
+- Validation: fs_isolation, handle, sandbox_docs, transport and worker tests green. test_pool.py: 100 passed, 1 failed, the same failure as with dev source (issue:a0ce9393c01a).
