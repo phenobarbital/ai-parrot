@@ -92,6 +92,31 @@ DENIED_BASH = [
     "cd sdd/r && git status",
     "cd sdd && python3 -c 'import uuid; print(uuid.uuid4())'",
     "cd . && parrot sdd lint check",
+    # TASK-6695 review: parrot flags (preflight --worktree starts that checkout's MCP server), Unicode descriptor
+    # numbers, tilde expansion, diff --paginate, sort temp files, git --help / --ext-diff / --textconv.
+    "parrot sdd coder preflight --worktree /tmp/elsewhere --json",
+    "parrot sdd coder preflight --work=/tmp/elsewhere",
+    "parrot sdd coder preflight --json=1",
+    "parrot sdd lint check --worktree /tmp/elsewhere --base HEAD",
+    "parrot sdd lint check --base --worktree=/tmp/x",
+    "parrot sdd lint check -h",
+    "parrot sdd worktree root --root /tmp/main extra",
+    "echo x >& ²",
+    "echo x >&²",
+    "git -C ~+/.. status",
+    "cat ~/x",
+    "echo a=~/x",
+    "diff -l a b",
+    "diff -ul a b",
+    "diff --paginate a b",
+    "diff --pag a b",
+    "sort -T /tmp sdd/x",
+    "sort --temporary-directory=/tmp sdd/x",
+    "sort --buffer-size=1 --temp=/tmp sdd/x",
+    "git --no-pager log --help",
+    "git log --hel",
+    "git diff --ext-diff --no-index /dev/null sdd/input",
+    "git log -p --textconv",
 ]
 ALLOWED_BASH = [
     "git status",
@@ -124,6 +149,15 @@ ALLOWED_BASH = [
     "printf -- -v",
     "git log --oneline HEAD~3",
     "cd sdd",
+    "parrot sdd coder preflight --json --timeout 5",
+    "parrot sdd coder preflight --worktree {root} --json",
+    "parrot sdd lint check --worktree {root} --base origin/dev --path packages/a.py",
+    "parrot sdd worktree root --root /tmp/main",
+    "echo x >&2",
+    "echo '~' 'a=~/x'",
+    "diff -u a b",
+    "sort -k2 sdd/x",
+    "git diff --no-ext-diff",
 ]
 
 
@@ -526,3 +560,30 @@ def test_agent_waits_for_the_engine(git_worktree: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(_mark()))
     assert gate.gate_decision(call, environ=ACTIVE) == {}
+
+
+def test_edit_git_metadata_denied(git_worktree: Path, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """File tools may not write git metadata or configuration before the engine answers (TASK-6695 review).
+
+    A rewritten worktree ``commondir`` or a planted ``core.fsmonitor`` / ``diff.external`` runs through the allowed
+    ``git status`` / ``git diff``.
+    """
+    outside = tmp_path_factory.mktemp("outside")
+    targets = [
+        outside / "main" / ".git" / "worktrees" / "wt" / "commondir",
+        outside / "repo" / ".git" / "config",
+        outside / "home" / ".gitconfig",
+        outside / "home" / ".config" / "git" / "config",
+        git_worktree / "sdd" / "r" / ".git" / "config",
+        git_worktree / ".git",
+    ]
+    for target in targets:
+        payload = _edit(git_worktree, str(target), tool="Write")
+        assert _denied(gate.gate_decision(payload, environ=ACTIVE)), target
+        assert gate.gate_decision(payload, environ={}) == {}, target
+    plain = _edit(git_worktree, str(outside / "notes.txt"), tool="Write")
+    assert gate.gate_decision(plain, environ=ACTIVE) == {}
+
+
+def test_parrot_flags_cover_every_pre_engine_command() -> None:
+    assert set(gate.PRE_ENGINE_PARROT_FLAGS) == set(gate.PRE_ENGINE_PARROT)

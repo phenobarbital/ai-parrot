@@ -85,6 +85,19 @@ PRE_ENGINE_PARROT: tuple[tuple[str, str, str], ...] = (
     ("sdd", "worktree", "root"),
     ("sdd", "lint", "check"),
 )
+#: The exact flags each pre-engine parrot command accepts (argparse would also take an abbreviation like ``--work``).
+#: A ``--worktree`` value must name the worktree root: preflight starts the MCP server of that checkout's
+#: ``.mcp.json``, and lint check runs git there.
+PRE_ENGINE_PARROT_FLAGS: dict[tuple[str, str, str], frozenset[str]] = {
+    ("sdd", "coder", "preflight"): frozenset({"--json", "--timeout", "--worktree"}),
+    ("sdd", "worktree", "root"): frozenset({"--root"}),
+    ("sdd", "lint", "check"): frozenset({"--worktree", "--base", "--path", "--deadline-s"}),
+}
+_PARROT_SWITCHES = frozenset({"--json"})
+_PARROT_ROOT_FLAGS = frozenset({"--worktree"})
+#: git options that write a file or start another program (``--help`` opens the manual viewer, ``--ext-diff`` and
+#: ``--textconv`` run configured commands); a GNU abbreviation of any of them is refused too.
+_GIT_REFUSED_OPTIONS = ("--output", "--open-files-in-pager", "--help", "--ext-diff", "--textconv")
 #: The worker prompt's execution-id command: the only ``python -c`` allowed before the engine answers.
 UUID_ONE_LINERS: tuple[str, ...] = (
     "import uuid; print(uuid.uuid4())",
@@ -94,8 +107,9 @@ ALLOWED_SUMMARY = (
     "Until coder_begin_execution succeeds, Bash and Monitor may run only read-only commands (printenv, sleep, echo, "
     "cat, ls, grep, jq, read-only git, `parrot sdd coder preflight`, `parrot sdd worktree root`, "
     "`parrot sdd lint check`, the execution-id one-liner), may write only to /dev/null or into sdd/, and may use no "
-    "substitution, heredoc, comment, unquoted glob, variable assignment or multi-line command. git, parrot and python "
-    "run only from the worktree root, in a command without cd. The Agent tool waits for the engine too."
+    "substitution, heredoc, comment, unquoted glob or tilde, variable assignment or multi-line command. git, parrot "
+    "and python run only from the worktree root, in a command without cd. File tools may not write git metadata or "
+    "git configuration, and the Agent tool waits for the engine too."
 )
 _OPAQUE_CONSTRUCTS: tuple[str, ...] = ("\n", "\r", "`", "$(", "<(", ">(", "<<")
 _SEPARATORS = frozenset({";", "&&", "||", "|"})
@@ -105,8 +119,11 @@ _DEV_SINKS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
 _UNSAFE_TARGET_CHARS = frozenset("$~*?[]{}")
 #: Unquoted, these let a file name planted under sdd/ become an argument (``find . -delet?``, ``rg --pr*``).
 _GLOB_CHARS = frozenset("*?[")
-#: Characters _scan_quotes replaces by ``_`` when quoted or escaped, so the shape shows only live syntax.
-_MASKED_CHARS = _OPERATOR_CHARS | _GLOB_CHARS
+#: Characters _scan_quotes replaces by ``_`` when quoted or escaped, so the shape shows only live syntax (``~`` for
+#: tilde expansion: ``git -C ~+/..`` resolves to the root as text but to its parent in bash).
+_MASKED_CHARS = _OPERATOR_CHARS | _GLOB_CHARS | frozenset("~")
+#: A file-descriptor number as bash reads it: ASCII digits only (``"²".isdigit()`` is true in Python).
+_FD_RE = re.compile(r"[0-9]+")
 #: ``test`` operators that look a variable up by name: ``test -v 'a[x]'`` evaluates the subscript arithmetically.
 _VARIABLE_TESTS = frozenset({"-v", "-R"})
 _SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
@@ -399,7 +416,7 @@ def _simple_commands(tokens: Sequence[str], shape: Sequence[str]) -> tuple[list[
         next_shape = shape[index + 1] if index + 1 < len(shape) else ""
         if shape_token in _SEPARATORS:
             commands.append(([], []))
-        elif token.isdigit() and next_shape in _REDIRECTS:
+        elif _FD_RE.fullmatch(token) and next_shape in _REDIRECTS:
             pass  # a file-descriptor number: shlex cannot tell "2>" from "2 >"
         elif shape_token in _REDIRECTS:
             target = tokens[index + 1] if index + 1 < len(tokens) else ""
@@ -475,7 +492,7 @@ def _git_violation(args: Sequence[str], *, root: Path, cwd: Path, has_cd: bool) 
         return "git without a subcommand"
     sub, sub_args = rest[0], rest[1:]
     for arg in sub_args:
-        if _short_has(arg, "O") or _long_prefix(arg, "--output") or _long_prefix(arg, "--open-files-in-pager"):
+        if _short_has(arg, "O") or any(_long_prefix(arg, option) for option in _GIT_REFUSED_OPTIONS):
             return f"git {sub} {arg}"
     read_only = (
         sub in PRE_ENGINE_GIT
@@ -485,6 +502,47 @@ def _git_violation(args: Sequence[str], *, root: Path, cwd: Path, has_cd: bool) 
     if not read_only:
         return f"git {sub}"
     return _outside_root("git", where, root=root, has_cd=has_cd)
+
+
+def _parrot_violation(args: Sequence[str], *, root: Path, cwd: Path, has_cd: bool) -> str | None:
+    """Why a ``parrot`` call may not run before the engine answers, or ``None`` (FEAT-1064 0.2).
+
+    Only a ``PRE_ENGINE_PARROT`` command with its exact ``PRE_ENGINE_PARROT_FLAGS``; a ``--worktree`` value must
+    resolve to the root, and the command starts in the root in a command without ``cd``.
+
+    Args:
+        args: The arguments after ``parrot``.
+        root: The canonical worktree root.
+        cwd: The directory the command starts in.
+        has_cd: Whether the command changes directory.
+
+    Returns:
+        A short reason, or ``None``.
+    """
+    head = tuple(args[:3])
+    if head not in PRE_ENGINE_PARROT:
+        return "parrot " + " ".join(args[:3])
+    command = "parrot " + " ".join(head)
+    allowed = PRE_ENGINE_PARROT_FLAGS[head]
+    rest = list(args[3:])
+    while rest:
+        word = rest.pop(0)
+        flag, equals, value = word.partition("=")
+        if flag not in allowed:
+            return f"{command} {word}"
+        if flag in _PARROT_SWITCHES:
+            if equals:
+                return f"{command} {word}"
+            continue
+        if not equals:
+            if not rest:
+                return f"{command} {flag} without a value"
+            value = rest.pop(0)
+        if not value or value.startswith("-"):
+            return f"{command} {flag} {value!r}"
+        if flag in _PARROT_ROOT_FLAGS and Path(os.path.realpath(cwd / value)) != Path(os.path.realpath(root)):
+            return f"{command} {flag} outside the worktree root"
+    return _outside_root("parrot", cwd, root=root, has_cd=has_cd)
 
 
 def _program_violation(argv: Sequence[str], *, root: Path, cwd: Path, has_cd: bool) -> str | None:
@@ -509,9 +567,7 @@ def _program_violation(argv: Sequence[str], *, root: Path, cwd: Path, has_cd: bo
     if name == "git":
         return _git_violation(args, root=root, cwd=cwd, has_cd=has_cd)
     if name == "parrot":
-        if tuple(args[:3]) not in PRE_ENGINE_PARROT:
-            return "parrot " + " ".join(args[:3])
-        return _outside_root(name, cwd, root=root, has_cd=has_cd)
+        return _parrot_violation(args, root=root, cwd=cwd, has_cd=has_cd)
     if name == "python" or name == "python3":
         if not args or args[0] != "-c":
             return f"{name} ..."
@@ -533,9 +589,20 @@ def _program_violation(argv: Sequence[str], *, root: Path, cwd: Path, has_cd: bo
         )
         return None if hit is None else f"date {hit}"
     if name == "sort":
-        write_options = ("--output", "--compress-program")
-        hit = next((a for a in args if _short_has(a, "o") or any(_long_prefix(a, o) for o in write_options)), None)
+        write_options = ("--output", "--compress-program", "--temporary-directory")
+        hit = next(
+            (
+                a
+                for a in args
+                if _short_has(a, "o") or _short_has(a, "T") or any(_long_prefix(a, o) for o in write_options)
+            ),
+            None,
+        )
         return None if hit is None else f"sort {hit}"
+    if name == "diff":
+        hit = next((a for a in args if _short_has(a, "l") or _long_prefix(a, "--paginate")), None)
+        if hit is not None:
+            return f"diff {hit} (--paginate runs pr)"
     if name in PRE_ENGINE_PROGRAMS:
         return None
     return f"{name!r} is not allowed before the engine answers"
@@ -545,7 +612,7 @@ def _redirect_violation(operator: str, target: str, *, root: Path, cwd: Path, ha
     """Why one redirection may not run before the engine answers, or ``None`` (a read, a sink, or into sdd/)."""
     if operator == "<":
         return None
-    if operator in (">&", "<&") and (target.isdigit() or target == "-"):
+    if operator in (">&", "<&") and (_FD_RE.fullmatch(target) or target == "-"):
         return None
     if target in _DEV_SINKS:
         return None
@@ -597,6 +664,9 @@ def bash_violation(command: str, *, root: Path, cwd: Path) -> str | None:
     glob = next((i for i, word in enumerate(shape) if word != "[" and set(word) & _GLOB_CHARS), None)
     if glob is not None:
         return f"unquoted glob in {tokens[glob]!r} (a file name could become an argument; quote it)"
+    tilde = next((i for i, word in enumerate(shape) if word.startswith("~") or "=~" in word or ":~" in word), None)
+    if tilde is not None:
+        return f"tilde expansion in {tokens[tilde]!r} (bash resolves it, the gate cannot; quote it)"
     commands, problem = _simple_commands(tokens, shape)
     if problem is not None:
         return problem
@@ -608,6 +678,26 @@ def bash_violation(command: str, *, root: Path, cwd: Path) -> str | None:
         if problem is not None:
             return problem
     return None
+
+
+def _git_metadata_target(path: Path) -> bool:
+    """Whether a file-tool target is git metadata or git configuration (FEAT-1064 0.2).
+
+    A worktree's ``commondir``, a repository's ``config`` or a ``.gitconfig`` can name a ``core.fsmonitor`` or
+    ``diff.external`` command that the allowed ``git status`` / ``git diff`` then runs.
+
+    Args:
+        path: An absolute edit target, resolved or not.
+
+    Returns:
+        True for a path through or at a ``.git`` entry, a ``.gitconfig`` file, or anything under ``.config/git/``.
+    """
+    parts = path.parts
+    return (
+        ".git" in parts
+        or path.name == ".gitconfig"
+        or any(a == ".config" and b == "git" for a, b in zip(parts, parts[1:], strict=False))
+    )
 
 
 def _edit_target(payload: dict[str, Any]) -> str | None:
@@ -632,7 +722,10 @@ def _evaluate(payload: dict[str, Any], environ: Mapping[str, str]) -> dict[str, 
         resolved = Path(target)
         if not resolved.is_absolute():
             resolved = Path(cwd) / resolved
+        absolute = resolved
         resolved = Path(os.path.realpath(resolved))
+        if _git_metadata_target(absolute) or _git_metadata_target(resolved):
+            return _deny(f"coder fallback gate: {target} is git metadata or configuration. {REASON}")
         real_root = root
         if resolved != real_root and real_root not in resolved.parents:
             return {}
