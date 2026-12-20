@@ -875,18 +875,16 @@ variables are lost. It ends a worker; it does not log the user out.
   the `sys.path` directories beneath them), the source directories that `.pth`
   files or `PYTHONPATH` put on `sys.path` (editable installs), `/usr`, `/lib`,
   `/lib64`, `/etc`, `/dev/null` (also writable) and `/dev/urandom`. Other
-  `sys.path` entries are not granted: the application root (`BASE_DIR`), its
-  `settings/`, `agents/` and `plugins/` directories and the working directory,
-  wherever `STATIC_DIR` points. `.pth` or `PYTHONPATH` can declare `agents/`,
-  `plugins/` or the working directory and so grant them; they never grant the
-  application root, its ancestors, `env/` or `settings/`. For Arrow DataFrame
-  injection it can open files beneath
-  `/dev/shm` for reading and writing but cannot list that directory, and the
-  host names each block with 96 random bits. Nothing else can be opened.
-  `TMPDIR` and `MPLCONFIGDIR` point at its own directory. A path that contains a
-  worker's directory is never readable, so a lazy import from such a path fails
-  after the restriction; that is fail-closed by design. Turn-scope (A) workers
-  are not restricted.
+  `sys.path` entries are not granted, wherever `STATIC_DIR` points: the
+  application root (`BASE_DIR`) and the working directory among them. `.pth` or
+  `PYTHONPATH` never grant the application root, its ancestors, or its `env/`,
+  `settings/`, `agents/` and `plugins/` trees. For Arrow DataFrame injection the
+  worker can open files beneath `/dev/shm` for reading and writing but cannot
+  list that directory, and the host names each block with 96 random bits.
+  Nothing else can be opened. `TMPDIR` and `MPLCONFIGDIR` point at its own
+  directory. A path that contains a worker's directory is never readable, so a
+  lazy import from such a path fails after the restriction; that is fail-closed
+  by design. Turn-scope (A) workers are not restricted.
 - Agent scope needs Landlock. Where it is unavailable (not Linux on x86_64 or
   aarch64, a kernel older than 5.13, or a seccomp profile that blocks the
   syscalls), `ReplPoolRegistry.register()` refuses the agent and `BotManager`

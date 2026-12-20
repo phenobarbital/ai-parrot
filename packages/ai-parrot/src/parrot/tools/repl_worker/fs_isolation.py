@@ -177,14 +177,23 @@ def _pth_directories() -> list[Path]:
     return found
 
 
-def _private_directories(app_root: Path) -> tuple[Path, Path]:
-    """Resolved ``env/`` and ``settings/`` of the application root; either may be a symlink leading outside it."""
+#: Application-root directories a confined worker never reads, however they are declared.
+_PRIVATE_DIRECTORIES = ("env", "settings", "agents", "plugins")
+
+
+def _covers(root: Path, path: Path) -> bool:
+    """True when ``root`` is ``path`` or one of its ancestors; both must already be resolved."""
+    return root == path or root in path.parents
+
+
+def _private_directories(app_root: Path) -> tuple[Path, ...]:
+    """Resolved private directories of the application root; any may be a symlink leading outside it."""
     app = Path(app_root).resolve()
-    return (app / "env").resolve(), (app / "settings").resolve()
+    return tuple((app / name).resolve() for name in _PRIVATE_DIRECTORIES)
 
 
 def exposing_root(app_root: Path, roots: Sequence[Path]) -> Path | None:
-    """Return the first root that is, or contains, ``app_root`` or its ``env/`` or ``settings/``, else ``None``.
+    """Return the first root that is, or contains, ``app_root`` or one of its private directories, else ``None``.
 
     Landlock has no deny rules, so an application root beneath a readable root is readable whatever else is granted.
 
@@ -198,7 +207,7 @@ def exposing_root(app_root: Path, roots: Sequence[Path]) -> Path | None:
     protected = (Path(app_root).resolve(), *_private_directories(app_root))
     for root in roots:
         resolved = Path(root).resolve()
-        if any(resolved == path or resolved in path.parents for path in protected):
+        if any(_covers(resolved, path) for path in protected):
             return Path(root)
     return None
 
@@ -226,7 +235,7 @@ def worker_read_paths(own_dir: Path, *, app_root: Path | None = None) -> list[Pa
     /usr, /lib, /lib64, /etc, /dev/null, /dev/urandom. No other ``sys.path`` entry (the working directory, the
     application root, settings/, agents/, plugins/) is granted. A path equal to or an ancestor of own_dir is dropped,
     so no rule grants a sibling worker's directory. With ``app_root``, a declared directory equal to or an ancestor of
-    it, or equal to or beneath its env/ or settings/ directory, is dropped too.
+    it, or equal to or beneath its env/, settings/, agents/ or plugins/ directory, is dropped too.
 
     Args:
         own_dir: The worker's private directory.
@@ -254,7 +263,7 @@ def worker_read_paths(own_dir: Path, *, app_root: Path | None = None) -> list[Pa
         allowed: list[Path] = []
         for path in declared:
             covers = exposing_root(app_root, [path]) is not None
-            if covers or any(path == root or root in path.parents for root in private):
+            if covers or any(_covers(root, path) for root in private):
                 logger.debug("fs_isolation: not granting %s (it would expose the application root's files)", path)
                 continue
             allowed.append(path)
@@ -266,7 +275,7 @@ def worker_read_paths(own_dir: Path, *, app_root: Path | None = None) -> list[Pa
             path = Path(raw).resolve()
         except (OSError, RuntimeError):
             continue
-        if path == own or path in own.parents:
+        if _covers(path, own):
             logger.debug("fs_isolation: not granting %s (it is or contains the worker's own directory)", path)
             continue
         if path.exists() and path not in paths:
@@ -354,14 +363,14 @@ def restrict_filesystem(own_dir: Path, readable: Sequence[Path], *, app_root: Pa
             )
     own = Path(own_dir).resolve()
     roots = [Path(path).resolve() for path in readable]
-    if any(root == own or root in own.parents for root in roots):
+    if any(_covers(root, own) for root in roots):
         raise FilesystemIsolationError("a readable root is or contains the worker's own directory")
     if app_root is not None:
         exposed = exposing_root(app_root, roots)
         if exposed is not None:
             # FEAT-1065 (issue:c21bdf08449d): Landlock cannot deny a path beneath a granted one.
             raise FilesystemIsolationError(
-                f"the application root {Path(app_root).resolve()} (or its env/ or settings/) is readable through {exposed}"
+                f"the application root {Path(app_root).resolve()} (or a private directory of it) is readable through {exposed}"
             )
     handled = _handled_access(abi)
     attr = _RulesetAttr(handled_access_fs=handled)

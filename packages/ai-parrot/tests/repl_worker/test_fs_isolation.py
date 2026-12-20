@@ -469,11 +469,11 @@ def test_exposing_root_finds_the_covering_root(tmp_path: Path) -> None:
     assert fs_isolation.exposing_root(app, [unrelated, child]) is None
 
 
-@pytest.mark.parametrize("name", ["env", "settings"])
+@pytest.mark.parametrize("name", ["env", "settings", "agents", "plugins"])
 def test_symlinked_private_directory_is_not_readable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """A root covering the target of a symlinked env/ or settings/ is not granted and counts as exposing."""
+    """A root covering the target of a symlinked private directory is not granted and counts as exposing."""
     app, shared, target, own = _make_dirs(
         tmp_path / "app", tmp_path / "shared", tmp_path / "shared" / name, tmp_path / "own"
     )
@@ -512,6 +512,20 @@ def test_worker_computes_read_paths_before_leaving_the_startup_directory(
         worker_module.serve(config, io.BytesIO(), io.BytesIO(), output_dir=str(output))
     assert seen == [start]
     assert Path.cwd() == output
+
+
+@pytest.mark.parametrize("name", ["env", "settings", "agents", "plugins"])
+def test_declared_private_directory_is_not_granted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """PYTHONPATH naming a private directory of the app root, or a directory beneath it, grants neither."""
+    app, private, child, own = _make_dirs(
+        tmp_path / "app", tmp_path / "app" / name, tmp_path / "app" / name / "sub", tmp_path / "own"
+    )
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(private), str(child)]))
+    monkeypatch.setattr(sys, "path", [str(private), str(child), *sys.path])
+
+    assert not {private, child} & set(worker_read_paths(own, app_root=app))
 
 
 @needs_landlock
@@ -563,6 +577,46 @@ def test_old_abi_restricts_a_single_threaded_process(tmp_path: Path) -> None:
         "write_own": "ok",
         "read_env": "PermissionError",
     }
+
+
+@needs_landlock
+def test_real_bootstrap_restricts_itself_below_abi_8(tmp_path: Path) -> None:
+    """The real bootstrap, spawned with the caps, confines itself with landlock_abi forced to 7."""
+    code = """
+import sys
+from pathlib import Path
+from parrot.tools import abstract as abstract_module
+
+abstract_module.STATIC_DIR = Path(sys.argv[1])
+from parrot.tools.repl_worker import fs_isolation, worker
+
+output_dir = Path(sys.argv[1]).resolve() / "w"
+output_dir.mkdir()
+worker.WorkerNamespace(output_dir=str(output_dir), repl_kwargs={})
+from parrot import conf
+
+fs_isolation.landlock_abi = lambda: 7
+app_root = Path(conf.BASE_DIR).resolve()
+readable = fs_isolation.worker_read_paths(output_dir, app_root=app_root)
+fs_isolation.restrict_filesystem(output_dir, readable, app_root=app_root)
+(output_dir / "written.txt").write_text("ok")
+try:
+    (Path(sys.argv[1]) / "sibling.txt").read_text()
+except PermissionError:
+    print("confined")
+"""
+    (tmp_path / "sibling.txt").write_text("SECRET", encoding="utf-8")
+    env = {**os.environ, **fs_isolation.NATIVE_THREAD_CAPS, "STATIC_DIR": str(tmp_path)}
+    completed = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines()[-1] == "confined"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="/proc/self/task is Linux-only")
