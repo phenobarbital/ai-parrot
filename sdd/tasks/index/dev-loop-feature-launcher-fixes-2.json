@@ -58,7 +58,7 @@
       "feature_id": "FEAT-1059",
       "feature": "dev-loop-feature-launcher-fixes-2",
       "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -66,8 +66,9 @@
       "parallelism_notes": "no dependency: first of the feature_launcher.py tasks (lowest id); edits _worktree_paths/_existing_session/live_worker_sessions and test_sdd_launch.py, no code edge to TASK-6684",
       "assigned_to": null,
       "started_at": "2026-12-20T00:23:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6685-worker-sessions-registered-worktrees.md"
+      "completed_at": "2026-12-20T00:46:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6685-worker-sessions-registered-worktrees.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6686",
