@@ -74,7 +74,8 @@ def build_report_csp_headers() -> Mapping[str, str]:
     ``allow-same-origin`` gives the document an opaque origin: chart scripts
     run, but cannot reach the application's DOM, storage or cookies.
     ``connect-src 'none'`` blocks network calls from scripts, which also blocks
-    charts that fetch their data or tiles at view time.
+    charts that fetch their data or tiles at view time (for example plotly geo and
+    mapbox traces). ``allow-downloads`` keeps the chart toolbar export buttons working.
 
     The hosts below are the ones referenced by the HTML of the supported
     renderers (altair, plotly, folium). ``'unsafe-eval'`` is required by Vega's
@@ -93,7 +94,7 @@ def build_report_csp_headers() -> Mapping[str, str]:
     styles = f"{cdn} https://netdna.bootstrapcdn.com"
     tiles = "https://tile.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com"
     csp = (
-        "sandbox allow-scripts; "
+        "sandbox allow-scripts allow-downloads; "
         "default-src 'none'; "
         f"script-src 'unsafe-inline' 'unsafe-eval' {cdn} https://cdn.plot.ly https://code.jquery.com; "
         f"style-src 'unsafe-inline' {styles}; "

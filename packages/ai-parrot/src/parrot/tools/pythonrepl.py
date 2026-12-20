@@ -1021,6 +1021,7 @@ print("Use 'execution_results' dict to store intermediate results.")
                 # Only an unused directory is removed: exported reports must keep their URLs.
                 with contextlib.suppress(OSError):
                     private_dir.rmdir()
+                    self._private_output_dir = None
         finally:
             if getattr(self, "_owns_repl_executor", False):
                 self._repl_executor.shutdown(wait=False)
@@ -1032,23 +1033,30 @@ print("Use 'execution_results' dict to store intermediate results.")
         instance and per session clone, so no two private workers share a writable area. Creation is exclusive
         and failures are raised: a worker never starts without its own output directory.
 
+        Areas left unused for ``PARROT_REPL_REPORT_RETENTION_DAYS`` (default 30, ``0`` keeps everything) are
+        removed first, with the reports inside them.
+
         Returns:
             The newly created, resolved directory.
 
         Raises:
             RuntimeError: The directory cannot be created exclusively under the static directory.
         """
-        static = self.static_dir.resolve()
-        base = (static / "reports" / "repl_sessions").resolve()
-        target = (base / self._session_id).resolve()
-        if target.parent != base or not str(base).startswith(str(static) + os.sep):
-            raise RuntimeError(f"private REPL output directory escapes static_dir: {target}")
+        from parrot.tools.repl_worker.output_area import create_output_area, sweep_expired_areas  # noqa: PLC0415
+
+        # Off the event loop: the sweep walks and deletes directories.
+        self._repl_executor.submit(
+            sweep_expired_areas, self.static_dir, config.getint("PARROT_REPL_REPORT_RETENTION_DAYS", fallback=30)
+        )
         try:
-            base.mkdir(parents=True, exist_ok=True)
-            target.mkdir(mode=0o700, exist_ok=False)
-        except OSError as exc:
-            raise RuntimeError(f"cannot create private REPL output directory {target}: {exc}") from exc
-        return target
+            return create_output_area(self.static_dir, self._session_id)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"cannot create private REPL output directory for {self._session_id}: {exc}") from exc
+
+    @property
+    def effective_output_dir(self) -> Path:
+        """Where this instance's files are: the private worker directory once it exists, else ``output_dir``."""
+        return getattr(self, "_private_output_dir", None) or self.output_dir
 
     async def _acquire_worker_pool(self) -> "WorkerPool":
         """Lazily create this tool INSTANCE's dedicated ``WorkerPool``.
@@ -1074,12 +1082,22 @@ print("Use 'execution_results' dict to store intermediate results.")
             raise RuntimeError("PythonREPLTool is closed; its worker pool cannot be reacquired")
         if self._worker_pool is None:
             from parrot.tools.repl_worker import WorkerPool
+            from parrot.tools.repl_worker.fs_isolation import landlock_abi
+
+            if landlock_abi() < 1:
+                raise RuntimeError(
+                    "PythonREPLTool workers need Linux Landlock filesystem isolation, which this host does not "
+                    "provide (Linux 5.13+ on x86_64 or aarch64). Only for trusted code, construct the tool with "
+                    'execution_mode="inprocess", which runs without an OS sandbox.'
+                )
 
             # Private workers are confined by Landlock (fail closed: a worker
             # that cannot be confined never reports ready) and run in their
             # own exclusive output directory, never the shared report dir.
             # A dropped pool (failed reset) is rebuilt in the directory this instance already owns.
-            private_dir = getattr(self, "_private_output_dir", None) or self._allocate_private_output_dir()
+            private_dir = getattr(self, "_private_output_dir", None)
+            if private_dir is None or not private_dir.is_dir():
+                private_dir = self._allocate_private_output_dir()
             self._private_output_dir = private_dir
             self._worker_pool = WorkerPool(
                 config=self._worker_config.model_copy(update={"fs_isolation": True, "chdir_to_output": True}),
@@ -1184,6 +1202,11 @@ print("Use 'execution_results' dict to store intermediate results.")
             # WorkerPool.acquire() below sees the now-dead handle and
             # transparently spawns a fresh one (its own crash-restart path,
             # TASK-1942) — the namespace is intentionally cleared.
+        private_dir = getattr(self, "_private_output_dir", None)
+        if private_dir is not None:
+            # Marks the area as in use, so that the retention sweep keeps it.
+            with contextlib.suppress(OSError):
+                os.utime(private_dir)
         return await pool.acquire(self._session_id)
 
     @property
@@ -1433,7 +1456,7 @@ print("Use 'execution_results' dict to store intermediate results.")
             "python_version": sys.version,
             "pandas_version": pd.__version__,
             "numpy_version": np.__version__,
-            "output_directory": str(self.output_dir),
+            "output_directory": str(self.effective_output_dir),
             "locals_count": len(self.locals),
             "globals_count": len(self.globals),
             "execution_results_keys": list(self.locals.get("execution_results", {}).keys()),
@@ -1488,7 +1511,7 @@ print("Use 'execution_results' dict to store intermediate results.")
         if not filename:
             filename = self.generate_filename("execution_results", ".json")
 
-        file_path = self.output_dir / filename
+        file_path = self.effective_output_dir / filename
         file_path = self.validate_output_path(file_path)
 
         # Get execution results

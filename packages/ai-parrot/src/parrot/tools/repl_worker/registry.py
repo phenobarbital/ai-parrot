@@ -317,14 +317,13 @@ class ReplPoolRegistry:
     @staticmethod
     def _create_output_root() -> Path:
         """Create the private directory holding one generation's per-worker output areas."""
-        parent = ReplPoolRegistry._output_parent()
-        root = parent / secrets.token_hex(16)
+        from ..abstract import STATIC_DIR  # noqa: PLC0415 - read at call time
+        from .output_area import create_output_area  # noqa: PLC0415
+
         try:
-            parent.mkdir(parents=True, exist_ok=True)
-            root.mkdir(mode=0o700)
-        except OSError as exc:
+            return create_output_area(Path(STATIC_DIR), secrets.token_hex(16))
+        except (OSError, ValueError) as exc:
             raise ValueError(f"no private REPL output area can be created: {exc}") from exc
-        return root
 
     def _is_registered(self, agent: str) -> bool:
         """Private, lock-free read for the HTTP binder (TASK-6588): an accepted, live registration exists."""

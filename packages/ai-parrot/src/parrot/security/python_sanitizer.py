@@ -621,7 +621,8 @@ class PythonCodeSanitizer:
 
         # Categorical: pandas IO methods
         if p.deny_data_io and attr in _PANDAS_IO_NAMES:
-            return f"denied: data-IO attribute '.{attr}' is categorically denied"
+            hint = "; print the object itself instead" if attr in ("to_string", "to_markdown") else ""
+            return f"denied: data-IO attribute '.{attr}' is categorically denied{hint}"
 
         # Introspection dunder attributes
         if p.deny_introspection and attr in _INTROSPECTION_ATTR_NAMES:

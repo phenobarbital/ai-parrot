@@ -7,7 +7,9 @@ concurrency ceiling under `WorkerPool` (TASK-1942) with real workers.
 
 from __future__ import annotations
 
+import os
 import stat
+import time
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +19,7 @@ from parrot.tools.pythonpandas import PythonPandasTool
 from parrot.tools.pythonrepl import PythonREPLTool
 from parrot.tools.repl_worker.fs_isolation import landlock_abi
 from parrot.tools.repl_worker.handle import WorkerBootstrapError
+from parrot.tools.repl_worker.output_area import create_output_area, sweep_expired_areas
 from parrot.tools.repl_worker.pool import WorkerPool, WorkerPoolExhaustedError
 from parrot.tools.repl_worker.protocol import WorkerConfig
 
@@ -317,4 +320,74 @@ async def test_private_pool_reacquisition_reuses_the_output_dir(real_worker_conf
         for pool in pools:
             await pool.shutdown()
         await clone.aclose()
+        await tool.aclose()
+
+
+def test_sweep_removes_only_expired_tool_areas(tmp_path):
+    """Retention deletes stale tool areas; fresh, registry-owned and symlinked entries stay."""
+    stale = create_output_area(tmp_path, "pythonrepl-" + "a" * 32)
+    fresh = create_output_area(tmp_path, "pythonrepl-" + "b" * 32)
+    registry_root = create_output_area(tmp_path, "c" * 32)
+    (stale / "report.html").write_text("old")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = stale.parent / ("pythonrepl-" + "d" * 32)
+    link.symlink_to(outside, target_is_directory=True)
+    old = time.time() - 3 * 86400
+    for path in (stale, registry_root, outside):
+        os.utime(path, (old, old))
+
+    assert sweep_expired_areas(tmp_path, 0) == 0
+    assert sweep_expired_areas(tmp_path, 2) == 1
+    assert not stale.exists()
+    assert fresh.is_dir() and registry_root.is_dir() and outside.is_dir() and link.is_symlink()
+
+
+def test_output_area_cannot_leave_the_static_dir(tmp_path):
+    with pytest.raises(ValueError):
+        create_output_area(tmp_path, "../../escape")
+
+
+async def test_host_output_follows_the_private_worker_dir(real_worker_config, repl_output_dir):
+    """Host-side discovery and saved results use the worker's directory once it exists."""
+    tool = PythonREPLTool(report_dir=str(repl_output_dir), worker_config=real_worker_config)
+    try:
+        assert tool.effective_output_dir == tool.output_dir
+        await tool._acquire_worker_pool()
+        private = tool._private_output_dir
+        assert tool.get_environment_info()["output_directory"] == str(private)
+        assert Path(tool.save_execution_results("results.json")["file_path"]).parent == private
+    finally:
+        await tool.aclose()
+
+
+async def test_host_without_landlock_gets_a_clear_error(real_worker_config, repl_output_dir, monkeypatch):
+    monkeypatch.setattr("parrot.tools.repl_worker.fs_isolation.landlock_abi", lambda: 0)
+    tool = PythonREPLTool(report_dir=str(repl_output_dir), worker_config=real_worker_config)
+    try:
+        with pytest.raises(RuntimeError, match='execution_mode="inprocess"'):
+            await tool._acquire_worker_pool()
+        assert tool._private_output_dir is None
+    finally:
+        await tool.aclose()
+
+
+@requires_landlock
+async def test_private_worker_cannot_read_application_root_files(
+    real_worker_config, repl_output_dir, no_host_bootstrap
+):
+    """issue:536bf7b80bd8 — the application root is not a readable root for a private worker."""
+    from parrot import conf
+
+    target = Path(conf.BASE_DIR).resolve() / "pyproject.toml"
+    assert target.is_file()
+    tool = PythonREPLTool(
+        report_dir=str(repl_output_dir), worker_config=real_worker_config, setup_code=PRIVATE_PROBE_SETUP
+    )
+    try:
+        handle = await tool._get_worker_handle()
+        result = await handle.execute(f"probe_read({str(target)!r})")
+        assert _failed(result)
+        assert "PermissionError" in _text(result)
+    finally:
         await tool.aclose()

@@ -127,7 +127,7 @@ def _assert_sandboxed(response: Any) -> None:
     existing, policy = response.headers.getall("Content-Security-Policy")
     assert existing == _EXISTING_CSP
     directives = dict(part.strip().partition(" ")[::2] for part in policy.split(";"))
-    assert directives["sandbox"] == "allow-scripts"
+    assert directives["sandbox"] == "allow-scripts allow-downloads"
     assert "allow-same-origin" not in policy
     for name in ("default-src", "connect-src", "object-src", "base-uri", "form-action"):
         assert directives[name] == "'none'"
@@ -195,16 +195,21 @@ async def test_unrelated_static_responses_keep_their_policy(report_client: TestC
 def test_report_policy_allows_the_hosts_the_chart_renderers_reference() -> None:
     altair = pytest.importorskip("altair")
     folium = pytest.importorskip("folium")
+    plotly_express = pytest.importorskip("plotly.express")
     policy = build_report_csp_headers()["Content-Security-Policy"]
+    directives = dict(part.strip().partition(" ")[::2] for part in policy.split(";"))
     frame = pd.DataFrame({"a": [1], "b": [2]})
     documents = [
         altair.Chart(frame).mark_bar().encode(x="a:Q", y="b:Q").to_html(),
         folium.Map(location=[0, 0]).get_root().render(),
+        plotly_express.bar(frame, x="a", y="b").to_html(include_plotlyjs="cdn"),
     ]
     for document in documents:
-        origins = set(re.findall(r'(?:<script[^>]*?src|<link[^>]*?href)="(https://[^/"]+)', document))
-        assert origins
-        assert origins <= set(policy.replace(";", " ").split())
+        scripts = set(re.findall(r'<script[^>]*?src="(https://[^/"]+)', document))
+        styles = set(re.findall(r'<link[^>]*?href="(https://[^/"]+)', document))
+        assert scripts
+        assert scripts <= set(directives["script-src"].split())
+        assert styles <= set(directives["style-src"].split())
 
 
 class _StubMeta:

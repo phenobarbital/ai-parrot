@@ -884,7 +884,13 @@ variables are lost. It ends a worker; it does not log the user out.
   Nothing else can be opened. `TMPDIR` and `MPLCONFIGDIR` point at its own
   directory. A path that contains a worker's directory is never readable, so a
   lazy import from such a path fails after the restriction; that is fail-closed
-  by design. Turn-scope (A) workers are not restricted.
+  by design. Turn-scope (A) workers are restricted the same way (FEAT-1066):
+  each tool instance writes to `static/reports/repl_sessions/<session id>`, and
+  the worker does not start on a host without Landlock.
+  `PARROT_REPL_REPORT_RETENTION_DAYS` (default 30, `0` keeps everything) removes
+  turn-scope directories, with their reports, once unused for that long.
+  `/dev/shm` stays a known limit: a worker can open a block whose name it
+  knows, including one another program created under a predictable name.
 - Agent scope needs Landlock. Where it is unavailable (not Linux on x86_64 or
   aarch64, a kernel older than 5.13, or a seccomp profile that blocks the
   syscalls), `ReplPoolRegistry.register()` refuses the agent and `BotManager`
