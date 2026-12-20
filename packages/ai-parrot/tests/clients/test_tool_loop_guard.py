@@ -1038,7 +1038,9 @@ def test_final_round_verdict_reuses_last_closed_round() -> None:
     from parrot.tools.abstract import ToolResult
 
     guard = _efficiency_guard_with(lambda records: True)
-    guard.record_round_result(SimpleNamespace(result_sufficient_for_answer=True), ToolResult(status="success", result={}))
+    guard.record_round_result(
+        SimpleNamespace(result_sufficient_for_answer=True), ToolResult(status="success", result={})
+    )
     guard.close_efficiency_round(expected=1)
     assert guard.final_round_verdict() == (True, False)
 
