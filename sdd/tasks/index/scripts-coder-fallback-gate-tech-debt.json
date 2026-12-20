@@ -37,14 +37,14 @@
       "feature_id": "FEAT-1064",
       "feature": "scripts-coder-fallback-gate-tech-debt",
       "spec": "sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "No dependency: adds project_root, _valid_mark and the symlink-safe _read_mark to coder_fallback_gate.py and the M1 tests to test_coder_fallback_gate.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T02:02:54+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6693-frozen-root-and-mark-validation.md"
     },
@@ -55,7 +55,7 @@
       "feature_id": "FEAT-1064",
       "feature": "scripts-coder-fallback-gate-tech-debt",
       "spec": "sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -64,7 +64,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6693: needs project_root (the frozen root passed to bash_violation) and the _mark test helper from TASK-6693, and edits the same two files (coder_fallback_gate.py, test_coder_fallback_gate.py).",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T02:02:54+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6694-pre-engine-bash-allowlist.md"
     }
