@@ -175,3 +175,14 @@ Direct ledger reproduction, source and wiki inspection; optional independent des
 ## 10. Documentation
 
 No public API or documentation changes. The implementation documents the categorical load policy.
+
+## 11. Amendment (2026-12-20): chart export helper
+
+Approved by the feature owner after review found that categorical `.save` denial removed altair chart
+export (issue:6f0b8c5c2afd). Supersedes the "no new public interfaces" statement in section 3.
+
+- The REPL namespace gains `export_chart(chart, filename) -> str` in `PythonREPLTool._setup_environment`.
+- It accepts a bare `.html` file name, writes only inside the tool's `output_dir`, never overwrites an
+  existing file, and writes the rendered HTML itself instead of calling the chart's `save`.
+- The tool description and the pandas plotting hint point to it; `.save` stays denied.
+- Also changed: `pythonrepl.py`, `pythonpandas.py`, `tests/repl_worker/test_e2e.py`.

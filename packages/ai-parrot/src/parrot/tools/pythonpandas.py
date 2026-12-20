@@ -89,7 +89,7 @@ class PythonPandasTool(PythonREPLTool):
             "examples": [
                 'chart = alt.Chart(df1).mark_circle().encode(x="column1", y="column2")',
                 'chart = alt.Chart(df1).mark_bar().encode(x="category", y="count()")',
-                'chart.show()  # or chart.save("plot.html")',
+                'chart.show()  # or export_chart(chart, "plot.html")',
             ],
         },
     }
