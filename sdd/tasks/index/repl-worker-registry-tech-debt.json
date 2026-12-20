@@ -62,7 +62,7 @@
       "feature_id": "FEAT-1060",
       "feature": "repl-worker-registry-tech-debt",
       "spec": "sdd/specs/repl-worker-registry-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -72,8 +72,9 @@
       "parallelism_notes": "Needs WorkerHandle.close_now() created by TASK-6679 (repl_worker/handle.py) for _reclaim_closed_loops(); owns pool.py and test_pool.py alone.",
       "assigned_to": null,
       "started_at": "2026-12-20T00:33:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6680-closed-loop-pool-reclaim.md"
+      "completed_at": "2026-12-20T01:57:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6680-closed-loop-pool-reclaim.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6681",
