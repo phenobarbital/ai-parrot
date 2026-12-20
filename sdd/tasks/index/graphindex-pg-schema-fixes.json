@@ -1,0 +1,72 @@
+{
+  "feature": "graphindex-pg-schema-fixes",
+  "feature_id": "FEAT-1062",
+  "spec": "sdd/specs/graphindex-pg-schema-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-20T01:40:49+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/knowledge/graphindex/test_pg_schema_extensions.py",
+          "packages/ai-parrot/tests/knowledge/graphindex/test_pg_schema_import_clean.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:77e7ff25f050a02d2906d8acf4f2795c43b5c56eefa5b8b5128aa5b28ae8e9a4"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6691",
+      "slug": "graphindex-extension-bootstrap-lock",
+      "title": "GraphIndex extension bootstrap takes one database-wide lock and reports failures",
+      "feature_id": "FEAT-1062",
+      "feature": "graphindex-pg-schema-fixes",
+      "spec": "sdd/specs/graphindex-pg-schema-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "No dependency: owns pg_schema.py and the new test_pg_schema_extensions.py alone.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6691-graphindex-extension-bootstrap-lock.md"
+    },
+    {
+      "id": "TASK-6692",
+      "slug": "graphindex-extension-bootstrap-docs",
+      "title": "Documentation — wiki/knowledge/graphindex.md (overlapping first uses and extension failures)",
+      "feature_id": "FEAT-1062",
+      "feature": "graphindex-pg-schema-fixes",
+      "spec": "sdd/specs/graphindex-pg-schema-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6691"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Depends on TASK-6691: documents the database-wide extension lock and the RuntimeError that _ensure_extensions gains in pg_schema.py; edits only wiki/knowledge/graphindex.md.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6692-graphindex-extension-bootstrap-docs.md"
+    }
+  ]
+}
