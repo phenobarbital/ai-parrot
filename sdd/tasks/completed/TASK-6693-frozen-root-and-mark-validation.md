@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1064 — Harden the sdd-worker coder fallback gate (Bash writes, command matcher, mark forgery)
 **Spec**: `sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -617,10 +617,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6693
+- Feature: scripts-coder-fallback-gate-tech-debt
+- Implementation SHA: f00d6f5e26178f6ea92dd4e9a658dd57bc28b351
+- Closed at (UTC): 2026-12-20T02:08:17+00:00
+- Fix commits: f00d6f5e26178f6ea92dd4e9a658dd57bc28b351
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: glm · Backend: nova · Model: zai.glm-4.7-flash · Attempts: 1 · Duration: 124s · Tokens: 1268011 in / 12641 out. Review fix: two forged-mark test cases never reached the validator (feedback coder-feedback:c83c9d76b32cc9386eb10d86). Reuse: extends the existing gate module; no new module or dependency. |
