@@ -380,7 +380,10 @@ def serve(
         os.environ["MPLCONFIGDIR"] = str(own_dir)
         tempfile.tempdir = str(own_dir)
         _stage("restricting the filesystem to the worker's own directory (Landlock)")
-        restrict_filesystem(own_dir, worker_read_paths(own_dir))
+        from parrot import conf  # noqa: PLC0415 - read at call time; the namespace bootstrap already imported it
+
+        app_root = Path(conf.BASE_DIR).resolve()
+        restrict_filesystem(own_dir, worker_read_paths(own_dir, app_root=app_root), app_root=app_root)
     # FEAT-500 (G1): announce readiness as the very FIRST frame on the control
     # pipe, once the namespace (framework + pandas import + REPL bootstrap) is
     # fully built. The host refuses to write any request before it has read
