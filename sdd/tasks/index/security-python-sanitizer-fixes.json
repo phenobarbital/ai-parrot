@@ -36,14 +36,14 @@
       "feature_id": "FEAT-1061",
       "feature": "security-python-sanitizer-fixes",
       "spec": "sdd/specs/security-python-sanitizer-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single writer of sanitizer and regression suite.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T00:22:22+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6683-repl-data-io-gate.md"
     }
