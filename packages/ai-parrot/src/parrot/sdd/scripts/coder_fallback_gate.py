@@ -472,10 +472,7 @@ def _program_violation(argv: Sequence[str]) -> str | None:
             (
                 a
                 for a in args
-                if a == "--pre"
-                or a.startswith("--pre=")
-                or a == "--hostname-bin"
-                or a.startswith("--hostname-bin=")
+                if a == "--pre" or a.startswith("--pre=") or a == "--hostname-bin" or a.startswith("--hostname-bin=")
             ),
             None,
         )

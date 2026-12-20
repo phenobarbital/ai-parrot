@@ -65,7 +65,7 @@ DENIED_BASH = [
     "find . -{fprint,packages/a.py}",
     "find . '|' true -delete",
     "find . \\; true -delete",
-    "echo \"$HOME\"",
+    'echo "$HOME"',
     "sort --compress-program=sh sdd/x",
     "rg --hostname-bin=sh x",
     "ripgrep x",
