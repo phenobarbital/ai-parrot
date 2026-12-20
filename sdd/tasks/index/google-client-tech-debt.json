@@ -68,7 +68,7 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
@@ -76,8 +76,9 @@
       "parallelism_notes": "owns tool_loop_guard.py, clients/base.py, bots/abstract.py, bots/data.py, tools/manager.py and their three tests; first writer of google client.py (TASK-6649 follows)",
       "assigned_to": null,
       "started_at": "2026-12-20T18:02:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6648-tool-efficiency-public-surface.md"
+      "completed_at": "2026-12-20T18:14:14+00:00",
+      "file": "sdd/tasks/completed/TASK-6648-tool-efficiency-public-surface.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6649",
