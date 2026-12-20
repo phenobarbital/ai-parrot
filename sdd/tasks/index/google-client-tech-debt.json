@@ -49,7 +49,7 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -57,8 +57,9 @@
       "parallelism_notes": "test-only: test_human_node.py and the openai multiround-usage test; no other task touches either file",
       "assigned_to": null,
       "started_at": "2026-12-20T18:02:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6647-stale-hitl-and-openai-tests.md"
+      "completed_at": "2026-12-20T18:14:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6647-stale-hitl-and-openai-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6648",
