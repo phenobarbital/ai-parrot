@@ -39,14 +39,68 @@ ENGINE_TOOLS = (
 )
 FALLBACK_ERROR_CODES = frozenset({"roster_empty"})
 EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
-#: fallback-only Bash commands, as word sequences (``close_task.sh`` is matched on the basename of one word).
-FALLBACK_COMMANDS: tuple[tuple[str, ...], ...] = (
-    ("parrot", "sdd", "task", "close"),
-    ("parrot", "sdd", "lint", "apply"),
+#: Raw-text backstop of the pre-engine Bash allowlist: refused anywhere in a command once quotes and backslashes are
+#: removed (FEAT-1064). Covers the fallback-only commands and the gate's own mark directory.
+RAW_DENY_PATTERNS: tuple[str, ...] = (
+    "sdd task close",
+    "close_task.sh",
+    "sdd lint apply",
+    "parrot.sdd.cli",
+    ".sdd-coder",
+    "fallback-gate",
 )
-FALLBACK_SCRIPTS = ("close_task.sh",)
+#: Programs Bash may run with any arguments before the engine answers; they write only through redirections.
+PRE_ENGINE_PROGRAMS: frozenset[str] = frozenset(
+    "printenv sleep echo printf true false test [ pwd basename dirname realpath readlink which wc cat head tail ls "
+    "stat cut tr diff cmp grep jq".split()
+)
+#: Read-only git subcommands; ``branch --show-current`` and ``worktree list [--porcelain]`` are allowed separately.
+PRE_ENGINE_GIT: tuple[str, ...] = (
+    "status",
+    "log",
+    "diff",
+    "show",
+    "rev-parse",
+    "ls-files",
+    "ls-tree",
+    "blame",
+    "describe",
+    "merge-base",
+    "rev-list",
+    "show-ref",
+    "for-each-ref",
+    "cat-file",
+    "grep",
+)
+#: The three words after ``parrot`` that Bash may run before the engine answers.
+PRE_ENGINE_PARROT: tuple[tuple[str, str, str], ...] = (
+    ("sdd", "coder", "preflight"),
+    ("sdd", "worktree", "root"),
+    ("sdd", "lint", "check"),
+)
+#: The worker prompt's execution-id command: the only ``python -c`` allowed before the engine answers.
+UUID_ONE_LINERS: tuple[str, ...] = (
+    "import uuid; print(uuid.uuid4())",
+    "import uuid;print(uuid.uuid4())",
+    "import uuid; print(uuid.uuid4())",
+    "import uuid;print(uuid.uuid4())",
+)
+ALLOWED_SUMMARY = (
+    "Until coder_begin_execution succeeds, Bash may run only read-only commands (printenv, sleep, echo, cat, ls, grep, "
+    "jq, read-only git, `parrot sdd coder preflight`, `parrot sdd worktree root`, `parrot sdd lint check`, the "
+    "execution-id one-liner), may write only to /dev/null or into sdd/, and may use no substitution, heredoc, comment "
+    "or multi-line command."
+)
+_OPAQUE_CONSTRUCTS: tuple[str, ...] = ("\n", "\r", "`", "$(", "<(", ">(", "<<")
+_SEPARATORS = frozenset({";", "&&", "||", "|"})
+_REDIRECTS = frozenset({">", ">>", ">|", "&>", "&>>", "<", ">&", "<&"})
+_OPERATOR_CHARS = frozenset("();<>|&")
+_DEV_SINKS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
+_UNSAFE_TARGET_CHARS = frozenset("$~*?[]{}")
+_FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
 _SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SimpleCommand = tuple[list[str], list[tuple[str, str]]]
 REASON = (
     "parrot-sdd-coder was verified reachable when this worker was launched (PARROT_SDD_CODER_PREFLIGHT=reachable) "
     "and no coder_begin_execution has succeeded in this session yet, so the sequential fallback is not allowed. "
@@ -252,29 +306,159 @@ def _fail_closed(exc: BaseException) -> dict[str, Any]:
     return _deny(f"coder fallback gate could not verify the engine state ({type(exc).__name__}: {exc})")
 
 
-def _segments(command: str) -> list[list[str]]:
+def _tokens(command: str) -> list[str]:
+    """Split ``command`` into words and operator tokens, quotes removed; ``ValueError`` on unbalanced quotes."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    segments: list[list[str]] = [[]]
-    for word in lexer:
-        if set(word) <= set(";&|()"):
-            segments.append([])
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def _simple_commands(tokens: Sequence[str]) -> tuple[list[_SimpleCommand], str | None]:
+    """Group tokens into ``(argv, redirections)`` per simple command; the second item names a refused operator."""
+    commands: list[_SimpleCommand] = [([], [])]
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        following = tokens[index + 1] if index + 1 < len(tokens) else ""
+        if token in _SEPARATORS:
+            commands.append(([], []))
+        elif token.isdigit() and following in _REDIRECTS:
+            pass  # a file-descriptor number: shlex cannot tell "2>" from "2 >"
+        elif token in _REDIRECTS:
+            if not following or set(following) <= _OPERATOR_CHARS:
+                return [], f"redirection {token!r} without a target"
+            commands[-1][1].append((token, following))
+            index += 1
+        elif token and set(token) <= _OPERATOR_CHARS:
+            return [], f"shell operator {token!r}"
         else:
-            segments[-1].append(word)
-    return [s for s in segments if s]
+            commands[-1][0].append(token)
+        index += 1
+    return [command for command in commands if command[0] or command[1]], None
 
 
-def _is_fallback_command(command: str) -> bool:
-    for words in _segments(command):
-        while words and _ASSIGNMENT_RE.match(words[0]):
-            words = words[1:]
-        for index, word in enumerate(words):
-            if Path(word).name in FALLBACK_SCRIPTS:
-                return True
-            for seq in FALLBACK_COMMANDS:
-                if tuple(words[index : index + len(seq)]) == seq and Path(word).name == seq[0]:
-                    return True
-    return False
+def _long_prefix(arg: str, option: str) -> bool:
+    """Whether ``arg`` is ``option`` or a GNU abbreviation of it (``--out=f`` for ``--output``)."""
+    name = arg.split("=", 1)[0]
+    return len(name) > 2 and name.startswith("--") and option.startswith(name)
+
+
+def _short_has(arg: str, letter: str) -> bool:
+    """Whether ``arg`` is a cluster of short options that contains ``letter``."""
+    return arg.startswith("-") and not arg.startswith("--") and letter in arg[1:]
+
+
+def _git_violation(args: Sequence[str]) -> str | None:
+    """Why a ``git`` call may not run before the engine answers, or ``None``."""
+    rest = list(args)
+    while rest and rest[0].startswith("-"):
+        if rest[0] == "--no-pager":
+            rest = rest[1:]
+        elif rest[0] == "-C" and len(rest) > 1:
+            rest = rest[2:]
+        else:
+            return f"git option {rest[0]}"
+    if not rest:
+        return "git without a subcommand"
+    sub, sub_args = rest[0], rest[1:]
+    for arg in sub_args:
+        if arg.startswith("-O") or _long_prefix(arg, "--output") or _long_prefix(arg, "--open-files-in-pager"):
+            return f"git {sub} {arg}"
+    if sub in PRE_ENGINE_GIT or (sub == "branch" and sub_args == ["--show-current"]):
+        return None
+    if sub == "worktree" and sub_args in (["list"], ["list", "--porcelain"]):
+        return None
+    return f"git {sub}"
+
+
+def _program_violation(argv: Sequence[str]) -> str | None:
+    """Why one simple command's program and arguments may not run before the engine answers, or ``None``."""
+    if not argv:
+        return None
+    name, args = argv[0], list(argv[1:])
+    if _ASSIGNMENT_RE.match(name):
+        return f"variable assignment {name.split('=', 1)[0]}="
+    if name in PRE_ENGINE_PROGRAMS:
+        return None
+    if name == "cd":
+        return None if len(args) <= 1 else "cd with more than one argument"
+    if name == "git":
+        return _git_violation(args)
+    if name == "parrot":
+        return None if tuple(args[:3]) in PRE_ENGINE_PARROT else "parrot " + " ".join(args[:3])
+    if name == "python" or name == "python3":
+        if args and args[0] == "-c":
+            code = args[1] if len(args) > 1 else ""
+            return None if code in UUID_ONE_LINERS else f"{name} -c ..."
+        return f"{name} ..."
+    if name == "find":
+        return next((f"find {a}" for a in args if a in _FIND_ACTIONS), None)
+    if name == "sort":
+        return next((f"sort {a}" for a in args if _short_has(a, "o") or _long_prefix(a, "--output")), None)
+    if name == "rg" or name == "ripgrep":
+        return next((f"{name} {a}" for a in args if _long_prefix(a, "--pre")), None)
+    return f"{name}"
+
+
+def _redirect_violation(operator: str, target: str, *, root: Path, cwd: Path, has_cd: bool) -> str | None:
+    """Why one redirection may not run before the engine answers, or ``None`` (a read, a sink, or into sdd/)."""
+    if operator == "<":
+        return None
+    if operator in (">&", "<&") and (target.isdigit() or target == "-"):
+        return None
+    if target in _DEV_SINKS:
+        return None
+    if set(target) & _UNSAFE_TARGET_CHARS:
+        return f"redirection {operator} {target} (not a plain path)"
+    if has_cd:
+        return f"redirection {operator} {target} after cd"
+    resolved = Path(os.path.realpath(cwd / target))
+    sdd_dir = Path(os.path.realpath(root / "sdd"))
+    if sdd_dir in resolved.parents:
+        return None
+    return f"redirection {operator} {target} writes outside sdd/"
+
+
+def bash_violation(command: str, *, root: Path, cwd: Path) -> str | None:
+    """Return why the command may not run before the engine answered, or None when it may (FEAT-1064).
+
+    Rules, the first hit denies: the raw-text backstop (``RAW_DENY_PATTERNS``), opaque constructs (substitutions,
+    heredocs, newlines), comments and shell operators, then per simple command the program allowlist and the
+    redirection targets.
+
+    Args:
+        command: The Bash tool's command string.
+        root: The canonical worktree root (``project_root``).
+        cwd: The directory the command runs in (the payload ``cwd``).
+
+    Returns:
+        A short reason naming the offending construct, or ``None``.
+
+    Raises:
+        ValueError: The command cannot be tokenised (unbalanced quotes); the caller fails closed.
+    """
+    flat = " ".join(command.replace("'", "").replace('"', "").replace("\\", "").split())
+    pattern = next((p for p in RAW_DENY_PATTERNS if p in flat), None)
+    if pattern is not None:
+        return f"{pattern!r} is a fallback-only command or the gate's own mark"
+    construct = next((c for c in _OPAQUE_CONSTRUCTS if c in command), None)
+    if construct is not None:
+        return f"{construct!r} (a substitution, heredoc or multi-line command)"
+    tokens = _tokens(command)
+    if any(token.startswith("#") for token in tokens):
+        return "a comment"
+    commands, problem = _simple_commands(tokens)
+    if problem is not None:
+        return problem
+    has_cd = any(argv[:1] == ["cd"] for argv, _ in commands)
+    for argv, redirects in commands:
+        problem = _program_violation(argv)
+        for operator, target in redirects:
+            problem = problem or _redirect_violation(operator, target, root=root, cwd=cwd, has_cd=has_cd)
+        if problem is not None:
+            return problem
+    return None
 
 
 def _edit_target(payload: dict[str, Any]) -> str | None:
@@ -309,8 +493,10 @@ def _evaluate(payload: dict[str, Any], environ: Mapping[str, str]) -> dict[str, 
         return _deny()
     if tool == "Bash":
         command = (payload.get("tool_input") or {}).get("command")
-        if isinstance(command, str) and _is_fallback_command(command):
-            return _deny()
+        if isinstance(command, str):
+            problem = bash_violation(command, root=root, cwd=Path(cwd))
+            if problem is not None:
+                return _deny(f"coder fallback gate: {problem}. {ALLOWED_SUMMARY} {REASON}")
     return {}
 
 
