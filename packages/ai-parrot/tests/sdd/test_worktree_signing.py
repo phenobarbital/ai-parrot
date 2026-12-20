@@ -32,8 +32,13 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, P
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     key = tmp_path / "signing_key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-    settings = (("user.name", "Signer"), ("user.email", "signer@example.invalid"), ("gpg.format", "ssh"),
-                ("user.signingkey", str(key)), ("commit.gpgsign", "true"))
+    settings = (
+        ("user.name", "Signer"),
+        ("user.email", "signer@example.invalid"),
+        ("gpg.format", "ssh"),
+        ("user.signingkey", str(key)),
+        ("commit.gpgsign", "true"),
+    )
     for name, value in settings:
         subprocess.run(["git", "config", "--global", name, value], check=True)
     # Bare origin + clone "primary" + commit + branch -M dev + push -u origin dev

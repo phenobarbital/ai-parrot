@@ -193,7 +193,7 @@ def resign_deferred_commits(wt: Path) -> str | None:
         author_env = {
             "GIT_AUTHOR_NAME": author.group("name"),
             "GIT_AUTHOR_EMAIL": author.group("email"),
-            "GIT_AUTHOR_DATE": f"@{author.group('epoch')} {author.group('tz')}"
+            "GIT_AUTHOR_DATE": f"@{author.group('epoch')} {author.group('tz')}",
         }
         new = _commit_tree(wt, args, message, author_env)
         rewritten[commit] = new
