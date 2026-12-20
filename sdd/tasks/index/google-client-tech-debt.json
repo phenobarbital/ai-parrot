@@ -108,7 +108,7 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -116,8 +116,9 @@
       "parallelism_notes": "owns clients/openai_base.py and test_openai_base_max_iterations.py; no other task touches either file",
       "assigned_to": null,
       "started_at": "2026-12-20T18:02:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6650-round-limit-single-final-instruction.md"
+      "completed_at": "2026-12-20T18:21:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6650-round-limit-single-final-instruction.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6651",
