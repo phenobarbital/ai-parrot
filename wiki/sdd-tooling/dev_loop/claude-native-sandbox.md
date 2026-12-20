@@ -134,7 +134,6 @@ A bare `claude --agent sdd-worker` is **not** a qualified native launch: it load
 source (competing hooks) and carries no compiled policy. Always start workers (features **and** briefs) with
 `parrot sdd launch worker <FEAT-ID|KEY>`.
 
-
 ### Commit signing in worker worktrees
 
 When `commit.gpgsign=true` is effective in the worktree, the launcher defers signing
@@ -186,12 +185,19 @@ The launcher reports sorted names only. Foreground workers receive a merged copy
 the host environment is not changed by `--env`. For tmux, a private 0600 `env.json`
 inside a new 0700 directory carries values to the child, which validates and
 deletes it before starting Claude or AGY; the child refuses a symlink, foreign-owned,
-group/other-accessible or malformed file and launches nothing. The `attach-session -E`
-command needs tmux 2.1 or later (`switch-client -E` is verified on tmux 3.4). Forwarded PATH/HOME keep the operator's value in the session (later windows);
-other forwarded names are marked removed; the child also refuses a handoff whose
-parent directory is a symlink, foreign-owned, group/other-accessible or not a
-`parrot-sdd-env-` directory; a live child keeps its handoff when the launcher is
+group/other-accessible or malformed file and launches nothing. It also refuses a handoff
+whose parent directory is a symlink, foreign-owned, group/other-accessible or not a
+`parrot-sdd-env-` directory. A live child keeps its handoff when the launcher is
 interrupted after the session started.
+
+Forwarded names are excluded from every tmux client the launcher creates (probes, polls,
+new-session, switch and attach) and from `-e` assignments, even when already exported by
+the operator, and their forwarded values are never installed in the new session
+environment. Forwarded PATH/HOME keep the operator's value in the session (later
+windows); other forwarded names are marked removed by name. Existing unrelated server
+state is not scrubbed. Reattaching to a running worker with `--env` warns and ignores the
+new overrides; relaunch to change them. `attach-session -E` needs tmux 2.1 or later
+(`switch-client -E` is verified on tmux 3.4).
 
 Worker Bash commands, hooks and stdio MCP servers inherit the worker environment.
 Coder-seat propagation depends on the server/dispatcher chain; it is not guaranteed.
