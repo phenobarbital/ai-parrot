@@ -213,8 +213,7 @@ def test_disable_resigns_before_removing_guard(signed_repo: tuple[Path, Path, Pa
 
     # Disable should re-sign and remove guard
     result = protection.disable(feature)
-    assert result.startswith("re-signed")
-    assert "push protection disabled" in result
+    assert result == "re-signed 1 commit(s); push protection disabled"
 
     # Verify the commit is now signed
     signed_sha = _run(feature, "rev-parse", "HEAD").stdout.strip()
@@ -226,6 +225,9 @@ def test_disable_resigns_before_removing_guard(signed_repo: tuple[Path, Path, Pa
 
     # Verify the marker is gone
     assert not signing._effective_true(feature, signing.SIGNING_DEFERRED_KEY)
+
+    # A real push to origin succeeds once the guard is gone
+    _run(feature, "push", "origin", "feat-FEAT-999-x")
 
 
 def test_disable_keeps_guard_when_resign_fails(signed_repo: tuple[Path, Path, Path]) -> None:

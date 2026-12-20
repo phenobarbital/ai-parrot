@@ -48,6 +48,13 @@ def _set(wt: Path, *args: str) -> None:
         raise SyncError(EXIT_TARGET, f"git config {' '.join(args)} failed: {proc.stderr.strip()}")
 
 
+def _unset(wt: Path, key: str) -> None:
+    """Unset one config.worktree key; a key that is not set (git exit 5) is fine."""
+    proc = _git(wt, "config", "--worktree", "--unset-all", key)
+    if proc.returncode not in (0, 5):
+        raise SyncError(EXIT_TARGET, f"cannot unset worktree {key}: {proc.stderr.strip()}")
+
+
 def _commit_tree(wt: Path, args: list[str], message: str, author: dict[str, str]) -> str:
     """Run git commit-tree with the message on stdin and the original author; return the new SHA."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", **author}
@@ -108,7 +115,8 @@ def resign_deferred_commits(wt: Path) -> str | None:
     Raises:
         SyncError: EXIT_TRANSPORT inside a sandbox; EXIT_TARGET when a commit-tree -S fails (no key, locked
             agent), a commit carries an encoding or mergetag header, or update-ref refuses because HEAD moved.
-            On any refusal no ref and no config value has changed.
+            On any of those refusals no ref and no config value has changed. EXIT_TARGET also when restoring
+            the worktree config fails; the marker then stays, so a retry completes the restore.
     """
     if not _effective_true(wt, SIGNING_DEFERRED_KEY):
         return None
@@ -128,8 +136,8 @@ def resign_deferred_commits(wt: Path) -> str | None:
 
     if not commit_lines:
         # No unpushed commits, just restore the config
-        _git(wt, "config", "--worktree", "--unset-all", "commit.gpgsign")
-        _git(wt, "config", "--worktree", "--unset-all", SIGNING_DEFERRED_KEY)
+        _unset(wt, "commit.gpgsign")
+        _unset(wt, SIGNING_DEFERRED_KEY)
         return "re-signed 0 commit(s)"
 
     # Re-sign each commit (config stays until all commits are rebuilt)
@@ -204,7 +212,7 @@ def resign_deferred_commits(wt: Path) -> str | None:
         raise SyncError(EXIT_TARGET, f"cannot move HEAD: {proc.stderr.strip()}")
 
     # Restore the config (only after successful ref move)
-    _git(wt, "config", "--worktree", "--unset-all", "commit.gpgsign")
-    _git(wt, "config", "--worktree", "--unset-all", SIGNING_DEFERRED_KEY)
+    _unset(wt, "commit.gpgsign")
+    _unset(wt, SIGNING_DEFERRED_KEY)
 
     return f"re-signed {len(commit_lines)} commit(s)"

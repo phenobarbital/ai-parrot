@@ -149,6 +149,8 @@ def test_resign_rewrites_only_unpushed_commits(repo) -> None:
     assert dev_sha_after_push == dev_sha_before
     # Get the commits before re-sign
     old_commits = _git(feature, "rev-list", "HEAD").stdout.strip().splitlines()
+    content = ("log", "--topo-order", "--format=%T%x00%an%x00%ae%x00%ad%x00%B%x00")
+    content_before = _git(feature, *content).stdout
     # Re-sign (4 commits: first, second, merge-branch commit, merge commit)
     result = signing.resign_deferred_commits(feature)
     assert result == "re-signed 4 commit(s)"
@@ -172,6 +174,8 @@ def test_resign_rewrites_only_unpushed_commits(repo) -> None:
             # This is a rewritten commit, should have gpgsig
             cat = _git(feature, "cat-file", "commit", commit)
             assert "gpgsig" in cat.stdout
+    # Same trees, authors, author dates and messages
+    assert _git(feature, *content).stdout == content_before
     # The merge commit should have 2 parents
     merge_commit = _git(feature, "rev-parse", "HEAD").stdout.strip()
     parents = _git(feature, "rev-list", "--parents", "-n", "1", merge_commit).stdout.strip().split()
