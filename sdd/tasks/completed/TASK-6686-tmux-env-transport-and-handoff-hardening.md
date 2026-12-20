@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1059 — dev-loop feature launcher fixes 2 (commit signing, worker-slot count, `--env` transport)
 **Spec**: `sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6685
@@ -414,10 +414,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6686
+- Feature: dev-loop-feature-launcher-fixes-2
+- Implementation SHA: f952258dc44af2b4349c77e410eeb8c4a276a47a
+- Closed at (UTC): 2026-12-20T00:52:48+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 156s · Tokens: 2854k/15k |

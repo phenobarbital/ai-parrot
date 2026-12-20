@@ -77,7 +77,7 @@
       "feature_id": "FEAT-1059",
       "feature": "dev-loop-feature-launcher-fixes-2",
       "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -87,8 +87,9 @@
       "parallelism_notes": "depends on TASK-6685: both modify packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py (serialized, no code edge); owns the env-handoff functions and the _launch tmux path, plus test_sdd_launch_env.py",
       "assigned_to": null,
       "started_at": "2026-12-20T00:23:11+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6686-tmux-env-transport-and-handoff-hardening.md"
+      "completed_at": "2026-12-20T00:52:48+00:00",
+      "file": "sdd/tasks/completed/TASK-6686-tmux-env-transport-and-handoff-hardening.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6687",
