@@ -41,7 +41,7 @@
       "feature_id": "FEAT-1065",
       "feature": "repl-worker-fs-isolation-fixes",
       "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -49,8 +49,9 @@
       "parallelism_notes": "No dependency: first task; edits fs_isolation.py, worker.py, registry.py and test_fs_isolation.py.",
       "assigned_to": null,
       "started_at": "2026-12-20T10:53:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6696-fs-isolation-app-root-grants.md"
+      "completed_at": "2026-12-20T11:21:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6696-fs-isolation-app-root-grants.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6697",
