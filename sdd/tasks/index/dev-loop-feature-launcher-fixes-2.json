@@ -1,0 +1,135 @@
+{
+  "feature": "dev-loop-feature-launcher-fixes-2",
+  "feature_id": "FEAT-1059",
+  "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-20T00:20:50Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/sdd/test_worktree_signing.py",
+          "tests/sdd_scripts/test_worktree_push_protection.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_launch.py",
+          "packages/ai-parrot/tests/sdd/test_sdd_launch_env.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:e780f9c5f0f7eca7ab0ea86f764e23f8768e9fe8454a0769e86291a2c3a7cd6d"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6684",
+      "slug": "worktree-commit-signing",
+      "title": "Worktree commit-signing module and re-sign in push-protection disable",
+      "feature_id": "FEAT-1059",
+      "feature": "dev-loop-feature-launcher-fixes-2",
+      "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: creates worktree_signing.py and its test file, and is the only task touching worktree_push_protection.py and tests/sdd_scripts/test_worktree_push_protection.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6684-worktree-commit-signing.md"
+    },
+    {
+      "id": "TASK-6685",
+      "slug": "worker-sessions-registered-worktrees",
+      "title": "Count worker sessions rooted in any registered worktree",
+      "feature_id": "FEAT-1059",
+      "feature": "dev-loop-feature-launcher-fixes-2",
+      "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "no dependency: first of the feature_launcher.py tasks (lowest id); edits _worktree_paths/_existing_session/live_worker_sessions and test_sdd_launch.py, no code edge to TASK-6684",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6685-worker-sessions-registered-worktrees.md"
+    },
+    {
+      "id": "TASK-6686",
+      "slug": "tmux-env-transport-and-handoff-hardening",
+      "title": "tmux env transport fixes and env-handoff hardening",
+      "feature_id": "FEAT-1059",
+      "feature": "dev-loop-feature-launcher-fixes-2",
+      "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6685"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6685: both modify packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py (serialized, no code edge); owns the env-handoff functions and the _launch tmux path, plus test_sdd_launch_env.py",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6686-tmux-env-transport-and-handoff-hardening.md"
+    },
+    {
+      "id": "TASK-6687",
+      "slug": "launcher-defers-commit-signing",
+      "title": "Defer commit signing in the worker worktree at launch",
+      "feature_id": "FEAT-1059",
+      "feature": "dev-loop-feature-launcher-fixes-2",
+      "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6684",
+        "TASK-6686"
+      ],
+      "parallel": true,
+      "parallelism_notes": "depends on TASK-6684: imports worktree_signing.defer_signing (packages/ai-parrot/src/parrot/sdd/scripts/worktree_signing.py); depends on TASK-6686: both modify feature_launcher.py _launch and test_sdd_launch_env.py (TASK-6685 shares test_sdd_launch.py, reached through TASK-6686)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6687-launcher-defers-commit-signing.md"
+    },
+    {
+      "id": "TASK-6688",
+      "slug": "documentation-claude-native-sandbox",
+      "title": "Documentation — claude-native-sandbox.md (commit signing, desktop metadata, handoff, tmux minimum)",
+      "feature_id": "FEAT-1059",
+      "feature": "dev-loop-feature-launcher-fixes-2",
+      "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6684",
+        "TASK-6686",
+        "TASK-6687"
+      ],
+      "parallel": true,
+      "parallelism_notes": "documents behaviour created by TASK-6684 (worktree_signing / disable re-sign), TASK-6686 (desktop metadata, PATH/HOME restore, handoff parent check) and TASK-6687 (launch deferral line); TASK-6686 and TASK-6687 also modify test_sdd_launch_env.py, which this task edits (test_worker_environment_techwiki)",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6688-documentation-claude-native-sandbox.md"
+    }
+  ]
+}
