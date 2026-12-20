@@ -1073,7 +1073,8 @@ print("Use 'execution_results' dict to store intermediate results.")
             # Private workers are confined by Landlock (fail closed: a worker
             # that cannot be confined never reports ready) and run in their
             # own exclusive output directory, never the shared report dir.
-            private_dir = self._allocate_private_output_dir()
+            # A dropped pool (failed reset) is rebuilt in the directory this instance already owns.
+            private_dir = getattr(self, "_private_output_dir", None) or self._allocate_private_output_dir()
             self._private_output_dir = private_dir
             self._worker_pool = WorkerPool(
                 config=self._worker_config.model_copy(update={"fs_isolation": True, "chdir_to_output": True}),

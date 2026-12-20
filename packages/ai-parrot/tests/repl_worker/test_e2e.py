@@ -298,3 +298,23 @@ def test_private_output_dir_creation_failure_is_refused(repl_output_dir):
     occupied.mkdir(parents=True)
     with pytest.raises(RuntimeError, match="cannot create private REPL output directory"):
         tool._allocate_private_output_dir()
+
+
+async def test_private_pool_reacquisition_reuses_the_output_dir(real_worker_config, repl_output_dir):
+    """A dropped pool reference (failed semantic reset) re-acquires a pool in the SAME private directory."""
+    tool = PythonPandasTool(report_dir=str(repl_output_dir), worker_config=real_worker_config)
+    clone = tool.create_session_clone()
+    pools = []
+    try:
+        for instance in (tool, clone):
+            pools.append(await instance._acquire_worker_pool())
+            first_dir = instance._private_output_dir
+            instance._drop_semantic_worker_references()
+            pools.append(await instance._acquire_worker_pool())
+            assert instance._private_output_dir == first_dir
+        assert tool._private_output_dir != clone._private_output_dir
+    finally:
+        for pool in pools:
+            await pool.shutdown()
+        await clone.aclose()
+        await tool.aclose()
