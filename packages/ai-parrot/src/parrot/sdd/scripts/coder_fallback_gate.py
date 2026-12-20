@@ -52,7 +52,7 @@ RAW_DENY_PATTERNS: tuple[str, ...] = (
 #: Programs Bash may run with any arguments before the engine answers; they write only through redirections.
 PRE_ENGINE_PROGRAMS: frozenset[str] = frozenset(
     "printenv sleep echo printf true false test [ pwd basename dirname realpath readlink which wc cat head tail ls "
-    "stat cut tr diff cmp grep jq".split()
+    "stat cut tr diff cmp grep jq date".split()
 )
 #: Read-only git subcommands; ``branch --show-current`` and ``worktree list [--porcelain]`` are allowed separately.
 PRE_ENGINE_GIT: tuple[str, ...] = (
@@ -80,8 +80,6 @@ PRE_ENGINE_PARROT: tuple[tuple[str, str, str], ...] = (
 )
 #: The worker prompt's execution-id command: the only ``python -c`` allowed before the engine answers.
 UUID_ONE_LINERS: tuple[str, ...] = (
-    "import uuid; print(uuid.uuid4())",
-    "import uuid;print(uuid.uuid4())",
     "import uuid; print(uuid.uuid4())",
     "import uuid;print(uuid.uuid4())",
 )
@@ -306,6 +304,70 @@ def _fail_closed(exc: BaseException) -> dict[str, Any]:
     return _deny(f"coder fallback gate could not verify the engine state ({type(exc).__name__}: {exc})")
 
 
+def _scan_quotes(command: str) -> tuple[str, str | None]:
+    """Walk ``command`` once, tracking bash quoting; return a masked copy and a short reason or ``None``.
+
+    The mask replaces every character of ``();<>|&`` that is quoted or escaped by ``_``, and leaves every other
+    character unchanged. The reason is ``None`` unless an unquoted ``$`` is followed by a quote, or by a letter,
+    digit, ``_``, ``{``, ``[``, ``@``, ``*``, ``#``, ``?``, ``$``, ``!`` or ``-`` (an expansion), or an unquoted ``{`` (brace
+    expansion). ``$`` inside single quotes and ``grep 'x$' f`` / ``grep "x$" f`` stay allowed.
+    """
+    masked: list[str] = []
+    i = 0
+    in_single = False
+    in_double = False
+    expansion_followers = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_[{@*#?$!-"
+    while i < len(command):
+        c = command[i]
+        if in_single:
+            # Everything literal up to the next quote; quoted operators are masked.
+            if c == "'":
+                in_single = False
+                masked.append(c)
+            else:
+                masked.append("_" if c in _OPERATOR_CHARS else c)
+        elif in_double:
+            if c == '"':
+                in_double = False
+                masked.append(c)
+            elif c == "\\" and i + 1 < len(command):
+                # In double quotes, backslash escapes the next character.
+                masked.append("_")
+                masked.append("_")
+                i += 1
+            elif c == "$" and i + 1 < len(command) and command[i + 1] in expansion_followers:
+                return "".join(masked) + command[i:], f"expansion ${command[i + 1]}"
+            else:
+                # A '$' not starting an expansion (e.g. "x$", "a$|b") is literal.
+                masked.append("_" if c in _OPERATOR_CHARS else c)
+        else:
+            if c == "'":
+                in_single = True
+                masked.append(c)
+            elif c == '"':
+                in_double = True
+                masked.append(c)
+            elif c == "\\" and i + 1 < len(command):
+                # An unquoted backslash escapes the next character.
+                masked.append("_")
+                masked.append("_")
+                i += 1
+            elif c == "$":
+                if i + 1 < len(command) and command[i + 1] in "'\"":
+                    return "".join(masked) + command[i:], f"unquoted ${command[i + 1]!r} quoting"
+                if i + 1 < len(command) and command[i + 1] in expansion_followers:
+                    return "".join(masked) + command[i:], f"expansion ${command[i + 1]}"
+                # A '$' followed by space or end (or anything else) is literal.
+                masked.append(c)
+            elif c == "{":
+                return "".join(masked) + command[i:], "brace expansion {"
+            else:
+                # Unquoted operators stay unchanged; every other character too.
+                masked.append(c)
+        i += 1
+    return "".join(masked), None
+
+
 def _tokens(command: str) -> list[str]:
     """Split ``command`` into words and operator tokens, quotes removed; ``ValueError`` on unbalanced quotes."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -314,23 +376,25 @@ def _tokens(command: str) -> list[str]:
     return list(lexer)
 
 
-def _simple_commands(tokens: Sequence[str]) -> tuple[list[_SimpleCommand], str | None]:
+def _simple_commands(tokens: Sequence[str], shape: Sequence[str]) -> tuple[list[_SimpleCommand], str | None]:
     """Group tokens into ``(argv, redirections)`` per simple command; the second item names a refused operator."""
     commands: list[_SimpleCommand] = [([], [])]
     index = 0
     while index < len(tokens):
         token = tokens[index]
-        following = tokens[index + 1] if index + 1 < len(tokens) else ""
-        if token in _SEPARATORS:
+        shape_token = shape[index]
+        next_shape = shape[index + 1] if index + 1 < len(shape) else ""
+        if shape_token in _SEPARATORS:
             commands.append(([], []))
-        elif token.isdigit() and following in _REDIRECTS:
+        elif token.isdigit() and next_shape in _REDIRECTS:
             pass  # a file-descriptor number: shlex cannot tell "2>" from "2 >"
-        elif token in _REDIRECTS:
-            if not following or set(following) <= _OPERATOR_CHARS:
+        elif shape_token in _REDIRECTS:
+            target = tokens[index + 1] if index + 1 < len(tokens) else ""
+            if not target or (next_shape and set(next_shape) <= _OPERATOR_CHARS):
                 return [], f"redirection {token!r} without a target"
-            commands[-1][1].append((token, following))
+            commands[-1][1].append((token, target))
             index += 1
-        elif token and set(token) <= _OPERATOR_CHARS:
+        elif shape_token and set(shape_token) <= _OPERATOR_CHARS:
             return [], f"shell operator {token!r}"
         else:
             commands[-1][0].append(token)
@@ -379,8 +443,6 @@ def _program_violation(argv: Sequence[str]) -> str | None:
     name, args = argv[0], list(argv[1:])
     if _ASSIGNMENT_RE.match(name):
         return f"variable assignment {name.split('=', 1)[0]}="
-    if name in PRE_ENGINE_PROGRAMS:
-        return None
     if name == "cd":
         return None if len(args) <= 1 else "cd with more than one argument"
     if name == "git":
@@ -392,13 +454,35 @@ def _program_violation(argv: Sequence[str]) -> str | None:
             code = args[1] if len(args) > 1 else ""
             return None if code in UUID_ONE_LINERS else f"{name} -c ..."
         return f"{name} ..."
-    if name == "find":
-        return next((f"find {a}" for a in args if a in _FIND_ACTIONS), None)
+    if name == "date":
+        hit = next(
+            (a for a in args if (_short_has(a, "s") and not a.startswith("-I")) or _long_prefix(a, "--set")),
+            None,
+        )
+        return None if hit is None else f"date {hit}"
     if name == "sort":
-        return next((f"sort {a}" for a in args if _short_has(a, "o") or _long_prefix(a, "--output")), None)
-    if name == "rg" or name == "ripgrep":
-        return next((f"{name} {a}" for a in args if _long_prefix(a, "--pre")), None)
-    return f"{name}"
+        write_options = ("--output", "--compress-program")
+        hit = next((a for a in args if _short_has(a, "o") or any(_long_prefix(a, o) for o in write_options)), None)
+        return None if hit is None else f"sort {hit}"
+    if name == "find":
+        hit = next((a for a in args if a in _FIND_ACTIONS), None)
+        return None if hit is None else f"find {hit}"
+    if name == "rg":
+        hit = next(
+            (
+                a
+                for a in args
+                if a == "--pre"
+                or a.startswith("--pre=")
+                or a == "--hostname-bin"
+                or a.startswith("--hostname-bin=")
+            ),
+            None,
+        )
+        return None if hit is None else f"rg {hit}"
+    if name in PRE_ENGINE_PROGRAMS:
+        return None
+    return f"{name!r} is not allowed before the engine answers"
 
 
 def _redirect_violation(operator: str, target: str, *, root: Path, cwd: Path, has_cd: bool) -> str | None:
@@ -445,10 +529,16 @@ def bash_violation(command: str, *, root: Path, cwd: Path) -> str | None:
     construct = next((c for c in _OPAQUE_CONSTRUCTS if c in command), None)
     if construct is not None:
         return f"{construct!r} (a substitution, heredoc or multi-line command)"
+    masked, reason = _scan_quotes(command)
+    if reason is not None:
+        return reason
     tokens = _tokens(command)
+    shape = _tokens(masked)
+    if len(tokens) != len(shape):
+        raise ValueError(f"quote scan produced {len(shape)} tokens, expected {len(tokens)}")
     if any(token.startswith("#") for token in tokens):
         return "a comment"
-    commands, problem = _simple_commands(tokens)
+    commands, problem = _simple_commands(tokens, shape)
     if problem is not None:
         return problem
     has_cd = any(argv[:1] == ["cd"] for argv, _ in commands)

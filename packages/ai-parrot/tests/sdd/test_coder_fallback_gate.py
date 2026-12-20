@@ -59,6 +59,18 @@ DENIED_BASH = [
     "echo x >packages/a.py",
     "echo x 1>packages/a.py",
     "git grep -Ocat x",
+    "find . ';' true -fprint packages/a.py",
+    "echo $'\\'' > packages/a.py # '",
+    "find . ${Z:--fprint} packages/a.py",
+    "find . -{fprint,packages/a.py}",
+    "find . '|' true -delete",
+    "find . \\; true -delete",
+    "echo \"$HOME\"",
+    "sort --compress-program=sh sdd/x",
+    "rg --hostname-bin=sh x",
+    "ripgrep x",
+    "date -s 2020-01-01",
+    "date --set=2020-01-01",
 ]
 ALLOWED_BASH = [
     "git status",
@@ -71,6 +83,8 @@ ALLOWED_BASH = [
     "git rev-parse --show-toplevel && git branch --show-current",
     "ls -la sdd/tasks",
     "grep -n x packages/a.py",
+    "grep -n 'x$' packages/a.py",
+    "echo 'a|b' | head -1",
     "jq .tasks sdd/tasks/index/x.json > /dev/null 2>&1",
     "jq . sdd/tasks/index/x.json > sdd/tasks/index/x.json.tmp",
     "cat x | head -5",
@@ -80,6 +94,8 @@ ALLOWED_BASH = [
     "git log --oneline -3 origin/dev",
     "sleep 15 && printenv PARROT_SDD_CODER_PREFLIGHT",
     "echo ''",
+    "date -u +%Y-%m-%dT%H:%M:%S+00:00",
+    "date -Iseconds",
 ]
 
 
