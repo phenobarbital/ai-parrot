@@ -2,15 +2,19 @@
 import asyncio
 import contextvars
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from yarl import URL
 
 from parrot.auth.context import UserContext
 from parrot.bots.abstract import AbstractBot
+from parrot.handlers.csp import build_report_csp_headers
 from parrot.manager import manager as manager_module
 from parrot.manager.manager import AgentReloadError, BotManager, ScopedBotBuildError
 from parrot.manager.scoped import ScopedBotCache, ScopedBotLimitError
@@ -85,6 +89,113 @@ def stub_bot_factory():
         return bm
 
     return _make
+
+
+_EXISTING_CSP = "default-src 'self'"
+_HOSTILE_HTML = "<script>fetch('/api/v1/agents', {credentials: 'include'})</script>"
+
+
+@pytest.fixture
+async def report_client(stub_bot_factory, tmp_path: Path) -> AsyncIterator[TestClient]:
+    """Real aiohttp static serving with the manager's REPL hooks bound."""
+    for relative in (
+        "reports/python_repl/chart.html",
+        "reports/repl_sessions/abc/chart.HTM",
+        "reports/page.xhtml",
+        "reports/data.json",
+        "reports-public/page.html",
+        "page.html",
+    ):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_HOSTILE_HTML)
+
+    async def existing_policy(request: web.Request, response: web.StreamResponse) -> None:
+        response.headers["Content-Security-Policy"] = _EXISTING_CSP
+
+    app = web.Application()
+    app.on_response_prepare.append(existing_policy)
+    stub_bot_factory()._bind_repl_registry(app)
+    app.router.add_static("/static/", tmp_path)
+    async with TestClient(TestServer(app)) as client:
+        yield client
+
+
+def _assert_sandboxed(response: Any) -> None:
+    existing, policy = response.headers.getall("Content-Security-Policy")
+    assert existing == _EXISTING_CSP
+    directives = dict(part.strip().partition(" ")[::2] for part in policy.split(";"))
+    assert directives["sandbox"] == "allow-scripts"
+    assert "allow-same-origin" not in policy
+    for name in ("default-src", "connect-src", "object-src", "base-uri", "form-action"):
+        assert directives[name] == "'none'"
+    assert "'unsafe-inline'" in directives["script-src"]
+    assert "'self'" not in policy
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+
+
+def _assert_untouched(response: Any) -> None:
+    assert response.headers.getall("Content-Security-Policy") == [_EXISTING_CSP]
+    assert "Referrer-Policy" not in response.headers
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/static/reports/python_repl/chart.html",
+        "/static/reports/repl_sessions/abc/chart.HTM",
+        "/static/reports/page.xhtml",
+        "/static/reports/python_repl/chart%2Ehtml?v=1",
+        "/static/reports-public/%2E%2E/reports/python_repl/chart.html",
+    ],
+)
+async def test_report_html_is_served_in_an_opaque_origin_sandbox(report_client: TestClient, url: str) -> None:
+    async with report_client.get(URL(url, encoded=True)) as response:
+        assert response.status == 200
+        assert await response.text() == _HOSTILE_HTML
+        _assert_sandboxed(response)
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Range": "bytes=0-5"}, 206),
+        ({"Range": "bytes=9999-"}, 416),
+        ({"If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"}, 304),
+    ],
+)
+async def test_partial_and_conditional_report_responses_stay_sandboxed(
+    report_client: TestClient, headers: dict, status: int
+) -> None:
+    async with report_client.get("/static/reports/python_repl/chart.html", headers=headers) as response:
+        assert response.status == status
+        _assert_sandboxed(response)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["/static/page.html", "/static/reports-public/page.html", "/static/reports/data.json"],
+)
+async def test_unrelated_static_responses_keep_their_policy(report_client: TestClient, url: str) -> None:
+    async with report_client.get(url) as response:
+        assert response.status == 200
+        _assert_untouched(response)
+
+
+def test_report_policy_allows_the_hosts_the_chart_renderers_reference() -> None:
+    altair = pytest.importorskip("altair")
+    folium = pytest.importorskip("folium")
+    policy = build_report_csp_headers()["Content-Security-Policy"]
+    frame = pd.DataFrame({"a": [1], "b": [2]})
+    documents = [
+        altair.Chart(frame).mark_bar().encode(x="a:Q", y="b:Q").to_html(),
+        folium.Map(location=[0, 0]).get_root().render(),
+    ]
+    for document in documents:
+        origins = set(re.findall(r'(?:<script[^>]*?src|<link[^>]*?href)="(https://[^/"]+)', document))
+        assert origins
+        assert origins <= set(policy.replace(";", " ").split())
 
 
 class _StubMeta:
