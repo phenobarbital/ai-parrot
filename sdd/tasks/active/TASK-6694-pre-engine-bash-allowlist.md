@@ -35,6 +35,48 @@ session (self-implementation, `lint apply`), stop and hand it to the host. Do no
 
 ---
 
+## Review findings on attempt 1 (MANDATORY — this is the remaining work of this task)
+
+Attempt 1 is already merged: `bash_violation` and its tests exist and pass. **Do not rewrite them.** The review
+confirmed that the delivered allowlist can be bypassed. Fix exactly the items below in the two listed files. Where
+this section is stricter than the blueprint or the spec, this section wins.
+
+Confirmed with real bash (each returned `None` from `bash_violation` and created `packages/a.py`):
+
+1. `find . ';' true -fprint packages/a.py` — the quoted `;` is read as a command separator.
+2. `echo $'\'' > packages/a.py # '` — `shlex` does not know ANSI-C quoting, so the redirect is hidden.
+3. `find . ${Z:--fprint} packages/a.py` — an expansion (or `{a,b}` brace expansion) smuggles in a refused option.
+
+### Required changes
+
+A. Add `_scan_quotes(command: str) -> tuple[str, str | None]`. It walks the command once, tracking bash quoting:
+   unquoted; single quotes (everything literal up to the next `'`); double quotes (`\` escapes the next character);
+   unquoted `\` escapes the next character. It returns:
+   - a *masked* copy of the same length, where every character of `();<>|&` that is quoted or escaped is replaced by
+     `_`, and every other character is unchanged;
+   - a short reason, or `None`: `$` directly followed by `'` or `"` while **unquoted**; `$` followed by a letter,
+     digit, `_`, `{`, `[`, `@`, `*`, `#`, `?`, `$`, `!` or `-` while unquoted or inside double quotes (an expansion);
+     or an unquoted `{` (brace expansion). `$` inside single quotes and `grep 'x$' f` / `grep "x$" f` stay allowed.
+B. In `bash_violation`, after the opaque-construct check: deny the scan's reason. Then tokenise both strings,
+   `tokens = _tokens(command)` and `shape = _tokens(masked)`; raise `ValueError` if their lengths differ.
+   `_simple_commands(tokens, shape)` decides what is a separator, redirection or other operator from `shape[i]` only
+   (including "the next token is an operator, so there is no target"), and takes words and targets from `tokens[i]`.
+C. `sort`: also deny `--compress-program` (use `_long_prefix`).
+D. `rg`: also deny `--hostname-bin` (it runs a program). Remove `ripgrep`: it is not an allowlisted program.
+E. `date`: the spec allows it without `-s` / `--set…`, and it is missing. Allow it; deny a long prefix of `--set`
+   and a short cluster containing `s` that does not start with `-I`.
+F. `UUID_ONE_LINERS` lists each string twice; keep the two distinct strings.
+
+### Required tests
+
+Add to the denied matrix: the three commands above, `find . -{fprint,packages/a.py}`, `find . '|' true -delete`,
+`find . \; true -delete`, `echo "$HOME"`, `sort --compress-program=sh sdd/x`, `rg --hostname-bin=sh x`, `ripgrep x`,
+`date -s 2020-01-01`, `date --set=2020-01-01`.
+Add to the allowed matrix: `grep -n ';' packages/a.py`, `grep -n 'x$' packages/a.py`, `echo 'a|b' | head -1`,
+`date -u +%Y-%m-%dT%H:%M:%S+00:00`, `date -Iseconds`.
+
+---
+
 ## Scope
 
 - Replace the `FALLBACK_COMMANDS` / `FALLBACK_SCRIPTS` constants with the pre-engine constants: `RAW_DENY_PATTERNS`,
