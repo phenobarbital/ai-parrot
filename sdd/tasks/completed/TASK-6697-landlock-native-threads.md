@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1065 — REPL worker filesystem isolation fixes (app root grants, unconfined native threads)
 **Spec**: `sdd/specs/repl-worker-fs-isolation-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6696
@@ -419,10 +419,17 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**: <session or agent ID>
-**Date**: YYYY-MM-DD
-**Notes**: What was implemented, any deviations from scope, issues encountered.
+- Task: TASK-6697
+- Feature: repl-worker-fs-isolation-fixes
+- Implementation SHA: be555816a9658500776451a322691aac5f3ba55f
+- Closed at (UTC): 2026-12-20T11:49:50+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| lint_residual | 1 residual finding reported by the engine; no errors |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 670s · Tokens: n/a |
+| validation | merge tier: 182 passed, 0 skipped, 2 targets cached, exit 0 |

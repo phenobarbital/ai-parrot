@@ -60,7 +60,7 @@
       "feature_id": "FEAT-1065",
       "feature": "repl-worker-fs-isolation-fixes",
       "spec": "sdd/specs/repl-worker-fs-isolation-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -70,8 +70,9 @@
       "parallelism_notes": "Depends on TASK-6696: both modify fs_isolation.py (restrict_filesystem) and test_fs_isolation.py, and this task extends the _ISOLATION_CHILD script and _run_isolation_child helper TASK-6696 creates; owns handle.py alone.",
       "assigned_to": null,
       "started_at": "2026-12-20T10:53:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6697-landlock-native-threads.md"
+      "completed_at": "2026-12-20T11:49:50+00:00",
+      "file": "sdd/tasks/completed/TASK-6697-landlock-native-threads.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6698",
