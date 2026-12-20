@@ -167,6 +167,24 @@ issue:2f5250bd0ac7 (a), (b), (c, Bash path)
        `cd`, and `os.path.realpath(Path(cwd) / target)` lies under `os.path.realpath(root / "sdd")`. `cwd` is the payload
        cwd, and an absolute target is used as is.
      - Everything else denies.
+  7. **Review of TASK-6695 (0.3).** Each of these was reproduced by the codex or Claude review of `670e78d0df`:
+     - `parrot`: each `PRE_ENGINE_PARROT` command takes only its own flags, `PRE_ENGINE_PARROT_FLAGS` (preflight:
+       `--json`, `--timeout`, `--worktree`; worktree root: `--root`; lint check: `--worktree`, `--base`, `--path`,
+       `--deadline-s`), written out in full (argparse also takes `--work`). A value may not start with `-`, and a
+       `--worktree` value must resolve to the root: `coder preflight --worktree <path>` starts the MCP server named in
+       that checkout's `.mcp.json`.
+     - A file-descriptor number is ASCII digits only: `"²".isdigit()` is true in Python, and bash wrote `>& ²` to a
+       file named `²`.
+     - An unquoted tilde (`~` at the start of a word, after `=` or after `:`) denies: `git -C ~+/..` is the root as
+       text but its parent in bash.
+     - `diff -l` / `--paginate` denies (it runs `pr`); `sort -T` / `--temporary-directory` denies (temporary
+       files outside `sdd/`).
+     - `git`: `--help` (starts the manual viewer), `--ext-diff` and `--textconv` (run configured commands) deny,
+       GNU abbreviations included.
+  8. **File tools (0.3).** While the gate is active, a Write/Edit/MultiEdit/NotebookEdit target that is git metadata or
+     git configuration denies: a path at or through a `.git` entry, a `.gitconfig` file or anything under
+     `.config/git/`, checked on the path as given and as resolved. A planted `commondir`, `core.fsmonitor` or
+     `diff.external` would otherwise run through the allowed `git status` / `git diff`.
 - `packages/ai-parrot/tests/sdd/test_coder_fallback_gate.py`: add the M2 tests in §4. In `test_bash_allowed`, the case
   `"echo 'parrot sdd task close'"` moves to the denied cases; the raw backstop refuses it by design.
 
@@ -200,9 +218,12 @@ answered.
 - `coder_fallback_gate.py`: `SHELL_TOOLS = ("Bash", "Monitor")`, so a Monitor `command` is judged by `bash_violation`
   (a `ws` Monitor carries no command and is allowed). `SUBAGENT_TOOLS = ("Agent",)` is denied until a valid engine
   mark exists.
-- `.claude/agents/sdd-worker.md` and its packaged `_assets` copy (`check_asset_sync.py --write`): a second PreToolUse
-  entry `matcher: "Monitor|Agent"` that runs only the coder-gate hook line. It is a separate entry because the shared
-  worktree guard treats every tool other than Bash and Monitor as a file tool and denies a call without `file_path`.
+- `.claude/agents/sdd-worker.md` and its packaged `_assets` copy (`check_asset_sync.py --write`): Monitor joins the
+  guarded entry `matcher: "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit"` (worktree guard, then gate), as in the
+  launcher's session settings (`native_claude_sandbox.py`), and a second PreToolUse entry `matcher: "Agent"` runs only
+  the coder-gate hook line. Agent needs its own entry because the shared worktree guard treats every tool other than
+  Bash and Monitor as a file tool and denies a call without `file_path`. (0.3: the 0.2 `Monitor|Agent` entry left
+  Monitor commands without the guard.) A `ws` Monitor carries no command: the gate allows it, the guard denies it.
 
 ## 4. Test specification
 
@@ -224,7 +245,9 @@ explicit `environ` mappings. No subprocess other than `git`; every test is herme
 | inactive and unlocked | M2 | with the gate inactive, or after a valid engine mark, every denied command above returns `{}` |
 | unbalanced quote | M2 | still fails closed with "could not verify" (existing test, unchanged) |
 | 0.2 bypasses | M2 | denied: C1-C6 of issue:2e87824c98f9 (`printf -v` / `test -v`, a `HOME` override, `git grep -lO…`, unquoted globs, `find`, `rg`), `git -C sdd/r status`, and `git` / `parrot` / `python3 -c` after `cd` or from a cwd under `sdd/`; allowed: quoted or escaped globs, `printf -- -v`, `git log HEAD~3`, `git -C <root>` from `sdd/` |
-| Monitor and Agent | M3 | a Monitor `command` is judged like Bash, a `ws` Monitor is allowed, Agent is denied until a valid mark; the frontmatter carries the `Monitor|Agent` entry with only the gate line |
+| 0.3 review bypasses | M2 | denied: `parrot sdd coder preflight --worktree <outside>` / `--work=` / `--json=1`, `lint check --worktree <outside>`, an unknown parrot flag, `>& ²`, `git -C ~+/.. status`, `cat ~/x`, `diff -l` / `--paginate`, `sort -T` / `--temporary-directory`, `git log --help`, `git diff --ext-diff`, `git log -p --textconv`; allowed: preflight / lint check with `--worktree <root>`, `worktree root --root <path>`, `>&2`, quoted `~`, `diff -u`, `sort -k2`, `git diff --no-ext-diff` |
+| git metadata | M2 | a Write to a `.git/…/commondir`, a repository `.git/config`, a `.gitconfig`, `.config/git/config`, a nested `sdd/r/.git/config` or `<root>/.git` denies while active and returns `{}` inactive; a plain file outside the root is unaffected |
+| Monitor and Agent | M3 | a Monitor `command` is judged like Bash, a `ws` Monitor is allowed, Agent is denied until a valid mark; the frontmatter puts Monitor in the guarded entry and gives `Agent` an entry with only the gate line (0.3) |
 
 ### Validation Contract
 
@@ -249,7 +272,8 @@ module (frontmatter matcher pin) and must stay green.
 - [ ] Every Bash denial names the offending construct and what is allowed before the engine answers.
 - [ ] (0.2) The six bypasses of issue:2e87824c98f9 are refused, and git, parrot and python run only from the root in a command without `cd`.
 - [ ] (0.2) While the gate is active, a Monitor command is judged like Bash and an Agent call is refused (issue:0ec48d1391e6).
-- [ ] No new dependency; no change to `native_claude_sandbox.py`, `installer.py` or `cli.py`. `.claude/agents/sdd-worker.md` and its packaged copy change only by the `Monitor|Agent` entry of 0.2.
+- [ ] (0.3) The review bypasses of M2 rule 7 are refused, file tools cannot write git metadata or configuration while the gate is active, and Monitor commands get the worktree guard as well as the gate.
+- [ ] No new dependency; no change to `native_claude_sandbox.py`, `installer.py` or `cli.py`. `.claude/agents/sdd-worker.md` and its packaged copy change only by the M3 matcher entries (0.3).
 
 ## 6. Codebase contract
 
@@ -298,3 +322,4 @@ No new packages. Risks:
 |---|---|---|---|
 | 0.1 | 2026-12-20 | agent:sdd-fix:9040ec96 | From issue:2f5250bd0ac7 (/sdd-fix, `fixgroup:f0549a702a89`); adds the frozen-root fix found while writing it |
 | 0.2 | 2026-12-20 | agent:sdd-fix:9040ec96 | issue:2e87824c98f9 (six allowlist bypasses found by the TASK-6694 review) and issue:0ec48d1391e6 (Monitor and Agent): unquoted globs, `printf` / `test` variable rules, git / parrot / python only from the root, `find` / `rg` / `git grep` dropped, M3 (TASK-6695) |
+| 0.3 | 2026-12-20 | agent:sdd-fix:9040ec96 | Codex and Claude review of TASK-6695 (`670e78d0df`): M2 rules 7-8 (exact parrot flags, ASCII descriptor numbers, tilde, `diff -l`, `sort -T`, git `--help` / `--ext-diff` / `--textconv`, git metadata writes) and Monitor in the guarded M3 entry |

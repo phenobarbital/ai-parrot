@@ -1,7 +1,7 @@
 # TASK-6695: Close the pre-engine allowlist bypasses and gate Monitor and Agent
 
 **Feature**: FEAT-1064 — Harden the sdd-worker coder fallback gate (Bash writes, command matcher, mark forgery)
-**Spec**: `sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md` (§3 M2 rules marked 0.2, §3 M3)
+**Spec**: `sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md` (§3 M2 rules marked 0.2 and 0.3, §3 M3)
 **Status**: in-progress
 **Priority**: critical
 **Estimated effort**: M (2-4h)
@@ -44,8 +44,12 @@ native-sandbox control files, so this task is implemented from the host.
   from the payload cwd, and require that directory to be the root and the command to have no `cd`.
 - `_evaluate`: `SHELL_TOOLS = ("Bash", "Monitor")` (a Monitor `command` goes through `bash_violation`) and
   `SUBAGENT_TOOLS = ("Agent",)` (denied until a valid engine mark).
-- `.claude/agents/sdd-worker.md`: a second PreToolUse entry `matcher: "Monitor|Agent"` running only the coder-gate
-  line; `scripts/sdd/check_asset_sync.py --write` refreshes the packaged copy.
+- `.claude/agents/sdd-worker.md`: Monitor joins the guarded `Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit` entry, and a
+  second PreToolUse entry `matcher: "Agent"` runs only the coder-gate line (review fix: the first `Monitor|Agent` entry
+  left Monitor without the guard); `scripts/sdd/check_asset_sync.py --write` refreshes the packaged copy.
+- Review fixes (spec 0.3, M2 rules 7-8): exact parrot flags with `--worktree` pinned to the root, ASCII-only
+  descriptor numbers, unquoted tilde, `diff -l`, `sort -T`, git `--help` / `--ext-diff` / `--textconv`, and no
+  file-tool writes to git metadata or configuration while the gate is active.
 - Spec 0.2 (§3 M2 marked rules, §3 M3, §4 row, §5 criteria, revision history).
 - Tests for every case above, and the frontmatter pin in `test_worker_prompt_orchestrator.py`.
 
@@ -93,7 +97,10 @@ Verified on the feature branch at `9e8cca4c21`:
 - [x] git, parrot and python are denied from a cwd under `sdd/` and after `cd`; `git -C <root>` from `sdd/` is allowed.
 - [x] A Monitor command is judged like Bash; a `ws` Monitor is allowed; Agent is denied until a valid engine mark.
 - [x] The worker prompt's pre-engine commands still pass (`ALLOWED_BASH` unchanged plus quoted-glob cases).
-- [x] `sdd-worker.md` carries the `Monitor|Agent` entry with only the gate line; `check_asset_sync.py --check` passes.
+- [x] `sdd-worker.md` puts Monitor in the guarded entry and gives `Agent` an entry with only the gate line;
+  `check_asset_sync.py --check` passes.
+- [x] (0.3) Every command of the codex and Claude review of `670e78d0df` is denied, and a file-tool write to git
+  metadata or configuration is denied while the gate is active.
 
 ---
 
@@ -117,7 +124,10 @@ Run from the worktree with `PYTHONPATH=packages/ai-parrot/src`. The packaged age
 | `test_glob_deny_reason` | the reason names the unquoted glob |
 | `test_monitor_command_judged_like_bash` | denied write, allowed `sleep 15`, allowed `ws`, inactive `{}` |
 | `test_agent_waits_for_the_engine` | denied while active, `{}` inactive and after a valid mark |
-| `test_worker_frontmatter_wires_the_coder_fallback_gate` | hook lines `[guard, gate, gate, mark]`; the `Monitor|Agent` entry holds only the gate line |
+| `test_worker_frontmatter_wires_the_coder_fallback_gate` | hook lines `[guard, gate, gate, mark]`; Monitor sits in the guarded entry, the `Agent` entry holds only the gate line |
+| `test_bash_denied` / `test_bash_allowed` (0.3 cases) | the review commands of spec §4 "0.3 review bypasses" |
+| `test_edit_git_metadata_denied` | Writes to git metadata or configuration deny while active, `{}` inactive; a plain outside file is unaffected |
+| `test_parrot_flags_cover_every_pre_engine_command` | `PRE_ENGINE_PARROT_FLAGS` has an entry for every `PRE_ENGINE_PARROT` command |
 
 ---
 
