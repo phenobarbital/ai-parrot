@@ -94,3 +94,9 @@ Implement only in the feature worktree. Verify source contracts and use the shar
 - Fixed: `match` class patterns bound blocked attributes past the gate (second review-fix commit, pre-existing gap).
 - Open, critical (issue:6f0b8c5c2afd): `tests/repl_worker/test_e2e.py::test_e2e_data_analysis_session` fails because altair `.save` is now denied. Needs an owner decision.
 - Deferred: issue:39da06b861f6 and issue:38437ed5ab1a (file IO outside the listed names), issue:2612a87e2c82 (stale `chart.save` hint).
+
+### Export helper (owner approved) and second review
+
+- Added `export_chart` (spec section 11); issue:6f0b8c5c2afd and issue:2612a87e2c82 are fixed on this branch.
+- Second review found three escapes (class patterns, mutable report directory, closure cells), fixed in daf5bdc708. That fix has no independent review.
+- Still open: file IO outside the listed names (issue:39da06b861f6, issue:38437ed5ab1a).
