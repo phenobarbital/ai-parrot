@@ -48,8 +48,8 @@ async def test_e2e_data_analysis_session(real_worker_config, sample_df, repl_out
         # output dir exposed in the worker namespace. The chart is not bound to
         # a variable: snapshot() would refuse to unpickle an altair Chart.
         r3 = await handle.execute(
-            "altair.Chart(sales.reset_index()).mark_line().encode(x='index', y='a')"
-            ".save(str(report_directory / 'sales_chart.html'))"
+            "export_chart(altair.Chart(sales.reset_index()).mark_line().encode(x='index', y='a'),"
+            " 'sales_chart.html')"
         )
         assert isinstance(r3, str)
         assert "Error" not in r3

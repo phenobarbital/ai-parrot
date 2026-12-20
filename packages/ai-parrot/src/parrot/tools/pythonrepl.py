@@ -171,7 +171,10 @@ class PythonREPLTool(AbstractTool):
     """
 
     name = "python_repl"
-    description = "Execute Python code with pre-loaded data science libraries (pandas, numpy, altair, plotly)"
+    description = (
+        "Execute Python code with pre-loaded data science libraries (pandas, numpy, altair, plotly). "
+        "To save a chart use export_chart(chart, 'name.html'); .save() is blocked."
+    )
     args_schema = PythonREPLArgs
 
     # Class variable to track if environment has been bootstrapped
@@ -495,6 +498,39 @@ class PythonREPLTool(AbstractTool):
                 entries.append(entry)
             return entries
 
+        def export_chart(chart: Any, filename: str) -> str:
+            """Write ``chart`` as a new HTML file in the report directory.
+
+            The supported way to export a chart: the sanitizer denies every
+            ``.save`` attribute (FEAT-1061). ``filename`` must be a bare
+            ``.html`` name, and an existing file is never overwritten.
+
+            Args:
+                chart: An altair or plotly chart, or a folium map.
+                filename: File name only, for example ``"sales.html"``.
+
+            Returns:
+                The path of the written file.
+            """
+            if not isinstance(filename, str):
+                raise TypeError("filename must be a str")
+            # Exact str copy: a subclass could answer the checks below falsely.
+            name = str.__str__(filename)
+            if name != os.path.basename(name) or name.startswith(".") or not name.endswith(".html"):
+                raise ValueError(f"filename must be a bare '.html' file name, got {name!r}")
+            if hasattr(chart, "to_html"):
+                html = chart.to_html()
+            elif hasattr(chart, "get_root"):
+                html = chart.get_root().render()
+            else:
+                raise TypeError(f"cannot export a {type(chart).__name__} as HTML")
+            # self.output_dir, not the user-reassignable `report_directory` variable.
+            target = self.output_dir / name
+            # "x" creates exclusively: it refuses existing files and symlinks.
+            with open(target, "x", encoding="utf-8") as handle:
+                handle.write(html)
+            return str(target)
+
         # Update locals with essential libraries and tools
         self.locals.update(
             {
@@ -514,6 +550,7 @@ class PythonREPLTool(AbstractTool):
                 "execution_results": {},
                 "list_variables": list_variables,
                 "store_result": store_result,
+                "export_chart": export_chart,
                 "execute_safely": lambda code: self.execute_code_safely(code),
             }
         )

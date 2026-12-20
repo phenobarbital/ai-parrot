@@ -365,3 +365,67 @@ class TestAllowlistGateInREPLDataIO:
         assert "6" in safe
         loaded = tool.execute_sync("import json; json.loads('{\"a\": 1}')")
         assert "'a': 1" in loaded
+
+
+class _FakeChart:
+    """Stands in for an altair/plotly chart."""
+
+    def to_html(self) -> str:
+        return "<html>chart</html>"
+
+
+class TestExportChart:
+    """FEAT-1061: ``export_chart`` is the only chart file export, confined to the report directory."""
+
+    @pytest.fixture
+    def export(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path, raising=True)
+        monkeypatch.setattr("parrot.tools.abstract.OUTPUT_DIR", tmp_path, raising=True)
+        report_dir = tmp_path / "reports"
+        report_dir.mkdir()
+        tool = PythonREPLTool(report_dir=report_dir, static_dir=tmp_path)
+        return tool, report_dir
+
+    def test_writes_inside_report_directory(self, export):
+        tool, report_dir = export
+        result = tool.locals["export_chart"](_FakeChart(), "chart.html")
+        assert result == str(report_dir / "chart.html")
+        assert (report_dir / "chart.html").read_text() == "<html>chart</html>"
+
+    @pytest.mark.parametrize("name", ["../x.html", "/tmp/x.html", "sub/x.html", ".hidden.html", "x.pkl", "x"])
+    def test_rejects_other_names(self, export, name):
+        tool, report_dir = export
+        with pytest.raises(ValueError):
+            tool.locals["export_chart"](_FakeChart(), name)
+        assert not list(report_dir.iterdir())
+
+    def test_rejects_str_subclass_disguise(self, export):
+        class Disguised(str):
+            def endswith(self, *args) -> bool:
+                return True
+
+        tool, report_dir = export
+        with pytest.raises(ValueError):
+            tool.locals["export_chart"](_FakeChart(), Disguised("x.pkl"))
+        assert not list(report_dir.iterdir())
+
+    def test_never_overwrites_or_follows_symlinks(self, export, tmp_path):
+        tool, report_dir = export
+        (report_dir / "taken.html").write_text("original")
+        (report_dir / "link.html").symlink_to(tmp_path / "outside.html")
+        for name in ("taken.html", "link.html"):
+            with pytest.raises(FileExistsError):
+                tool.locals["export_chart"](_FakeChart(), name)
+        assert (report_dir / "taken.html").read_text() == "original"
+        assert not (tmp_path / "outside.html").exists()
+
+    def test_usable_through_the_secure_repl(self, export):
+        """Reassigning ``report_directory`` does not move the export."""
+        tool, report_dir = export
+        code = (
+            "report_directory = '/tmp'\n"
+            "export_chart(altair.Chart(pd.DataFrame({'a': [1]})).mark_line().encode(y='a'), 'repl.html')"
+        )
+        result = tool.execute_sync(code)
+        assert not result.startswith(("SecurityError:", "BlockedOperationError:", "ExecutionError:")), result
+        assert (report_dir / "repl.html").is_file()
