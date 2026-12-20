@@ -535,9 +535,7 @@ def test_worker_computes_read_paths_before_leaving_the_startup_directory(
 
 
 @pytest.mark.parametrize("name", ["env", "settings", "agents", "plugins"])
-def test_declared_private_directory_is_not_granted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
+def test_declared_private_directory_is_not_granted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     """PYTHONPATH naming a private directory of the app root, or a directory beneath it, grants neither."""
     app, private, child, own = _make_dirs(
         tmp_path / "app", tmp_path / "app" / name, tmp_path / "app" / name / "sub", tmp_path / "own"

@@ -40,9 +40,7 @@ _JS_TOOLCHAIN_RE = re.compile(
     r"""^\s*from\s+[\w.]*_vitest\s+import\b|\bwhich\(\s*["'](?:node|pnpm|npx)["']\s*\)""", re.MULTILINE
 )
 #: A quoted file name with a data/document suffix: a file the test may read besides the Python it imports.
-_DATA_LITERAL_RE = re.compile(
-    r"""["']([^"'\n]+\.(?:md|mdx|rst|txt|ya?ml|json|toml|ini|cfg|sql|html|csv|sh))["']"""
-)
+_DATA_LITERAL_RE = re.compile(r"""["']([^"'\n]+\.(?:md|mdx|rst|txt|ya?ml|json|toml|ini|cfg|sql|html|csv|sh))["']""")
 
 
 def cache_namespace(*, feature_id: str, base_ref: str, contract_digest: str) -> str:
