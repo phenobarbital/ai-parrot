@@ -24,7 +24,7 @@ requires_landlock = pytest.mark.skipif(landlock_abi() < 1, reason="needs Linux L
 
 #: Trusted setup code: defines probes that run CONFINED inside the worker. The setup itself runs before the
 #: Landlock ruleset is applied; the probes are called afterwards, so a denial is an OS-level result.
-PRIVATE_PROBE_SETUP = '''
+PRIVATE_PROBE_SETUP = """
 import os as probe_os
 
 def probe_read(path):
@@ -44,16 +44,16 @@ def probe_overwrite(path):
 def probe_rename(source, target):
     probe_os.rename(source, target)
     return "renamed"
-'''
+"""
 
 #: Trusted setup code that leaves a live thread behind: the worker must refuse to confine itself and must
 #: never report ready, so no unrestricted worker is ever handed out.
-THREAD_SETUP = '''
+THREAD_SETUP = """
 import threading as blocker_threading
 import time as blocker_time
 _blocker = blocker_threading.Thread(target=blocker_time.sleep, args=(60,), daemon=True)
 _blocker.start()
-'''
+"""
 
 
 @pytest.fixture
@@ -278,13 +278,9 @@ async def test_session_clone_gets_its_own_private_output_dir(
         await source.aclose()
 
 
-async def test_private_worker_fails_closed_without_confinement(
-    real_worker_config, repl_output_dir, no_host_bootstrap
-):
+async def test_private_worker_fails_closed_without_confinement(real_worker_config, repl_output_dir, no_host_bootstrap):
     """When the worker cannot be confined (a live extra thread), bootstrap fails; no unrestricted worker is returned."""
-    tool = PythonREPLTool(
-        report_dir=str(repl_output_dir), worker_config=real_worker_config, setup_code=THREAD_SETUP
-    )
+    tool = PythonREPLTool(report_dir=str(repl_output_dir), worker_config=real_worker_config, setup_code=THREAD_SETUP)
     try:
         handle = await tool._get_worker_handle()
         # Readiness is awaited lazily: the bootstrap refusal surfaces on the first use, never as a usable worker.
