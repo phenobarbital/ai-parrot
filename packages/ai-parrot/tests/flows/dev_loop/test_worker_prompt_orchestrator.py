@@ -243,11 +243,18 @@ def test_worker_frontmatter_wires_the_coder_fallback_gate():
     ]
     frontmatter = path.read_text(encoding="utf-8").split("\n---\n", 1)[0]
     pre, post = frontmatter.split("\n  PreToolUse:\n", 1)[1].split("\n  PostToolUse:\n", 1)
-    # Monitor and Agent reach the gate alone: the shared guard treats any other tool as a file tool (issue:0ec48d1391e6).
-    extra = "|".join((*coder_fallback_gate.SHELL_TOOLS[1:], *coder_fallback_gate.SUBAGENT_TOOLS))
-    entry = pre.split(f'matcher: "{extra}"', 1)[1]
-    assert entry.count("command:") == 1
-    assert installer.CODER_GATE_HOOK_LINE in entry
+    # Monitor runs a shell command, so it shares the guarded entry with Bash (the guard wraps it like Bash, as the
+    # launcher's session settings do). Agent reaches the gate alone: the guard would deny it as a file tool without a
+    # path (issue:0ec48d1391e6).
+    entries = pre.split('    - matcher: "')[1:]
+    assert len(entries) == 2
+    guarded, agent = entries
+    assert set(coder_fallback_gate.SHELL_TOOLS) <= set(guarded.split('"', 1)[0].split("|"))
+    assert installer.GUARD_HOOK_LINE in guarded
+    assert installer.CODER_GATE_HOOK_LINE in guarded
+    assert agent.split('"', 1)[0] == "|".join(coder_fallback_gate.SUBAGENT_TOOLS)
+    assert agent.count("command:") == 1
+    assert installer.CODER_GATE_HOOK_LINE in agent
     assert f'matcher: "{"|".join(coder_fallback_gate.ENGINE_TOOLS)}"' in post
     assert installer.CODER_MARK_HOOK_LINE in post
 

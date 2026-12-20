@@ -27,7 +27,7 @@ permissionMode: bypassPermissions
 tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_retry_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
 hooks:
   PreToolUse:
-    - matcher: "Bash|Write|Edit|MultiEdit|NotebookEdit"
+    - matcher: "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit"
       hooks:
         - type: command
           command: 'parrot sdd worktree guard --hook || exit 2'
@@ -35,7 +35,7 @@ hooks:
         - type: command
           command: 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
           timeout: 10
-    - matcher: "Monitor|Agent"
+    - matcher: "Agent"
       hooks:
         - type: command
           command: 'parrot sdd hooks coder-gate --hook || [ "${PARROT_SDD_CODER_PREFLIGHT:-}" != reachable ] || exit 2'
