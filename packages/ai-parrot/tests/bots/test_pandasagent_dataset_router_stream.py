@@ -25,6 +25,7 @@ from parrot.bots.guardrails.base import (
 )
 from parrot.clients.base import AbstractClient
 from parrot.clients.google.client import GoogleGenAIClient
+from parrot.clients.tool_loop_guard import ToolLoopGuardConfig
 from parrot.memory import InMemoryConversation
 from parrot.models import AIMessage, CompletionUsage, StructuredOutputConfig
 from parrot.tools.abstract import ToolResult
@@ -555,7 +556,7 @@ async def test_stream_scope_binds_per_step() -> None:
     await _drain(bot.ask_stream("question", user_id="u", session_id="s", use_vector_context=False))
     guards = [g for g in seen if g is not None]
     assert guards and len({id(g) for g in guards}) == 1
-    assert guards[0]._efficiency is not None
+    assert guards[0].has_efficiency
     assert client._current_tool_loop_guard() is None
 
     # Two sequential requests never share efficiency state.
@@ -588,7 +589,7 @@ class _AskRecordingClient(_RecordingClient):
         self.guards_seen.append(guard)
         if self.seed_round and guard is not None:
             # Simulate one trusted, sufficient tool dispatch so the round can close as complete.
-            guard._record_round_result(
+            guard.record_round_result(
                 SimpleNamespace(result_sufficient_for_answer=True),
                 ToolResult(status="success", result={"sales": 125000}),
             )
@@ -635,7 +636,7 @@ async def test_pandasagent_policy_off_keeps_to_json_and_kwargs() -> None:
     assert call["stop_tools"] == {"to_json"}
     assert "tool_efficiency" not in " ".join(map(str, call))
     # The per-call ToolLoopGuard exists (FEAT-1013) but carries no efficiency state when the policy is off.
-    assert getattr(client.guards_seen[-1], "_efficiency", None) is None
+    assert not client.guards_seen[-1].has_efficiency
     assert client._current_tool_loop_guard() is None
     assert "<tool_efficiency>" not in call["system_prompt"]
 
@@ -650,7 +651,7 @@ async def test_pandasagent_policy_ceiling_is_min_of_limits() -> None:
 
     guard = client.guards_seen[-1]
     assert guard is not None
-    assert guard._efficiency is not None
+    assert guard.has_efficiency
     assert guard._efficiency.max_rounds == 3
     assert client.ask_calls[-1]["max_iterations"] == 10
     assert client._current_tool_loop_guard() is None
@@ -662,7 +663,7 @@ async def test_pandasagent_policy_ceiling_is_min_of_limits() -> None:
 
     fast_guard = fast_client.guards_seen[-1]
     assert fast_guard is not None
-    assert fast_guard._efficiency is not None
+    assert fast_guard.has_efficiency
     assert fast_guard._efficiency.max_rounds == 1
     assert fast_client.ask_calls[-1]["max_iterations"] == 1
     assert fast_client._current_tool_loop_guard() is None
@@ -695,3 +696,16 @@ async def test_pandasagent_policy_failed_parse_keeps_existing_path() -> None:
 
     assert response.output == "not json at all"
     assert response.is_structured is False
+
+
+def test_disabled_guard_with_policy_warns_once() -> None:
+    """Two guards built for a bot whose client guard is disabled: exactly one WARNING."""
+    client = _AskRecordingClient()
+    client._tool_loop_guard_config = ToolLoopGuardConfig(enabled=False)
+    agent = _efficiency_agent(client, tool_efficiency=True)
+    agent.logger = MagicMock()
+    first = agent._build_efficiency_guard(client, "total sales by month", use_tools=True)
+    second = agent._build_efficiency_guard(client, "total sales by month", use_tools=True)
+    assert first is not None and second is not None
+    assert first.has_efficiency and not first.enabled
+    assert agent.logger.warning.call_count == 1

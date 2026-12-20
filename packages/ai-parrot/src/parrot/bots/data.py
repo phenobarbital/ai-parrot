@@ -3228,12 +3228,12 @@ class PandasAgent(IntentRouterMixin, BasicAgent):
                 # successful answer is never fabricated.
                 if (
                     _eff_guard is not None
-                    and getattr(_eff_guard, "_efficiency", None) is not None
+                    and _eff_guard.has_efficiency
                     and llm_kwargs.get("structured_output") is not None
                     and isinstance(response.output, str)
                     and not any(getattr(tc, "name", None) == "to_json" for tc in (response.tool_calls or []))
                 ):
-                    _complete, _pending = _eff_guard._final_round_verdict()
+                    _complete, _pending = _eff_guard.final_round_verdict()
                     if _complete and not _pending:
                         _output_type = getattr(llm_kwargs["structured_output"], "output_type", None)
                         if isinstance(_output_type, type) and issubclass(_output_type, BaseModel):

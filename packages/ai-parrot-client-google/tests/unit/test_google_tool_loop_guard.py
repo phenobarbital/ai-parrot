@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Dict, List
 from unittest.mock import AsyncMock, MagicMock
@@ -613,7 +614,7 @@ async def test_multiturn_ask_and_stream_concurrent_guard_isolation() -> None:
 def _efficiency_guard(max_rounds: int = 5, coverage: Any = lambda records: True) -> ToolLoopGuard:
     """Return a guard with request-local efficiency state attached."""
     guard = ToolLoopGuard(ToolLoopGuardConfig(max_consecutive_tool_failures=3))
-    guard._attach_efficiency(ToolEfficiencyPolicy(), max_rounds=max_rounds, coverage=coverage)
+    guard.attach_efficiency(ToolEfficiencyPolicy(), max_rounds=max_rounds, coverage=coverage)
     return guard
 
 
@@ -624,7 +625,7 @@ def _patch_dispatch(client: GoogleGenAIClient, *, sufficient: bool = True, statu
         """Record a ToolResult of ``status`` on the bound guard and return a plain payload."""
         guard = client._current_tool_loop_guard()
         record = ToolResult(result={"hits": [{"id": 1}]}, success=status == "success", status=status)
-        guard._record_round_result(SimpleNamespace(result_sufficient_for_answer=sufficient), record)
+        guard.record_round_result(SimpleNamespace(result_sufficient_for_answer=sufficient), record)
         return {"hits": [{"id": 1}], "total": 1}
 
     client._execute_tool = _fake_execute  # type: ignore[method-assign]
@@ -1163,3 +1164,38 @@ async def test_unsupported_client() -> None:
     assert set(on) == set(off)  # no extra kwargs reach the provider client
     assert "tool_efficiency_active" not in on
     assert on["_prompt_text"].replace(guidance, "").count("<tool_efficiency>") == 1
+
+
+def test_google_round_close_helper_noop_without_state() -> None:
+    """No guard, or a guard without efficiency state: the config keeps its tools."""
+    client, _ = _client_with_search_results()
+    config = _tool_config(types.FunctionCallingConfigMode.AUTO)
+    client._close_efficiency_round_and_stop(None, round_number=1, expected=1, config=config)
+    client._close_efficiency_round_and_stop(
+        ToolLoopGuard(ToolLoopGuardConfig()), round_number=1, expected=1, config=config
+    )
+    assert config.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.AUTO
+
+
+def test_google_round_close_helper_disables_on_complete_round() -> None:
+    """A complete trusted round on the bound guard disables tool calls once."""
+    client, _ = _client_with_search_results()
+    guard = _efficiency_guard()
+    guard.record_round_result(
+        SimpleNamespace(result_sufficient_for_answer=True),
+        ToolResult(result={"hits": [{"id": 1}]}, success=True, status="success"),
+    )
+    config = _tool_config(types.FunctionCallingConfigMode.AUTO)
+    token = client.bind_tool_loop_guard(guard)
+    try:
+        client._close_efficiency_round_and_stop(guard, round_number=1, expected=1, config=config)
+    finally:
+        client.reset_tool_loop_guard(token)
+    assert config.tool_config.function_calling_config.mode == types.FunctionCallingConfigMode.NONE
+
+
+def test_google_round_close_helper_used_by_both_loops() -> None:
+    """The ask and stream loops share the helper; the round close happens in one place."""
+    source = inspect.getsource(GoogleGenAIClient)
+    assert source.count("self._close_efficiency_round_and_stop(") == 2
+    assert source.count(".close_efficiency_round(") == 1

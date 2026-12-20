@@ -87,6 +87,7 @@ operations:
       - toolkit: DatasetManager
         method: get_metadata
         allowed_from: {name: datasets}
+        guards: [readonly_sql]
       - toolkit: DatasetManager
         method: fetch_dataset
         allowed_from: {name: datasets}
@@ -99,6 +100,7 @@ operations:
       - toolkit: DatasetManager
         method: get_metadata
         allowed_from: {name: datasets}
+        guards: [readonly_sql]
       - toolkit: DatasetManager
         method: fetch_dataset
         allowed_from: {name: datasets}
@@ -110,6 +112,7 @@ operations:
     tools:
       - toolkit: DemoWorkforceToolkit
         method: employee_profile
+        guards: [workforce_scope]
   employees_by_department:
     group: hr
     description: the employees of one department
@@ -117,6 +120,7 @@ operations:
     tools:
       - toolkit: DemoWorkforceToolkit
         method: employees_by_department
+        guards: [workforce_scope]
   labor_records:
     group: labor
     description: contracts, time entries, leave balances or absences of one employee (record_kind)
@@ -125,6 +129,7 @@ operations:
       - toolkit: DemoWorkforceToolkit
         method: labor_records
         principal_argument: employee_id
+        guards: [workforce_scope]
   jira_search:
     group: operations
     description: lists the Jira issues of a project in a period

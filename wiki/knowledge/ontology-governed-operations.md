@@ -15,6 +15,7 @@ Ontology-governed operations let an agent declare its business tools, guards and
 - [`OntologyTurnToolsMixin`](ref:parrot.bots.mixins.ontology_tools) — request-local tool scope for one turn
 - [`PolicyCatalog`](ref:parrot.knowledge.ontology.policy) — authorized policies of a principal
 - [`OntologyToolBuilder`](ref:parrot.knowledge.ontology.guarded_tools) — guarded tools of one turn
+- [`NamedGuard` / `ResultGuard`](ref:parrot.knowledge.ontology.guarded_tools) — a named guard with argument and/or result checks
 - [`build_governed_context`](ref:parrot.knowledge.ontology.governed) — context the model receives
 - [`PrincipalResolver`](ref:parrot.knowledge.ontology.principal) — binds the session caller to its entity
 - [`GraphSeedLoader`](ref:parrot.knowledge.ontology.seed) — validated, verified seed publication
@@ -73,7 +74,11 @@ Each entry under `operation.tools` declares one tool and its guards:
 | **Scope guard** | `allowed_from: {<argument>: <scope_key>}` | The argument value must be in the union of `policy.scope[<scope_key>]` across all granting policies |
 | **Self-service guard** | `principal_argument: <argument>` | The argument must equal `principal.entity_key`, unless a role-based rule authorizes broader access |
 | **Row cap guard** | `max_rows_argument: <argument>` | The argument, if provided, must be an integer ≤ the largest `max_rows` among granting policies |
-| **Named guard** | `guards: [<name>]` | A factory registered by the agent builds a custom guard from the grant and policies |
+| **Named guard** | `guards: [<name>]` | A factory registered by the agent builds custom argument and/or result checks from the grant and policies |
+
+A named guard factory returns either a plain argument guard or a `NamedGuard(arguments=..., result=...)`. Result guards run
+after the tool, in declaration order, see the arguments as the argument guards left them, and raise `PermissionError` to
+withhold the result: the model receives an error instead of the data.
 
 ### Shared-grant compatibility
 
