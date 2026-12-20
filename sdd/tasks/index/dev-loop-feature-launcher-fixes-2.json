@@ -39,14 +39,14 @@
       "feature_id": "FEAT-1059",
       "feature": "dev-loop-feature-launcher-fixes-2",
       "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "L",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: creates worktree_signing.py and its test file, and is the only task touching worktree_push_protection.py and tests/sdd_scripts/test_worktree_push_protection.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T00:23:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6684-worktree-commit-signing.md"
     },
@@ -57,14 +57,14 @@
       "feature_id": "FEAT-1059",
       "feature": "dev-loop-feature-launcher-fixes-2",
       "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency: first of the feature_launcher.py tasks (lowest id); edits _worktree_paths/_existing_session/live_worker_sessions and test_sdd_launch.py, no code edge to TASK-6684",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T00:23:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6685-worker-sessions-registered-worktrees.md"
     },
@@ -75,7 +75,7 @@
       "feature_id": "FEAT-1059",
       "feature": "dev-loop-feature-launcher-fixes-2",
       "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -84,7 +84,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6685: both modify packages/ai-parrot/src/parrot/flows/dev_loop/feature_launcher.py (serialized, no code edge); owns the env-handoff functions and the _launch tmux path, plus test_sdd_launch_env.py",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T00:23:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6686-tmux-env-transport-and-handoff-hardening.md"
     },
@@ -95,7 +95,7 @@
       "feature_id": "FEAT-1059",
       "feature": "dev-loop-feature-launcher-fixes-2",
       "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -105,7 +105,7 @@
       "parallel": true,
       "parallelism_notes": "depends on TASK-6684: imports worktree_signing.defer_signing (packages/ai-parrot/src/parrot/sdd/scripts/worktree_signing.py); depends on TASK-6686: both modify feature_launcher.py _launch and test_sdd_launch_env.py (TASK-6685 shares test_sdd_launch.py, reached through TASK-6686)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T00:23:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6687-launcher-defers-commit-signing.md"
     },
@@ -116,7 +116,7 @@
       "feature_id": "FEAT-1059",
       "feature": "dev-loop-feature-launcher-fixes-2",
       "spec": "sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -127,7 +127,7 @@
       "parallel": true,
       "parallelism_notes": "documents behaviour created by TASK-6684 (worktree_signing / disable re-sign), TASK-6686 (desktop metadata, PATH/HOME restore, handoff parent check) and TASK-6687 (launch deferral line); TASK-6686 and TASK-6687 also modify test_sdd_launch_env.py, which this task edits (test_worker_environment_techwiki)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-20T00:23:11+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6688-documentation-claude-native-sandbox.md"
     }
