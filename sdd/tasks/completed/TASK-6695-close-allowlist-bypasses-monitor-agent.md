@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1064 — Harden the sdd-worker coder fallback gate (Bash writes, command matcher, mark forgery)
 **Spec**: `sdd/specs/scripts-coder-fallback-gate-tech-debt.spec.md` (§3 M2 rules marked 0.2 and 0.3, §3 M3)
-**Status**: in-progress
+**Status**: done
 **Priority**: critical
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6694
@@ -133,4 +133,35 @@ Run from the worktree with `PYTHONPATH=packages/ai-parrot/src`. The packaged age
 
 ## Completion Note
 
-(filled in at close)
+Implemented from the host session (agent:sdd-fix:9040ec96), 2026-12-20.
+
+**Commits**
+- `670e78d0df`: the C1-C6 bypasses of issue:2e87824c98f9 (unquoted globs, `printf -v` / `test -v` / `-R`,
+  `find` / `rg` / `git grep` dropped, `O` in any git short cluster, git / parrot / `python -c` only from the root
+  without `cd`) and issue:0ec48d1391e6 (`SHELL_TOOLS` / `SUBAGENT_TOOLS`, first frontmatter entry).
+- `643c315ae7`: the review fixes (spec 0.3, M2 rules 7-8).
+- `5be13fcc6a`: Monitor moved into the guarded frontmatter entry; `Agent` keeps its own gate-only entry. The
+  frontmatter of `.claude/agents/sdd-worker.md` is over the size an auto-mode edit may change, so the user applied
+  the two matcher lines by hand; `check_asset_sync.py --write` refreshed the packaged copy.
+- `08d6da8448`: spec 0.3 and this task's scope.
+
+**Validation**: `test_coder_fallback_gate.py` + `test_worker_prompt_orchestrator.py`: 289 passed.
+`check_asset_sync.py --check` clean, `parrot sdd task graph` clean, `parrot sdd lint apply` changed nothing.
+
+**Adversarial review of `670e78d0df`** (codex and a Claude subagent, same neutral brief; claims spot-checked
+against real bash / diff / git before acting):
+- CONFIRM (fixed in `643c315ae7`): `>& ²` wrote a file named `²` (verified); `git -C ~+/.. status` ran in the
+  parent (verified `~+` expansion); `diff -l` runs `pr` (verified); `sort -T` / `--temporary-directory`;
+  `git --help` starts `man`; `git diff --ext-diff` / `--textconv` run configured commands;
+  `parrot sdd coder preflight --worktree <other checkout>` started the planted `.mcp.json` server (reproduced by
+  the reviewer); file-tool writes to git metadata (`commondir`, `core.fsmonitor`, `diff.external`).
+- CONFIRM (fixed in `5be13fcc6a`): Monitor skipped the worktree guard (both reviewers).
+- REJECT: "`git status` writes the index" (codex): the worker prompt needs `git status` before the engine
+  answers, and the stat refresh writes git's own cache, whose content the caller cannot choose.
+- REJECT: "`sort` is not on the allowlist, its checks are dead code" (Claude): wrong, `sort -k2 sdd/x` is in
+  `ALLOWED_BASH` and passes.
+- REJECT: `SendMessage` / `TaskStop` unmatched (Claude, open question): neither writes a file or runs a program,
+  and with Agent refused until the engine answers there is no subagent to message.
+
+**Remaining limit** (spec §7 Known Shortcuts): the allowlist judges the command text; a shell function or alias named
+like an allowlisted program would run its own body.
