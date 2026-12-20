@@ -103,6 +103,8 @@ async def report_client(stub_bot_factory, tmp_path: Path) -> AsyncIterator[TestC
         "reports/repl_sessions/abc/chart.HTM",
         "reports/page.xhtml",
         "reports/data.json",
+        "reports/repl_sessions/abc/image.svg",
+        "reports/repl_sessions/abc/doc.xml",
         "reports-public/page.html",
         "page.html",
     ):
@@ -154,6 +156,13 @@ async def test_report_html_is_served_in_an_opaque_origin_sandbox(report_client: 
     async with report_client.get(URL(url, encoded=True)) as response:
         assert response.status == 200
         assert await response.text() == _HOSTILE_HTML
+        _assert_sandboxed(response)
+
+
+@pytest.mark.parametrize("name", ["image.svg", "doc.xml"])
+async def test_scriptable_report_documents_are_sandboxed(report_client: TestClient, name: str) -> None:
+    async with report_client.get(f"/static/reports/repl_sessions/abc/{name}") as response:
+        assert response.status == 200
         _assert_sandboxed(response)
 
 

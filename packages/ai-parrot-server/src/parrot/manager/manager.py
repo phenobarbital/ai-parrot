@@ -3236,7 +3236,11 @@ Available documentation UIs:
                 return
             # A 304 carries no content type, so the file name is checked too.
             content_types = {response.content_type, mimetypes.guess_type(path)[0]}
-            if content_types.isdisjoint({"text/html", "application/xhtml+xml"}):
+            # HTML, SVG and XML documents can all run script on the serving origin.
+            if not any(
+                kind in {"text/html", "text/xml", "application/xml"} or (kind or "").endswith("+xml")
+                for kind in content_types
+            ):
                 return
             for name, value in report_headers.items():
                 if name == "Content-Security-Policy":
