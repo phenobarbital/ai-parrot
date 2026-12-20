@@ -308,7 +308,7 @@ def reconcile_toolkit_entries(
 
     cfg = load_toolkits_config(root)
     enabled_toolkits = {name: section for name, section in cfg.toolkits.items() if section.enabled}
-    decision = resolve_portable_mode(portable, current=_current_portable_mode(root, mcp_path))
+    decision = resolve_portable_mode(portable, current=_current_portable_mode(root, mcp_path), root=root)
     portable = decision.portable
     desired_local = assets.toolkit_mcp_entries(root, enabled_toolkits, portable=portable)
     global_path, _local_path = toolkit_config_paths(root, mcp_path)
@@ -562,7 +562,7 @@ def install_google_integration(
     config = config or load_effective_config(state_root).config
     existed = config_path(state_root).exists()
     save_project_config(state_root, config)
-    decision = resolve_portable_mode(portable, current=_current_portable_mode(root, mcp_config_path))
+    decision = resolve_portable_mode(portable, current=_current_portable_mode(root, mcp_config_path), root=root)
     portable = decision.portable
 
     wiki_json = ".parrot/wiki.json" if state_root == root else str(config_path(state_root))

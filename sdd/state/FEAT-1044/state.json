@@ -1,0 +1,5 @@
+{"feature_id": "FEAT-1044", "phase": "committed", "mode": "enrichment", "started_at": "2026-12-17T23:50:00-04:00",
+ "budget": {"profile": "default"}, "wiki_available": false,
+ "phases": {"research": {"parallel": {"enabled": false, "fallback_reason": "inline research, 7 findings"}},
+            "qa": {"status": "skipped", "reason": "owner decisions given before the proposal"},
+            "output": {"proposal_path": "sdd/proposals/odoo-fso-activities.proposal.md"}}}

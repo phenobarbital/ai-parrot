@@ -139,7 +139,8 @@ from ..handlers.credentials import setup_credentials_routes
 
 # Agent Studio — /api/v1/astudio/* route registration (FEAT-467)
 from ..handlers.studio import setup_studio_routes
-from ..handlers.scope import has_installed_resolver
+from ..handlers.scope import has_installed_resolver, resolve_request_tenant
+from parrot.auth.session_identity import resolve_user_id
 
 # CommCenter bulk notification sender (FEAT-417) — method-based handler,
 # mirrors ScrapingInfoHandler's instantiate-then-.setup(app) convention.
@@ -309,6 +310,8 @@ class BotManager:
         # FEAT-969: per-(tenant, agent, user, session) AgentTalk instances; never stored in _bots / _cleaned_up.
         self._scoped = self._new_scoped_cache()
         self._scoped_unbuildable_warned: set[str] = set()
+        self._repl_registry: Any = None
+        self._repl_tasks: set[asyncio.Task] = set()
         # Studio runtime (FEAT-621): installed by ``install_studio_runtime`` when the storage backend is ``database``.
         # Its instances live in its own cache, never in ``_bots``/``_botdef``.
         self.studio: "StudioAgentRuntime | None" = None
@@ -1118,6 +1121,13 @@ class BotManager:
         self._attach_durable_memory(new_instance)
         self._botdef[name] = type(new_instance)
         await self._cleanup_scoped_entries(self._scoped.retire_agent(name))
+        registry = getattr(self, "_repl_registry", None)
+        if registry is not None:
+            try:
+                await registry.retire(name)
+            except Exception:  # noqa: BLE001 - a registry failure leaves the rebuilt agent on turn scope
+                self.logger.warning("BotManager: failed to retire REPL generation for '%s'", name, exc_info=True)
+            await self._register_repl_agent(new_instance)
 
         closed = False
         if old_instance is not None:
@@ -1561,10 +1571,71 @@ class BotManager:
         """Add a Agent to the manager."""
         self._bots[str(agent.chatbot_id)] = agent
         self._attach_durable_memory(agent)
+        self._schedule_repl_call("register", agent)
 
     def remove_agent(self, agent: AbstractBot) -> None:
         """Remove a Bot by name."""
         del self._bots[str(agent.chatbot_id)]
+        self._schedule_repl_call("retire", agent)
+
+    def _schedule_repl_call(self, operation: str, agent: AbstractBot) -> None:
+        """Schedule and track synchronous-manager REPL lifecycle work."""
+        registry = getattr(self, "_repl_registry", None)
+        if registry is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.logger.warning(
+                "BotManager: cannot %s REPL agent '%s' without a running event loop",
+                operation,
+                getattr(agent, "name", "<unknown>"),
+            )
+            return
+
+        async def run() -> None:
+            try:
+                if operation == "register":
+                    await self._register_repl_agent(agent)
+                else:
+                    await registry.retire(agent.name)
+            except Exception:  # noqa: BLE001 - the agent remains available on turn scope
+                self.logger.warning(
+                    "BotManager: REPL %s failed for agent '%s'",
+                    operation,
+                    getattr(agent, "name", "<unknown>"),
+                    exc_info=True,
+                )
+
+        task = loop.create_task(run())
+        tasks = getattr(self, "_repl_tasks", None)
+        if tasks is None:
+            tasks = self._repl_tasks = set()
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _register_repl_agent(self, agent: AbstractBot) -> None:
+        """Register one compatible stable PandasAgent, leaving all refusals on turn scope."""
+        registry = getattr(self, "_repl_registry", None)
+        if registry is None:
+            return
+        from ..bots.data import PandasAgent  # noqa: PLC0415 - importing the data-agent stack is intentionally lazy
+
+        if not isinstance(agent, PandasAgent) or getattr(agent, "_repl_pool_scope", None) != "agent":
+            return
+        tool = agent._get_python_pandas_tool()
+        try:
+            await registry.register(agent.name, agent._repl_worker_config, getattr(tool, "_worker_repl_kwargs", None))
+        except (RuntimeError, ValueError):
+            self.logger.warning(
+                "BotManager: REPL registry refused agent '%s'; using turn-scoped workers",
+                agent.name,
+                exc_info=True,
+            )
+
+    async def _register_repl_agents(self) -> None:
+        """Register every compatible stable agent currently owned by this manager."""
+        await asyncio.gather(*(self._register_repl_agent(agent) for agent in self._bots.values()))
 
     # ------------------------------------------------------------------
     # Ephemeral user-bot lifecycle (FEAT-149)
@@ -2072,6 +2143,50 @@ class BotManager:
             runtime_factory=self._a2ui_deeplink_runtime_factory,
         )
 
+    async def invalidate_repl_session(self, *, tenant: str, principal: str, login: str) -> None:
+        """Invalidate a trusted session on logout, expiry or revocation. Never accept raw client identity."""
+        registry = getattr(self, "_repl_registry", None)
+        if registry is None:
+            return
+        await registry.invalidate(tenant, principal, login)
+
+    async def _repl_session_end(
+        self, request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+    ) -> web.StreamResponse:
+        """Capture trusted identity before logout and await invalidation on success. Preserve auth errors."""
+        route = request.match_info.route
+        registry = getattr(self, "_repl_registry", None)
+        if registry is not None and isinstance(request, web.Request):
+            # Ordered before the view authenticates: a logout from here on refuses this request a shared worker.
+            request["repl_ticket"] = registry.ticket()
+        if getattr(route, "name", None) != "api_logout":
+            return await handler(request)
+
+        session = getattr(request, "session", None)
+        if session is None:
+            from navigator_session import get_session  # noqa: PLC0415 - use the host's installed session storage
+
+            try:
+                session = await get_session(request)
+            except RuntimeError as exc:
+                self.logger.debug("BotManager: unable to capture logout session identity: %s", exc)
+        try:
+            tenant = await resolve_request_tenant(request.app, request)
+        except web.HTTPException as exc:
+            # A tenant denial must never stop the user from logging out.
+            self.logger.warning("BotManager: no tenant for the logout session (%s); idle TTL applies", exc.status)
+            tenant = None
+        principal = resolve_user_id(request, session)
+        login = getattr(session, "session_id", None)
+
+        response = await handler(request)
+        if 200 <= response.status < 300 and tenant and principal and login:
+            try:
+                await self.invalidate_repl_session(tenant=str(tenant), principal=str(principal), login=str(login))
+            except Exception:  # noqa: BLE001 - the logout already succeeded; its response stands
+                self.logger.error("BotManager: REPL session invalidation failed at logout", exc_info=True)
+        return response
+
     async def _cleanup_all_bots(self, app: web.Application) -> None:
         """aiohttp on_cleanup callback: clean every registered bot concurrently.
 
@@ -2082,6 +2197,15 @@ class BotManager:
         """
         scoped = self._scoped.all_entries()
         await self._cleanup_scoped_entries(scoped)
+        registry = getattr(self, "_repl_registry", None)
+        if registry is not None:
+            tasks = tuple(getattr(self, "_repl_tasks", ()))
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            try:
+                await registry.shutdown()
+            except Exception:  # noqa: BLE001 - bot cleanup must continue after registry teardown failure
+                self.logger.warning("BotManager: REPL registry shutdown failed", exc_info=True)
         if not self._bots:
             self.logger.debug("BotManager: no bots to clean up")
             return
@@ -2125,6 +2249,18 @@ class BotManager:
             return False
         self._cleaned_up.add(name)
         return True
+
+    async def _close_catalog_stores(self, app: web.Application) -> None:
+        """aiohttp on_cleanup callback: close the shared catalog stores' pools.
+
+        A failure is logged, never raised, so the remaining cleanup hooks run.
+        """
+        from parrot.datacatalog.pg import close_shared_catalog_stores
+
+        try:
+            await close_shared_catalog_stores()
+        except Exception as exc:  # noqa: BLE001 - cleanup must not fail the app shutdown
+            self.logger.warning("BotManager: shared catalog store cleanup failed: %s", type(exc).__name__)
 
     async def _cleanup_shared_redis(self, app: web.Application) -> None:
         """aiohttp cleanup hook: close the shared Redis when we own it."""
@@ -2709,12 +2845,15 @@ class BotManager:
         self.app = None
         if app:
             self.app = app if isinstance(app, web.Application) else app.get_app()
+        self._bind_repl_registry(self.app)
         # register signals for startup and shutdown
         self.app.on_startup.append(self.on_startup)
         self.app.on_shutdown.append(self.on_shutdown)
         # Register per-bot cleanup BEFORE shared-Redis cleanup so bots can
         # still use app['redis'] inside their own cleanup() coroutines.
         self.app.on_cleanup.append(self._cleanup_all_bots)
+        # Close shared catalog-store pools AFTER the bots' own cleanup.
+        self.app.on_cleanup.append(self._close_catalog_stores)
         # Studio runtime (FEAT-621): hooks added once per app; a no-op at startup unless the backend is ``database``.
         from .studio_runtime import add_studio_runtime_hooks
 
@@ -3070,6 +3209,21 @@ Available documentation UIs:
             audit_sink=agent_mount_audit_sink,
         )
         return self.app
+
+    def _bind_repl_registry(self, app: web.Application) -> None:
+        """Publish one app-loop registry and install its logout middleware before app freeze."""
+        from parrot.tools.repl_worker.registry import ReplPoolRegistry  # noqa: PLC0415 - worker stack stays lazy
+
+        self._repl_registry = ReplPoolRegistry()
+        app["repl_pool_registry"] = self._repl_registry
+
+        @web.middleware
+        async def repl_session_end(
+            request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]]
+        ) -> web.StreamResponse:
+            return await self._repl_session_end(request, handler)
+
+        app.middlewares.append(repl_session_end)
 
     def _wire_agent_mount(
         self,
@@ -3475,6 +3629,7 @@ Available documentation UIs:
             "turn_persistence": turn_persistence,
         }
         self.app = app
+        self._bind_repl_registry(app)
         app["bot_manager"] = self
         app.on_startup.append(self._registry_only_startup)
         app.on_shutdown.append(self._registry_only_shutdown)
@@ -3643,6 +3798,7 @@ Available documentation UIs:
                 definitions_dir = self.registry.agents_dir / "agents"
                 if definitions_dir.is_dir():
                     self.registry.load_agent_definitions(definitions_dir)
+        await self._register_repl_agents()
         self._cleanup_task = asyncio.create_task(self._cleanup_expired_bots())
         if opts.get("turn_persistence"):
             await self._start_registry_only_persistence(app)
@@ -3692,6 +3848,7 @@ Available documentation UIs:
             self.logger.warning("Early setup_web_hitl failed: %s", exc)
         # configure all pre-configured chatbots:
         await self.load_bots(app)
+        await self._register_repl_agents()
         # Initialize BotConfigStorage and attach to app
         if self.enable_registry_bots:
             app["bot_config_storage"] = BotConfigStorage()

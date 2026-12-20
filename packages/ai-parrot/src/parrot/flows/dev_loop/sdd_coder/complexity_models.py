@@ -100,12 +100,49 @@ class StrongModelIdentity(BaseModel):
     effort: Optional[_SeatEffort] = None
 
 
+class CheapModelIdentity(BaseModel):
+    """A canonical cheap-tier model candidate and its backend mapping (FEAT-1047).
+
+    Attributes:
+        canonical_model: The policy-level identifier (e.g., 'qwen', 'haiku').
+        backend: The backend name that provides this model (e.g., 'nova', 'native').
+        model: The exact deployed model identifier as reported by the provider.
+        max_points: Optional per-identity ceiling overriding the policy-level
+            ``cheap_max_points`` -- including an explicit zero, which narrows the
+            identity to fully measured zero-point tasks only. ``None`` inherits
+            the policy-level ceiling. Strictly a nonnegative integer: booleans
+            and fractions are rejected at the field level.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    canonical_model: str
+    backend: str
+    model: str
+    max_points: Optional[int] = Field(default=None, strict=True, ge=0)
+
+    @field_validator("canonical_model", "backend", "model")
+    @classmethod
+    def _nonblank_identity_field(cls, value: str) -> str:
+        """Reject blank or whitespace-only identity components."""
+        if not value.strip():
+            raise ValueError("identity fields must be nonblank")
+        return value
+
+
 class ComplexityPolicy(BaseModel):
     """Versioned policy governing complexity classification and routing.
 
     Attributes:
         version: Policy version string (default 'v2').
         strong_models: Tuple of allowed model identities for complex/unknown tasks.
+        cheap_models: Tuple of cheap-tier model identities preferred for fully
+            measured zero-point standard tasks and admitted, under their ceiling,
+            for low-scoring standard tasks (FEAT-1047). Empty by default, which
+            preserves legacy routing behavior.
+        cheap_max_points: Policy-wide ceiling on ``total_points`` for a cheap
+            seat to serve a standard task. Defaults to 0 (trivial tasks only);
+            a per-identity ``max_points`` overrides it, including explicit zero.
         bands: Mapping from metric name to (min_points, max_points) tuples for scoring.
             Each band contributes at most 2 points. `bands` is the single list of
             scored metrics: a collected metric without a band (e.g. downstream_tasks
@@ -130,6 +167,8 @@ class ComplexityPolicy(BaseModel):
 
     version: str = "v2"
     strong_models: Tuple[StrongModelIdentity, ...] = ()
+    cheap_models: Tuple[CheapModelIdentity, ...] = ()
+    cheap_max_points: int = Field(default=0, strict=True, ge=0)
     bands: Dict[str, Tuple[int, int]] = Field(
         default_factory=lambda: {
             "cyclomatic_max": (0, 10),
@@ -196,7 +235,14 @@ class ComplexityPolicy(BaseModel):
 
     @model_validator(mode="after")
     def _validate_strong_models(self) -> "ComplexityPolicy":
-        """Reject duplicate or ambiguous backend+model mappings."""
+        """Reject duplicate or ambiguous backend+model mappings across both tiers.
+
+        One deployed identity (backend, model) may appear at most once across
+        ``strong_models`` and ``cheap_models``: a policy with two tiers for one
+        deployed identity would make admission ambiguous (FEAT-1047). The seen
+        map is shared, so a cheap/strong overlap cannot pass through a second
+        independent set.
+        """
         seen: Dict[Tuple[str, str], str] = {}  # (backend, model) -> canonical_model
         for sm in self.strong_models:
             key = (sm.backend, sm.model)
@@ -206,6 +252,14 @@ class ComplexityPolicy(BaseModel):
                     f"maps to both {seen[key]!r} and {sm.canonical_model!r}"
                 )
             seen[key] = sm.canonical_model
+        for cm in self.cheap_models:
+            key = (cm.backend, cm.model)
+            if key in seen:
+                raise ValueError(
+                    f"ambiguous model mapping: ({cm.backend!r}, {cm.model!r}) "
+                    f"maps to both {seen[key]!r} and {cm.canonical_model!r}"
+                )
+            seen[key] = cm.canonical_model
         return self
 
 
@@ -302,9 +356,16 @@ COMPLEXITY_ERROR_CODES: frozenset[str] = frozenset(
         "complex_model_unavailable",
         "standard_seat_unavailable",
         "complexity_audit_failed",
+        # FEAT-1055: `plan()` also blocks a task whose seats are all busy, or whose reviewed handoff cannot be placed.
+        "seat_busy",
+        "recovery_conflict",
+        "recovery_review_required",
+        "recovery_route_unavailable",
+        "recovery_scope_mismatch",
+        "recovery_stale",
     }
 )
-"""The five complexity-specific error codes (spec §2). Mirrored into
+"""The codes a routing block may carry (complexity codes, spec §2, plus FEAT-1055 planning codes). Mirrored into
 `sdd_coder.models.ERROR_CODES` (the closed set for `CoderError.code`); kept
 local here, rather than imported back from `models.py`, because `models.py`
 imports from this module and a reverse import would create a cycle.

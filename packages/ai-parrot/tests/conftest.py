@@ -89,7 +89,10 @@ def _reset_injection_engine_singleton():
 
     _pi_module._RESOLVED_INJECTION_ENGINE = _pi_module._UNSET
     _pi_module._WARMUP_DONE = False
+    # Never read or export the deployment's real graph directory from a test.
+    local_onnx_dir, _pi_module._LOCAL_ONNX_DIR = _pi_module._LOCAL_ONNX_DIR, None
     yield
+    _pi_module._LOCAL_ONNX_DIR = local_onnx_dir
     _pi_module._RESOLVED_INJECTION_ENGINE = _pi_module._UNSET
     _pi_module._WARMUP_DONE = False
 

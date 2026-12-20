@@ -1,9 +1,9 @@
 ---
-title: Per-agent datasets.yaml
+title: Agent datasets.yaml
 summary: Configure agent datasources in a plain file next to the agent's assets and diagnose registration failures.
 ---
 
-# Per-agent datasets.yaml
+# Agent datasets.yaml
 
 ## Purpose
 

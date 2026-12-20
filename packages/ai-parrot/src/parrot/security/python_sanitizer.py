@@ -191,7 +191,25 @@ _DATA_IO_IMPORTS: FrozenSet[str] = frozenset(
         "threading",
     }
 )
-#: pandas IO function names that are categorically denied even when pandas is allowed.
+#: Attributes that expose an object's class, globals or closed-over state.
+_INTROSPECTION_ATTR_NAMES: FrozenSet[str] = frozenset(
+    {
+        "__class__",
+        "__bases__",
+        "__subclasses__",
+        "__mro__",
+        "__dict__",
+        "__closure__",
+        "cell_contents",
+        "__globals__",
+        "__code__",
+        "__self__",
+        "__func__",
+    }
+)
+#: pandas/NumPy IO function names that are categorically denied even when
+#: pandas/numpy are allowed (FEAT-1061: NumPy file read/write and pandas
+#: pickle write were confirmed reachable in the secure REPL).
 _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
     {
         "read_clipboard",
@@ -214,6 +232,18 @@ _PANDAS_IO_NAMES: FrozenSet[str] = frozenset(
         "to_sql",
         "to_json",
         "to_parquet",
+        "to_pickle",
+        # NumPy file IO
+        "save",
+        "savez",
+        "savez_compressed",
+        "savetxt",
+        "load",
+        "loadtxt",
+        "genfromtxt",
+        "fromfile",
+        "tofile",
+        "memmap",
     }
 )
 #: Builtins / names categorically denied for data-IO.
@@ -412,6 +442,14 @@ class PythonCodeSanitizer:
                 # Also check function-level data IO (e.g. from pandas import read_csv)
                 if p.deny_data_io:
                     for alias in node.names:
+                        if alias.name == "*":
+                            # Wildcard imports re-export the module's IO
+                            # functions under bare names the walker cannot
+                            # attribute — deny them categorically.
+                            reasons.append(
+                                f"denied: wildcard import from '{node.module or ''}' may not be used "
+                                "under deny_data_io"
+                            )
                         if alias.name in _PANDAS_IO_NAMES:
                             reasons.append(
                                 f"denied: data-IO function '{alias.name}' may not be imported"
@@ -432,6 +470,13 @@ class PythonCodeSanitizer:
                 denial = self._check_attribute(node)
                 if denial:
                     reasons.append(denial)
+
+            # ── Attribute capture by class pattern ─────────────────────────
+            elif isinstance(node, ast.MatchClass):
+                # Sub-patterns read attributes without an ast.Attribute node: by keyword, or by
+                # position through a user-defined ``__match_args__``. Only ``case T():`` is safe.
+                if (p.deny_data_io or p.deny_introspection) and (node.patterns or node.kwd_attrs):
+                    reasons.append("denied: class patterns with sub-patterns may not be used")
 
         return list(dict.fromkeys(reasons))  # deduplicate while preserving order
 
@@ -502,7 +547,7 @@ class PythonCodeSanitizer:
             return f"denied: data-IO attribute '.{attr}' is categorically denied"
 
         # Introspection dunder attributes
-        if p.deny_introspection and attr in {"__class__", "__bases__", "__subclasses__", "__mro__", "__dict__"}:
+        if p.deny_introspection and attr in _INTROSPECTION_ATTR_NAMES:
             return f"denied: introspection attribute '.{attr}' is categorically denied"
 
         return None

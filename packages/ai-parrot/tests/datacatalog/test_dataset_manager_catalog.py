@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,7 @@ from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope, _caller, bind_caller
 from parrot.datacatalog.catalog import DataCatalog, CatalogView
 from parrot.datacatalog.models import (
+    CatalogAccessDenied,
     CatalogEntry,
     CatalogGrant,
     Confidentiality,
@@ -25,7 +27,7 @@ from parrot.datacatalog.models import (
 )
 from parrot.datacatalog.store import InMemoryCatalogStore
 from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
-from parrot.tools.dataset_manager.config import DatasetManagerConfig
+from parrot.tools.dataset_manager.config import DatasetManagerConfig, SemanticRequirement
 from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
 from parrot.tools.dataset_manager.tool import DatasetEntry, DatasetManager
 
@@ -656,6 +658,18 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     assert await filtered.seed_public_snapshot(cache) == ()
     assert filtered_entry._df is None
 
+    # 5b. Exact and mismatched fingerprints: the shared builder reproduces the published key
+    #     for a matching trusted binding and a different key for a mismatched revision.
+    stored_row = next(row for row in store._entries.values() if row.name == "sales")
+    exact = session._snapshot_binding_fingerprint("sales", entry, cache, {stored_row.entry_id: stored_row})
+    assert exact == sales_key  # identical canonical fingerprints for a matching trusted binding
+    mismatched = _lazy_session_manager(store)
+    mismatched.dataset_cache_policy = DatasetCachePolicy(enabled=True, source_revisions={sales_entry_id: "v9"})
+    mismatched_key = mismatched._snapshot_binding_fingerprint(
+        "sales", mismatched._datasets["sales"], cache, {stored_row.entry_id: stored_row}
+    )
+    assert mismatched_key is not None and mismatched_key != sales_key
+
     # 6. Protected entries never adopt.
     protected = _lazy_session_manager(store)
     protected._datasets["sales"].protected = True
@@ -678,6 +692,19 @@ async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     assert entry._df is None  # the obsolete seed was evicted
     assert "sales" not in session._snapshot_seeds
     assert replaced_entry._df["amount"].tolist() == [5.0]  # session replacement survives revocation
+
+    # 9. Stale seed names are pruned: a seed recorded for a dataset the session dropped
+    #    never lingers in the provenance mapping.
+    stale = DatasetManager(generate_guide=False)
+    stale.dataset_cache_policy = DatasetCachePolicy(enabled=True)
+    ghost_entry = DatasetEntry(name="ghost", df=pd.DataFrame({"amount": [0.0]}))
+    stale._snapshot_seeds["ghost"] = (
+        "not-a-fingerprint",
+        weakref.ref(ghost_entry),
+        weakref.ref(_SALES_FRAME),
+    )
+    assert await stale.seed_public_snapshot(cache) == ()
+    assert "ghost" not in stale._snapshot_seeds
 
 
 @pytest.mark.asyncio
@@ -708,15 +735,9 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert published.column_metadata["amount"]["description"] != "edited in session one"
     assert second_entry.metadata["columns"]["amount"]["description"] != "edited in session one"
 
-    # 3. Unsafe mutable cells are rejected: nothing is adopted, the entry stays lazy.
-    unsafe = DatasetManager(generate_guide=False)
-    unsafe.dataset_cache_policy = DatasetCachePolicy(enabled=True)
-    unsafe_entry = DatasetEntry(
-        name="sales",
-        source=QuerySlugSource(slug="public_sales"),
-        metadata=dict(first_entry.metadata),
-    )
-    unsafe._datasets["sales"] = unsafe_entry
+    # 3. Unsafe mutable cells are rejected: a session that would otherwise adopt stays lazy.
+    unsafe = _lazy_session_manager(store)
+    unsafe_entry = unsafe._datasets["sales"]
     unsafe_frame = _SALES_FRAME.copy(deep=True)
     unsafe_frame["payload"] = [{"nested": []}, {"nested": []}, {"nested": []}]
     unsafe_version = type(published)(
@@ -725,7 +746,9 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
         generation=published.generation,
         loaded_at=published.loaded_at,
         due_at=published.due_at,
+        frame_safe=DatasetManager._snapshot_frame_is_safe(unsafe_frame),
     )
+    assert unsafe_version.frame_safe is False
     monkeypatch.setattr(cache, "snapshot", lambda key, v=unsafe_version: v)
     assert await unsafe.seed_public_snapshot(cache) == ()
     assert unsafe_entry._df is None
@@ -740,6 +763,39 @@ async def test_copy_isolation(monkeypatch: pytest.MonkeyPatch) -> None:
     deep_entry._df.loc[0, "amount"] = -7.0
     assert published.frame.loc[0, "amount"] == 10.0
     assert second_entry._df.loc[0, "amount"] == 10.0
+
+    # 4b. Unverified pandas CoW (option disabled) deep-copies even when the policy allows shallow copies.
+    monkeypatch.setattr(DatasetManager, "_pandas_copy_on_write_verified", staticmethod(lambda: False))
+    cow_off = _lazy_session_manager(store)
+    assert await cow_off.seed_public_snapshot(cache) == ("sales",)
+    cow_off_entry = cow_off._datasets["sales"]
+    cow_off_entry._df.loc[0, "amount"] = -3.0
+    assert published.frame.loc[0, "amount"] == 10.0
+    assert second_entry._df.loc[0, "amount"] == 10.0
+    monkeypatch.undo()
+
+    # 4c. One safety scan per publication: adoption reads the published verdict and never rescans.
+    scans = 0
+    original_scan = DatasetManager._snapshot_frame_is_safe
+
+    def _counting_scan(frame: pd.DataFrame) -> bool:
+        nonlocal scans
+        scans += 1
+        return original_scan(frame)
+
+    monkeypatch.setattr(DatasetManager, "_snapshot_frame_is_safe", staticmethod(_counting_scan))
+    scans = 0
+    counted_cache, counted_store, _counted_fetches = await _published_cache(monkeypatch)
+    publication_scans = scans  # exactly one scan per published version
+    assert publication_scans == 2
+    counted_key = next(
+        key for key in counted_cache.snapshot_keys() if counted_cache.snapshot(key).frame.shape == (3, 3)
+    )
+    assert counted_cache.snapshot(counted_key).frame_safe is True
+    counted_session = _lazy_session_manager(counted_store)
+    assert await counted_session.seed_public_snapshot(counted_cache) == ("sales",)
+    assert scans == publication_scans  # adoption performed no additional scan
+    monkeypatch.undo()
 
     # 5. Disabled policy preserves existing behavior: no adoption, entries stay lazy.
     disabled = _lazy_session_manager(store)
@@ -801,3 +857,105 @@ async def test_session_provenance_keyed_only_store(monkeypatch: pytest.MonkeyPat
     assert await session.seed_public_snapshot(cache) == ()
     assert entry._df is None
     assert "sales" not in session._snapshot_seeds
+
+
+def _semantic_caller(user_id: str = "analyst-1") -> CallerScope:
+    """Build an authenticated caller whose permission context belongs to the same subject."""
+    session = UserSession(user_id=user_id, tenant_id="acme", roles=frozenset({"analyst"}))
+    return CallerScope(
+        user_id=user_id, tenants=frozenset({"acme"}), permission_context=PermissionContext(session=session)
+    )
+
+
+async def _semantic_store() -> tuple[InMemoryCatalogStore, dict[str, str]]:
+    """Store one physical table, one curated slug and two publications (one mapped to the slug)."""
+    store = InMemoryCatalogStore()
+    ids: dict[str, str] = {}
+
+    async def _save(name: str, payload: dict[str, object], **extra: object) -> None:
+        entry = {"name": name, "category": "finance", "confidentiality": Confidentiality.INTERNAL, "payload": payload}
+        ids[name] = (await store.save(CatalogEntry.model_validate({**entry, **extra}))).entry_id
+
+    table = {"kind": "table", "name": "orders", "table": "public.orders", "driver": "pg"}
+    await _save("orders", table, connection_env="TEST_CATALOG_PG_DSN")
+    await _save("curated", {"kind": "query_slug", "name": "curated", "slug": "curated_slug"})
+    await _save("sales_model", {"kind": "semantic_model", "model": "orders", "tables": {"orders": ids["orders"]}})
+    await _save("slug_model", {"kind": "semantic_model", "model": "orders", "tables": {"orders": ids["curated"]}})
+    return store, ids
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Declarations bind only a complete physical graph; publications and slugs never leak into it."""
+    monkeypatch.setenv("TEST_CATALOG_PG_DSN", "postgresql://readonly@db.local/ref")
+    store, ids = await _semantic_store()
+    catalog = DataCatalog(store)
+    caller = _semantic_caller()
+
+    # Ordinary replay registers the table and the slug, never a publication.
+    manager, calls = _recording_manager(monkeypatch, data_catalog=catalog)
+    assert sorted(await manager.load_catalog(caller)) == ["curated", "orders"]
+    assert len(calls) == 2
+
+    publication, view = await catalog.resolve_semantic_binding(caller, "sales_model")
+    assert publication.entry.entry_id == ids["sales_model"]
+    assert [resolved.entry.entry_id for resolved in view.entries] == [ids["orders"]]
+
+    # A curated slug cannot satisfy a physical dependency.
+    with pytest.raises(CatalogAccessDenied):
+        await catalog.resolve_semantic_binding(caller, "slug_model")
+    # A grant that hides the table denies the publication, without naming the table.
+    pinned = DataCatalog(store, grant=CatalogGrant(names=["sales_model"]))
+    with pytest.raises(CatalogAccessDenied) as denied:
+        await pinned.resolve_semantic_binding(caller, "sales_model")
+    assert "orders" not in str(denied.value)
+    with pytest.raises(CatalogAccessDenied):
+        await catalog.resolve_semantic_binding(CallerScope(user_id=None, tenants=frozenset()), "sales_model")
+
+    # Strict declarations, and a protected name is never taken over by an alias.
+    with pytest.raises(ValidationError):
+        SemanticRequirement(kind="semantic", name="alias", catalog_ref="sales_model", sql="select 1")
+    declaration = {"kind": "semantic", "name": "orders", "catalog_ref": "sales_model"}
+    occupied = DatasetManager(data_catalog=catalog)
+    occupied._datasets["orders"] = DatasetEntry(name="orders", df=pd.DataFrame({"a": [1]}))
+    with pytest.raises(ValueError, match="invalid_semantic_requirement"):
+        occupied._reserve_semantic_datasets([declaration])
+    assert not occupied._semantic_aliases
+
+
+@pytest.mark.asyncio
+async def test_semantic_catalog_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Grants are read fresh, store failures grant nothing and a missing satellite isolates the alias."""
+    monkeypatch.setenv("TEST_CATALOG_PG_DSN", "postgresql://readonly@db.local/ref")
+    store, ids = await _semantic_store()
+    catalog = DataCatalog(store, ttl=3600)
+    caller = _semantic_caller()
+    declaration = {"kind": "semantic", "name": "alias", "catalog_ref": "sales_model"}
+
+    def _unavailable(*args: object, **kwargs: object) -> None:
+        raise ImportError("ai-parrot-semantic")
+
+    # Without the satellite the alias is reserved but never bound; physical data still loads.
+    monkeypatch.setattr("parrot.tools.dataset_manager.tool.lazy_import", _unavailable)
+    manager, _ = _recording_manager(monkeypatch, data_catalog=catalog)
+    manager._reserve_semantic_datasets([declaration])
+    manager.set_semantic_toolkit(object(), connections={"warehouse": "TEST_CATALOG_PG_DSN"})
+    assert sorted(await manager.load_catalog(caller)) == ["curated", "orders"]
+    assert manager._semantic_unavailable() == "semantic_unavailable"
+    assert not manager._semantic_bindings and "alias" not in manager._datasets
+    # A fresh manager carries no reservation over.
+    assert not DatasetManager(data_catalog=catalog)._semantic_aliases
+
+    # The cached ordinary view is warm, yet a deleted table is denied immediately.
+    await catalog.resolve(caller)
+    await catalog.resolve_semantic_binding(caller, "sales_model")
+    await store.delete(ids["orders"])
+    with pytest.raises(CatalogAccessDenied):
+        await catalog.resolve_semantic_binding(caller, "sales_model")
+
+    async def _broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(store, "list", _broken)
+    with pytest.raises(RuntimeError, match="store down"):
+        await catalog.resolve_semantic_binding(caller, "sales_model")

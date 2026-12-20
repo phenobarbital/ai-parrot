@@ -14,6 +14,7 @@ from parrot.knowledge.wiki.experience.fastpath import append_event
 from parrot.knowledge.wiki.experience.graduation import graduate
 from parrot.knowledge.wiki.experience.index import ExperienceIndex
 from parrot.knowledge.wiki.experience.models import LessonDraft, LessonTrigger, validate_event
+from parrot.knowledge.wiki.experience.reducer import reduce_events
 from parrot.knowledge.wiki.experience.service import ExperienceService
 from parrot.knowledge.wiki.ledger.service import LedgerService
 
@@ -297,8 +298,13 @@ async def test_export_carries_quarantine(tmp_path: Path, monkeypatch: pytest.Mon
         destination.write_bytes(source.read_bytes())
     index = ExperienceIndex(fresh_plane)
     assert await index.rebuild() == 1
-    triggers = json.loads((fresh_plane / "triggers.json").read_text(encoding="utf-8"))
-    assert triggers["gh"][0]["state"] == "quarantined"
+    snapshot = index._snapshot()
+    assert snapshot is not None
+    assert reduce_events(snapshot[0], index.config)[lesson_id].state == "quarantined"
+    # The hook never matches a quarantined lesson, so the published map omits it.
+    assert json.loads((fresh_plane / "triggers.json").read_text(encoding="utf-8")) == {}
+    marker = json.loads((fresh_plane / "index.json").read_text(encoding="utf-8"))
+    assert marker["triggers"] == {"published": 0, "dropped": 0, "excluded": 1}
 
 
 def test_export_strips_home_paths_without_reexport(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

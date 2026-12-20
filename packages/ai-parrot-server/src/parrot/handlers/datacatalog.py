@@ -60,7 +60,7 @@ class DataCatalogHandler(BaseView):
         """Return ``app['data_catalog_store']`` or a lazily created ``PgCatalogStore``."""
         store = self.request.app.get("data_catalog_store")
         if store is None:
-            store = PgCatalogStore()
+            store = PgCatalogStore.shared()
             self.request.app["data_catalog_store"] = store
         return store
 

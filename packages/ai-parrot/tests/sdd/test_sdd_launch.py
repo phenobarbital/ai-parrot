@@ -18,6 +18,7 @@ from parrot.sdd.installer import install_sdd_integration
 from parrot.sdd.scripts import worktree_sync
 
 _REAL_PREFLIGHT = launcher._preflight_sandbox
+_REAL_DEFER_SIGNING = launcher._defer_commit_signing
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +28,12 @@ def _restore_sandbox_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     # would leave whatever launch() wrote; setenv records the original (possibly unset) state.
     monkeypatch.setenv(launcher.native_claude_sandbox.MODE_ENV, "required")
     monkeypatch.delenv(launcher.native_claude_sandbox.MODE_ENV)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_commit_signing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Launch tests never read the operator's Git config; the signing tests restore the real helper."""
+    monkeypatch.setattr(launcher, "_defer_commit_signing", lambda worktree: None)
 
 
 # The package under test, pinned for child interpreters. A subprocess started from a linked worktree
@@ -1124,6 +1131,8 @@ def test_live_worker_sessions_filters_repo_and_dead(tmp_path: Path, monkeypatch:
         calls.append(argv)
         if argv[:2] == ["tmux", "list-sessions"]:
             return _result(argv, stdout="sdd-worker-b\nsdd-dead\nsdd-foreign\nother\nsdd-worker-a\n")
+        if argv[:3] == ["git", "worktree", "list"]:
+            return _result(argv, stdout=f"worktree {primary}\n")
         name = argv[argv.index("-t") + 1][1:-1]
         if argv[-1] == "#{session_path}":
             path = paths.get(name)
@@ -1149,6 +1158,65 @@ def test_live_worker_sessions_filters_repo_and_dead(tmp_path: Path, monkeypatch:
         lambda argv, *, cwd: (_ for _ in ()).throw(launcher.LaunchError(1, "tmux unavailable")),
     )
     assert launcher.live_worker_sessions(primary) == []
+
+
+def test_live_worker_sessions_counts_registered_worktrees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A live session in a registered worktree outside the primary checkout takes a slot (issue:4a3a57172fee)."""
+    primary = tmp_path / "primary"
+    outside = tmp_path / "worktrees" / "feat-FEAT-1-x"
+    foreign = tmp_path / "foreign"
+    for path in (primary, outside, foreign):
+        path.mkdir(parents=True)
+    paths = {
+        "sdd-out": outside,
+        "sdd-dead": outside,
+        "sdd-foreign": foreign,
+    }
+
+    def fake_run(argv: list[str], *, cwd: Path, env=None) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["tmux", "list-sessions"]:
+            return _result(argv, stdout="sdd-out\nsdd-dead\nsdd-foreign\n")
+        if argv[:3] == ["git", "worktree", "list"]:
+            return _result(argv, stdout=f"worktree {primary}\nworktree {outside}\n")
+        name = argv[argv.index("-t") + 1][1:-1]
+        if argv[-1] == "#{session_path}":
+            path = paths.get(name)
+            return _result(argv, 1) if path is None else _result(argv, stdout=f"{path}\n")
+        if argv[-1].startswith("#{pane_dead}"):
+            return _result(argv, stdout="1|2||python\n" if name == "sdd-dead" else "0|||claude\n")
+        raise AssertionError(f"unexpected command: {argv}")
+
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "/usr/bin/tmux" if name == "tmux" else None)
+    monkeypatch.setattr(launcher, "_run", fake_run)
+
+    assert launcher.live_worker_sessions(primary) == ["sdd-out"]
+
+
+def test_existing_session_reuses_legacy_session_in_registered_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live legacy sdd-FEAT-768 session rooted in a registered outside worktree is reused."""
+    primary = _primary(tmp_path)
+    outside = tmp_path / "worktrees" / "feat-FEAT-768-x"
+    outside.mkdir(parents=True)
+    monkeypatch.chdir(primary)
+    monkeypatch.setenv("PWD", str(primary))
+
+    monkeypatch.setattr(launcher, "tmux_session_exists", lambda name: name == "sdd-FEAT-768")
+
+    def fake_run(argv: list[str], *, cwd: Path, env=None) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["git", "worktree", "list"]:
+            return _result(argv, stdout=f"worktree {primary}\nworktree {outside}\n")
+        if argv[:2] == ["tmux", "display-message"] and argv[-1] == "#{session_path}":
+            return _result(argv, stdout=f"{outside}\n")
+        return _result(argv)
+
+    monkeypatch.setattr(launcher, "_run", fake_run)
+
+    ref = launcher.FeatureRef(
+        feature_id="FEAT-768", slug="sandbox", spec="sdd/specs/sandbox.md", index="sdd/tasks/index/sandbox.json"
+    )
+    assert launcher._existing_session(primary, ref) == "sdd-FEAT-768"
 
 
 def test_launch_workers_json_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1563,6 +1631,50 @@ def test_launch_push_protection_refusal_is_not_fatal(
     _advisory_launch(tmp_path, monkeypatch, events, lambda wt, base=None: "unused", no_upstream=True)
     assert events == ["worker"]
     assert "push protection skipped: common core.bare=true" in capsys.readouterr().err
+
+
+def test_launch_defers_commit_signing_before_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """issue:debd8a961b52: signing is deferred after the push guard and before the worker; the line is printed."""
+    from parrot.sdd.scripts import worktree_push_protection, worktree_signing
+
+    monkeypatch.setattr(launcher, "_defer_commit_signing", _REAL_DEFER_SIGNING)
+    events: list[str] = []
+    monkeypatch.setattr(
+        worktree_push_protection, "enable", lambda wt: events.append("protect") or "push protection enabled"
+    )
+    monkeypatch.setattr(
+        worktree_signing,
+        "defer_signing",
+        lambda wt: events.append("signing") or "commit signing deferred",
+    )
+
+    def summary(wt: Path, base: str | None = None) -> str:
+        events.append("summary")
+        return "base dev: up to date"
+
+    _advisory_launch(tmp_path, monkeypatch, events, summary)
+    assert events == ["upstream", "summary", "protect", "signing", "worker"]
+    assert "launch-worker: commit.gpgsign=true: signing deferred in this worktree" in capsys.readouterr().err
+
+
+def test_launch_refuses_worker_when_signing_cannot_be_deferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A required but failed deferral exits 2 and starts no worker."""
+    from parrot.sdd.scripts import worktree_signing
+
+    monkeypatch.setattr(launcher, "_defer_commit_signing", _REAL_DEFER_SIGNING)
+
+    def refuse(wt: Path) -> str:
+        raise worktree_sync.SyncError(worktree_sync.EXIT_TARGET, "boom")
+
+    monkeypatch.setattr(worktree_signing, "defer_signing", refuse)
+    events: list[str] = []
+    with pytest.raises(launcher.LaunchError) as error:
+        _advisory_launch(tmp_path, monkeypatch, events, lambda wt, base=None: "unused")
+    assert error.value.exit_code == 2
+    assert "boom" in str(error.value)
+    assert "worker" not in events
 
 
 def test_tmux_launch_enables_push_protection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

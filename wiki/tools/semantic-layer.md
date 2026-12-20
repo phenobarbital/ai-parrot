@@ -65,6 +65,64 @@ fixed `mcp-local` channel; every call is logged and audited. Invalid factories,
 missing evaluator modules, malformed subjects, and policy-load errors fail
 startup closed.
 
+## Configuration & Parameters
+
+### Host setup
+
+Before agents can use semantic datasets, the host binds a toolkit and a connection mapping. This is
+done through the `DatasetManager.set_semantic_toolkit` method, which accepts a `SemanticLayerToolkit`
+and a dictionary mapping model connection names to catalog environment variable names:
+
+```python
+from parrot.semantic import SemanticLayerToolkit
+from parrot.tools.dataset_manager import DatasetManager
+
+toolkit = SemanticLayerToolkit(models_dir="/path/to/models", dialect="duckdb")
+manager = DatasetManager(generate_guide=False, data_catalog=catalog)
+manager.set_semantic_toolkit(
+    toolkit,
+    connections={"warehouse": "WAREHOUSE_DSN"}
+)
+```
+
+The connection mapping ensures that model connection names resolve to catalog-managed DSNs, not
+inline credentials. The host must supply this mapping; agents cannot override it.
+
+### Agent-facing declaration
+
+Agents declare semantic datasets as requirements, not as physical datasources. The requirement
+includes a local alias, a catalog reference, and an optional default query:
+
+```yaml
+datasources:
+  - kind: semantic
+    name: regional_sales
+    catalog_ref: sales_analytics
+    default_query:
+      metrics: [revenue]
+      dimensions: [region]
+```
+
+Or inline in Python:
+
+```python
+from parrot.tools.dataset_manager.config import SemanticRequirement
+
+requirement = SemanticRequirement(
+    kind="semantic",
+    name="regional_sales",
+    catalog_ref="sales_analytics",
+    default_query={"metrics": ["revenue"], "dimensions": ["region"]}
+)
+```
+
+**Validation rules:**
+- `name` and `catalog_ref` must be lowercase identifiers without dots.
+- `default_query` keys are limited to `metrics`, `dimensions`, `time_dimensions`, `filters`,
+  `order_by`, `limit`, `offset`, and `saved_query`.
+- Unsupported keys raise `ValueError` at validation time.
+- Duplicate names across requirements are rejected.
+
 ## Tools and audit
 
 `SemanticLayerToolkit` exposes these `sl_*` tools (the prefix is added by the
@@ -211,6 +269,65 @@ datasets, charts, Python analysis). Use `sl_query_metrics` directly for a
 one-off answer, or when the result must be retained as a handle for
 `sl_save_result_as_dataset`; a bridged dataset fetch never retains one.
 
+## Usage Examples
+
+**Approved agent example.** The host binds the toolkit and connections (above); the request supplies the
+permission context. `manager` is the session's own `DatasetManager`:
+
+```python
+from parrot.auth.context import _pctx_var
+from parrot.semantic.context import bind_semantic_context
+
+token = _pctx_var.set(permission_context)  # normally done by the host for each request
+try:
+    async with bind_semantic_context(permission_context):
+        response = await manager.fetch_dataset(
+            "regional_sales",
+            conditions={"metrics": ["revenue"], "dimensions": ["region"], "limit": 100},
+        )
+finally:
+    _pctx_var.reset(token)
+# response["semantic"] holds model, audit_id, truncated and row_count
+```
+
+The deterministic scenarios `test_semantic_catalog_access` and `test_semantic_catalog_revocation` in
+`packages/ai-parrot-semantic/tests/test_e2e_dataset_source.py` exercise this end to end.
+
+**Replacement defaults.** With no `conditions`, the requirement's `default_query` applies. Explicit conditions
+replace it entirely and never remove a mandatory restriction. `model` and raw `sql` are rejected.
+
+**SQL shape limits.** The final SQL must pass both the semantic policy and the catalog guard. A table entry
+with a `tenant_key` accepts only plain `SELECT *`, so a semantic query over it is always denied.
+
+## Discovery and revocation
+
+**Visible discovery fields.** `describe_semantic_dataset(name)` returns `name`, `metrics`, `dimensions`,
+`time_dimensions` and `saved_queries`, limited to what the current subject may see. Unknown and denied aliases
+give the same `dataset_unavailable` answer.
+
+**Audit behavior.** Semantic queries are recorded and signed by the audit ledger described under
+[Tools and audit](#tools-and-audit); `response["semantic"]["audit_id"]` identifies the record.
+
+**Safe error codes.** None of them names a hidden table, member or connection:
+
+| Code | Where | Meaning |
+|------|-------|---------|
+| `dataset_unavailable` | tool response | The alias is unknown, unbound, denied or revoked, or a dependency is missing. |
+| `invalid_semantic_query` | tool response | `conditions` are not a valid semantic query (includes `model` or `sql`). |
+| `semantic_unavailable` | tool response | A declared alias needs `ai-parrot-semantic`, which is not installed. |
+| `invalid_semantic_requirement` | `ValueError` at configuration | A malformed, duplicate or conflicting requirement. |
+
+Do not also register the raw semantic toolkit on an agent that declares semantic datasets: it is a second
+discovery path around the catalog.
+
+**Revocation.** Access is checked again before rows are published or read. A revoked grant or publication
+evicts that subject's alias and frame and resets the session's Python worker, without touching other
+subjects' sessions.
+
+Any failed check removes the alias, including a temporary catalog store error. Server sessions and direct
+calls bind it again on the next request. A host that binds a manager once must call binding again, and until
+then a fetch reports the alias as not found.
+
 ## MCP-local configuration
 
 Operator configuration is intentionally local. Copy this section into the
@@ -289,3 +406,9 @@ week, month, quarter, year) work correctly. It also demonstrates that a governed
 cross-model query is DENIED — the governed path refuses to compile a join across models.
 The same join compiles successfully only under the explicitly ungoverned model in
 `models_ungoverned/`, which serves as the compiler surface for ad-hoc analysis.
+
+## Related
+
+- [Data Catalog](data-catalog.md) — curated datasets, physical grants, and semantic model publications.
+- [QuerySource Toolkit](querysource-toolkit.md) — QuerySource catalog gate and bounded migration fallback.
+- [MCP-local Toolkits](mcp-local-toolkits.md) — local MCP template configuration and anonymous access.

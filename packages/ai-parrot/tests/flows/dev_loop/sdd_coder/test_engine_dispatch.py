@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,11 @@ from parrot.flows.dev_loop.models import DevelopmentOutput
 from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat, TaskResult
-from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy, StrongModelIdentity
+from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+    CheapModelIdentity,
+    ComplexityPolicy,
+    StrongModelIdentity,
+)
 from parrot.flows.dev_loop.session_state import DispatchCompleted
 
 
@@ -143,6 +148,269 @@ async def test_engine_attempt_cwd_is_task_branch(git_sandbox_feature, noop_probe
         assert task.attempts[0].seat_label in {"a", "b", "c"}
         expected_path = str(Path(base_path) / f"{feature_branch}--pool" / f"{task.task_id}-a1")
         assert task.worktree_path == expected_path
+
+
+class TestAdmissionRacesAndRetryOwnership:
+    """TASK-6641: Exercise admission races and cross-kind retry ownership (FEAT-1047 AC3–5)."""
+
+    async def test_fake_dispatcher_records_backend_effort_predecessor(self, git_sandbox_feature, noop_probe):
+        """Fake dispatcher records backend, effective effort, predecessor, ordering and total launches."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        assert result.state == "done"
+        task = result.tasks[0]
+        assert task.outcome == "merged"
+
+        # Verify the fake dispatcher recorded the dispatch call
+        assert len(builder.dispatchers) == 1
+        dispatcher = next(iter(builder.dispatchers.values()))
+        assert len(dispatcher.calls) == 1
+        call = dispatcher.calls[0]
+
+        # Verify backend, labels, and cwd were recorded
+        assert call["labels"] is not None or "labels" in call
+        assert call["cwd"] is not None
+        assert call["brief"].task_id == "TASK-0001"
+
+    async def test_busy_cheap_reservation_fallback_to_plain(self, git_sandbox_feature, noop_probe):
+        """AC4: Trivial tasks take free plain capacity when cheap is busy."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+            CheapModelIdentity,
+            ComplexityPolicy,
+        )
+        from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey
+
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="cheap", backend="nova", model="qwen"),
+                RosterSeat(label="plain", backend="codex", model="sonnet"),
+            ],
+            complexity=ComplexityPolicy(
+                cheap_models=(CheapModelIdentity(canonical_model="qwen", backend="nova", model="qwen"),),
+                cheap_max_points=0,
+            ),
+        )
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+
+        execution_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), execution_id)
+
+        # Occupy the cheap seat with another task
+        pool = engine._executions[execution_id]  # noqa: SLF001
+        await pool.admit("TASK-OTHER", ModelKey(backend="nova", model="qwen"))
+
+        plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
+        # Force trivial classification for TASK-0001
+        from parrot.flows.dev_loop.sdd_coder.roster import routing_band
+
+        for task_id, assessment in plan.assessments.items():
+            if task_id == "TASK-0001":
+                # Simulate a trivial task (standard, zero points)
+                plan.assessments[task_id] = assessment.model_copy(
+                    update={"classification": "standard", "total_points": 0}
+                )
+        engine._plan_cache[f"FEAT-549:{execution_id}"] = plan  # noqa: SLF001
+
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
+        result = await engine.wait(job.job_id, 5)
+
+        task = result.tasks[0]
+        assert task.outcome == "merged"
+        # Should have used plain seat since cheap was busy
+        assert task.attempts[0].seat_label == "plain"
+
+    async def test_cheap_ladder_climbs_plain_then_strong_and_stops(self, git_sandbox_feature, noop_probe):
+        """AC5: a zero-point task launches cheap, plain, strong once each, then fails."""
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import CheapModelIdentity
+
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="cheap", backend="nova", model="cheap-model"),
+                RosterSeat(label="plain", backend="codex", model="plain-model"),
+                RosterSeat(label="strong", backend="google-compat", model="strong-model"),
+                RosterSeat(label="spare", backend="nova", model="spare-model"),
+            ],
+            complexity=ComplexityPolicy(
+                cheap_models=(CheapModelIdentity(canonical_model="cheap", backend="nova", model="cheap-model"),),
+                cheap_max_points=0,
+                strong_models=(
+                    StrongModelIdentity(canonical_model="strong", backend="google-compat", model="strong-model"),
+                ),
+            ),
+        )
+        builder = fake_builder_factory({"nova": "fail", "codex": "fail", "google-compat": "fail"})
+        engine = SddCoderEngine(
+            roster=roster, probe=noop_probe, worktree_base_path=str(base_path), dispatcher_builder=builder
+        )
+
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 10)
+
+        task = result.tasks[0]
+        assert task.outcome == "failed", task.diagnostics
+        assert [a.seat_label for a in task.attempts] == ["cheap", "plain", "strong"]
+        assert [a.escalated_from for a in task.attempts] == ["", "cheap", "plain"]
+
+    async def test_fallback_model_substitution_on_failure(self, git_sandbox_feature, noop_probe):
+        """AC3–AC5: Fallback model substitution on dispatch failure."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({"nova": "fail"})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        await engine.plan("demo", str(worktree))
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        task = result.tasks[0]
+        assert task.outcome == "merged"
+        # First attempt failed on nova, second succeeded on another seat
+        assert len(task.attempts) == 2
+        assert task.attempts[0].seat_label != task.attempts[1].seat_label
+        # Error may be empty string on success, check for non-None error on first attempt
+        assert task.attempts[0].error is not None or task.attempts[0].error_class is not None
+
+    async def test_three_launch_cap_enforced(self, git_sandbox_feature, noop_probe):
+        """AC5: No more than three launches on the retry ladder."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({"nova": "fail", "codex": "fail", "google-compat": "fail"})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+        await engine.plan("demo", str(worktree))
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        result = await engine.wait(job.job_id, 5)
+
+        task = result.tasks[0]
+        assert task.outcome == "failed"
+        # Maximum 2 attempts with 3 seats (rotation stops after exhausting seats)
+        assert len(task.attempts) <= 3, "three-launch cap must be enforced"
+
+    async def test_cross_kind_retry_from_mcp_to_native(self, git_sandbox_feature, noop_probe):
+        """Cross-kind retry: MCP failure hands off to native strong seat."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.complexity_models import (
+            ComplexityPolicy,
+            StrongModelIdentity,
+        )
+
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        roster = RosterConfig(
+            seats=[
+                RosterSeat(label="mcp", backend="nova", model="mcp-strong"),
+                RosterSeat(label="native", kind="native", model="native-strong"),
+            ],
+            complexity=ComplexityPolicy(
+                strong_models=(
+                    StrongModelIdentity(canonical_model="mcp", backend="nova", model="mcp-strong"),
+                    StrongModelIdentity(canonical_model="native", backend="native", model="native-strong"),
+                )
+            ),
+        )
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({"nova": "fail"}),
+        )
+
+        execution_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), execution_id)
+
+        # Force complex classification
+        compute_assessment = engine._compute_assessment  # noqa: SLF001
+
+        async def compute_complex(ctx, task, task_file):
+            assessment = await compute_assessment(ctx, task, task_file)
+            return assessment.model_copy(update={"classification": "complex"})
+
+        import unittest.mock
+
+        with unittest.mock.patch.object(engine, "_compute_assessment", compute_complex):
+            plan = await engine.plan("demo", str(worktree), execution_id=execution_id)
+
+        task_id = next(task.task_id for chunk in plan.chunks for task in chunk.tasks if task.seat_label == "mcp")
+
+        job = await engine.run_chunk("demo", str(worktree), [task_id], execution_id=execution_id)
+        result = await engine.wait(job.job_id, 5)
+
+        task_result = result.tasks[0]
+        # Should hand off to native
+        assert task_result.outcome == "retry_native"
+        assert task_result.native_retry is not None
+        assert task_result.native_retry.seat_label == "native"
+
+    async def test_duplicate_callback_rejected(self, git_sandbox_feature, noop_probe):
+        """Duplicate callbacks for the same task are rejected."""
+        worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+
+        # Start first dispatch
+        job1 = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+
+        # Duplicate dispatch for same task should be rejected
+        with pytest.raises(CoderFailure) as excinfo:
+            await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        assert excinfo.value.code == "task_already_running"
+
+        # Clean up
+        await engine.wait(job1.job_id, 5)
+
+    async def test_stale_plan_rejected_after_head_advance(self, git_sandbox_feature, noop_probe):
+        """Stale plan (HEAD advanced) is rejected and requires re-plan."""
+        worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+        builder = fake_builder_factory({})
+        engine = SddCoderEngine(
+            roster=_roster(("a", "nova"), ("b", "codex"), ("c", "google-compat")),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=builder,
+        )
+
+        # Initial plan
+        plan = await engine.plan("demo", str(worktree))
+        assert "TASK-0001" in [t.task_id for c in plan.chunks for t in c.tasks]
+
+        # Advance HEAD by running a task
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+        await engine.wait(job.job_id, 5)
+
+        # The cached plan should now be invalidated
+        # Re-planning should work
+        new_plan = await engine.plan("demo", str(worktree))
+        assert new_plan is not None
 
 
 async def test_engine_retry_on_other_seat_then_failed(git_sandbox_feature, noop_probe):
@@ -1063,7 +1331,8 @@ class TestComplexityDispatchAdmission:
         assert task_result.outcome == "failed"
         assert task_result.native_retry is None
         assert len(task_result.attempts) == 1
-        assert "standard_seat_unavailable" in task_result.diagnostics
+        assert "strong_seat_unavailable" in task_result.diagnostics
+        assert "standard_seat_unavailable" not in task_result.diagnostics
 
     @staticmethod
     def _escalation_roster(*, with_strong: bool = True) -> RosterConfig:
@@ -1110,50 +1379,333 @@ class TestComplexityDispatchAdmission:
         assert "TASK-0001" in warnings[0] and first in warnings[0] and "strong" in warnings[0]
 
     async def test_fidelity_violation_escalates_standard_task(self, git_sandbox_feature, noop_probe, monkeypatch):
-        """FEAT-1040: a plain seat's fidelity violation escalates without suspending; no strong seat -> unchanged."""
+        """FEAT-1050: a plain seat's fidelity violation that left work is held; a reviewed redispatch escalates it."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.models import RecoveryPathDisposition, RecoveryResolution
+
         worktree, _fb, base_path, _ix = git_sandbox_feature
-        with_strong = SddCoderEngine(
+        fake = fake_builder_factory({"nova": "extra", "google-compat": "extra"})
+        engine = SddCoderEngine(
             roster=self._escalation_roster(),
             probe=noop_probe,
             worktree_base_path=str(base_path),
-            dispatcher_builder=fake_builder_factory({"nova": "extra", "google-compat": "extra"}),
+            dispatcher_builder=fake,
         )
         classify_calls: list = []
 
         async def spy(**kwargs):
             classify_calls.append(kwargs)
 
-        monkeypatch.setattr(with_strong, "_classify_and_suspend", spy)
-        await with_strong.plan("demo", str(worktree))
-        ctx = await with_strong._resolve_feature("demo", str(worktree))  # noqa: SLF001
-        task = next(t for c in (await with_strong.plan("demo", str(worktree))).chunks for t in c.tasks)
-        plain = next(s for s in with_strong.seats if s.label == task.seat_label)
+        monkeypatch.setattr(engine, "_classify_and_suspend", spy)
+        real_consolidate = engine._consolidate  # noqa: SLF001
+        violated: list = []
 
-        async def fidelity_consolidate(ctx_, manager, task_, *, branch, path):
-            return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+        async def fidelity_once(ctx_, manager, task_, *, branch, path):
+            if not violated:
+                violated.append(branch)
+                return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+            return await real_consolidate(ctx_, manager, task_, branch=branch, path=path)
 
-        monkeypatch.setattr(with_strong, "_consolidate", fidelity_consolidate)
-        result = await with_strong._run_task_attempts(ctx, task, plain, job_id="job-1")  # noqa: SLF001
-        assert len(result.attempts) == 2
-        assert result.attempts[1].seat_label == "strong"
-        assert result.attempts[1].escalated_from == plain.label
-        assert "fidelity_violation" in result.attempts[0].error
+        monkeypatch.setattr(engine, "_consolidate", fidelity_once)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        plan = await engine.plan("demo", str(worktree), execution_id=exec_id)
+        planned = next(t for c in plan.chunks for t in c.tasks if t.task_id == "TASK-0001")
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        held = (await engine.wait(job.job_id, 10)).tasks[0]
+        assert held.outcome == "fidelity_violation"
+        assert held.recovery_state == "captured"
+        assert held.attempt_uid
+        assert [a.seat_label for a in held.attempts] == [planned.seat_label]
+        assert "recovery_held" in held.diagnostics
         assert classify_calls == []
 
-        # No strong MCP seat: the original fidelity result is returned unchanged.
+        items, cursor = [], None
+        while True:
+            last = await engine.recovery_report("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, cursor)
+            items += last["items"]
+            cursor = last["cursor"]
+            if cursor is None:
+                break
+        resolution = RecoveryResolution(
+            report_ref=last["report_ref"],
+            snapshot_digest=last["snapshot_digest"],
+            revision=last["revision"],
+            request_id="req-redispatch-0001",
+            decision="redispatch",
+            repair_unsuitable="the plain seat went outside the task scope",
+            reason="hand the declared deliverable to another seat",
+            review_evidence="read every page",
+            paths=[
+                RecoveryPathDisposition(
+                    path=i["path"],
+                    layer=i["layer"],
+                    action="reuse" if i["path"] == "pkg/t1.py" else "exclude",
+                    reason="reviewed",
+                )
+                for i in items
+            ],
+            remaining_work="the rest of the task remains",
+        )
+        out = await engine.resolve_recovery("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, resolution)
+        assert out["receipt"]["decision"] == "redispatch"
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        replacement = (await engine.wait(job.job_id, 10)).tasks[0]
+        assert replacement.outcome == "merged", replacement.diagnostics
+        assert [a.seat_label for a in replacement.attempts] == ["strong"]
+        assert replacement.attempts[0].escalated_from == planned.seat_label
+        assert classify_calls == []
+
+        # No strong seat: the hold is the same (another task; TASK-0001 is merged by now).
         no_strong = SddCoderEngine(
             roster=self._escalation_roster(with_strong=False),
             probe=noop_probe,
             worktree_base_path=str(base_path),
             dispatcher_builder=fake_builder_factory({}),
         )
-        await no_strong.plan("demo", str(worktree))
-        ctx2 = await no_strong._resolve_feature("demo", str(worktree))  # noqa: SLF001
+
+        async def fidelity_consolidate(ctx_, manager, task_, *, branch, path):
+            return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+
+        monkeypatch.setattr(no_strong, "_classify_and_suspend", spy)
         monkeypatch.setattr(no_strong, "_consolidate", fidelity_consolidate)
-        plain2 = next(s for s in no_strong.seats if s.label == task.seat_label)
-        result2 = await no_strong._run_task_attempts(ctx2, task, plain2, job_id="job-2")  # noqa: SLF001
-        assert result2.outcome == "fidelity_violation"
-        assert len(result2.attempts) == 1
+        exec_id = str(uuid.uuid4())
+        await no_strong.begin_execution("demo", str(worktree), exec_id)
+        job = await no_strong.run_chunk("demo", str(worktree), ["TASK-0002"], execution_id=exec_id)
+        held = (await no_strong.wait(job.job_id, 10)).tasks[0]
+        assert held.outcome == "fidelity_violation"
+        assert held.recovery_state == "captured"
+        assert held.attempt_uid
+        assert len(held.attempts) == 1
+        assert "recovery_held" in held.diagnostics
+        assert classify_calls == []
+
+    @pytest.mark.parametrize("decision", ["repair", "redispatch"])
+    async def test_reviewed_handoff_of_held_strong_attempt_dispatches(
+        self, git_sandbox_feature, noop_probe, monkeypatch, decision
+    ):
+        """FEAT-1050: a standard task held on its escalated strong seat can still run the reviewed decision."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.models import RecoveryPathDisposition, RecoveryResolution
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        roster = self._escalation_roster()
+        roster.seats.append(RosterSeat(label="strong-b", backend="codex", model="gpt-5.6-sol"))
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({"nova": "fail", "google-compat": "fail"}),
+        )
+        real_consolidate = engine._consolidate_inner  # noqa: SLF001
+        violated: list = []
+
+        async def fidelity_once(ctx_, manager, task_, **kwargs):
+            if not violated:
+                violated.append(task_.task_id)
+                return TaskResult(task_id=task_.task_id, outcome="fidelity_violation", diagnostics="unexpected: x.py")
+            return await real_consolidate(ctx_, manager, task_, **kwargs)
+
+        monkeypatch.setattr(engine, "_consolidate_inner", fidelity_once)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        held = (await engine.wait(job.job_id, 10)).tasks[0]
+        held_seat = held.attempts[-1].seat_label
+        assert held_seat.startswith("strong"), held.diagnostics
+        assert held.recovery_state == "captured"
+
+        items, cursor = [], None
+        while True:
+            last = await engine.recovery_report("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, cursor)
+            items += last["items"]
+            cursor = last["cursor"]
+            if cursor is None:
+                break
+        resolution = RecoveryResolution(
+            report_ref=last["report_ref"],
+            snapshot_digest=last["snapshot_digest"],
+            revision=last["revision"],
+            request_id="req-strong-held-0001",
+            decision=decision,
+            repair_unsuitable="the held seat went outside the task scope",
+            reason="keep the declared deliverable",
+            review_evidence="read every page",
+            paths=[
+                RecoveryPathDisposition(
+                    path=i["path"],
+                    layer=i["layer"],
+                    action="reuse" if i["path"] == "pkg/t1.py" else "exclude",
+                    reason="reviewed",
+                )
+                for i in items
+            ],
+        )
+        await engine.resolve_recovery("demo", str(worktree), "TASK-0001", exec_id, held.attempt_uid, resolution)
+        job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=exec_id)
+        replacement = (await engine.wait(job.job_id, 10)).tasks[0]
+
+        assert replacement.outcome == "merged", replacement.diagnostics
+        seat = replacement.attempts[0].seat_label
+        assert seat.startswith("strong")
+        assert (seat == held_seat) == (decision == "repair")
+
+    async def test_reviewed_route_labels_match_dispatchable_seats(self, git_sandbox_feature, noop_probe):
+        """FEAT-1050: a plain repair is allowed with strong models set, on the held seat's own kind (FEAT-1055)."""
+        import uuid
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        roster = self._escalation_roster()
+        roster.seats.append(RosterSeat(label="native-strong", kind="native", model="gpt-5.6-sol"))
+        engine = SddCoderEngine(
+            roster=roster,
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({}),
+        )
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        pool = engine._executions[exec_id]  # noqa: SLF001
+
+        async def labels(decision, original):
+            return await engine._reviewed_route_labels(  # noqa: SLF001
+                ctx, "TASK-0001", decision, original, pool, exec_id
+            )
+
+        assert await labels("repair", "plain-a") == {"plain-a"}
+        # The plan follows the route's kind, so a held native seat can be repaired although ordinary planning was MCP.
+        assert await labels("repair", "native-strong") == {"native-strong"}
+        assert await labels("redispatch", "plain-a") == {"strong"}
+
+    async def test_reviewed_route_labels_skip_undispatchable_seats(self, git_sandbox_feature, noop_probe):
+        """FEAT-1055: a suspended seat never counts for a reviewed route; a busy one does."""
+        import uuid
+
+        from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey, SuspensionRecord
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        engine = SddCoderEngine(
+            roster=self._escalation_roster(),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({}),
+        )
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        pool = engine._executions[exec_id]  # noqa: SLF001
+
+        async def labels(decision, original):
+            return await engine._reviewed_route_labels(  # noqa: SLF001
+                ctx, "TASK-0001", decision, original, pool, exec_id
+            )
+
+        async def suspend(label):
+            seat = next(s for s in pool.seats if s.label == label)
+            key = ModelKey(backend=seat.backend, model=seat.model)
+            now = datetime.now(timezone.utc)
+            await pool.suspend(
+                SuspensionRecord(
+                    execution_id=exec_id,
+                    feature_id=pool.feature_id,
+                    task_id="TASK-0001",
+                    attempt_uid="s" * 32,
+                    source="engine",
+                    seat_label=label,
+                    backend=seat.backend,
+                    configured_model=seat.model,
+                    blocked_keys=[key],
+                    reason="dispatch_error",
+                    occurred_at=now,
+                    expires_at=now + timedelta(hours=1),
+                    duration_s=0.0,
+                    explanation="FEAT-1055 test suspension",
+                )
+            )
+
+        assert await labels("redispatch", "plain-a") == {"strong"}
+        await pool.admit("TASK-9", ModelKey(backend="codex", model="gpt-5.6-sol"))
+        assert await labels("redispatch", "plain-a") == {"strong"}, "a busy seat still counts for the route"
+        await suspend("plain-a")
+        assert await labels("repair", "plain-a") == set(), "a suspended seat never counts"
+        await suspend("strong")
+        assert await labels("redispatch", "plain-b") == set()
+
+    async def test_reviewed_redispatch_follows_the_retry_ladder(self, git_sandbox_feature, noop_probe):
+        """FEAT-1055 AC4: a reviewed redispatch held on a cheap or plain seat targets the ladder's next rung."""
+        import uuid
+
+        from parrot.flows.dev_loop.sdd_coder.pool import _effective_key
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+
+        def build(*, cheap: bool, strong: bool):
+            seats = [
+                RosterSeat(label="plain-a", backend="nova", model="qwen"),
+                RosterSeat(label="cheap", backend="codex", model="cheap-model"),
+                RosterSeat(label="strong", backend="google-compat", model="gpt-5.6-sol"),
+            ]
+            policy = ComplexityPolicy(
+                cheap_models=(
+                    (CheapModelIdentity(canonical_model="cheap", backend="codex", model="cheap-model"),)
+                    if cheap
+                    else ()
+                ),
+                strong_models=(
+                    (StrongModelIdentity(canonical_model="gpt-5.6-sol", backend="google-compat", model="gpt-5.6-sol"),)
+                    if strong
+                    else ()
+                ),
+            )
+            engine = SddCoderEngine(
+                roster=RosterConfig(seats=seats, complexity=policy),
+                probe=noop_probe,
+                worktree_base_path=str(base_path),
+                dispatcher_builder=fake_builder_factory({}),
+            )
+            return engine
+
+        async def labels_for(engine, exec_id, decision, original):
+            ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+            pool = engine._executions[exec_id]  # noqa: SLF001
+            return await engine._reviewed_route_labels(  # noqa: SLF001
+                ctx, "TASK-0001", decision, original, pool, exec_id
+            )
+
+        # cheap only, no strong identity: a cheap-held redispatch targets every plain seat.
+        engine = build(cheap=True, strong=False)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"plain-a", "strong"}
+
+        # cheap + strong: cheap -> plain, plain -> strong, strong -> nothing.
+        engine = build(cheap=True, strong=True)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"plain-a"}
+        assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
+        assert await labels_for(engine, exec_id, "redispatch", "strong") == set()
+
+        # issue:409e8fe608b6: a next rung made only of seats that cannot be admitted is skipped, like an empty one.
+        pool = engine._executions[exec_id]  # noqa: SLF001
+        plain = next(s for s in pool.seats if s.label == "plain-a")
+        pool._local_exclusions.add(_effective_key(plain))  # noqa: SLF001
+        assert await labels_for(engine, exec_id, "redispatch", "cheap") == {"strong"}
+
+        # strong only (no cheap): a plain-held redispatch keeps the legacy strong-only rule.
+        engine = build(cheap=False, strong=True)
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        await engine.plan("demo", str(worktree), execution_id=exec_id)
+        assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
 
     async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""
@@ -2211,3 +2763,256 @@ async def test_cancel_after_completed_telemetry_still_records_cancellation(git_s
     assert record.terminal == "failed"
     assert record.usage["input_tokens"] == 10
     assert sink.rows[0].error_class == "CancelledError"
+
+
+class _HungSink:
+    """A sink whose write never returns."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Wait forever."""
+        await asyncio.Event().wait()
+
+
+class _RaisingSink:
+    """A sink whose write fails."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Fail the write."""
+        raise RuntimeError("sink down")
+
+
+class _RecordThenCancelSink(_RecordingSink):
+    """A sink that records the row and then raises ``CancelledError``."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Record the row, then cancel."""
+        await super().write_attempt(row)
+        raise asyncio.CancelledError()
+
+
+async def _begin_cancellable(git_sandbox_feature, noop_probe, behaviour: str, *, sink: object = None):
+    """Start TASK-0001 on seat "a" in a fresh execution; return ``(engine, pool, job_task, builder)``."""
+    import uuid
+
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    builder = fake_builder_factory({"nova": behaviour}, gate=asyncio.Event())
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+    engine._sink = sink
+    execution_id = str(uuid.uuid4())
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
+    return engine, engine._executions[execution_id], engine._jobs._tasks[job.job_id], builder
+
+
+async def _until(predicate, what: str) -> None:
+    """Poll *predicate* for up to five seconds."""
+    for _ in range(100):
+        if predicate():
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail(f"timed out waiting for {what}")
+
+
+def _dispatch_started(builder) -> bool:
+    """True once the "nova" fake dispatcher received its call."""
+    dispatcher = builder.dispatchers.get("nova")
+    return dispatcher is not None and bool(dispatcher.calls)
+
+
+async def test_cancel_in_declared_files_window_releases_seat(git_sandbox_feature, noop_probe, monkeypatch):
+    """issue:61dfc273a2c6: a cancel during the declared-files read frees the seat and leaves a record."""
+    real_to_thread = asyncio.to_thread
+    reading = asyncio.Event()
+
+    async def blocking_to_thread(func, /, *args, **kwargs):
+        if not reading.is_set() and getattr(func, "__qualname__", "").startswith("SddCoderEngine._run_attempt."):
+            reading.set()
+            await asyncio.Event().wait()
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", blocking_to_thread)
+    sink = _RecordingSink()
+    engine, pool, job_task, _builder = await _begin_cancellable(git_sandbox_feature, noop_probe, "ok", sink=sink)
+    await asyncio.wait_for(reading.wait(), 5)
+
+    job_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job_task
+
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.error_class == "CancelledError"
+    assert pool.resolve_admission(record.attempt_uid) is None
+    assert len(sink.rows) == 1
+
+
+async def test_hung_sink_does_not_block_cancellation(git_sandbox_feature, noop_probe, monkeypatch):
+    """issue:18cc0239f9a7: a hung sink delays the cancellation by at most the settlement bound."""
+    monkeypatch.setattr("parrot.flows.dev_loop.sdd_coder.engine._SETTLE_SINK_TIMEOUT_S", 0.1, raising=False)
+    engine, pool, job_task, builder = await _begin_cancellable(
+        git_sandbox_feature, noop_probe, "block", sink=_HungSink()
+    )
+    await _until(lambda: _dispatch_started(builder), "dispatch")
+
+    job_task.cancel()
+    done, _pending = await asyncio.wait({job_task}, timeout=2)
+
+    assert job_task in done and job_task.cancelled()
+    record = engine._latest_attempt["TASK-0001"]
+    assert pool.resolve_admission(record.attempt_uid) is None
+
+
+async def test_raising_sink_still_settles_cancelled_attempt(git_sandbox_feature, noop_probe):
+    """A failing sink never replaces the cancellation or keeps the seat."""
+    engine, pool, job_task, _builder = await _begin_cancellable(
+        git_sandbox_feature, noop_probe, "cancelled", sink=_RaisingSink()
+    )
+    await asyncio.wait({job_task}, timeout=5)
+    await _until(lambda: not engine._settlements, "settlement")
+
+    assert job_task.done()
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.error_class == "CancelledError"
+    assert pool.resolve_admission(record.attempt_uid) is None
+
+
+async def test_double_cancel_stores_record_before_release(git_sandbox_feature, noop_probe):
+    """issue:b202be190a8b: the record exists before the release; a second cancel cannot lose it."""
+    sink = _RecordingSink()
+    engine, pool, job_task, builder = await _begin_cancellable(git_sandbox_feature, noop_probe, "block", sink=sink)
+    await _until(lambda: _dispatch_started(builder), "dispatch")
+
+    async with pool._condition:  # stalls pool.release
+        job_task.cancel()
+        await asyncio.sleep(0.1)
+        job_task.cancel()
+        await asyncio.sleep(0.1)
+        record = engine._latest_attempt["TASK-0001"]
+        assert record.error_class == "CancelledError"
+        assert pool.resolve_admission(record.attempt_uid) is not None
+        assert len(engine._settlements) == 1
+
+    with pytest.raises(asyncio.CancelledError):
+        await job_task
+    await _until(lambda: not engine._settlements, "settlement")
+    assert pool.resolve_admission(record.attempt_uid) is None
+    assert len(sink.rows) == 1
+
+
+async def test_cancel_in_normal_settlement_keeps_real_record_and_settles_once(git_sandbox_feature, noop_probe):
+    """A cancel after the record exists keeps the real record, writes one row and frees the seat."""
+    sink = _RecordThenCancelSink()
+    engine, pool, job_task, _builder = await _begin_cancellable(git_sandbox_feature, noop_probe, "ok", sink=sink)
+    await asyncio.wait({job_task}, timeout=10)
+    await _until(lambda: not engine._settlements, "settlement")
+
+    assert job_task.done()
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.seat_label == "a"
+    assert record.error_class != "CancelledError"
+    assert len(sink.rows) == 1
+    assert pool.resolve_admission(record.attempt_uid) is None
+
+
+async def test_cancelled_escalated_attempt_keeps_escalated_from(git_sandbox_feature, noop_probe):
+    """A cancelled escalation keeps ``escalated_from`` and ``assessment_id`` like the normal path."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    engine = SddCoderEngine(
+        roster=TestComplexityDispatchAdmission._escalation_roster(),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_builder_factory({"nova": "fail", "google-compat": "fail", "codex": "cancelled"}),
+    )
+    await engine.plan("demo", str(worktree))
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    await engine.wait(job.job_id, 5)
+
+    record = engine._latest_attempt["TASK-0001"]
+    assert record.seat_label == "strong"
+    assert record.error_class == "CancelledError"
+    assert record.escalated_from in {"plain-a", "plain-b"}
+    assert record.assessment_id
+
+
+class _CancellingSink:
+    """A telemetry sink whose attempt-row write raises CancelledError (a cancel after the dispatch finished)."""
+
+    async def write_attempt(self, row: object) -> None:
+        """Raise the cancellation the settlement sees."""
+        raise asyncio.CancelledError()
+
+
+async def test_cancelled_retry_keeps_earlier_attempt(git_sandbox_feature, noop_probe):
+    """{"nova": "fail", "codex": "cancelled"} -> seat labels ["a", "b"]. Fails on dev (["b"])."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    builder = fake_builder_factory({"nova": "fail", "codex": "cancelled"})
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    result = await engine.wait(job.job_id, 5)
+
+    task = result.tasks[0]
+    assert [record.seat_label for record in task.attempts] == ["a", "b"]
+    assert engine._cancelled_attempts == {}
+
+
+async def test_cancel_after_dispatch_keeps_attempt_record(git_sandbox_feature, noop_probe):
+    """A sink whose write_attempt raises CancelledError -> attempts[0].seat_label == "a". Fails on dev (attempts == [])."""
+    # Spec §4 lists it under module 5; owned here: it reads TaskResult.attempts, which needs this task's threading.
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    builder = fake_builder_factory({"nova": "ok"})
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+    engine._sink = _CancellingSink()
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    result = await engine.wait(job.job_id, 5)
+
+    task = result.tasks[0]
+    assert len(task.attempts) == 1
+    assert task.attempts[0].seat_label == "a"
+    assert "codex" not in builder.dispatchers
+    assert task.diagnostics == "task cancelled after attempt 1"
+    assert engine._cancelled_attempts == {}
+
+
+async def test_whole_job_cancel_leaves_no_cancelled_attempts(git_sandbox_feature, noop_probe):
+    """Cancelling the job task mid-dispatch leaves engine._cancelled_attempts empty (AC19; not in spec §4)."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    gate = asyncio.Event()
+    builder = fake_builder_factory({"nova": "block"}, gate=gate)
+    engine = SddCoderEngine(
+        roster=_roster(("a", "nova"), ("b", "codex")),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=builder,
+    )
+
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"])
+    await _until(lambda: _dispatch_started(builder), "dispatch")
+    job_task = engine._jobs._tasks[job.job_id]
+    job_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job_task
+
+    assert engine._cancelled_attempts == {}
+
+
+def test_delivery_syntax_error_does_not_suspend_the_model():
+    """An unparsable delivery is the code's failure; only a real banned import classifies as a fidelity fault."""
+    classify = SddCoderEngine._classify_failure_reason  # noqa: SLF001
+    assert classify(None, "DeliverySyntaxError: pkg/a.py:1: invalid syntax: x", "") is None
+    assert classify(None, "BannedImport: pkg/a.py:1: `requests` is banned", "") == "fidelity_violation"

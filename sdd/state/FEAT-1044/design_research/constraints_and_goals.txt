@@ -1,0 +1,8 @@
+- Every write goes through `_confirm_rep` with a summary that names the exact records (F006, G4).
+- Only `required and state == "todo"` blocks completion; `cancel` unblocks it — so a cancel tool would be a bypass (F002).
+- `completed_by` / `completed_on` / `state` are `readonly` field definitions; `action_done` is the module's own write
+  path and may be overridden by deployment addons (F001, F003).
+- Representative → user: `fsm.person.partner_id` = `res.users.partner_id` (active, internal); the email==login rule of
+  FEAT-936 Q1 held in the same cases (F003, F006). Zero or several users → do not guess.
+- No deployment identifiers in this repository (F006).
+

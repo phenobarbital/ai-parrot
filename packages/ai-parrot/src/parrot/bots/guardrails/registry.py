@@ -18,6 +18,8 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from parrot import conf
+
 from .base import Guardrail
 
 logger = logging.getLogger(__name__)
@@ -142,8 +144,27 @@ def _build_by_name(name: str, **kwargs: Any) -> Guardrail:
     return factory(**kwargs)
 
 
+def _drop_disabled(spec: list[str | dict[str, Any] | Guardrail]) -> list[str | dict[str, Any] | Guardrail]:
+    """Remove every ``prompt_injection`` entry when ``PARROT_INJECTION_DETECTION_ENABLED`` is false."""
+    if conf.PARROT_INJECTION_DETECTION_ENABLED:
+        return spec
+
+    def is_injection(item: str | dict[str, Any] | Guardrail) -> bool:
+        if isinstance(item, dict):
+            return item.get("name") == "prompt_injection"
+        return (item.name if isinstance(item, Guardrail) else item) == "prompt_injection"
+
+    kept = [item for item in spec if not is_injection(item)]
+    if len(kept) != len(spec):
+        logger.warning("Prompt-injection guardrail skipped: PARROT_INJECTION_DETECTION_ENABLED is false")
+    return kept
+
+
 def build_guardrails(spec: list[str | dict[str, Any] | Guardrail]) -> list[Guardrail]:
     """Coerce a mixed guardrail spec list into concrete ``Guardrail`` instances.
+
+    ``prompt_injection`` entries are dropped when the deployment turned the
+    detection off (``PARROT_INJECTION_DETECTION_ENABLED=false``).
 
     Each entry may be:
         - a ``str`` — a registered guardrail name, built with no policy args.
@@ -164,7 +185,7 @@ def build_guardrails(spec: list[str | dict[str, Any] | Guardrail]) -> list[Guard
             missing ``"name"``.
         TypeError: An entry is not a ``str``, ``dict``, or ``Guardrail``.
     """
-    spec = expand_presets(spec)
+    spec = _drop_disabled(expand_presets(spec))
     result: list[Guardrail] = []
     for item in spec:
         if isinstance(item, Guardrail):

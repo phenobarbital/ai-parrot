@@ -3,6 +3,7 @@ import asyncio
 import contextvars
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -11,7 +12,7 @@ from aiohttp import web
 from parrot.auth.context import UserContext
 from parrot.bots.abstract import AbstractBot
 from parrot.manager import manager as manager_module
-from parrot.manager.manager import BotManager, ScopedBotBuildError
+from parrot.manager.manager import AgentReloadError, BotManager, ScopedBotBuildError
 from parrot.manager.scoped import ScopedBotCache, ScopedBotLimitError
 from parrot.registry.registry import AgentKind, BotMetadata
 from typing import Any, AsyncIterator, Awaitable, Callable
@@ -30,6 +31,8 @@ from parrot.models.basic import CompletionUsage
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.catalog_snapshots import DatasetCachePolicy
 from parrot.tools.dataset_manager.sources.query_slug import QuerySlugSource
+from parrot.tools.repl_worker.protocol import WorkerConfig
+from parrot.tools.repl_worker.registry import ReplPoolRegistry
 
 
 class _Bot(AbstractBot):
@@ -291,6 +294,19 @@ async def test_owner_lifecycle(rows: _Rows) -> None:
 
     await owner._close_catalog_snapshots()  # only the owner drains
     assert cache._closed is True and not cache.snapshot_keys()
+
+
+@pytest.mark.asyncio
+async def test_from_config_catalogs_borrow(rows: _Rows) -> None:
+    """AC-7: from_config catalogs over the same grant share one store, so a scoped borrower borrows."""
+    policy = DatasetCachePolicy(enabled=True, scope="application", preload=False)
+    owner = _snapshot_agent("owner", InMemoryCatalogStore(), policy)
+    borrower = _snapshot_agent("borrower", InMemoryCatalogStore(), policy)
+    owner._dataset_manager.data_catalog = DataCatalog.from_config({"products": ["verizon"]})
+    borrower._dataset_manager.data_catalog = DataCatalog.from_config({"products": ["verizon"]})
+    await owner._start_catalog_snapshots()  # preload=False: no fetch, no database
+    assert borrower.borrow_catalog_snapshots(owner)
+    assert borrower.__dict__["_catalog_snapshot_cache"] is owner.__dict__["_catalog_snapshot_cache"]
 
 
 @pytest.mark.asyncio
@@ -787,6 +803,164 @@ async def test_cancelled_build_cleans_half_built_instance(stub_bot_factory):
     assert built.cleaned == 1
 
 
+def _repl_agent(name: str = "agent", *, scope: str = "agent") -> PandasAgent:
+    """Build the minimum real PandasAgent instance needed by manager registry wiring."""
+    agent = PandasAgent.__new__(PandasAgent)
+    agent.name = name
+    agent.chatbot_id = name
+    agent._repl_pool_scope = scope
+    agent._repl_worker_config = WorkerConfig(max_workers=1, prewarm_pool_size=0)
+    agent._get_python_pandas_tool = lambda: None
+    return agent
+
+
+@pytest.mark.asyncio
+async def test_concurrent_first_registration_registers_once(
+    stub_bot_factory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path)
+    manager = stub_bot_factory()
+    registry = ReplPoolRegistry()
+    manager._repl_registry = registry
+    agent = _repl_agent()
+
+    await asyncio.gather(manager._register_repl_agent(agent), manager._register_repl_agent(agent))
+
+    assert list(registry._pools) == ["agent"]
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_user_instance_eviction_never_shuts_the_registry(stub_bot_factory):
+    registry = AsyncMock()
+    base = _Bot("agent")
+    meta = _meta()
+    meta.get_instance = AsyncMock(side_effect=lambda **kw: _Bot("agent"))
+    manager = stub_bot_factory(meta=meta, max_per_user=1)
+    manager._repl_registry = registry
+    first = await manager.lease_scoped_bot(base, _ctx(session="s1"))
+    await manager.release_scoped_bot(first)
+
+    await manager.lease_scoped_bot(base, _ctx(session="s2"))
+
+    assert first.bot.cleaned == 1
+    registry.shutdown.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_remove_agent_fences_and_drains(stub_bot_factory):
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def retire(agent: str) -> None:
+        assert agent == "agent"
+        started.set()
+        await release.wait()
+
+    registry = MagicMock()
+    registry.retire = AsyncMock(side_effect=retire)
+    agent = _repl_agent()
+    manager = stub_bot_factory(bots={"agent": agent})
+    manager._repl_registry = registry
+
+    manager.remove_agent(agent)
+    assert "agent" not in manager._bots
+    await asyncio.wait_for(started.wait(), 1)
+    assert manager._repl_tasks
+    release.set()
+    await asyncio.gather(*manager._repl_tasks)
+    registry.retire.assert_awaited_once_with("agent")
+
+
+@pytest.mark.asyncio
+async def test_failed_reload_keeps_old_generation_serving(stub_bot_factory):
+    old = _Bot("agent")
+    metadata = _meta()
+    manager = stub_bot_factory(meta=metadata, bots={"agent": old})
+    manager._repl_registry = AsyncMock()
+    manager._rebuild_registry_agent = AsyncMock(side_effect=AgentReloadError("broken definition"))
+
+    with pytest.raises(AgentReloadError):
+        await manager.reload_agent("agent")
+
+    assert manager._bots["agent"] is old
+    manager._repl_registry.retire.assert_not_awaited()
+    manager._repl_registry.register.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_registry_only_app_with_no_bots_drains_on_cleanup():
+    app = web.Application()
+    manager = BotManager(
+        enable_database_bots=False,
+        enable_crews=False,
+        enable_registry_bots=False,
+        enable_swagger_api=False,
+    )
+    manager.setup_registry_only(app)
+    registry = app["repl_pool_registry"]
+    registry.shutdown = AsyncMock(wraps=registry.shutdown)
+
+    await manager._cleanup_all_bots(app)
+
+    assert manager._repl_registry is registry
+    registry.shutdown.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_logout_success_invalidates_failure_does_not(stub_bot_factory, monkeypatch: pytest.MonkeyPatch):
+    manager = stub_bot_factory()
+    manager.invalidate_repl_session = AsyncMock()
+    monkeypatch.setattr(manager_module, "resolve_request_tenant", AsyncMock(return_value="trusted-tenant"))
+    request = MagicMock()
+    request.app = web.Application()
+    request.match_info.route.name = "api_logout"
+    request.user = SimpleNamespace(id="trusted-principal")
+    request.session = SimpleNamespace(session_id="trusted-login")
+    request.query = {"tenant": "spoofed", "principal": "spoofed", "login": "spoofed"}
+
+    response = await manager._repl_session_end(request, AsyncMock(return_value=web.Response(status=202)))
+
+    assert response.status == 202
+    manager.invalidate_repl_session.assert_awaited_once_with(
+        tenant="trusted-tenant", principal="trusted-principal", login="trusted-login"
+    )
+
+    manager.invalidate_repl_session.reset_mock()
+
+    async def rejected(_request: web.Request) -> web.StreamResponse:
+        raise web.HTTPUnauthorized(reason="logout rejected")
+
+    with pytest.raises(web.HTTPUnauthorized, match="logout rejected"):
+        await manager._repl_session_end(request, rejected)
+    manager.invalidate_repl_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["tenant_denied", "invalidation_error"])
+async def test_logout_succeeds_when_session_capture_or_invalidation_fails(
+    stub_bot_factory, monkeypatch: pytest.MonkeyPatch, failure: str
+):
+    manager = stub_bot_factory()
+    manager.invalidate_repl_session = AsyncMock(side_effect=RuntimeError("reap failed"))
+    resolver = AsyncMock(return_value="trusted-tenant")
+    if failure == "tenant_denied":
+        resolver.side_effect = web.HTTPForbidden(reason="tenant denied")
+    monkeypatch.setattr(manager_module, "resolve_request_tenant", resolver)
+    request = MagicMock()
+    request.app = web.Application()
+    request.match_info.route.name = "api_logout"
+    request.user = SimpleNamespace(id="trusted-principal")
+    request.session = SimpleNamespace(session_id="trusted-login")
+    handler = AsyncMock(return_value=web.Response(status=202))
+
+    response = await manager._repl_session_end(request, handler)
+
+    assert response.status == 202
+    handler.assert_awaited_once_with(request)
+    assert manager.invalidate_repl_session.await_count == (0 if failure == "tenant_denied" else 1)
+
+
 # ---------------------------------------------------------------------------
 # Review fixes (round 1)
 # ---------------------------------------------------------------------------
@@ -1154,9 +1328,13 @@ class TestTurnScopeDirect:
         assert len(events) == 1
         event = events[0]
         assert event.agent_name == "agent" and event.source_type == "agent"
-        assert event.performance["status"] == "success"
+        assert event.performance.status == "success"
+        # The serialized wire contract stays a mapping with the same keys (FEAT-1057).
+        payload = event.to_dict()
+        assert payload["performance"]["status"] == "success"
+        assert payload["performance"]["boundary"] == "direct"
         # The summary carries no identity fields (AC2).
-        assert not {"user_id", "session_id", "tenant", "question"} & set(event.performance)
+        assert not {"user_id", "session_id", "tenant", "question"} & set(payload["performance"])
 
 
 class _TurnTalkBot(_Bot):
@@ -1204,6 +1382,8 @@ class TestAgentTalkTurnSummary:
         assert len(bot.summaries) == 1
         assert bot.summaries[0].boundary == "agent_talk" and bot.summaries[0].status == "success"
         assert bot.summaries[0].scoped_setup_ms is not None
+        # A non-streaming response never marks a first chunk (FEAT-1057).
+        assert bot.summaries[0].first_chunk_ms is None
 
     @pytest.mark.asyncio
     async def test_disabled_has_no_header_and_no_emission(self):
@@ -1262,3 +1442,128 @@ class TestAgentTalkTurnSummary:
         with pytest.raises(asyncio.CancelledError):
             await talk._run_agent_request(bot, runner=_runner)
         assert len(bot.summaries) == 1 and bot.summaries[0].status == "cancelled"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("sse", [False, True], ids=["plain", "sse"])
+    async def test_stream_records_first_chunk_once(self, monkeypatch, sse):
+        """FEAT-1057: one first-chunk sample across many content chunks, plain and SSE."""
+        import types
+
+        import parrot.handlers.agent as agent_module
+        from parrot.observability.turn import capture_turn_performance
+
+        class _StreamBot:
+            name = "agent"
+            finish_turn_on_disconnect = False
+
+            async def ask_stream(self, **kwargs):
+                yield "first"
+                yield "second"
+                yield ""
+                yield AIMessage(
+                    input="q", output="ok", response="ok", model="stub", provider="p", usage=CompletionUsage()
+                )
+
+        created = []
+
+        class _StreamResponse:
+            def __init__(self, **kwargs):
+                self.headers = kwargs["headers"]
+                self.writes = []
+                created.append(self)
+
+            async def prepare(self, request):
+                return None
+
+            async def write(self, data):
+                self.writes.append(data)
+
+            async def drain(self):
+                return None
+
+            async def write_eof(self):
+                return None
+
+        monkeypatch.setattr(agent_module.web, "StreamResponse", _StreamResponse)
+        talk = _talk()
+        talk._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+        talk._cancel_suggestions_task = agent_module.AgentTalk._cancel_suggestions_task
+        for name in ("_write_auth_required_trailer", "_turn_auth_requirement", "_retry_safe"):
+            setattr(talk, name, types.MethodType(getattr(agent_module.AgentTalk, name), talk))
+
+        with capture_turn_performance(boundary="agent_talk", streaming=True) as recorder:
+            response = await agent_module.AgentTalk._handle_stream_response(
+                talk,
+                bot=_StreamBot(),
+                query="q",
+                session_id="s1",
+                user_id="u1",
+                search_type="similarity",
+                return_sources=True,
+                use_vector_context=False,
+                use_conversation_history=False,
+                output_mode=agent_module.OutputMode.DEFAULT,
+                format_kwargs={},
+                llm=None,
+                sse=sse,
+            )
+            assert response is created[0]
+            assert recorder.summary is None  # the handler marks; the owning scope finishes
+        summary = recorder.summary
+        assert summary is not None
+        assert summary.first_chunk_ms is not None and summary.first_chunk_ms >= 0
+
+    @pytest.mark.asyncio
+    async def test_empty_stream_has_no_first_chunk(self, monkeypatch):
+        """FEAT-1057: a stream with no content chunk never records first_chunk_ms."""
+        import types
+
+        import parrot.handlers.agent as agent_module
+        from parrot.observability.turn import capture_turn_performance
+
+        class _EmptyBot:
+            name = "agent"
+
+            async def ask_stream(self, **kwargs):
+                yield AIMessage(input="q", output="", response="", model="stub", provider="p", usage=CompletionUsage())
+
+        class _StreamResponse:
+            def __init__(self, **kwargs):
+                self.headers = kwargs["headers"]
+
+            async def prepare(self, request):
+                return None
+
+            async def write(self, data):
+                return None
+
+            async def drain(self):
+                return None
+
+            async def write_eof(self):
+                return None
+
+        monkeypatch.setattr(agent_module.web, "StreamResponse", _StreamResponse)
+        talk = _talk()
+        talk._maybe_start_avatar_speaker = AsyncMock(return_value=None)
+        talk._cancel_suggestions_task = agent_module.AgentTalk._cancel_suggestions_task
+        for name in ("_write_auth_required_trailer", "_turn_auth_requirement", "_retry_safe"):
+            setattr(talk, name, types.MethodType(getattr(agent_module.AgentTalk, name), talk))
+
+        with capture_turn_performance(boundary="agent_talk", streaming=True) as recorder:
+            await agent_module.AgentTalk._handle_stream_response(
+                talk,
+                bot=_EmptyBot(),
+                query="q",
+                session_id="s1",
+                user_id="u1",
+                search_type="similarity",
+                return_sources=True,
+                use_vector_context=False,
+                use_conversation_history=False,
+                output_mode=agent_module.OutputMode.DEFAULT,
+                format_kwargs={},
+                llm=None,
+                sse=False,
+            )
+        assert recorder.summary.first_chunk_ms is None

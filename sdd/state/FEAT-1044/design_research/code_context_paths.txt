@@ -1,0 +1,10 @@
+packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice.py
+packages/ai-parrot-tools/src/parrot_tools/odoo/fieldservice_returns.py
+packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_envelopes.py
+packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_inputs.py
+packages/ai-parrot-tools/src/parrot_tools/odoo/models/fieldservice_entities.py
+packages/ai-parrot-tools/tests/odoo/test_fieldservice_toolkit.py
+sdd/specs/odoo-fieldservice-toolkit.spec.md
+sdd/state/FEAT-1044/findings/F001-fsm-activity-model.md
+sdd/state/FEAT-1044/findings/F002-fsm-order-complete-block.md
+sdd/state/FEAT-1044/findings/F003-deployment-probe.md

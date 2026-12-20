@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -28,12 +29,35 @@ def test_conventions_prefer_worktree_copy(rules_worktree):
     assert "SENTINEL-WORKTREE-RULE" in out and "name: x" not in out
 
 
-def test_conventions_fall_back_to_package_copy(tmp_path):
-    # Both None and a tmp_path without rules should return the same package content
-    out_none = load_project_conventions(None)
-    out_tmp = load_project_conventions(tmp_path)
-    assert out_none == out_tmp
-    assert "## Project rule: codebase-conventions" in out_none
+def test_conventions_without_repo_rule_use_neutral_block(tmp_path):
+    """A repository without .agent/rules gets the neutral block, never ai-parrot's rules."""
+    out = load_project_conventions(tmp_path)
+    assert "## Project rule: codebase-conventions" in out
+    assert "`.agent/rules/codebase-conventions.md`" in out
+    assert "`sdd/CONVENTIONS.md`" in out
+    assert "AI-Parrot" not in out
+    assert "uv workspace" not in out
+    assert out != load_project_conventions(None)
+
+
+def test_conventions_without_cwd_use_package_copy():
+    """No working directory: still the package copy."""
+    assert "AI-Parrot codebase conventions" in load_project_conventions(None)
+
+
+def test_conventions_missing_rule_logs_warning(tmp_path, rules_worktree, caplog):
+    """One WARNING for a missing rule; none when the rule exists."""
+    empty = tmp_path / "no-rules"
+    empty.mkdir()
+    with caplog.at_level(logging.WARNING, logger="parrot.flows.conventions"):
+        load_project_conventions(empty)
+        records = [r for r in caplog.records if r.name == "parrot.flows.conventions"]
+        assert len(records) == 1
+        assert records[0].levelno == logging.WARNING
+        assert ".agent/rules/codebase-conventions.md" in records[0].getMessage()
+        caplog.clear()
+        load_project_conventions(rules_worktree)
+        assert [r for r in caplog.records if r.name == "parrot.flows.conventions"] == []
 
 
 def test_conventions_strip_frontmatter_and_join():

@@ -1,0 +1,29 @@
+
+### What's New
+- `FsmActivity` entity: `activity_id`, `name`, `required`, `state`, `sequence`, `completed_by: Many2one`, `completed_on`.
+- `FsmOrderDetail.activities: list[FsmActivity]` and `activities_pending: list[str]` (names of required todo ones).
+- Tool `complete_fso_activities(order_id, activity_ids) -> FsmActivitiesResult`: refusals before approval (order out of
+  company, closed, unknown/foreign activity id, activity not `todo`), one approval whose summary lists the activity
+  names, then `action_done` per activity, then `completed_by` = the representative's user, then read-back; per-activity
+  outcome (`done`, `already_done`, `not_found`, `error`) and `completed_by_unresolved` / `author_not_set` warnings when the
+  representative's user cannot be resolved or written (the activity stays done under the integration user).
+- `complete_fso(order_id, activity_ids=())`: the listed activities are completed under the SAME approval as the order
+  (summary lists them), then `action_complete`; if a required activity would still be `todo`, the call is refused
+  before approval with `blocked` + `activities_pending` and the names in `detail`.
+
+### What Changes
+- `_refuse_complete`: `activities_pending` refusal unless every pending required activity is in `activity_ids`.
+- `_state_changed_since`: activities of the batch that left `todo` after approval → `conflict`.
+
+### What's Untouched (Non-Goals)
+- Deferred: cancelling or re-opening activities (cancel unblocks completion; see §2.2).
+- Deferred: activities inside `create_return_draft`'s approval.
+- Deferred: creating activities or editing templates.
+
+### Patterns to Follow
+`fieldservice_returns.py` private-module split; `_stage_result` envelopes; strict `_confirm_rep`; read-back after every write.
+
+### Integration Risks
+Deployment addons may override `action_done`; the post-write of `completed_by` may be refused or ignored; a slow
+`action_done` behaves like the `action_complete` timeout case (read back, never replay).
+

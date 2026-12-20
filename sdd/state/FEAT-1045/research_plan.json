@@ -1,0 +1,65 @@
+{
+ "feature_id": "FEAT-1045",
+ "queries": [
+  {
+   "id": "Q001",
+   "type": "read",
+   "target": "core/file_envelope.py",
+   "intent": "model shape"
+  },
+  {
+   "id": "Q002",
+   "type": "grep",
+   "target": "FileEnvelope|file_envelope in parrot_formdesigner",
+   "intent": "every producer/consumer"
+  },
+  {
+   "id": "Q003",
+   "type": "read",
+   "target": "renderers/jsonschema.py FILE_ENVELOPE_SCHEMA",
+   "intent": "published contract"
+  },
+  {
+   "id": "Q004",
+   "type": "read",
+   "target": "services/validators.py upload branches",
+   "intent": "submit path"
+  },
+  {
+   "id": "Q005",
+   "type": "read",
+   "target": "api/file_upload.py _finalize_envelope + client upload id",
+   "intent": "generation site"
+  },
+  {
+   "id": "Q006",
+   "type": "grep",
+   "target": "renderers _extract_display_name",
+   "intent": "renderer reads"
+  },
+  {
+   "id": "Q007",
+   "type": "grep",
+   "target": "tests FileEnvelope",
+   "intent": "pinned shape"
+  },
+  {
+   "id": "Q008",
+   "type": "grep",
+   "target": "fieldsync FileEnvelope / pin",
+   "intent": "downstream"
+  },
+  {
+   "id": "Q009",
+   "type": "git_log",
+   "target": "version.py origin/main",
+   "intent": "release"
+  },
+  {
+   "id": "Q010",
+   "type": "read",
+   "target": "repro script R1-R4",
+   "intent": "reproduce behaviour claims"
+  }
+ ]
+}

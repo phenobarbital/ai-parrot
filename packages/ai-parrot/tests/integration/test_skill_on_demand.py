@@ -80,6 +80,10 @@ class _DeterministicEmbedder:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
+    def get_sentence_embedding_dimension(self) -> int:
+        """Report the vector size so ``configure()`` needs no probe embedding."""
+        return 2
+
     def encode(self, texts: list[str], **_kwargs: Any) -> np.ndarray:
         """Map known skill/query phrases to fixed unit vectors."""
         vectors = []

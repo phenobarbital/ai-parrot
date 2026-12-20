@@ -7,7 +7,7 @@ import re
 import sys
 import warnings
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -39,6 +39,7 @@ TaskOutcome = Literal[
     "failed",
     "fidelity_violation",
     "retry_native",
+    "retry_dispatched",
     "not_dispatched",
     "validation_failed",
 ]
@@ -115,6 +116,10 @@ ERROR_CODES: frozenset[str] = frozenset(
         "recovery_scope_mismatch",
         "recovery_review_required",
         "recovery_pending",
+        "recovery_route_unavailable",
+        "recovery_budget_exhausted",
+        # FEAT-1050 M3: coder_record_feedback for an attempt held with a recovery cause other than implementation_defect.
+        "feedback_ineligible",
     }
     # Complexity routing error codes (FEAT-561 spec §2) are owned by
     # `complexity_models.COMPLEXITY_ERROR_CODES` and unioned in rather than
@@ -360,10 +365,6 @@ class RosterConfig(BaseModel):
     suspension_policy: SuspensionPolicy = Field(default_factory=SuspensionPolicy)
     runners: RunnerConfig = Field(default_factory=RunnerConfig)
     """FEAT-559: cooldown/summary-budget policy shared by every execution pool for this roster."""
-    expert_tier_seats: Dict[str, Literal["complex", "standard", "cheap"]] = Field(
-        default_factory=lambda: {"judgment": "complex", "balanced": "standard", "templated": "cheap"}
-    )
-    """FEAT-890: expert tier name -> seat hint class consumed by `eligible_seats_for_tier`."""
 
 
 class SeatProbeResult(BaseModel):
@@ -400,6 +401,7 @@ class PlannedTask(BaseModel):
     backend: Optional[str] = None
     model: str = ""
     assessment_id: str = ""
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
 
 
 class PlanChunk(BaseModel):
@@ -503,6 +505,18 @@ class AttemptRecord(BaseModel):
     """FEAT-709: task-tier validation verdict status for this attempt; empty when no gate ran."""
     escalated_from: str = ""
     """FEAT-1040: label of the plain seat whose failure sent this standard task to a strong seat; empty otherwise."""
+    routing_band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
+    """FEAT-1047: routing band at reservation; None when unset or on historical records."""
+    classification: Literal["standard", "complex", "unknown"] | None = None
+    """FEAT-1047: assessment classification; None means not recorded."""
+    total_points: int | None = Field(default=None, ge=0)
+    """FEAT-1047: assessment score; None means unmeasured, which differs from a measured zero."""
+    component_points: dict[str, Annotated[int, Field(ge=0, le=2)]] | None = None
+    """FEAT-1047: per-metric points (0-2); None means unmeasured."""
+    seat_tier: Literal["cheap", "plain", "strong"] | None = None
+    """FEAT-1047: tier of the seat that ran the attempt; None on historical records."""
+    dispatch_ordinal: int | None = Field(default=None, ge=1)
+    """FEAT-1047: one-based actual dispatch count per execution and task; never a branch number."""
 
 
 RecoveryState = Literal["empty", "captured", "capture_failed"]
@@ -580,6 +594,10 @@ class RecoveryResolution(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
     review_evidence: str = Field(..., min_length=3, max_length=4000)
     paths: List[RecoveryPathDisposition] = Field(..., min_length=1, max_length=2000)
+    repair_unsuitable: str = Field("", max_length=2000)
+    """FEAT-1050: why a repair on the original seat cannot fix this; required for `redispatch`."""
+    remaining_work: str = Field("", max_length=4000)
+    """FEAT-1050: what the salvaged subset leaves undone; required for `salvage` and the legacy `reuse`."""
 
 
 class RecoveryReceipt(BaseModel):
@@ -616,6 +634,8 @@ class TaskResult(BaseModel):
     lint: Optional[LintReport] = None
     native_retry: Optional["NativePrep"] = None
     """FEAT-588: native attempt-2 reservation for `retry_native` outcomes only."""
+    job_id: str = ""
+    """FEAT-1047: job running the MCP continuation, for `retry_dispatched` outcomes only."""
     validation: Optional[ValidationVerdictModel] = None
     """FEAT-709: engine task-tier validation verdict, when the gate ran."""
     recovery_state: Optional[RecoveryState] = None

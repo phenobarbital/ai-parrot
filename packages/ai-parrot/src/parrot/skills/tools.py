@@ -21,6 +21,7 @@ dependency:
 import asyncio
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional
 from pathlib import Path
+import yaml
 from pydantic import BaseModel, Field
 from ..tools.abstract import AbstractTool, ToolResult
 from ..tools.toolkit import AbstractToolkit
@@ -601,18 +602,19 @@ class SkillFileToolkit(AbstractToolkit):
         file_path = self._learned_dir / f"{safe_name}.md"
 
         # Build YAML frontmatter
-        triggers_yaml = "\n".join(f"  - {t}" for t in triggers)
-        md_content = f"""---
-name: {name}
-description: {description}
-triggers:
-{triggers_yaml}
-source: learned
-category: {category}
----
-
-{content}
-"""
+        # safe_dump keeps LLM-supplied values from adding or overriding frontmatter keys.
+        header = yaml.safe_dump(
+            {
+                "name": name,
+                "description": description,
+                "triggers": triggers or None,
+                "source": "learned",
+                "category": category,
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        )
+        md_content = f"---\n{header}---\n\n{content}\n"
         # Write file
         self._learned_dir.mkdir(parents=True, exist_ok=True)
         file_path.write_text(md_content)

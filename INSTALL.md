@@ -348,33 +348,33 @@ for ent in doc.ents:
 
 ## WhisperX Setup
 
-WhisperX is used for accurate speech recognition with speaker diarization.
+WhisperX is used by the audio and video loaders for accurate, word-aligned speech recognition.
 
 ### Install WhisperX
 
-WhisperX requires PyTorch with CUDA support for optimal performance:
+WhisperX is **not** part of the `audio` or `all` extras: it has its own `whisperx` extra.
 
 ```bash
-# Install PyTorch with CUDA support (if you have NVIDIA GPU)
-uv pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
-
-# Install WhisperX and dependencies
-uv pip install whisperx==3.4.2
+uv pip install "ai-parrot-loaders[audio,whisperx]"
 ```
 
-Or install the complete whisperx feature set:
+`whisperx==3.8.7rc1` pins torch 2.8 and `pyannote-audio>=4`, which conflict with the
+torch>=2.10 security floor and with the removal of `lightning` from PyPI. Your project must
+override them (overrides are not shipped in wheels). With uv, in your `pyproject.toml`:
 
-```bash
-uv pip install "ai-parrot-loaders[audio]"
+```toml
+[tool.uv]
+override-dependencies = [
+    "torch>=2.10,<2.11",
+    "torchaudio>=2.10,<2.11",
+    "torchvision>=0.25,<0.26",
+    "torchcodec>=0.10,<0.11",
+    "pyannote-audio ; sys_platform == 'never'",
+]
 ```
 
-This includes:
-- `whisperx==3.4.2`
-- `torch==2.6.0`
-- `torchaudio==2.6.0`
-- `torchvision==0.21.0`
-- `pyannote-audio==3.4.0`
-- Speaker diarization models
+Speaker diarization (pyannote) is unavailable until upstream republishes `lightning`.
+For GPU acceleration, install a CUDA build of PyTorch 2.10 from the PyTorch index.
 
 ### Configure WhisperX
 

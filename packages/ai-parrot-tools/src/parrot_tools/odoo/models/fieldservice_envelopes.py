@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from .entities import Many2one, StockPicking
 from .envelopes import BinaryFieldResult
-from .fieldservice_entities import FsmLocation, FsmOrder
+from .fieldservice_entities import FsmActivity, FsmLocation, FsmOrder
 
 
 class LoadingSummaryLine(BaseModel):
@@ -59,11 +59,33 @@ class FsmValidationResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
+class FsmActivityOutcome(BaseModel):
+    """What happened to one requested activity (FEAT-1044 §2.9)."""
+
+    activity_id: int
+    name: str | None = None
+    outcome: Literal["done", "error", "unknown", "not_attempted"]
+    completed_by: Many2one = None
+    warnings: list[str] = Field(default_factory=list)  # §2.9 matrix codes + author codes
+    detail: str | None = None  # _user_error_message(exc) when outcome == "error"; never a raw fault
+
+
+class FsmActivitiesResult(BaseModel):
+    """Result of complete_fso_activities (§2.11 tables)."""
+
+    order_id: int
+    status: Literal["done", "partial", "denied", "conflict", "blocked", "error"]
+    activities: list[FsmActivityOutcome] = Field(default_factory=list)
+    activities_applied: bool | None = False  # None = cannot be known (§2.10)
+    warnings: list[str] = Field(default_factory=list)
+    detail: str | None = None
+
+
 class FsmStageResult(BaseModel):
     """Before/after stage of complete_fso; ``applied`` is True only when this call changed state."""
 
     order_id: int
-    status: Literal["completed", "already_complete", "denied", "conflict", "blocked", "error"]
+    status: Literal["completed", "already_complete", "denied", "conflict", "blocked", "error", "partial"]
     applied: bool
     from_stage: Many2one = None
     stage_id: Many2one = None
@@ -71,6 +93,8 @@ class FsmStageResult(BaseModel):
     method_used: str | None = None
     warnings: list[str] = Field(default_factory=list)
     detail: str | None = None  # Odoo's user-facing message (UserError/ValidationError…), one line, ≤ 200 chars
+    activities: list[FsmActivityOutcome] = Field(default_factory=list)  # FEAT-1044: outcomes when activity_ids given
+    activities_applied: bool | None = False  # FEAT-1044 §2.10; `applied` keeps its order-only meaning
 
 
 class FsmMoveLine(BaseModel):
@@ -107,4 +131,6 @@ class FsmOrderDetail(BaseModel):
     deliveries: list[FsmPickingDetail] = Field(default_factory=list)
     returns: list[FsmPickingDetail] = Field(default_factory=list)
     returns_pending: bool = False
+    activities: list[FsmActivity] = Field(default_factory=list)  # FEAT-1044; [] + a warning when unsupported/unreadable
+    activities_pending: list[str] = Field(default_factory=list)  # names of required activities still todo
     warnings: list[str] = Field(default_factory=list)  # e.g. ``kiosk_unreadable`` (location left None)

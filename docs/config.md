@@ -271,6 +271,19 @@ Settings for text embeddings used in RAG and semantic search.
 - **`EMBEDDING_DEFAULT_MODEL`**: Default embedding model from HuggingFace (default: `sentence-transformers/all-MiniLM-L12-v2`)
 - **`KB_DEFAULT_MODEL`**: Default model for knowledge base operations (default: `sentence-transformers/paraphrase-MiniLM-L3-v2`)
 
+- **`SKILL_EMBEDDING_MODEL`**: Encoder of the skill registries; read from the local cache and downloaded only when missing (default: `sentence-transformers/all-mpnet-base-v2`). Changing its dimension invalidates persisted skill embeddings, and `skill_routing_threshold` has to be calibrated again
+
+### Prompt-Injection Detection
+- **`PARROT_INJECTION_DETECTION_ENABLED`**: `false` turns the detection off for the whole process, over any per-bot setting (default: `true`). For one bot, use `injection_detection=False`
+- **`PARROT_INJECTION_ONNX_MODEL`**: Classifier repository (default: `patronus-studio/wolf-defender-prompt-injection-small`)
+- **`PARROT_INJECTION_ONNX_DIR`**: Directory with the graph and its memory-mapped weights, exported from the Hugging Face cache on first use (default: `{BASE_DIR}/model_cache/onnx/<model>`)
+
+### Python REPL Workers
+Every chat session owns its pool, so these limits are per session. Each worker takes about 240 MB.
+- **`PYTHON_REPL_MAX_WORKERS`**: Worker ceiling of a pool; `0` derives it from the CPU count (default: `0`)
+- **`PYTHON_REPL_PREWARM_WORKERS`**: Spare workers of a pool, used only to restart after a crash or a timeout (default: `2`)
+- **`PYTHON_REPL_IDLE_TTL_SECONDS`**: Idle time before the worker of a session, and the spares of a pool left without sessions, are stopped (default: `1800`)
+
 ### Storage
 - **`HUGGINGFACE_EMBEDDING_CACHE_DIR`**: Cache directory for downloaded models (default: `{BASE_DIR}/model_cache/huggingface`)
 

@@ -7,6 +7,44 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- `OdooFieldServiceToolkit`: field-service activities (OCA `fieldservice_activity`). `get_fso_detail` returns the
+  order's activities and pending required ones; `complete_fso` refuses before approval while a required activity
+  would stay open and accepts `activity_ids` to complete them under the same approval; new
+  `complete_fso_activities` tool. Activity writes are read back and attributed to the representative's Odoo user.
+- `DatabaseQueryToolkit` and `QuerySourceToolkit` log a startup warning when no `data_catalog` is
+  configured (every call is denied since 3.0.0).
+
+### Upgrade notes
+- **Breaking — `ai-parrot-loaders[audio]` no longer installs WhisperX.** `whisperx` moved out of the
+  `audio` extra (and so out of `all`) into its own `whisperx` extra: `whisperx==3.8.7rc1` contradicts
+  the torch>=2.10 security floor and requires `pyannote-audio>=4` (whose `lightning` dependency was
+  removed from PyPI), so `[audio]`/`[all]` could not be resolved by consumers — workspace
+  `override-dependencies` are not shipped in wheels. Audio/video transcription users must install
+  `ai-parrot-loaders[audio,whisperx]` and add these overrides to their own project
+  (uv: `[tool.uv] override-dependencies`):
+  `torch>=2.10,<2.11`, `torchaudio>=2.10,<2.11`, `torchvision>=0.25,<0.26`, `torchcodec>=0.10,<0.11`,
+  `pyannote-audio ; sys_platform == 'never'`. Speaker diarization stays unavailable until upstream
+  republishes `lightning`.
+- `ai-parrot-visualizations[infographic|all]` plus `ai-parrot[db]` needs a consumer override
+  `reportlab>=4.4.3,<5` (svglib vs querysource's `reportlab==4.1.0` pin).
+
+---
+
+## [3.0.2] — 2026-12-17 — Shared embedding/dataset caches, tool efficiency, turn metrics, SDD coder recovery
+
+### Added
+- **Shared embedding model registry** (FEAT-1035): raw encoder loads are coordinated with lease lifetimes; agents and `SkillRegistry` acquire shared encoders with tenant isolation and cleanup.
+- **Shared catalog dataset snapshots**: private managers adopt authorized snapshots, the owner is polled and drained through `DatasetRefreshScheduler`, and server-resolved catalog query slugs are registered for adoption. Snapshot coalescing, change fencing, stale limits and failed-load back-off are enforced.
+- **Adaptive tool-execution efficiency** (FEAT-1036): tool trust flags and authorized success reuse in `ToolManager`. Deferred PandasAgent data tools are counted.
+- **Per-turn performance metrics** (FEAT-1037): turn performance recorder, `TurnPerformanceEvent` and turn histograms in `MetricsSubscriber`.
+- SDD tooling: shared reuse-first procedure and skill with independent review (FEAT-1038); coder delivery recovery tools for `sdd-worker` (FEAT-1039); complexity planning report via `parrot sdd task complexity`, and `escalated_from` recorded on attempts (FEAT-1040).
+
+### Fixed
+- Recovery snapshots are protected, credential rename chains are excluded, and patch-layer transfer is refused when an earlier layer changed the path.
+- SDD sandbox baseline checkout works without Git admin writes, and relative baseline scratch paths are handled.
+- E2E accepts enumerated parametrized pytest node IDs. The SDD review checkpoint tolerates missing repository convention copies.
+
 ---
 
 ## [3.0.1] — 2026-12-15 — Odoo field-service toolkit, prompt caching, dataset REPL sync

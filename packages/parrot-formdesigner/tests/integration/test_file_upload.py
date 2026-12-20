@@ -161,6 +161,8 @@ class TestFileUploadEndToEnd:
         assert envelope.size == len(content)
         assert envelope.blob_ref is not None
         assert envelope.checksum is not None and envelope.checksum.startswith("sha256:")
+        # FEAT-1045 — the endpoint never assigns an identity (U1 = a).
+        assert body["photo_uuid"] is None
 
         # blob_ref is retrievable from the real blob storage.
         chunks = [chunk async for chunk in await blob_storage.get(envelope.blob_ref)]

@@ -1,6 +1,15 @@
+import sys
 from pathlib import Path
 
-from parrot.flows.dev_loop.sdd_coder.fidelity import check_banned_imports, check_fidelity, parse_task_files
+import pytest
+
+from parrot.flows.dev_loop.sdd_coder.fidelity import (
+    check_banned_imports,
+    check_fidelity,
+    import_gate_diagnostic,
+    parse_task_files,
+)
+from parrot.flows.dev_loop.sdd_coder import lint
 
 SECTION = """## Scope
 x
@@ -98,3 +107,37 @@ async def test_check_banned_imports_ignores_noqa_suppression(tmp_path):
     (root / "pkg" / "a.py").write_text("import requests  # noqa: TID251\n")
     lines = await check_banned_imports(str(root), ["pkg/a.py"])
     assert len(lines) == 1 and lines[0].startswith("pkg/a.py:1:")
+
+
+async def test_check_banned_imports_missing_ruff_names_the_install(tmp_path, monkeypatch):
+    """issue:e6118efc7c50: an unresolvable ruff fails closed with the install command, without spawning."""
+    root = _sandbox(tmp_path)
+    (root / "pkg" / "a.py").write_text("x = 1\n")
+    monkeypatch.setattr(lint, "resolve_bin", lambda name: None)
+    lines = await check_banned_imports(str(root), ["pkg/a.py"])
+    assert len(lines) == 1
+    assert lines[0].startswith("ruff: not installed")
+    assert "ruff>=0.4" in lines[0]
+
+
+async def test_check_banned_imports_finds_ruff_next_to_interpreter(tmp_path, monkeypatch):
+    """issue:e6118efc7c50: with ruff off PATH, the merge gate still finds the interpreter's own ruff."""
+    if not (Path(sys.executable).parent / "ruff").is_file():
+        pytest.skip("no ruff next to the interpreter")
+    root = _sandbox(tmp_path)
+    (root / "pkg" / "a.py").write_text("import requests\n")
+    monkeypatch.setenv("PATH", "")
+    lines = await check_banned_imports(str(root), ["pkg/a.py"])
+    assert len(lines) == 1 and lines[0].startswith("pkg/a.py:1:")
+
+
+async def test_unparsable_delivery_is_not_labelled_a_banned_import(tmp_path):
+    """A syntax error still fails the gate, but is not reported as a banned import."""
+    root = _sandbox(tmp_path)
+    (root / "pkg" / "a.py").write_text("def broken(:\n")
+    (root / "pkg" / "b.py").write_text("import requests\n")
+    syntax = await check_banned_imports(str(root), ["pkg/a.py"])
+    assert syntax and import_gate_diagnostic(syntax).startswith("DeliverySyntaxError: ")
+    banned = await check_banned_imports(str(root), ["pkg/b.py"])
+    assert import_gate_diagnostic(banned).startswith("BannedImport: ")
+    assert import_gate_diagnostic(syntax + banned).startswith("BannedImport: ")

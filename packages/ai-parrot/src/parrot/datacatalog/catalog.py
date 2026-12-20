@@ -27,6 +27,7 @@ from .models import (
     CatalogGrant,
     Confidentiality,
     ResolvedEntry,
+    physical_table_identity,
 )
 from .pg import PgCatalogStore
 from .store import CatalogStore
@@ -74,6 +75,23 @@ def _grant_key(grant: CatalogGrant | None) -> tuple[object, ...]:
 
 #: FEAT-1034 — bound on shared neutral metadata keys per owner (LRU eviction).
 _SHARED_CACHE_MAX_KEYS = 128
+
+
+def _same_store(a: object, b: object) -> bool:
+    """Return True when two stores are the same object, or the same type with equal value identity.
+
+    Stores without an ``identity`` property (``InMemoryCatalogStore``, custom stores) keep
+    object identity. The type check is exact so a subclass that filters or rewrites rows
+    never borrows a plain store's snapshots.
+    """
+    if a is b:
+        return True
+    if type(a) is not type(b):
+        return False
+    identity = getattr(a, "identity", None)
+    if identity is None:
+        return False
+    return identity == getattr(b, "identity", None)
 
 
 class _NeutralCaches:
@@ -292,15 +310,17 @@ class DataCatalog:
         self.logger = logging.getLogger(__name__)
 
     def is_compatible_with(self, owner: DataCatalog) -> bool:
-        """Return True when ``owner`` has the same store identity, TTL and exact grant.
+        """Return True when ``owner`` has the same store, TTL and exact grant.
 
-        This is the single compatibility gate for both neutral-metadata sharing and public
-        snapshot handoff. The comparison is exact: a strict subset grant, a broader grant, a
-        disjoint grant or a changed tenant pin is incompatible.
+        The same store means the same object, or the same type and value identity (for
+        ``PgCatalogStore``, the same DSN). This is the single compatibility gate for both
+        neutral-metadata sharing and public snapshot handoff. The comparison is exact: a
+        strict subset grant, a broader grant, a disjoint grant or a changed tenant pin is
+        incompatible.
         """
         return (
             isinstance(owner, DataCatalog)
-            and owner.store is self.store
+            and _same_store(owner.store, self.store)
             and _grant_key(owner.grant) == _grant_key(self.grant)
             and owner.ttl == self.ttl
         )
@@ -331,7 +351,7 @@ class DataCatalog:
         if value is None or isinstance(value, cls):
             return value
         grant = value.model_copy(deep=True) if isinstance(value, CatalogGrant) else CatalogGrant.model_validate(value)
-        return cls(PgCatalogStore(), grant=grant)
+        return cls(PgCatalogStore.shared(), grant=grant)
 
     async def _load_slug_keys(
         self,
@@ -439,6 +459,40 @@ class DataCatalog:
             return CatalogView((), catalogued_slugs, shared_tables)
 
         rows = await self._rows(effective_tenants, now)
+        return await self._select_view(caller, rows, catalogued_slugs, shared_tables, effective_tenants)
+
+    async def _resolve_fresh(self, caller: CallerScope) -> CatalogView:
+        """Resolve the same view from uncached store reads for semantic checks.
+
+        A valid cached view can outlive a permission change, so this branch reads guard
+        keys and rows straight from the store, bypassing the shared caches and their
+        in-flight joins. Tenant pinning, shadowing and per-call clearance are identical
+        to :meth:`resolve`; a failed store read raises and grants nothing. Ordinary
+        resolution is untouched: a fresh read never evicts other callers' warm state.
+        """
+        catalogued_slugs, shared_tables = await self._load_slug_keys()  # store read: no shared cache
+        grant_tenant = self.grant.tenant if self.grant is not None else None
+        active_tenant = grant_tenant if grant_tenant is not None else caller.active_tenant
+        effective_tenants = caller.effective_tenants(grant_tenant)
+        if active_tenant is not None and not effective_tenants:
+            return CatalogView((), catalogued_slugs, shared_tables)
+
+        rows = await self._load_rows(effective_tenants)  # store read: no shared cache
+        return await self._select_view(caller, rows, catalogued_slugs, shared_tables, effective_tenants)
+
+    async def _select_view(
+        self,
+        caller: CallerScope,
+        rows: tuple[CatalogEntry, ...],
+        catalogued_slugs: frozenset[tuple[str | None, str]],
+        shared_tables: frozenset[tuple[str, str | None, str, str]],
+        effective_tenants: frozenset[str],
+    ) -> CatalogView:
+        """Build the caller's view from supplied rows and guard keys.
+
+        This is the single tenant, grant, shadow and clearance selection shared by the
+        ordinary cached path and the fresh semantic path.
+        """
         candidates = tuple(
             row
             for row in rows
@@ -485,6 +539,98 @@ class DataCatalog:
         resolved.sort(key=lambda item: item.exposed_name)
         return CatalogView(tuple(resolved), catalogued_slugs, shared_tables)
 
+    async def resolve_semantic_binding(
+        self, caller: CallerScope, catalog_ref: str
+    ) -> tuple[ResolvedEntry, CatalogView]:
+        """Return one publication and only its mapped tables. Raise CatalogAccessDenied on incomplete or ambiguous scope.
+
+        The full graph is authorized against a fresh, uncached view: the publication and
+        every mapped physical table must be visible to this same caller, active, of kind
+        table, on one canonical driver and one connection identity. The returned view is
+        narrowed to the mapped table entries while the hidden shared-table and slug guard
+        key sets are preserved, so tenant predicates from outside the visible subset still
+        apply. Every denial raises :class:`CatalogAccessDenied` without exposing hidden
+        names, and the narrowed view is never serialized to the agent.
+        """
+        denied = CatalogAccessDenied("Semantic binding denied by data catalog")
+        if caller.anonymous or caller.permission_context is None:
+            raise denied
+        session = caller.permission_context.session
+        if session is None or str(session.user_id) != str(caller.user_id):
+            raise denied  # the permission context must belong to this caller
+        grant_tenant = self.grant.tenant if self.grant is not None else None
+        active_tenant = grant_tenant if grant_tenant is not None else caller.active_tenant
+        effective_tenants = caller.effective_tenants(grant_tenant)
+        if active_tenant is not None and active_tenant not in effective_tenants:
+            raise denied  # conflicting tenant pin: the pinned tenant is not in the caller's membership
+        if len(effective_tenants) > 1 and active_tenant is None:
+            raise denied  # several tenants available and nothing narrows the scope to one
+
+        view = await self._resolve_fresh(caller)  # a failed store read raises and grants nothing
+
+        publications = [
+            resolved
+            for resolved in view.entries
+            if resolved.entry.payload.kind == "semantic_model" and resolved.exposed_name == catalog_ref
+        ]
+        if len(publications) != 1:
+            raise denied  # missing, hidden or ambiguous publication identity
+        publication = publications[0]
+        tables = publication.entry.payload.tables
+
+        by_id: dict[str, list[ResolvedEntry]] = {}
+        for resolved in view.entries:
+            if resolved.entry.entry_id is not None:
+                by_id.setdefault(resolved.entry.entry_id, []).append(resolved)
+
+        mapped: list[ResolvedEntry] = []
+        seen_ids: set[str] = set()
+        sql_identities: set[str] = set()
+        canonical_driver: str | None = None
+        connection_env: str | None = None
+        for physical_name, entry_id in tables.items():
+            matches = by_id.get(entry_id, [])
+            if len(matches) != 1 or entry_id in seen_ids:
+                raise denied  # missing, hidden, repeated or reused dependency entry
+            resolved = matches[0]
+            seen_ids.add(entry_id)
+            entry = resolved.entry
+            payload = entry.payload
+            if payload.kind != "table":
+                raise denied  # non-table dependencies (curated slugs cannot satisfy a model)
+            if not entry.is_active:
+                raise denied
+            if entry.tenant is not None and entry.tenant not in effective_tenants:
+                raise denied
+            if resolved.tenant is not None and resolved.tenant not in effective_tenants:
+                raise denied
+            if physical_table_identity(payload.table) != physical_table_identity(physical_name):
+                raise denied  # the mapped entry covers a different physical table
+            identity = physical_table_identity(payload.table)
+            if identity in sql_identities:
+                raise denied  # duplicate SQL identity after normalization
+            sql_identities.add(identity)
+            if not entry.connection_env:
+                raise denied  # missing connection identity
+            driver = _normalize_driver(payload.driver)
+            if canonical_driver is None:
+                canonical_driver = driver
+                connection_env = entry.connection_env
+            elif driver != canonical_driver or entry.connection_env != connection_env:
+                raise denied  # mixed drivers or connections inside one publication
+            if getattr(payload, "allowed_columns", None):
+                raise denied  # column restrictions are not representable in a semantic binding
+            if getattr(payload, "permanent_filter", None):
+                raise denied  # permanent filters have no enforced equivalent in the semantic layer
+            mapped.append(resolved)
+
+        unqualified = {identity for identity in sql_identities if "." not in identity}
+        if any("." in identity and identity.rsplit(".", 1)[1] in unqualified for identity in sql_identities):
+            raise denied  # an unqualified table name would also match a qualified dependency
+
+        narrowed = CatalogView(tuple(mapped), view._catalogued_slugs, view._shared_tables)
+        return publication, narrowed
+
     @property
     def generation(self) -> int:
         """Invalidation generation of the neutral caches this catalog reads (the owner's when borrowed).
@@ -516,11 +662,11 @@ class CatalogView:
 
     def _shared_keys(self, driver: str, connection_env: str | None, table: str) -> set[str]:
         """Return the tenant columns of the global templates covering one physical table."""
-        wanted = (_normalize_driver(driver), connection_env, table.lower().removeprefix("public."))
+        wanted = (_normalize_driver(driver), connection_env, physical_table_identity(table))
         return {
             key
             for name, env, shared, key in self._shared_tables
-            if (name, env, shared.removeprefix("public.")) == wanted
+            if (name, env, physical_table_identity(shared)) == wanted
         }
 
     def shared_slug_keys(self, slug: str, source_tenant: str | None) -> set[str]:
@@ -630,10 +776,18 @@ class CatalogView:
         return authorized_sql
 
     def datasources(self) -> list[BaseModel]:
-        """Copy visible descriptors, resolve env DSNs and add tenant/provenance metadata."""
+        """Return catalog entries suitable for replay by the dataset manager.
+
+        Publications (semantic_model entries) are excluded. For each remaining entry,
+        the payload is copied with the exposed name, optional DSN from the connection
+        environment, and tenant-based permanent filters applied.
+        """
         datasources: list[BaseModel] = []
         for resolved in sorted(self.entries, key=lambda item: item.exposed_name):
             entry = resolved.entry
+            # Skip semantic_model entries to exclude publications from generic datasource replay
+            if entry.payload.kind == "semantic_model":
+                continue
             payload = entry.payload.model_copy(deep=True)
             updates: dict[str, object] = {"name": resolved.exposed_name}
 

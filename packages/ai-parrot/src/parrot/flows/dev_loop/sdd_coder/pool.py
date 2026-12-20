@@ -25,7 +25,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     SeatKind,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment
-from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats, is_strong_seat
+from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats, is_cheap_seat, is_strong_seat
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     SuspensionReceipt,
@@ -302,10 +302,38 @@ class ExecutionPool:
         Returns:
             Zero or more human-readable warnings; never raises.
         """
-        if not self._complexity.strong_models:
-            return ["Roster has no strong models; every complex/unknown task will block at admission."]
-
         warnings: List[str] = []
+
+        # Cheap diagnostics look at seats this pool could actually admit: a suspended or
+        # probe-failed cheap seat is as unavailable as a missing one. Reads only, no reservation.
+        available: List[RosterSeat] = []
+        for seat in self._seats:
+            key = effective_key(seat)
+            view = self._seat_views.get(key) if key is not None else None
+            if view is not None and view.available and not view.suspended and not view.probe_unavailable:
+                available.append(seat)
+
+        if self._complexity.cheap_models:
+            pairs = {("native" if s.kind == "native" else (s.backend or ""), s.model or "") for s in available}
+            for cm in self._complexity.cheap_models:
+                if (cm.backend, cm.model) not in pairs:
+                    warnings.append(
+                        f"Configured cheap identity {cm.canonical_model} ({cm.backend}/{cm.model}) "
+                        "has no available roster seat."
+                    )
+
+        non_strong = [seat for seat in available if not is_strong_seat(seat, self._complexity)]
+        if non_strong and all(is_cheap_seat(seat, self._complexity) for seat in non_strong):
+            warnings.append(
+                "Roster has only cheap non-strong seats; standard tasks above the cheap ceiling "
+                "have no plain seat and will block at admission."
+            )
+
+        # Existing strong warnings - do not return early, accumulate with cheap warnings
+        if not self._complexity.strong_models:
+            warnings.append("Roster has no strong models; every complex/unknown task will block at admission.")
+            return warnings
+
         restricted_assessment = ComplexityAssessment.model_construct(classification="complex")
         restricted_seats = eligible_seats(restricted_assessment, self._seats, self._complexity)
         retry_capable_seats = [seat for seat in restricted_seats if seat.kind != "native"]
@@ -464,22 +492,13 @@ class ExecutionPool:
         constructor rejects that) -- an exhausted/all-suspended-or-busy pool
         is represented as `None`, not as an empty assigner or a raised error.
         """
-        if self._cached_assigner is not None:
-            return self._cached_assigner
-        eligible = [
-            seat
-            for seat in self._seats
-            for key in (effective_key(seat),)
-            if key is not None
-            and key not in self._busy_seats
-            and (view := self._seat_views.get(key)) is not None
-            and view.available
-            and not view.suspended
-            and not view.probe_unavailable
-        ]
+        eligible = [seat for seat in self._seats if self.is_dispatchable(seat) and not self.is_busy(seat)]
+        cached = self._cached_assigner
+        if cached is not None and {seat.label for seat in eligible} <= cached.seat_labels:
+            return cached
         if not eligible:
             return None
-        self._cached_assigner = ChunkAssigner(eligible)
+        self._cached_assigner = ChunkAssigner(eligible, start=cached.start if cached is not None else 0)
         return self._cached_assigner
 
     def is_exhausted(self) -> bool:
@@ -511,6 +530,26 @@ class ExecutionPool:
             self._status = "exhausted"
             self._condition.notify_all()
 
+    def is_busy(self, seat: RosterSeat) -> bool:
+        """Whether *seat*'s model is currently reserved by an admitted attempt."""
+        key = effective_key(seat)
+        return key is not None and key in self._busy_seats
+
+    def is_dispatchable(self, seat: RosterSeat) -> bool:
+        """Whether *seat* could be admitted now or once it is free (FEAT-1055).
+
+        True when the seat has a model identity, its seat view exists and is available, not suspended and not
+        probe-failed, and its key is in neither the initial nor the local exclusions. A busy seat is dispatchable:
+        busy is transient, the other conditions last for the rest of the execution. Sync and lock-free (read-only).
+        """
+        key = effective_key(seat)
+        if key is None:
+            return False
+        view = self._seat_views.get(key)
+        if view is None or not view.available or view.suspended or view.probe_unavailable:
+            return False
+        return key not in self._initial_exclusions and key not in self._local_exclusions
+
     async def select_free_seat(
         self,
         *,
@@ -523,9 +562,9 @@ class ExecutionPool:
 
         A candidate must be of *kind*, not in *tried_seats*, inside
         *eligible_labels* when given (complexity routing: "a failed strong-model
-        attempt cannot retry through a weak seat"), have a model identity, and a
-        seat view that is available, not suspended and not probe-failed, with its
-        key not excluded (initial or local).
+        attempt cannot retry through a weak seat"), and pass the health checks
+        of `is_dispatchable` (model identity, available, not suspended, not
+        probe-failed, key not excluded -- initial or local).
 
         A candidate that is merely *busy* is worth waiting for: with ``wait=True``
         this parks on the pool condition until a `release()` or `suspend()` and
@@ -556,14 +595,9 @@ class ExecutionPool:
                         continue
                     if eligible_labels is not None and seat.label not in eligible_labels:
                         continue
+                    if not self.is_dispatchable(seat):
+                        continue
                     key = effective_key(seat)
-                    if key is None:
-                        continue
-                    view = self._seat_views.get(key)
-                    if view is None or not view.available or view.suspended or view.probe_unavailable:
-                        continue
-                    if key in self._initial_exclusions or key in self._local_exclusions:
-                        continue
                     if key in self._busy_seats:
                         busy_healthy = True
                         continue

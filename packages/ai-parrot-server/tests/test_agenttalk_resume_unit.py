@@ -54,6 +54,10 @@ class _FakeAgentTalk:
     """Minimal AgentTalk-like object for testing _handle_hitl_resume."""
     logger = MagicMock()
 
+    async def _session_identity(self):
+        """Default trusted-identity hook (FEAT-1058): no host override."""
+        return None
+
     def _format_response(
         self,
         ai_message,
@@ -251,8 +255,103 @@ async def test_alive_records_then_resumes(view, fake_agent, fake_manager, fake_r
     fake_manager.receive_response.assert_called_once()
     # agent.session must have been called (resume path)
     fake_agent.session.assert_called_once()
+    # the default hook forwards None as the trusted identity
+    assert fake_agent.session.call_args.kwargs["authorized_identity"] is None
     # suspended state must have been deleted BEFORE resume
     store_instance.delete.assert_called_once_with("iid-1")
+
+
+@pytest.mark.asyncio
+async def test_resume_forwards_trusted_identity(view, fake_agent, fake_manager, fake_request_session):
+    """A host override reaches authorized_identity in both resume branches (FEAT-1058)."""
+    from parrot.human.models import InteractionResult, InteractionStatus
+
+    trusted = object()
+    view._session_identity = AsyncMock(return_value=trusted)
+    view.request = MagicMock()
+    suspended = _make_suspended()
+    winner = InteractionResult(interaction_id="iid-1", status=InteractionStatus.COMPLETED)
+    hitl_resp = {"turn_id": "iid-1", "value": "approved"}
+
+    for with_context in (False, True):
+        fake_agent.session.reset_mock()
+        fake_manager.get_result = AsyncMock(side_effect=[None, winner])
+        interaction = _mock_interaction()
+        if with_context:
+            interaction.correlation_id = "corr-1"
+            interaction.source_message_id = "msg-1"
+            interaction.source_message_received_at = datetime.now(timezone.utc)
+            interaction.source_agent = "origin-agent"
+            interaction.originator = "user-1"
+            interaction.session_id = "sess-1"
+            interaction.channel = "web"
+            interaction.question = "approve?"
+            fake_manager.get_event_journal = AsyncMock(return_value=MagicMock())
+        fake_manager._load_interaction = AsyncMock(return_value=interaction)
+
+        with (
+            patch("parrot.human.get_default_human_manager", return_value=fake_manager),
+            patch("parrot.human.suspended_store.SuspendedExecutionStore") as MockStore,
+            patch("parrot.handlers.agent.hitl_message_scope") as mock_scope,
+        ):
+            store_instance = MagicMock()
+            store_instance.load = AsyncMock(return_value=suspended)
+            store_instance.delete = AsyncMock(return_value=None)
+            MockStore.return_value = store_instance
+            scope_ctx = MagicMock()
+            scope_ctx.__aenter__ = AsyncMock(return_value=None)
+            scope_ctx.__aexit__ = AsyncMock(return_value=False)
+            mock_scope.return_value = scope_ctx
+
+            response = await view._handle_hitl_resume(
+                hitl_response=hitl_resp,
+                agent=fake_agent,
+                session_id="sess-1",
+                user_id="user-1",
+                request_session=fake_request_session,
+            )
+
+        assert response.status == 200
+        # one authorization, taken before anything is consumed and held through the resume
+        fake_agent.session.assert_called_once()
+        assert fake_agent.session.call_args.kwargs["authorized_identity"] is trusted
+        assert fake_agent.session.call_args.kwargs["request"] is view.request
+
+
+@pytest.mark.asyncio
+async def test_failed_hook_leaves_suspended_state(view, fake_agent, fake_manager, fake_request_session):
+    """A failing _session_identity hook must not consume the one-shot suspended state."""
+    from parrot.human.models import InteractionResult, InteractionStatus
+
+    view._session_identity = AsyncMock(side_effect=RuntimeError("hook exploded"))
+    suspended = _make_suspended()
+    winner = InteractionResult(interaction_id="iid-1", status=InteractionStatus.COMPLETED)
+    fake_manager.get_result = AsyncMock(side_effect=[None, winner])
+
+    hitl_resp = {"turn_id": "iid-1", "value": "approved"}
+
+    with (
+        patch("parrot.human.get_default_human_manager", return_value=fake_manager),
+        patch("parrot.human.suspended_store.SuspendedExecutionStore") as MockStore,
+    ):
+        store_instance = MagicMock()
+        store_instance.load = AsyncMock(return_value=suspended)
+        store_instance.delete = AsyncMock(return_value=None)
+        MockStore.return_value = store_instance
+
+        with pytest.raises(RuntimeError, match="hook exploded"):
+            await view._handle_hitl_resume(
+                hitl_response=hitl_resp,
+                agent=fake_agent,
+                session_id="sess-1",
+                user_id="user-1",
+                request_session=fake_request_session,
+            )
+
+    # The hook is resolved before any one-shot state is consumed.
+    fake_manager.receive_response.assert_not_called()
+    store_instance.delete.assert_not_called()
+    fake_agent.session.assert_not_called()
 
 
 @pytest.mark.asyncio

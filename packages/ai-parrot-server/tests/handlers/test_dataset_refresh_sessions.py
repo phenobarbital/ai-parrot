@@ -18,7 +18,7 @@ from parrot.datacatalog.store import InMemoryCatalogStore
 from parrot.handlers.datasets import _clone_entry
 from parrot.handlers.scope import EMPTY_SCOPE
 from parrot.handlers.user_objects import UserObjectsHandler
-from parrot.observability.turn import capture_turn_performance
+from parrot.observability.turn import TurnPerformanceMetrics, capture_turn_performance
 from parrot.skills.store import SkillRegistry
 from parrot.tools.dataset_manager import DatasetEntry, DatasetManager
 from parrot.tools.dataset_manager.catalog_snapshots import CatalogSnapshotCache, DatasetCachePolicy
@@ -486,6 +486,138 @@ class TestCatalogSessionSnapshotAdoption:
         await cache.close()
 
     @pytest.mark.asyncio
+    async def test_catalog_owner_load_timeout_retry_and_missing_owner(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A blocked owner load times out unprimed and retryable; a missing owner stays lazy (FEAT-1057)."""
+        from parrot.bots.data import PandasAgent
+
+        fetches = _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True, load_timeout_seconds=60.0)
+        owner = object.__new__(PandasAgent)
+        owner.__dict__["_agent_dataset_manager"] = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+        owner.__dict__["_agent_dataset_manager"].dataset_cache_policy = policy  # the manager's explicit policy wins
+        owner.__dict__["_catalog_snapshot_cache"] = None
+        owner.__dict__["_catalog_snapshot_owner"] = None
+        owner.__dict__["_catalog_snapshot_jobs"] = set()
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        await owner._start_catalog_snapshots()  # preload: the first load publishes the public versions
+        cache = owner.__dict__["_catalog_snapshot_cache"]
+        assert cache is not None, (
+            f"owner never became the snapshot owner: policy={owner._effective_cache_policy()!r} "
+            f"catalog={owner._own_data_catalog()!r}"
+        )
+        preload = owner.__dict__.get("_catalog_snapshot_loading")
+        if preload is not None:
+            await preload  # drain the shielded preload task
+        assert sorted(fetches) == ["public_sales", "public_visits"], (
+            f"preload published nothing: primed={owner.__dict__.get('_catalog_snapshot_primed')!r} "
+            f"records={sorted(cache.snapshot_keys())!r}"
+        )
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
+
+        # 1. Blocked load: the owner task is bounded by the policy timeout and stays unprimed.
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        owner.__dict__.pop("_catalog_snapshot_loading", None)
+        blocked = asyncio.Event()
+
+        async def _blocked_refresh(manager: DatasetManager) -> frozenset[str]:
+            await blocked.wait()
+            return frozenset()
+
+        monkeypatch.setattr(cache, "refresh", _blocked_refresh)
+        monkeypatch.setattr(cache, "policy", cache.policy.model_copy(update={"load_timeout_seconds": 0.05}))
+        await owner._publish_catalog_snapshots()  # times out without cancelling the shared task
+        assert owner.__dict__.get("_catalog_snapshot_primed") is not True
+        loading = owner.__dict__["_catalog_snapshot_loading"]
+        assert loading.done() and not loading.cancelled()
+        blocked.set()
+
+        # 2. Retry: the next publish runs a fresh load and primes the owner again.
+        monkeypatch.undo()
+        await owner._publish_catalog_snapshots()
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
+
+        # 3. Failed load: an exception leaves the owner unprimed and the session lazy.
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        owner.__dict__.pop("_catalog_snapshot_loading", None)
+
+        async def _failing_refresh(manager: DatasetManager) -> frozenset[str]:
+            raise ConnectionError("catalog database unavailable")
+
+        monkeypatch.setattr(cache, "refresh", _failing_refresh)
+        await owner._publish_catalog_snapshots()
+        assert owner.__dict__.get("_catalog_snapshot_primed") is not True
+        # The owner task retrieves its own error, so nothing is left for asyncio to print.
+        assert owner.__dict__["_catalog_snapshot_loading"].exception() is None
+        monkeypatch.undo()
+
+        # A load still primes the owner when its only waiter is cancelled.
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        owner.__dict__.pop("_catalog_snapshot_loading", None)
+        release = asyncio.Event()
+
+        async def _gated_refresh(manager: DatasetManager) -> frozenset[str]:
+            await release.wait()
+            return frozenset()
+
+        monkeypatch.setattr(cache, "refresh", _gated_refresh)
+        waiter = asyncio.create_task(owner._publish_catalog_snapshots())
+        await asyncio.sleep(0)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        await owner.__dict__["_catalog_snapshot_loading"]
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
+        monkeypatch.undo()
+
+        # A waiter cancelled together with the owner load stays cancelled.
+        owner.__dict__.pop("_catalog_snapshot_loading", None)
+
+        async def _hung_refresh(manager: DatasetManager) -> frozenset[str]:
+            await asyncio.Event().wait()
+            return frozenset()
+
+        monkeypatch.setattr(cache, "refresh", _hung_refresh)
+        waiter = asyncio.create_task(owner._publish_catalog_snapshots())
+        await asyncio.sleep(0)
+        owner.__dict__["_catalog_snapshot_loading"].cancel()
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        monkeypatch.undo()
+
+        # 4. Missing owner: adoption is a no-op and the session manager stays lazy.
+        borrower = object.__new__(PandasAgent)
+        borrower.__dict__["_agent_dataset_manager"] = DatasetManager(
+            generate_guide=False, data_catalog=DataCatalog(store)
+        )
+        borrower.__dict__["_catalog_snapshot_cache"] = cache
+        borrower.__dict__["_catalog_snapshot_owner"] = None
+        session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, policy))
+        await borrower._adopt_catalog_snapshots(session)
+        assert session._datasets["sales"]._df is None
+        await owner._close_catalog_snapshots()
+
+    @pytest.mark.asyncio
+    async def test_catalog_sessionless_stream_pins_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A sessionless ask_stream pins nothing: the direct fallback reads the agent's own manager."""
+        from parrot.bots.data import PandasAgent
+
+        _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True)
+        agent = object.__new__(PandasAgent)
+        agent.__dict__["_catalog_snapshot_cache"] = CatalogSnapshotCache(policy)
+        agent.__dict__["_catalog_snapshot_owner"] = agent
+        bound = agent._bound_session_dataset_manager()
+        assert bound is None  # sessionless: no bound session manager to pin
+        agent._pin_snapshots(bound)  # a no-op pin for the sessionless streaming fallback
+        assert agent.__dict__.get("_snapshot_pins") is None
+        agent._release_snapshots(bound)
+        await agent.__dict__["_catalog_snapshot_cache"].close()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("agent_policy", [None, DatasetCachePolicy(enabled=False)], ids=["none", "disabled"])
     async def test_catalog_session_slugs_stay_protected_without_trust(
         self, monkeypatch: pytest.MonkeyPatch, agent_policy: DatasetCachePolicy | None
@@ -531,13 +663,13 @@ class TestTurnDataPhases:
         """Eligible outcomes count, while a bypass leaves cache fields absent."""
         manager = DatasetManager(generate_guide=False)
         with capture_turn_performance() as recorder:
-            manager._record_catalog_adoption(hits=2, misses=1, wait_ms=12.5)
+            manager._record_catalog_adoption(hits=2, misses=1)
 
         summary = recorder.summary
         assert summary is not None
         assert summary.dataset_cache_hits == 2
         assert summary.dataset_cache_misses == 1
-        assert summary.snapshot_wait_ms == 12.5
+        assert summary.snapshot_wait_ms is None
 
         cache = CatalogSnapshotCache(DatasetCachePolicy(enabled=True))
         with capture_turn_performance() as bypass_recorder:
@@ -563,13 +695,61 @@ class TestTurnDataPhases:
 
     @pytest.mark.asyncio
     async def test_two_sessions_cold_then_warm(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Owner preload fetches twice; warm session adoption records two hits and no fetch."""
+        """Only the session joining a blocked shared load records wait time; a warm row read records none."""
+        from parrot.bots.data import PandasAgent
+
         fetches = _count_slug_fetches(monkeypatch)
         store = await _public_slug_store()
-        policy = DatasetCachePolicy(enabled=True)
-        cache = await _published_public_cache(store, policy)
+        policy = DatasetCachePolicy(enabled=True, load_timeout_seconds=60.0)
+        owner = object.__new__(PandasAgent)
+        owner.__dict__["_agent_dataset_manager"] = DatasetManager(generate_guide=False, data_catalog=DataCatalog(store))
+        owner.__dict__["_agent_dataset_manager"].dataset_cache_policy = policy
+        owner.__dict__["_catalog_snapshot_cache"] = None
+        owner.__dict__["_catalog_snapshot_owner"] = None
+        owner.__dict__["_catalog_snapshot_jobs"] = set()
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        await owner._start_catalog_snapshots()  # preload publishes the public versions
+        cache = owner.__dict__["_catalog_snapshot_cache"]
+        assert cache is not None
+        preload = owner.__dict__.get("_catalog_snapshot_loading")
+        if preload is not None:
+            await preload
         assert sorted(fetches) == ["public_sales", "public_visits"]
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
 
+        # Cold: two sessions drive one blocked shared load; only the joiner records wait time.
+        owner.__dict__["_catalog_snapshot_primed"] = False
+        owner.__dict__.pop("_catalog_snapshot_loading", None)
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def _gated_refresh(manager: DatasetManager) -> frozenset[str]:
+            entered.set()
+            await release.wait()
+            return frozenset()
+
+        monkeypatch.setattr(cache, "refresh", _gated_refresh)
+
+        async def _measure_publish() -> TurnPerformanceMetrics | None:
+            """Measure one publish call in its own turn; nested captures would share a recorder."""
+            with capture_turn_performance() as recorder:
+                await owner._publish_catalog_snapshots()
+            return recorder.summary
+
+        starter = asyncio.create_task(_measure_publish())
+        await entered.wait()
+        joiner = asyncio.create_task(_measure_publish())
+        await asyncio.sleep(0)  # the joiner is now waiting on the live owner task
+        release.set()
+        starter_summary = await starter
+        joiner_summary = await joiner
+        monkeypatch.undo()
+        assert starter_summary is not None and joiner_summary is not None
+        assert starter_summary.snapshot_wait_ms is None  # the starter owns the load; it never joins one
+        assert joiner_summary.snapshot_wait_ms is not None and joiner_summary.snapshot_wait_ms >= 0.0
+        assert owner.__dict__["_catalog_snapshot_primed"] is True
+
+        # Warm: two sessions adopt the published versions; a warm row read contributes no shared wait.
         summaries = []
         for _ in range(2):
             with capture_turn_performance() as recorder:
@@ -585,6 +765,7 @@ class TestTurnDataPhases:
             assert summary.dataset_cache_hits == 2
             assert summary.dataset_cache_misses == 0
             assert summary.dataset_fetch_ms is None
+            assert summary.snapshot_wait_ms is None
 
         session_without_collection = await UserObjectsHandler().configure_dataset_manager(
             {}, _catalog_agent(store, policy)
@@ -592,13 +773,13 @@ class TestTurnDataPhases:
         session_without_collection.dataset_cache_policy = policy
         assert await session_without_collection.seed_public_snapshot(cache) == ("sales", "visits")
         assert sorted(fetches) == ["public_sales", "public_visits"]
-        await cache.close()
+        await owner._close_catalog_snapshots()
 
     def test_no_caller_information_serialized(self) -> None:
         """The fixed summary contains no caller, tenant, dataset, or model identifiers."""
         registry = object.__new__(SkillRegistry)
         with capture_turn_performance() as recorder:
-            DatasetManager(generate_guide=False)._record_catalog_adoption(hits=1, misses=0, wait_ms=1.0)
+            DatasetManager(generate_guide=False)._record_catalog_adoption(hits=1, misses=0)
             registry._record_encoder_acquisition(reused=True, elapsed_ms=2.0)
 
         summary = recorder.summary

@@ -71,6 +71,76 @@ def _write_skill(path: Path, name: str, triggers: str | None, body: str) -> None
     path.write_text("---\n" f"name: {name}\n" "description: Test skill\n" f"{trigger_block}" "---\n\n" f"{body}\n")
 
 
+@pytest.mark.asyncio
+async def test_partial_trigger_collision_reported_once(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Skill B shares two of three triggers with A -> B loaded, not in
+    ``rejected``, one ``SkillTriggerConflict`` with both triggers and their
+    owners, one WARNING."""
+    skills_dir = tmp_path / "skills"
+    skills_dir.mkdir()
+    _write_skill(skills_dir / "alpha.md", "alpha", "/shared-one", "alpha body")
+    # alpha gets /shared-one and /shared-two; beta shares both plus its own.
+    (skills_dir / "alpha.md").write_text(
+        "---\n"
+        "name: alpha\n"
+        "description: Test skill\n"
+        "triggers:\n"
+        "  - /shared-one\n"
+        "  - /shared-two\n"
+        "---\n\n"
+        "alpha body\n"
+    )
+    (skills_dir / "beta.md").write_text(
+        "---\n"
+        "name: beta\n"
+        "description: Test skill\n"
+        "triggers:\n"
+        "  - /shared-one\n"
+        "  - /shared-two\n"
+        "  - /beta-only\n"
+        "---\n\n"
+        "beta body\n"
+    )
+    registry = SkillFileRegistry(skills_dir, max_tokens=50)
+    caplog.set_level(logging.WARNING, logger="parrot.skills.file_registry")
+
+    await registry.load()
+
+    assert registry.get_by_name("beta") is not None
+    assert registry.get("/beta-only").name == "beta"
+    assert registry.get("/shared-one").name == "alpha"
+    assert registry.rejects == []
+    conflicts = registry.trigger_conflicts
+    assert len(conflicts) == 1
+    conflict = conflicts[0]
+    assert conflict.name == "beta"
+    assert conflict.path == skills_dir / "beta.md"
+    assert conflict.skipped_triggers == ["/shared-one", "/shared-two"]
+    assert conflict.owners == {"/shared-one": "alpha", "/shared-two": "alpha"}
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "parrot.skills.file_registry" and record.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert "beta" in warnings[0]
+    assert "/shared-one" in warnings[0]
+    assert "/shared-two" in warnings[0]
+
+    # The mixin report surfaces the same single conflict.
+    host = _ReportHost()
+    host._skill_file_registry = registry
+    host._global_view = SkillView(registry)
+    report = host.skill_load_report()
+    assert "beta" in report.loaded
+    assert report.rejected == []
+    assert len(report.trigger_conflicts) == 1
+    assert report.trigger_conflicts[0].name == "beta"
+
+
 def test_discover_collects_rejects(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
@@ -131,15 +201,19 @@ async def test_registry_and_loader_expose_rejects(tmp_path: Path) -> None:
     assert [(reject.name, reject.reason) for reject in registry.rejects] == [
         ("alpha", "invalid"),
         ("alpha", "invalid"),
-        ("second", "invalid"),
+    ]
+    # The partial trigger collision of "second" is a conflict, not a reject.
+    assert [(conflict.name, conflict.skipped_triggers) for conflict in registry.trigger_conflicts] == [
+        ("second", ["/shared"]),
     ]
     copied_rejects = registry.rejects
     copied_rejects.clear()
-    assert len(registry.rejects) == 3
+    assert len(registry.rejects) == 2
 
     await registry.load()
 
-    assert len(registry.rejects) == 3
+    assert len(registry.rejects) == 2
+    assert len(registry.trigger_conflicts) == 1
     assert [skill.name for skill in registry.list_skills()] == ["first", "second"]
 
     external_dir = tmp_path / "external"

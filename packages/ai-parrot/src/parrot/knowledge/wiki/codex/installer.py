@@ -297,7 +297,7 @@ def reconcile_toolkit_tables(root: Path, *, portable: Optional[bool] = None) -> 
 
     cfg = load_toolkits_config(root)
     sections, warnings = _toolkit_sections(cfg, existing_tables)
-    decision = resolve_portable_mode(portable, current=_current_portable_mode(root))
+    decision = resolve_portable_mode(portable, current=_current_portable_mode(root), root=root)
     portable = decision.portable
     toolkit_block = assets.toolkit_mcp_block(root, sections, portable=portable)
 
@@ -598,7 +598,7 @@ def install_codex_integration(
     config = config or load_effective_config(state_root).config
     existed = config_path(state_root).exists()
     save_project_config(state_root, config)
-    decision = resolve_portable_mode(portable, current=_current_portable_mode(root))
+    decision = resolve_portable_mode(portable, current=_current_portable_mode(root), root=root)
     portable = decision.portable
     actions = [
         (

@@ -1,0 +1,54 @@
+{
+  "feature": "experience-generations",
+  "feature_id": "BRIEF-experience-generations",
+  "spec": "sdd/briefs/experience-generations.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-19",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-experience-generations-1",
+      "slug": "bounded-trigger-publication",
+      "title": "Publish experience generations with bounded triggers and never leak a failed generation",
+      "feature_id": "BRIEF-experience-generations",
+      "feature": "experience-generations",
+      "spec": "sdd/briefs/experience-generations.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "task 2 imports published_generation_dir from this task",
+      "assigned_to": null,
+      "started_at": "2026-12-18T23:35:58+00:00",
+      "completed_at": "2026-12-18T23:54:00+00:00",
+      "file": "sdd/briefs/experience-generations/tasks/HOTFIX-experience-generations-1-bounded-trigger-publication.md"
+    },
+    {
+      "id": "HOTFIX-experience-generations-2",
+      "slug": "federation-generation-stores",
+      "title": "Open generation-published stores through their marker in wiki federation",
+      "feature_id": "BRIEF-experience-generations",
+      "feature": "experience-generations",
+      "spec": "sdd/briefs/experience-generations.brief.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "HOTFIX-experience-generations-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "depends on published_generation_dir() from task 1",
+      "assigned_to": null,
+      "started_at": "2026-12-18T23:35:58+00:00",
+      "completed_at": "2026-12-19T00:24:42+00:00",
+      "file": "sdd/briefs/experience-generations/tasks/HOTFIX-experience-generations-2-federation-generation-stores.md"
+    }
+  ]
+}

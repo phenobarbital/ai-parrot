@@ -62,7 +62,7 @@ Coders never touch `sdd/`.
      from `env/.env` — they are NOT read from `os.environ` directly.** If
      you export them as plain shell env vars but never put them in
      `env/.env`, the seat is dropped as unavailable.
-   - `codex` (GPT-5.3-codex-spark): the `codex` CLI's own login; the probe
+   - `codex` (GPT-5.6 models): the `codex` CLI's own login; the probe
      only checks the binary is on `PATH`.
    - `haiku` (native seat): no credentials — a Claude Code sub-agent
      (`.claude/agents/sdd-coder.md`), never an MCP dispatch.
@@ -141,13 +141,11 @@ id, backend, or provider key appears in Python or in either the
 | `ergo` | mcp | `nova` | `us.amazon.ergo-1.0` | — | plain |
 | `minimax` | mcp | `nova` | `minimax.minimax-m2.5` | — | plain |
 | `gemini` | mcp | `google-compat` | `gemini-3.6-flash` | — | plain |
-| `codex-spark` | mcp | `codex` | `gpt-5.3-codex-spark` | — | plain |
 | `gpt-5.6-terra` | mcp | `codex` | `gpt-5.6-terra` | — | plain |
 | `haiku` | native | — | `haiku` | — | plain |
 | `sonnet` | native | — | `sonnet` | — | plain |
 | `gpt-5.6-sol` | mcp | `codex` | `gpt-5.6-sol` | — | strong |
 | `kimi-k3` | mcp | `nova` | `us.moonshotai.kimi-k3` | — | strong |
-| `agy` | mcp | `google_coding` | `gemini-4-neon-high` | — | strong |
 | `opus` | native | — | `opus` | — | strong |
 
 `ergo` (Amazon Ergo 1.0) is a plain seat, never in `complexity.strong_models`. It qualified in the
@@ -163,6 +161,93 @@ is rejected by an optional smoke check, its `fallback_model` is tried next
 and the switch is reported (`fallback_used=True`). Dropped seats are never
 silently skipped — `coder_plan`'s response lists every seat with its
 availability and reason, and `sdd-worker` prints it.
+
+### Measured bands and ceiling overrides
+
+FEAT-1047 adds cheap-tier seats to the roster. A cheap seat is one whose
+exact `(backend, model)` pair matches a configured `cheap_models` entry in
+the `complexity` block of the YAML. The default ceiling is `cheap_max_points: 0`,
+meaning cheap seats are only admitted for fully measured standard-zero tasks.
+An explicit `max_points` on a cheap identity overrides the global ceiling,
+including an explicit zero — the per-entry value wins even when the global
+ceiling rises.
+
+**Band calculation** (see `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/roster.py`, `eligible_seats`):
+
+| Assessment | Band | Allowed initial seats | Preference |
+|---|---|---|---|
+| No cheap policy | `null` | Existing behavior | None |
+| Complex or unknown | `null` | Strong only | None |
+| Standard, all scored metrics ok or not_applicable, zero | `trivial` | Plain and cheap | Cheap |
+| Standard, positive, every component below two and at least one configured ceiling admits | `cheap_eligible` | Plain plus individually qualifying cheap | None |
+| Other measured standard | `plain_only` | Plain only | None |
+
+A known hard limit can still yield `complex`. Missing or unknown scored
+evidence cannot yield `trivial`. Reject inconsistent cached standard evidence
+and reassess. Keep expert-tier selection separate from task scoring.
+
+**Example cheap configuration** (from `packages/ai-parrot/src/parrot/mcp/_toolkit_templates/sdd-coder.yaml:50`):
+
+```yaml
+complexity:
+  cheap_max_points: 0
+  cheap_models:
+    - {canonical_model: qwen, backend: nova, model: qwen.qwen3-coder-next}
+    - {canonical_model: minimax, backend: nova, model: minimax.minimax-m2.5}
+    - {canonical_model: haiku, backend: native, model: haiku}
+  strong_models:
+    - {canonical_model: gpt-5.6-sol, backend: codex, model: gpt-5.6-sol}
+    - {canonical_model: kimi-k3, backend: nova, model: us.moonshotai.kimi-k3}
+    - {canonical_model: opus-4, backend: native, model: opus}
+```
+
+Without a cheap policy (`cheap_models` empty) no band is derived and routing behaves as before. A policy
+with a cheap identity that has no available seat, or a roster with only cheap non-strong seats, is reported in
+`roster_warnings`.
+
+**Analyzer invocation**:
+
+```bash
+python scripts/analyze_sdd_coder_usage.py --root artifacts/logs/sdd-coder-usage
+```
+
+### Retry examples and exhaustion
+
+A cheap-enabled standard task climbs `cheap → plain → strong`, at most three launches. It advances on a dispatch
+error, empty delivery or timeout, and skips a missing plain rung. Seats are tried MCP first, then native.
+
+| Situation | What happens |
+|---|---|
+| Cheap attempt leaves nothing behind (error, timeout, empty) | Next rung: plain, then strong |
+| Validation red on the first attempt | One repair on the same seat, counted within the three launches |
+| Rejected attempt left work behind (validation red, undeclared files) | Held for review; no other seat replaces it |
+| Planned seat busy | A free eligible seat of the same kind; else one of the other kind (`seat_reassigned`) |
+| Plain capacity busy or missing after a cheap failure | Skip to strong |
+| Seat missing or suspended | Never selected |
+| Three launches spent | `failed`, `retry budget exhausted` |
+
+Complex and unknown tasks only ever use strong seats.
+
+**Who decides.** The engine picks the rung and enforces the cap. The worker launches native coders, records
+`coder_record_native_observation` on dispatch and finish, and after a verified native failure calls
+`coder_retry_native` once:
+
+- `retry_native`: dispatch the returned preparation.
+- `retry_dispatched`: `coder_wait` on `job_id`.
+- `failed`: terminal.
+- Error `same_seat_repair_pending`: call `coder_prepare_native` again.
+- Error `seat_reassigned`: dispatch the listed tasks with the other call.
+
+### Reading first-attempt success and sample gaps
+
+`success_by_score` (`scripts/analyze_sdd_coder_usage.py`) counts first dispatches only, failures included.
+
+- **Trivial KPI**: cheap first attempts with outcome `merged`, over all settled trivial first attempts.
+- **Reported separately**: incomplete (no outcome), unscored and legacy rows.
+- **Proposed ceiling**: for each cheap identity, the highest contiguous score from zero with at least 12 settled
+  first attempts per score, no two-point component, and success no lower than at zero points.
+
+The report never writes configuration. An operator raises `cheap_max_points` (or a per-model `max_points`) by hand.
 
 ## The loop
 
@@ -599,6 +684,12 @@ the `sdd-coder` body. The native seat reads the same file from `.claude/rules/`.
 `ruff check`, and the engine runs the same check after every attempt (attempt error →
 retry on another seat) and again at the merge boundary (`fidelity_violation`, also for
 native tasks and re-merges).
+
+When `.agent/rules/codebase-conventions.md` is missing, agents receive a neutral block
+pointing to `sdd/CONVENTIONS.md` and the repository's own `CLAUDE.md`/`AGENTS.md`, never
+ai-parrot's rules; a WARNING is logged. `parrot sdd install` prints a `note: project
+conventions` and `parrot self doctor --sdd` shows the informational `sdd: project
+conventions` check, including for an unfilled `sdd/CONVENTIONS.md`.
 
 ## Telemetry
 

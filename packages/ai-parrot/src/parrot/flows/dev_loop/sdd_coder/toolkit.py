@@ -8,7 +8,7 @@ import inspect
 import time
 from typing import Any, Awaitable, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from parrot.tools.toolkit import AbstractToolkit  # verified: parrot/tools/toolkit.py:206
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
@@ -81,6 +81,14 @@ def _summarize_errors(exc: ValidationError, limit: int = 5) -> str:
 EXCLUSIVE_WAIT_S: float = 300.0
 
 
+class _RetryNativeArgs(CoderPrepareNativeArgs):
+    """Require the identity issued by native preparation."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    attempt_uid: str = Field(min_length=1)
+
+
 class SddCoderToolkit(AbstractToolkit):
     """Orchestration and correction feedback for sdd-worker; every result is a CoderResult."""
 
@@ -90,6 +98,8 @@ class SddCoderToolkit(AbstractToolkit):
         "coder_plan": CoderPlanRequestArgs,
         "coder_run_chunk": CoderRunChunkArgs,
         "coder_prepare_native": CoderPrepareNativeArgs,
+        # FEAT-1047 M2: scoped native retry after a verified terminal failure.
+        "coder_retry_native": _RetryNativeArgs,
         "coder_merge": CoderMergeArgs,
         "coder_wait": CoderWaitArgs,
         "coder_status": CoderStatusArgs,
@@ -352,6 +362,20 @@ class SddCoderToolkit(AbstractToolkit):
             exclusive=True,
         )
 
+    async def coder_retry_native(
+        self, feature: str, worktree: str, task_id: str, execution_id: str, attempt_uid: str
+    ) -> CoderResult:
+        """Resume once after verified native failure. Reject foreign, live or stale UIDs before mutation.
+
+        Returns a `retry_native` preparation to dispatch, `retry_dispatched` with the `job_id` to
+        `coder_wait` on, or a terminal `failed` result.
+        """
+        return await self._run(
+            "coder_retry_native",
+            self._engine._retry_native(feature, worktree, task_id, execution_id, attempt_uid),
+            exclusive=True,
+        )
+
     async def coder_merge(self, feature: str, worktree: str, task_id: str, execution_id: str) -> CoderResult:
         """Commit, fidelity-check and merge the task's latest attempt branch.
 
@@ -376,6 +400,8 @@ class SddCoderToolkit(AbstractToolkit):
         before dispatching the next chunk. Never file infrastructure failures or
         speculative findings or engine lint fixes. Repo-wide lessons belong in
         conventions or the Codebase Contract. Records survive issue closure and cleanup.
+        Refused with `feedback_ineligible` when the attempt was held for recovery with a
+        cause other than implementation_defect (an invalid contract or an infrastructure failure).
         """
         from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback
 
@@ -464,6 +490,9 @@ class SddCoderToolkit(AbstractToolkit):
         and the sub-worktree's own status. Never runs tests or a merge:
         lint/test/review evidence not already durably recorded is reported
         as `"unknown"`, never fabricated as a pass.
+        The result also carries `recovery_metrics`: recovery receipt counts by cause,
+        decision, backend and model, plus `pending`, `unknown` and `feedback_eligible`
+        (`{"status": "unknown"}` when they cannot be read).
         """
         return await self._run(
             "coder_delivery_report", self._engine.delivery_report(feature, worktree, task_id, execution_id)

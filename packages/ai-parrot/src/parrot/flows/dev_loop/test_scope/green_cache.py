@@ -261,6 +261,24 @@ def _locked_update(path: Path, namespace: str, mutate) -> None:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
+def target_keys(worktree: Path, plan: ScopePlan, *, index: ImportIndex | None = None) -> dict[str, str]:
+    """Current key of every cacheable planned target. Take it before launching, for ``record_green``."""
+    planned = [(t, e) for t, e in _planned_targets(plan) if _is_cacheable(t.path)]
+    if not planned:
+        return {}
+    try:
+        imports = _imported_sources(index if index is not None else ImportIndex.load_or_build(worktree))
+        keys: dict[str, str] = {}
+        for target, expression in planned:
+            manifest = _manifest(worktree, target.path, expression, imports)
+            if manifest is not None:
+                keys[target.path] = target_key(manifest)
+        return keys
+    except Exception as exc:  # noqa: BLE001 - the cache must never break a run
+        logger.warning("Unable to read green cache inputs: %s", exc)
+        return {}
+
+
 def record_green(
     worktree: Path,
     *,
@@ -270,6 +288,7 @@ def record_green(
     unmapped: int = 0,
     baseline_reds: Collection[str] = (),
     index: ImportIndex | None = None,
+    launched: Mapping[str, str] | None = None,
 ) -> None:
     """Record green targets / remove re-red ones, under an exclusive file lock. Never raises."""
     try:
@@ -288,8 +307,8 @@ def record_green(
             own = [(nid, st) for nid, st in nodes if nid == target.path or nid.startswith(target.path + "::")]
             green = unmapped == 0 and bool(own) and all(st in _GREEN_STATUSES or nid in reds for nid, st in own)
             manifest = _manifest(worktree, target.path, expression, imports) if green else None
-            if manifest is None:
-                removed.add(target.path)
+            if manifest is None or (launched is not None and launched.get(target.path) != target_key(manifest)):
+                removed.add(target.path)  # red, unresolvable, or edited while it ran
             else:
                 new[target.path] = GreenCacheEntry(target=target.path, key=target_key(manifest), recorded_at=now)
 

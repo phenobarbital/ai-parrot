@@ -274,6 +274,15 @@ class BaseBot(AbstractBot):
 
         self._hitl_journal = journal
 
+    @property
+    def hitl_journal(self) -> Optional[HitlEventJournal]:
+        """Return the bound HITL journal without exposing writable storage.
+
+        Unbound bots return ``None`` so journal-aware ingress stays a no-op.
+        """
+
+        return getattr(self, "_hitl_journal", None)
+
     def _bind_call_tenant(self, tenant: Optional[str], ctx: Any) -> Optional[Token]:
         """Bind the tenant resolved for a call, preserving an enclosing value."""
         call_tenant = _resolve_call_tenant(tenant, ctx)
@@ -507,6 +516,30 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage: The response from the LLM
         """
+        async def run_in_scope() -> AIMessage:
+            return await self._conversation_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                return_context=return_context,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                mode=mode,
+                ctx=ctx,
+                output_mode=output_mode,
+                format_kwargs=format_kwargs,
+                system_prompt=system_prompt,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
             async with hitl_message_scope(
@@ -516,30 +549,33 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             ):
-                return await BaseBot.conversation(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    return_context=return_context,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    mode=mode,
-                    ctx=ctx,
-                    output_mode=output_mode,
-                    format_kwargs=format_kwargs,
-                    system_prompt=system_prompt,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    **kwargs,
-                )
+                return await run_in_scope()
+        return await run_in_scope()
 
+    async def _conversation_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        return_context: bool = False,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        mode: str = "adaptive",
+        ctx: Optional[RequestContext] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        format_kwargs: dict = None,
+        system_prompt: Optional[str] = None,
+        use_tools: Optional[bool] = None,
+        trace_context=None,
+        **kwargs,
+    ) -> AIMessage:
+        """Run one conversation turn after public ingress has resolved its HITL scope."""
         # FEAT-525: default the ids HERE, before binding, so
         # current_user_id/current_session_id/current_memory_key_id never
         # observe a call that hasn't been scoped yet (binding-order hazard,
@@ -1436,6 +1472,69 @@ class BaseBot(AbstractBot):
                 filenames.append(filename)
         response.context_sources = filenames
 
+    async def _finalize_clarification(
+        self,
+        routed: Any,
+        *,
+        question: str,
+        user_id: str,
+        session_id: str,
+        turn_id: str,
+        use_history: bool,
+        persist_turn: bool,
+        method: str,
+        started: float,
+    ) -> AIMessage:
+        """Build, guard and persist the router's direct reply, shared by ``ask`` and ``ask_stream``.
+
+        Follows the order of a provider turn: deletion guard (or history load, which guards), OUTPUT
+        guardrails, then persistence. Memory drops a turn for a session that has no history yet.
+
+        Args:
+            routed: The routed context carrying ``direct_reply`` and the optional decision and trace.
+            question: The caller's original question.
+            user_id: Conversation owner.
+            session_id: Conversation session.
+            turn_id: Identifier of this turn.
+            use_history: Whether this round reads and writes conversation history.
+            persist_turn: When False the turn is neither saved nor published.
+            method: Calling entry point, carried on the guardrail context.
+            started: ``time.perf_counter()`` value taken when the request began.
+
+        Returns:
+            The reply as the caller must receive it.
+        """
+        reply = self._build_direct_skill_response(
+            question=question,
+            content=routed.direct_reply,
+            user_id=user_id,
+            session_id=session_id,
+            turn_id=turn_id,
+        )
+        reply.provider = "intent-router"
+        reply.metadata = {}
+        if routed.decision is not None:
+            reply.metadata["routing_decision"] = routed.decision.model_dump()
+        if routed.trace is not None:
+            reply.metadata["routing_trace"] = routed.trace.model_dump()
+        if use_history and self.conversation_memory:
+            await self._load_or_hydrate_history(self.conversation_memory, user_id, session_id)
+        else:
+            await self._guard_session(user_id, session_id)
+        reply = await self._run_output_pipeline(reply, method=method)
+        if persist_turn:
+            await self._persist_finalized_turn(
+                reply,
+                question=question,
+                user_id=user_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                use_history=use_history,
+                started=started,
+                assistant_text=await self._stored_turn_text(reply, routed.direct_reply),
+            )
+        return reply
+
     @scoped_permission_context
     @measured_turn(streaming=False)
     async def ask(
@@ -1503,6 +1602,33 @@ class BaseBot(AbstractBot):
         Returns:
             AIMessage or formatted output based on output_mode
         """
+        async def run_in_scope() -> AIMessage:
+            return await self._ask_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                ctx=ctx,
+                permission_context=permission_context,
+                a2ui_surface_state=a2ui_surface_state,
+                structured_output=structured_output,
+                system_prompt=system_prompt,
+                output_mode=output_mode,
+                format_kwargs=format_kwargs,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                tenant=tenant,
+                persist_turn=persist_turn,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
             async with hitl_message_scope(
@@ -1512,33 +1638,37 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             ):
-                return await BaseBot.ask(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    ctx=ctx,
-                    permission_context=permission_context,
-                    a2ui_surface_state=a2ui_surface_state,
-                    structured_output=structured_output,
-                    system_prompt=system_prompt,
-                    output_mode=output_mode,
-                    format_kwargs=format_kwargs,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    tenant=tenant,
-                    persist_turn=persist_turn,
-                    **kwargs,
-                )
+                return await run_in_scope()
+        return await run_in_scope()
 
+    async def _ask_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        ctx: Optional[RequestContext] = None,
+        permission_context: Optional[Any] = None,
+        a2ui_surface_state: Optional[Any] = None,
+        structured_output: Optional[Union[Type[BaseModel], StructuredOutputConfig]] = None,
+        system_prompt: Optional[str] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        format_kwargs: dict = None,
+        use_tools: bool = True,
+        trace_context=None,
+        tenant: Optional[str] = None,
+        *,
+        persist_turn: bool = True,
+        **kwargs,
+    ) -> AIMessage:
+        """Run one ask turn after public ingress has resolved its HITL scope."""
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
@@ -1562,6 +1692,7 @@ class BaseBot(AbstractBot):
         _trace_ctx = trace_context or TraceContext.new_root()
         _ask_started_ms = time.perf_counter()
         _invoke_terminal = False  # FEAT-971: one terminal invoke event per turn
+        _router_turn = False  # True while routing, or answering directly: that turn has no invoke events
         turn_id = None  # FEAT-971: assigned inside the try; the failure handlers read it
         _task_turn = None  # FEAT-538: safe for the `finally` even if the try raises early
         _tool_sources_list, _tool_sources_token = bind_tool_sources()
@@ -1665,23 +1796,25 @@ class BaseBot(AbstractBot):
             if in_internal_llm_call():
                 _intent_routed = None
             else:
+                _router_turn = True
                 _intent_routed = await self._resolve_routed_context(_skill_question)
+                _router_turn = _intent_routed is not None and _intent_routed.direct_reply is not None
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
                 # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
                 # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
-                _hitl_reply = self._build_direct_skill_response(
+                # Saved turns are published under this request's trace (an internal call never routes).
+                self._current_trace_context = _trace_ctx
+                _hitl_reply = await self._finalize_clarification(
+                    _intent_routed,
                     question=question,
-                    content=_intent_routed.direct_reply,
                     user_id=user_id,
                     session_id=session_id,
                     turn_id=turn_id,
+                    use_history=bool(use_conversation_history),
+                    persist_turn=persist_turn,
+                    method="ask",
+                    started=_ask_started_ms,
                 )
-                _hitl_reply.provider = "intent-router"
-                _hitl_reply.metadata = {}
-                if _intent_routed.decision is not None:
-                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
-                if _intent_routed.trace is not None:
-                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
                 return _hitl_reply
 
             # FEAT-176: publish the trace context resolved above and emit
@@ -2331,7 +2464,7 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            if not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -2358,7 +2491,7 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _ask_duration_ms = (time.perf_counter() - _ask_started_ms) * 1000
-            if not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -2470,36 +2603,35 @@ class BaseBot(AbstractBot):
                 lifecycle events, usage) is unchanged. For internal passes such as a repair
                 prompt; never set it from a client request.
         """
+        def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
+            """Build the turn stream with the caller's arguments."""
+            return self._ask_stream_in_scope(
+                question=question,
+                session_id=session_id,
+                user_id=user_id,
+                search_type=search_type,
+                search_kwargs=search_kwargs,
+                metric_type=metric_type,
+                use_vector_context=use_vector_context,
+                use_conversation_history=use_conversation_history,
+                return_sources=return_sources,
+                memory=memory,
+                ensemble_config=ensemble_config,
+                ctx=ctx,
+                permission_context=permission_context,
+                structured_output=structured_output,
+                output_mode=output_mode,
+                system_prompt=system_prompt,
+                use_tools=use_tools,
+                trace_context=trace_context,
+                persist_turn=persist_turn,
+                tenant=tenant,
+                **kwargs,
+            )
+
         journal = getattr(self, "_hitl_journal", None)
         if journal is not None and current_hitl_message() is None:
-
-            def build_stream() -> AsyncIterator[Union[str, AIMessage]]:
-                return BaseBot.ask_stream(
-                    self,
-                    question,
-                    session_id=session_id,
-                    user_id=user_id,
-                    search_type=search_type,
-                    search_kwargs=search_kwargs,
-                    metric_type=metric_type,
-                    use_vector_context=use_vector_context,
-                    use_conversation_history=use_conversation_history,
-                    return_sources=return_sources,
-                    memory=memory,
-                    ensemble_config=ensemble_config,
-                    ctx=ctx,
-                    permission_context=permission_context,
-                    structured_output=structured_output,
-                    output_mode=output_mode,
-                    system_prompt=system_prompt,
-                    use_tools=use_tools,
-                    trace_context=trace_context,
-                    persist_turn=persist_turn,
-                    tenant=tenant,
-                    **kwargs,
-                )
-
-            scoped = _stream_in_hitl_scope(
+            stream = _stream_in_hitl_scope(
                 journal,
                 build_stream,
                 question=question,
@@ -2507,11 +2639,38 @@ class BaseBot(AbstractBot):
                 user_id=user_id,
                 session_id=session_id,
             )
-            async with aclosing(scoped):
-                async for item in scoped:
-                    yield item
-            return
+        else:
+            stream = build_stream()
+        async with aclosing(stream):
+            async for item in stream:
+                yield item
 
+    async def _ask_stream_in_scope(
+        self,
+        question: str,
+        session_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        search_type: str = "similarity",
+        search_kwargs: dict = None,
+        metric_type: Optional[str] = None,
+        use_vector_context: bool = True,
+        use_conversation_history: bool = True,
+        return_sources: bool = True,
+        memory: Optional[Callable] = None,
+        ensemble_config: dict = None,
+        ctx: Optional[RequestContext] = None,
+        permission_context: Optional[Any] = None,
+        structured_output: Optional[Union[Type[BaseModel], StructuredOutputConfig]] = None,
+        output_mode: OutputMode = OutputMode.DEFAULT,
+        system_prompt: Optional[str] = None,
+        use_tools: bool = True,
+        trace_context=None,
+        *,
+        persist_turn: bool = True,
+        tenant: Optional[str] = None,
+        **kwargs,
+    ) -> AsyncIterator[Union[str, AIMessage]]:
+        """Run one streamed turn after public ingress has resolved its HITL scope."""
         # FEAT-228: bind agent identity for per-agent cost/usage attribution.
         _agent_token = current_agent_name.set(self.name)
         # Pre-declared so `finally` below can safely no-op if an exception is
@@ -2530,6 +2689,7 @@ class BaseBot(AbstractBot):
         # FEAT-971: bound BEFORE the try because every failure handler reads them.
         _invoke_terminal = False  # one terminal invoke event per turn
         _invoke_open = False  # True once BeforeInvokeEvent was emitted
+        _router_turn = False  # True while routing, or answering directly: that turn has no invoke events
         _turn_id = None
         _trace_ctx_stream = trace_context or TraceContext.new_root()
         _stream_started_ms = time.perf_counter()
@@ -2616,22 +2776,24 @@ class BaseBot(AbstractBot):
             if in_internal_llm_call():
                 _intent_routed = None
             else:
+                _router_turn = True
                 _intent_routed = await self._resolve_routed_context(_skill_question)
+                _router_turn = _intent_routed is not None and _intent_routed.direct_reply is not None
             if _intent_routed is not None and _intent_routed.direct_reply is not None:
-                yield _intent_routed.direct_reply
-                _hitl_reply = self._build_direct_skill_response(
+                # HITL clarification: no LLM call, and returned before BeforeInvokeEvent so the
+                # turn emits no invoke event (FEAT-971), like a guardrail-blocked input.
+                _hitl_reply = await self._finalize_clarification(
+                    _intent_routed,
                     question=question,
-                    content=_intent_routed.direct_reply,
                     user_id=user_id,
                     session_id=session_id,
                     turn_id=_turn_id,
+                    use_history=bool(use_conversation_history),
+                    persist_turn=persist_turn,
+                    method="ask_stream",
+                    started=_stream_started_ms,
                 )
-                _hitl_reply.provider = "intent-router"
-                _hitl_reply.metadata = {}
-                if _intent_routed.decision is not None:
-                    _hitl_reply.metadata["routing_decision"] = _intent_routed.decision.model_dump()
-                if _intent_routed.trace is not None:
-                    _hitl_reply.metadata["routing_trace"] = _intent_routed.trace.model_dump()
+                yield _hitl_reply.output
                 yield _hitl_reply
                 return
 
@@ -3146,7 +3308,7 @@ class BaseBot(AbstractBot):
             self.logger.info("Ask stream task was cancelled.")
             # FEAT-176: emit InvokeFailedEvent on cancellation.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            if not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,
@@ -3195,7 +3357,7 @@ class BaseBot(AbstractBot):
             self.logger.error(f"Error in ask_stream: {e}")
             # FEAT-176: emit InvokeFailedEvent on exception.
             _stream_duration_ms = (time.perf_counter() - _stream_started_ms) * 1000
-            if not _invoke_terminal:
+            if not _router_turn and not _invoke_terminal:
                 _invoke_terminal = True
                 await _emit_terminal(
                     self.events,

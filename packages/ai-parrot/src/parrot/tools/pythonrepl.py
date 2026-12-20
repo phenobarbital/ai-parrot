@@ -2,8 +2,20 @@
 PythonREPLTool migrated to use AbstractTool framework.
 """
 
-from typing import Optional, Dict, Any, List, Union
+from typing import (
+    TYPE_CHECKING,
+    AsyncContextManager,
+    AsyncIterator,
+    Callable,
+    Literal,
+    Optional,
+    Dict,
+    Any,
+    List,
+    Union,
+)
 import ast
+import asyncio
 import os
 import types
 import re
@@ -24,6 +36,16 @@ from navconfig import BASE_DIR, config
 from parrot._imports import lazy_import
 from parrot.security.redaction import redact_text
 from .abstract import AbstractTool
+
+if TYPE_CHECKING:
+    from .repl_worker.handle import WorkerHandle
+    from .repl_worker.inprocess import InProcessHandle
+    from .repl_worker.pool import WorkerPool
+    from .repl_worker.protocol import WorkerConfig
+
+
+class _ReplLeaseUncertain(Exception):
+    """Handed to a session lease's exit so the registry retires the worker."""
 
 
 def brace_escape(text: str) -> str:
@@ -106,6 +128,33 @@ def resolve_execution_mode(explicit: Optional[str] = None) -> str:
     return mode
 
 
+def default_worker_config() -> "WorkerConfig":
+    """Build the ``WorkerConfig`` of a tool that was not given one, from the deployment settings.
+
+    Reads ``PYTHON_REPL_MAX_WORKERS``, ``PYTHON_REPL_PREWARM_WORKERS`` and
+    ``PYTHON_REPL_IDLE_TTL_SECONDS`` (see ``parrot.conf``), so a deployment can
+    size the pools of the tools agents such as ``PandasAgent`` build internally.
+
+    Returns:
+        The worker configuration; every other limit keeps its default.
+
+    Raises:
+        ValueError: A worker count is negative or the idle TTL is not positive.
+    """
+    from parrot import conf  # noqa: PLC0415
+    from parrot.tools.repl_worker.protocol import WorkerConfig  # noqa: PLC0415 - import cycle
+
+    if conf.PYTHON_REPL_MAX_WORKERS < 0 or conf.PYTHON_REPL_PREWARM_WORKERS < 0:
+        raise ValueError("PYTHON_REPL_MAX_WORKERS and PYTHON_REPL_PREWARM_WORKERS must be 0 or greater")
+    if conf.PYTHON_REPL_IDLE_TTL_SECONDS <= 0:
+        raise ValueError("PYTHON_REPL_IDLE_TTL_SECONDS must be positive")
+    return WorkerConfig(
+        max_workers=conf.PYTHON_REPL_MAX_WORKERS,
+        prewarm_pool_size=conf.PYTHON_REPL_PREWARM_WORKERS,
+        idle_ttl_seconds=conf.PYTHON_REPL_IDLE_TTL_SECONDS,
+    )
+
+
 class PythonREPLTool(AbstractTool):
     """Python REPL Tool with pre-loaded data science libraries and enhanced capabilities.
 
@@ -122,7 +171,10 @@ class PythonREPLTool(AbstractTool):
     """
 
     name = "python_repl"
-    description = "Execute Python code with pre-loaded data science libraries (pandas, numpy, altair, plotly)"
+    description = (
+        "Execute Python code with pre-loaded data science libraries (pandas, numpy, altair, plotly). "
+        "To save a chart use export_chart(chart, 'name.html'); .save() is blocked."
+    )
     args_schema = PythonREPLArgs
 
     # Class variable to track if environment has been bootstrapped
@@ -238,7 +290,7 @@ class PythonREPLTool(AbstractTool):
             executor_max_workers: Size of the dedicated thread pool used to run
                 (``None`` auto-sizes it to the ``WorkerPool`` capacity:
                 ``_effective_ceiling(cfg) + cfg.prewarm_pool_size`` with
-                ``cfg = worker_config or WorkerConfig()``; an explicit int is used as-is)
+                ``cfg = worker_config or default_worker_config()``; an explicit int is used as-is)
                 generated code (FEAT-380 Module 1 / AC1). A runaway loop then
                 only exhausts this REPL-scoped pool instead of the framework's
                 shared default executor. Kept for the palliative that shipped
@@ -248,7 +300,7 @@ class PythonREPLTool(AbstractTool):
             worker_config: ``repl_worker.protocol.WorkerConfig`` — resource
                 limits / lifecycle tuning for this instance's persistent
                 worker process (FEAT-380 Module 5). Defaults to
-                ``WorkerConfig()`` (lazily, on first use).
+                :func:`default_worker_config` (the ``PYTHON_REPL_*`` settings).
             execution_mode: ``"worker"`` (default — persistent sandboxed
                 worker process) or ``"inprocess"`` (escape hatch: generated
                 code runs inside the host process on ``_repl_executor``, the
@@ -286,14 +338,14 @@ class PythonREPLTool(AbstractTool):
         # FEAT-380 Module 1 (AC1): dedicated, bounded executor for generated
         # code — a runaway loop then only hijacks this REPL-scoped pool
         # instead of the framework's shared default ThreadPoolExecutor.
+        if worker_config is None:
+            worker_config = default_worker_config()
         if executor_max_workers is None:
             # Lazy imports: avoid import cycles with the repl_worker package.
             from parrot.tools.repl_worker import WorkerPool
-            from parrot.tools.repl_worker.protocol import WorkerConfig
 
-            _cfg = worker_config or WorkerConfig()
             executor_max_workers = (
-                WorkerPool._effective_ceiling(_cfg) + _cfg.prewarm_pool_size
+                WorkerPool._effective_ceiling(worker_config) + worker_config.prewarm_pool_size
             )
         self._repl_executor = ThreadPoolExecutor(
             max_workers=executor_max_workers,
@@ -324,6 +376,15 @@ class PythonREPLTool(AbstractTool):
         # `_get_worker_handle()` call branches on a fixed value.
         self._execution_mode = resolve_execution_mode(execution_mode)
         self._inprocess_handle = None
+        #: FEAT-1046: lifecycle of this tool's worker resources. Only the
+        #: instance built here owns its executor; session clones
+        #: (``create_session_clone``) borrow it. ``ReplTurn`` marks its
+        #: clone with ``_repl_turn_owned``.
+        self._repl_closed = False
+        self._owns_repl_executor = True
+        self._repl_turn_owned = False
+        #: Set by `end_session()` on a turn-owned clone: no more model execution.
+        self._retire_requested = False
         if self._execution_mode == "inprocess":
             self.logger.warning(
                 "PythonREPLTool %s: execution_mode='inprocess' — generated code runs INSIDE "
@@ -437,6 +498,45 @@ class PythonREPLTool(AbstractTool):
                 entries.append(entry)
             return entries
 
+        # An immutable copy: user code can mutate the Path object it is given.
+        export_directory = str(self.output_dir)
+
+        def export_chart(chart: Any, filename: str) -> str:
+            """Write ``chart`` as a new HTML file in the report directory.
+
+            The supported way to export a chart: the sanitizer denies every
+            ``.save`` attribute (FEAT-1061). ``filename`` must be a bare
+            ``.html`` name, and an existing file is never overwritten.
+
+            Args:
+                chart: An altair or plotly chart, or a folium map.
+                filename: File name only, for example ``"sales.html"``.
+
+            Returns:
+                The path of the written file.
+            """
+            if not isinstance(filename, str):
+                raise TypeError("filename must be a str")
+            # Exact str copy: a subclass could answer the checks below falsely.
+            name = str.__str__(filename)
+            if name != os.path.basename(name) or name.startswith(".") or not name.endswith(".html"):
+                raise ValueError(f"filename must be a bare '.html' file name, got {name!r}")
+            if hasattr(chart, "to_html"):
+                html = chart.to_html()
+            elif hasattr(chart, "get_root"):
+                html = chart.get_root().render()
+            else:
+                raise TypeError(f"cannot export a {type(chart).__name__} as HTML")
+            if not isinstance(html, str):
+                raise TypeError("the chart did not render to HTML text")
+            # Encode first, so a bad string cannot leave an empty file behind.
+            data = str.encode(html, "utf-8")
+            target = Path(export_directory) / name
+            # "x" creates exclusively: it refuses existing files and symlinks.
+            with open(target, "xb") as handle:
+                handle.write(data)
+            return str(target)
+
         # Update locals with essential libraries and tools
         self.locals.update(
             {
@@ -452,10 +552,11 @@ class PythonREPLTool(AbstractTool):
                     "loads": json_decoder,
                 },
                 # Directory and results management
-                "report_directory": self.output_dir,
+                "report_directory": Path(self.output_dir),
                 "execution_results": {},
                 "list_variables": list_variables,
                 "store_result": store_result,
+                "export_chart": export_chart,
                 "execute_safely": lambda code: self.execute_code_safely(code),
             }
         )
@@ -895,7 +996,29 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         return self._check_ast_security(tree)
 
-    async def _acquire_worker_pool(self):
+    async def aclose(self) -> None:
+        """Close an existing owned pool once or return a lease. Preserve borrowed executors and in-process behavior.
+
+        Closing never acquires anything: a tool that never used REPL has no
+        pool to shut down and no lease to return. Only the instance built by
+        ``__init__`` owns (and therefore closes) ``_repl_executor``; session
+        clones borrow it and leave it running for their source and sibling
+        clones.
+        """
+        if getattr(self, "_repl_closed", False):
+            return
+        self._repl_closed = True
+        pool, self._worker_pool = self._worker_pool, None
+        self._inprocess_handle = None
+        try:
+            await self._return_repl_lease()
+            if pool is not None:
+                await pool.shutdown()
+        finally:
+            if getattr(self, "_owns_repl_executor", False):
+                self._repl_executor.shutdown(wait=False)
+
+    async def _acquire_worker_pool(self) -> "WorkerPool":
         """Lazily create this tool INSTANCE's dedicated ``WorkerPool``.
 
         FEAT-380 Module 5: there is no broader "session" concept in
@@ -910,7 +1033,13 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         Returns:
             This instance's ``WorkerPool`` (created on first call).
+
+        Raises:
+            RuntimeError: The tool was closed; a closed owner never spawns
+                a new pool (FEAT-1046 AC1).
         """
+        if getattr(self, "_repl_closed", False):
+            raise RuntimeError("PythonREPLTool is closed; its worker pool cannot be reacquired")
         if self._worker_pool is None:
             from parrot.tools.repl_worker import WorkerPool
 
@@ -929,6 +1058,65 @@ print("Use 'execution_results' dict to store intermediate results.")
             )
         return self._worker_pool
 
+    async def _get_leased_handle(self, provider: "Callable[[], AsyncContextManager[WorkerHandle]]") -> "WorkerHandle":
+        """Enter the session lease once per clone and return its borrowed worker.
+
+        Args:
+            provider: ``_repl_lease_provider``, returning the lease context.
+
+        Raises:
+            RuntimeError: The tool is closed, or the leased worker is gone
+                (crash or revocation): it is never replaced within the turn.
+        """
+        lock = getattr(self, "_repl_lease_lock", None)
+        if lock is None:
+            lock = self._repl_lease_lock = asyncio.Lock()
+        async with lock:
+            if getattr(self, "_repl_closed", False):
+                raise RuntimeError("PythonREPLTool is closed; its worker pool cannot be reacquired")
+            handle = getattr(self, "_repl_lease_handle", None)
+            if handle is not None and not handle.is_alive:
+                self._repl_lease_uncertain = True
+                raise RuntimeError("REPL session lease lost its worker; its variables are gone")
+            if handle is not None and self._pending_worker_reset:
+                self._repl_lease_uncertain = True
+                await self._exit_repl_lease()
+                handle = None
+            if handle is None:
+                self._pending_worker_reset = False
+                stack = contextlib.AsyncExitStack()
+                handle = await stack.enter_async_context(provider())
+                self._repl_lease_stack, self._repl_lease_handle = stack, handle
+            return handle
+
+    async def _exit_repl_lease(self) -> None:
+        """Exit the entered lease, if any (``_repl_lease_lock`` held)."""
+        stack = getattr(self, "_repl_lease_stack", None)
+        self._repl_lease_stack = self._repl_lease_handle = None
+        uncertain = getattr(self, "_repl_lease_uncertain", False)
+        retire_requested = getattr(self, "_retire_requested", False)
+        self._repl_lease_uncertain = False
+        if stack is None:
+            return
+        if retire_requested:
+            from .repl_worker.registry import _LeaseRetirementRequested
+
+            error = _LeaseRetirementRequested()
+            await stack.__aexit__(type(error), error, None)
+        elif uncertain:
+            error = _ReplLeaseUncertain()
+            await stack.__aexit__(type(error), error, None)
+        else:
+            await stack.aclose()
+
+    async def _return_repl_lease(self) -> None:
+        """Return the session lease; a tool that never entered one does nothing."""
+        lock = getattr(self, "_repl_lease_lock", None)
+        if lock is None:
+            return
+        async with lock:
+            await self._exit_repl_lease()
+
     async def _get_worker_handle(self):
         """Return this instance's live worker, applying any pending reset first.
 
@@ -944,11 +1132,17 @@ print("Use 'execution_results' dict to store intermediate results.")
         """
         if self._execution_mode == "inprocess":
             return self._get_inprocess_handle()
+        provider = getattr(self, "_repl_lease_provider", None)
+        if provider is not None:
+            return await self._get_leased_handle(provider)
         pool = await self._acquire_worker_pool()
         if self._pending_worker_reset:
             self._pending_worker_reset = False
             stale = await pool.acquire(self._session_id)
-            await stale.kill()
+            try:
+                await stale.kill()
+            finally:
+                await pool.release(self._session_id)
             # WorkerPool.acquire() below sees the now-dead handle and
             # transparently spawns a fresh one (its own crash-restart path,
             # TASK-1942) — the namespace is intentionally cleared.
@@ -969,7 +1163,13 @@ print("Use 'execution_results' dict to store intermediate results.")
 
         Returns:
             A live ``InProcessHandle`` sharing ``WorkerHandle``'s surface.
+
+        Raises:
+            RuntimeError: The tool was closed; a closed owner never
+                recreates an in-process handle either (FEAT-1046 AC1).
         """
+        if getattr(self, "_repl_closed", False):
+            raise RuntimeError("PythonREPLTool is closed; its worker pool cannot be reacquired")
         from parrot.tools.repl_worker.inprocess import InProcessHandle
         from parrot.tools.repl_worker.protocol import WorkerConfig
 
@@ -1008,9 +1208,34 @@ print("Use 'execution_results' dict to store intermediate results.")
             self._inprocess_handle = handle
         return handle
 
+    async def end_session(self) -> Literal["retired", "scheduled", "no_worker"]:
+        """Retire the bound worker without allocation. In-process and unused tools return no_worker.
+
+        A turn-owned clone keeps its worker so the host can still read results;
+        it refuses new model execution and ``aclose()`` retires the worker at
+        turn exit. Any other tool delegates to ``WorkerPool.retire_session()``.
+
+        Returns:
+            ``"retired"``, ``"scheduled"`` or ``"no_worker"``.
+        """
+        provider = getattr(self, "_repl_lease_provider", None)
+        if provider is not None and self.execution_mode == "worker":
+            if getattr(self, "_repl_lease_handle", None) is None or getattr(self, "_repl_lease_stack", None) is None:
+                return "no_worker"
+            self._retire_requested = True
+            return "scheduled"
+        if self._execution_mode == "inprocess" or self._worker_pool is None:
+            return "no_worker"
+        if getattr(self, "_repl_turn_owned", False):
+            self._retire_requested = True
+            return "scheduled"
+        return await self._worker_pool.retire_session(self._session_id)
+
     @contextlib.asynccontextmanager
-    async def _worker_session(self):
+    async def _worker_session(self) -> "AsyncIterator[WorkerHandle | InProcessHandle]":
         """Acquire this instance's worker for one operation, releasing it after.
+
+        A leased worker is borrowed until turn exit and is not released here.
 
         Code-review fix (post-TASK-1945): ``WorkerPool.release()`` existed
         (TASK-1942) but was never called from anywhere in this class — every
@@ -1029,9 +1254,12 @@ print("Use 'execution_results' dict to store intermediate results.")
         handle = await self._get_worker_handle()
         try:
             yield handle
+        except BaseException:
+            self._repl_lease_uncertain = True
+            raise
         finally:
             pool = self._worker_pool
-            if pool is not None:
+            if pool is not None and handle is not getattr(self, "_repl_lease_handle", None):
                 await pool.release(self._session_id)
 
     async def _execute(self, code: str, debug: bool = False, **kwargs) -> Any:
@@ -1061,6 +1289,10 @@ print("Use 'execution_results' dict to store intermediate results.")
             failed run as a success. The error text is preserved in
             ``result`` so the LLM still sees it.
         """
+        if getattr(self, "_retire_requested", False):
+            detail = "This REPL session was ended and runs no more code; its variables will be discarded."
+            return {"status": "error", "result": f"ToolError: {detail}", "error": detail}
+
         try:
             self.logger.info(f"Executing Python code: {code[:100]}...")
 
@@ -1081,6 +1313,7 @@ print("Use 'execution_results' dict to store intermediate results.")
             # "Error executing Python code: " / ValueError('').
             detail = str(e) or type(e).__name__
             self.logger.error("Error executing Python code: %s", detail)
+            self._repl_lease_uncertain = True
             msg = f"ToolError: {type(e).__name__}: {detail}"
             return {"status": "error", "result": msg, "error": detail}
 
@@ -1092,6 +1325,7 @@ print("Use 'execution_results' dict to store intermediate results.")
         # strings (mirrors `_execute_code`'s own redaction of success paths
         # only, never of gate/error messages).
         if isinstance(output, dict):
+            self._repl_lease_uncertain = True
             self.logger.warning(
                 "Tool %s code execution returned an error: %s",
                 self.name,

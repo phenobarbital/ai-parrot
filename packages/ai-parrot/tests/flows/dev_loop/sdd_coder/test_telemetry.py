@@ -35,6 +35,113 @@ class TestRowShape:
         row = _row(turn_series=[(7, None, None)])
         assert json.loads(row.model_dump_json())["turn_series"] == [[7, None, None]]
 
+    def test_historical_record_round_trip(self):
+        """Historical records without score fields round-trip correctly."""
+        # Historical row without routing_band, classification, total_points, etc.
+        historical_json = json.dumps(
+            {
+                "kind": "attempt",
+                "ts": "2026-09-12T00:00:00+00:00",
+                "attempt_uid": "a" * 32,
+                "job_id": "job-123",
+                "feature_id": "FEAT-554",
+                "task_id": "TASK-1",
+                "attempt": 1,
+                "seat_label": "seat-1",
+                "backend": "bedrock",
+                "configured_model": "anthropic.claude-3",
+                "resolved_model": "anthropic.claude-3",
+                "duration_s": 60.0,
+                "turns": 3,
+                "terminal": "completed",
+                "error_class": "",
+            }
+        )
+        row = AttemptUsageRow.model_validate_json(historical_json)
+        assert row.routing_band is None
+        assert row.classification is None
+        assert row.total_points is None
+        assert row.component_points is None
+        assert row.seat_tier is None
+        assert row.dispatch_ordinal is None
+        # Round-trip preserves all fields
+        re_serialized = row.model_dump_json()
+        assert json.loads(re_serialized)["attempt_uid"] == "a" * 32
+
+    def test_scored_record_round_trip(self):
+        """Scored records with all score fields round-trip correctly."""
+        scored_json = json.dumps(
+            {
+                "kind": "attempt",
+                "ts": "2026-09-12T00:00:00+00:00",
+                "attempt_uid": "b" * 32,
+                "job_id": "job-456",
+                "feature_id": "FEAT-1047",
+                "task_id": "TASK-6630",
+                "attempt": 1,
+                "seat_label": "cheap",
+                "backend": "nova",
+                "configured_model": "minimax.minimax-m2.5",
+                "resolved_model": "minimax.minimax-m2.5",
+                "duration_s": 30.0,
+                "turns": 2,
+                "terminal": "completed",
+                "error_class": "",
+                "routing_band": "trivial",
+                "classification": "standard",
+                "total_points": 0,
+                "component_points": {"complexity": 0, "scope": 0},
+                "seat_tier": "cheap",
+                "dispatch_ordinal": 1,
+                "escalated_from": "",
+            }
+        )
+        row = AttemptUsageRow.model_validate_json(scored_json)
+        assert row.routing_band == "trivial"
+        assert row.classification == "standard"
+        assert row.total_points == 0
+        assert row.component_points == {"complexity": 0, "scope": 0}
+        assert row.seat_tier == "cheap"
+        assert row.dispatch_ordinal == 1
+        # Round-trip preserves all fields
+        re_serialized = row.model_dump_json()
+        parsed = json.loads(re_serialized)
+        assert parsed["routing_band"] == "trivial"
+        assert parsed["total_points"] == 0
+
+    def test_adversarial_error_text_excluded(self):
+        """Error text with secrets is excluded from serialization."""
+        record = AttemptRecord(
+            attempt=1,
+            seat_label="seat-1",
+            backend="bedrock",
+            model="anthropic.claude-3",
+            started_at="2026-09-12T00:00:00+00:00",
+            ended_at="2026-09-12T00:01:00+00:00",
+            duration_s=60.0,
+            usage={"input_tokens": 100, "output_tokens": 50},
+            error="API_KEY=sk-1234567890abcdef SECRET_TOKEN=super_secret_value DATABASE_URL=postgresql://user:pass@host/db",
+        )
+        record.attempt_uid = "c" * 32
+        record.resolved_model = "anthropic.claude-3-resolved"
+        record.turns = 3
+        record.terminal = "failed"
+        record.error_class = "ApiError"
+        record.declared_files_known = True
+        record.turns_with_unknown_usage = 0
+        record.budget_report = {"accounting_complete": True}
+        record.turn_series = [(1, 50, 25)]
+
+        row = build_attempt_row(record, feature_id="FEAT-554", job_id="job-123", task_id="TASK-1", declared_files=5)
+        serialized = row.model_dump_json()
+
+        # Secrets must not appear in serialized output
+        assert "sk-1234567890abcdef" not in serialized
+        assert "super_secret_value" not in serialized
+        assert "postgresql://user:pass@" not in serialized
+        # But error_class should be preserved
+        assert "ApiError" in serialized
+
     def test_worst_case_fits_the_budget(self):
         # Every string field at max_length + 101 turns
         turn_series = [(i, 1000, 1000) for i in range(101)]

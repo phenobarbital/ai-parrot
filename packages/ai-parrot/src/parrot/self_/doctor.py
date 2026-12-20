@@ -402,12 +402,14 @@ def _check_sdd(root: Path) -> list[DoctorCheck]:
         checks.append(cfg_check)
     checks.extend(_check_sdd_git(root, branch))
     checks.append(_check_gh())
+    checks.append(_check_ruff())
     status = _sdd_status(root)
     checks.extend(_check_sdd_assets(root, status))
     checks.append(_check_ledger_attributes(root))
     checks.append(_check_ledger_hooks(root))
     checks.append(_check_guard_hook(status))
     checks.append(_check_worktree_tests(root))
+    checks.append(_check_project_conventions(root))
     checks.extend(_check_deny_rules(root))
     return checks
 
@@ -471,6 +473,24 @@ def _check_worktree_tests(root: Path) -> DoctorCheck:
         return DoctorCheck(name=name, ok=True, informational=True,
                            detail="no worktree test-isolation issue detected (pytest pythonpath, test_command, "
                                   "or not a Python project)")
+    cause, _, fix = problem.partition("; ")
+    return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
+
+
+def _check_project_conventions(root: Path) -> DoctorCheck:
+    """Informational: the repository lacks its own coder rules or still has the unfilled CONVENTIONS.md seed."""
+    name = "sdd: project conventions"
+    try:
+        from parrot.sdd.installer import project_conventions_gaps  # FEAT-1042 — lazy, like _check_worktree_tests
+    except ImportError:
+        return DoctorCheck(
+            name=name, ok=True, informational=True, detail="parrot.sdd.installer unavailable in this build"
+        )
+    problem = project_conventions_gaps(root)
+    if problem is None:
+        return DoctorCheck(
+            name=name, ok=True, informational=True, detail="repository rules and sdd/CONVENTIONS.md are in place"
+        )
     cause, _, fix = problem.partition("; ")
     return DoctorCheck(name=name, ok=False, informational=True, detail=cause, fix=fix)
 
@@ -542,6 +562,34 @@ def _check_gh() -> DoctorCheck:
     ok = auth.returncode == 0
     return DoctorCheck(name="sdd: gh", ok=ok, detail="gh authenticated" if ok else "gh is not authenticated",
                        fix="" if ok else "gh auth login")
+
+
+def _check_ruff() -> DoctorCheck:
+    """``ruff`` resolvable the way the sdd-coder merge gate resolves it (issue:e6118efc7c50).
+
+    Lazy ``resolve_bin`` import; an ImportError degrades to an informational pass. A missing ruff fails (not
+    informational): every coder merge that touches a ``.py`` file fails closed without it.
+    """
+    name = "sdd: ruff"
+    try:
+        from parrot.flows.dev_loop.sdd_coder.lint import resolve_bin  # lazy, like _check_project_conventions
+    except ImportError:
+        return DoctorCheck(name=name, ok=True, informational=True, detail="sdd-coder modules unavailable in this build")
+    path = resolve_bin("ruff")
+    if path:
+        return DoctorCheck(name=name, ok=True, detail=f"ruff found at {path}")
+    return DoctorCheck(
+        name=name,
+        ok=False,
+        detail=(
+            "ruff not found on PATH or next to the Python interpreter; "
+            "the sdd-coder merge gate fails every .py merge without it"
+        ),
+        fix=(
+            "uv pip install 'ruff>=0.4' into the environment that runs parrot-sdd-coder "
+            "(in the ai-parrot workspace, uv sync installs it with the dev group)"
+        ),
+    )
 
 
 def _sdd_status(root: Path) -> dict[str, Any] | None:
