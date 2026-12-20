@@ -289,15 +289,50 @@ class WorkerPoolExhaustedError(RuntimeError):
 _slot_owners: set["WorkerPool"] = set()
 
 
+class _Reservation:
+    """One pool slot plus one process slot taken by :meth:`WorkerPool._reserve`.
+
+    Pending until a spawn binds it to a handle in ``WorkerPool._slots``. Released at most once, by whichever path
+    runs first: a spawn's failure path, ``_release_slot()`` or a closed-loop reclaim.
+    """
+
+    __slots__ = ("process_budget", "loop", "released")
+
+    def __init__(self, process_budget: "ReplWorkerBudget", loop: asyncio.AbstractEventLoop) -> None:
+        """Record the budget charged and the loop of the reserving coroutine.
+
+        Args:
+            process_budget: The process-wide budget this reservation was charged to.
+            loop: The running loop of the coroutine that took the reservation.
+        """
+        self.process_budget = process_budget
+        self.loop = loop
+        self.released = False
+
+
+def _on_closed_loop(future: asyncio.Future) -> bool:
+    """Whether ``future`` (a task or a future) belongs to an event loop that is already closed.
+
+    Such a future never completes, and cancelling it raises ``RuntimeError('Event loop is closed')``.
+    """
+    return future.get_loop().is_closed()
+
+
 def _reclaim_closed_loops() -> None:
-    """Kill the workers of pools whose event loop closed without ``shutdown()`` and free their slots."""
+    """Free the slots of pools whose event loop closed without ``shutdown()``.
+
+    Workers are torn down without a loop by :meth:`WorkerHandle.close_now`. Reservations taken by a spawn that was
+    still in flight on the closed loop are returned too. A pool that moved to a live loop, or that still has
+    borrows, is skipped.
+    """
     for pool in list(_slot_owners):
         if pool._loop is None or not pool._loop.is_closed() or pool._borrows:
             continue
         for handle in list(pool._slots):
-            if handle.kill_now():
+            if handle.close_now():
                 logger.warning("WorkerPool: reclaimed the worker of a pool whose event loop closed")
                 pool._release_slot(handle)
+        pool._release_closed_loop_reservations()
 
 
 def _process_budget() -> "ReplWorkerBudget":
@@ -353,8 +388,11 @@ class WorkerPool:
         #: This pool's own cap, and the process-wide one that no agent override changes.
         self._local_budget = ReplWorkerBudget()
         self._process_limit = self._effective_ceiling(WorkerConfig(max_workers=conf.PYTHON_REPL_MAX_WORKERS))
-        #: Workers holding a slot, with the process budget each one was charged to.
-        self._slots: dict[WorkerHandle, ReplWorkerBudget] = {}
+        #: Workers holding a slot, with the reservation each one was charged to.
+        self._slots: dict[WorkerHandle, _Reservation] = {}
+        #: Reservations taken by a spawn still in flight; each leaves the set when its worker is bound in
+        #: ``self._slots`` or when it is returned (failure path or closed-loop reclaim).
+        self._pending_slots: set[_Reservation] = set()
         #: Demand spawns in flight per session, resolved when the attempt ends.
         self._spawning: dict[str, asyncio.Future] = {}
         #: Refill state: spawn not yet returned, the session claiming it, and the booting spare.
@@ -490,11 +528,11 @@ class WorkerPool:
         task.add_done_callback(self._background_tasks.discard)
         return task
 
-    def _reserve(self) -> "ReplWorkerBudget":
+    def _reserve(self) -> _Reservation:
         """Take one pool slot and one process slot, or neither.
 
         Returns:
-            The process budget charged, to be passed to :meth:`_unreserve`.
+            The pending reservation, to be passed to :meth:`_unreserve` or bound in ``self._slots``.
 
         Raises:
             WorkerPoolExhaustedError: Either cap is reached.
@@ -518,11 +556,17 @@ class WorkerPool:
                 "PYTHON_REPL_MAX_WORKERS to allow more concurrent sessions."
             ) from None
         _slot_owners.add(self)
-        return budget
+        reservation = _Reservation(budget, asyncio.get_running_loop())
+        self._pending_slots.add(reservation)
+        return reservation
 
-    def _unreserve(self, budget: "ReplWorkerBudget") -> None:
-        """Return one pool slot and the matching process slot."""
-        budget.release()
+    def _unreserve(self, budget: _Reservation) -> None:
+        """Return one pool slot and the matching process slot (at most once per reservation)."""
+        if budget.released:
+            return
+        budget.released = True
+        self._pending_slots.discard(budget)
+        budget.process_budget.release()
         self._local_budget.release()
         if self._local_budget.in_use == 0:
             _slot_owners.discard(self)
@@ -533,6 +577,21 @@ class WorkerPool:
         budget = self._slots.pop(handle, None)
         if budget is not None:
             self._unreserve(budget)
+
+    def _release_closed_loop_reservations(self) -> int:
+        """Return the pending reservations whose spawn ran on an event loop that is now closed.
+
+        Such a spawn can neither bind its worker nor reach its own failure path, so nothing else returns its slot.
+
+        Returns:
+            How many reservations were returned.
+        """
+        stranded = [reservation for reservation in self._pending_slots if reservation.loop.is_closed()]
+        for reservation in stranded:
+            self._unreserve(reservation)
+        if stranded:
+            logger.warning("WorkerPool: returned %d slot(s) reserved by a spawn whose event loop closed", len(stranded))
+        return len(stranded)
 
     def _begin_retire(self, handle: WorkerHandle, deadline: float) -> asyncio.Task:
         """Start (or join) the tracked retirement of ``handle``.
@@ -678,7 +737,7 @@ class WorkerPool:
                         "refill", time.monotonic() - started, self._telemetry_agent, self._telemetry_scope
                     )
 
-    async def _refill_one(self, budget: "ReplWorkerBudget") -> bool:
+    async def _refill_one(self, budget: _Reservation) -> bool:
         """Spawn one worker on an already reserved slot.
 
         The worker becomes a spare once READY, unless demand claimed it first:
@@ -686,7 +745,7 @@ class WorkerPool:
         :meth:`acquire`). A worker nobody adopts is killed.
 
         Args:
-            budget: The process budget charged by :meth:`_reserve`.
+            budget: The reservation taken by :meth:`_reserve`; pending until bound in ``self._slots``.
 
         Returns:
             ``False`` when the top-up loop must stop.
@@ -697,6 +756,7 @@ class WorkerPool:
         try:
             handle = await self._spawn_handle()
             self._slots[handle] = budget
+            self._pending_slots.discard(budget)
             self._refill_pending = False
             claim = self._refill_claim
             if claim is not None:
@@ -1091,12 +1151,12 @@ class WorkerPool:
             return self._bind(session_id, self._prewarmed.pop(0))
         return None
 
-    async def _spawn_for(self, session_id: str, budget: "ReplWorkerBudget", done: asyncio.Future) -> WorkerHandle:
+    async def _spawn_for(self, session_id: str, budget: _Reservation, done: asyncio.Future) -> WorkerHandle:
         """Spawn a fresh worker for ``session_id`` on an already reserved slot, outside ``self._lock``.
 
         Args:
             session_id: The session being served.
-            budget: The process budget charged by :meth:`_reserve`.
+            budget: The reservation taken by :meth:`_reserve`; pending until bound in ``self._slots``.
             done: Future registered in ``self._spawning``; resolved on every exit path.
 
         Returns:
@@ -1110,6 +1170,7 @@ class WorkerPool:
         try:
             handle = await self._spawn_handle()
             self._slots[handle] = budget
+            self._pending_slots.discard(budget)
             async with self._lock:
                 if self._closed:
                     raise RuntimeError("WorkerPool is shut down; it accepts no new sessions")
@@ -1220,6 +1281,9 @@ class WorkerPool:
         # new session can start once shutdown has been observed.
         self._closed = True
         self._started = False
+        if self._shutdown_task is not None and _on_closed_loop(self._shutdown_task):
+            # FEAT-1060: a sweep begun on the pool's closed former loop can never finish; run a fresh one here.
+            self._shutdown_task = None
         if self._shutdown_task is None:
             self._shutdown_task = asyncio.get_event_loop().create_task(
                 self._shutdown_once(deadline), context=contextvars.Context()
@@ -1241,6 +1305,11 @@ class WorkerPool:
             deadline = self._drain_deadline()
         failures: list[Exception] = []
 
+        # FEAT-1060: tasks of the pool's closed former loop never run again, and cancelling one raises
+        # RuntimeError('Event loop is closed'): drop them, never cancel or await them.
+        if self._maintenance_task is not None and _on_closed_loop(self._maintenance_task):
+            self._maintenance_task = None
+
         if self._maintenance_task is not None:
             self._maintenance_task.cancel()
             try:
@@ -1251,6 +1320,9 @@ class WorkerPool:
                 failures.append(exc)
             self._maintenance_task = None
 
+        stale_background = {task for task in self._background_tasks if _on_closed_loop(task)}
+        self._background_tasks.difference_update(stale_background)
+
         tasks = list(self._background_tasks)
         for task in tasks:
             task.cancel()
@@ -1260,9 +1332,15 @@ class WorkerPool:
                 if isinstance(result, Exception) and not isinstance(result, asyncio.CancelledError):
                     failures.append(result)
 
-        # Demand spawns still in flight see the closed pool and kill their worker.
+        # Demand spawns still in flight see the closed pool and kill their worker. A spawn of the closed former
+        # loop never resolves its future: drop it and return its reservation instead of waiting forever.
+        stale_spawns = [session_id for session_id, future in self._spawning.items() if _on_closed_loop(future)]
+        for session_id in stale_spawns:
+            del self._spawning[session_id]
         if self._spawning:
             await asyncio.wait(list(self._spawning.values()))
+        self._release_closed_loop_reservations()
+        orphaned = bool(stale_background or stale_spawns)
 
         async with self._lock:
             handles = list(self._sessions.values()) + list(self._prewarmed)
@@ -1275,6 +1353,17 @@ class WorkerPool:
             self._superseded.clear()
             self._retire_on_release.clear()
             self._borrows.clear()
+            # FEAT-1060: a retirement begun on the closed former loop never finishes there; retire the worker again
+            # on this loop. Workers whose spawn or refill coroutine was dropped above are retired here too.
+            for handle, task in list(self._retiring.items()):
+                if _on_closed_loop(task):
+                    del self._retiring[handle]
+                    handles.append(handle)
+            if orphaned:
+                handles.extend(
+                    [handle for handle in self._slots if handle not in handles and handle not in self._retiring]
+                )
+                self._booting = None
             for handle in handles:
                 if getattr(handle, "_close_reason", None) is None:
                     handle._close_reason = "shutdown"
