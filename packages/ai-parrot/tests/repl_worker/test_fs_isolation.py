@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import io
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -20,8 +23,8 @@ import pytest
 from parrot import conf
 from parrot.tools.repl_worker import fs_isolation
 from parrot.tools.repl_worker import registry as registry_module
-from parrot.tools.repl_worker.fs_isolation import worker_read_paths
-from parrot.tools.repl_worker.handle import WorkerBootstrapError, WorkerHandle
+from parrot.tools.repl_worker import worker as worker_module
+from parrot.tools.repl_worker.fs_isolation import FilesystemIsolationError, worker_read_paths
 from parrot.tools.repl_worker.protocol import WorkerConfig
 from parrot.tools.repl_worker.registry import ReplPoolRegistry, ReplSessionKey, ReplWorkerBudget
 from parrot.tools.repl_worker.transport import encode_dataframe, unlink_shm
@@ -202,22 +205,40 @@ def test_arrow_blocks_get_a_96_bit_random_name() -> None:
             unlink_shm(encoded.shm_name)
 
 
-async def test_isolated_worker_without_output_dir_fails_bootstrap(repl_output_dir: Path) -> None:
-    """fs_isolation without an output directory never reaches the ready frame (fail closed)."""
-    handle = WorkerHandle(_config(fs_isolation=True), output_dir=None)
-    try:
-        await handle.start()
-        with pytest.raises(WorkerBootstrapError) as caught:
-            await asyncio.wait_for(handle.wait_ready(), 60)
-        message = str(caught.value)
-        assert "did not become ready" in message
-        # Where the namespace builds with its default report directory, the worker reaches the fs_isolation guard.
-        # In this sandbox the default directory escapes STATIC_DIR, so the pre-existing output_dir guard fails
-        # bootstrap first. Both paths are fail closed (no ready frame); assert the Landlock message when present.
-        if "FilesystemIsolationError" in message:
-            assert "fs_isolation needs the worker's own output directory" in message
-    finally:
-        await handle.kill()
+def _serve_isolated(monkeypatch: pytest.MonkeyPatch, output_dir: str | None, sent: io.BytesIO) -> None:
+    """Run ``serve()`` in-process with ``fs_isolation`` and a stubbed namespace, writing its frames to ``sent``.
+
+    Only for failures raised before the process is restricted: the caller never lets Landlock run here.
+    """
+    monkeypatch.setattr(worker_module, "WorkerNamespace", lambda **_: None)
+    # serve() repoints these; monkeypatch restores them after the test.
+    monkeypatch.setenv("TMPDIR", os.environ.get("TMPDIR", "/tmp"))
+    monkeypatch.setenv("MPLCONFIGDIR", os.environ.get("MPLCONFIGDIR", "/tmp"))
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
+    worker_module.serve(_config(fs_isolation=True), io.BytesIO(), sent, output_dir=output_dir)
+
+
+def test_isolated_worker_without_output_dir_never_reports_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """fs_isolation without an output directory raises before any frame (fail closed)."""
+    sent = io.BytesIO()
+    with pytest.raises(FilesystemIsolationError, match="needs the worker's own output directory"):
+        _serve_isolated(monkeypatch, None, sent)
+    assert sent.getvalue() == b""
+
+
+def test_a_landlock_failure_in_the_worker_is_fatal_before_ready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """serve() does not swallow a refused ruleset, and sends nothing: the host sees a bootstrap failure."""
+    sent = io.BytesIO()
+
+    def refuse(own_dir: Path, readable: object) -> None:
+        raise FilesystemIsolationError("ruleset refused")
+
+    monkeypatch.setattr(worker_module, "restrict_filesystem", refuse)
+    with pytest.raises(FilesystemIsolationError, match="ruleset refused"):
+        _serve_isolated(monkeypatch, str(tmp_path), sent)
+    assert sent.getvalue() == b""
 
 
 @needs_landlock
