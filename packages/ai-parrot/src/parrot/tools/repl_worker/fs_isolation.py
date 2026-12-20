@@ -132,7 +132,7 @@ def _pth_directories() -> list[Path]:
     Returns:
         Resolved, existing directories, de-duplicated, in site-directory then sorted file order.
     """
-    site_dirs = list(getattr(site, "getsitepackages", lambda: [])())
+    site_dirs = list(getattr(site, "getsitepackages", list)())
     if site.ENABLE_USER_SITE:
         site_dirs.append(site.getusersitepackages())
     found: list[Path] = []

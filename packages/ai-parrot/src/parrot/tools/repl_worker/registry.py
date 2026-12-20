@@ -264,7 +264,9 @@ class ReplPoolRegistry:
         if exposed is not None:
             # FEAT-1065 (issue:c21bdf08449d): BotManager catches this and keeps the agent on turn scope
             # (manager.py:1628-1629).
-            raise RuntimeError(f"REPL agent scope would leave the application root {app_root} readable through {exposed}")
+            raise RuntimeError(
+                f"REPL agent scope would leave the application root {app_root} readable through {exposed}"
+            )
         effective = self._effective(config)
         kwargs = dict(repl_kwargs or {})
         async with self._lock:
