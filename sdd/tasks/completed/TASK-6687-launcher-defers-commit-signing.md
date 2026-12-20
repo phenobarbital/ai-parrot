@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1059 — dev-loop feature launcher fixes 2 (commit signing, worker-slot count, `--env` transport)
 **Spec**: `sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6684, TASK-6686
@@ -293,10 +293,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6687
+- Feature: dev-loop-feature-launcher-fixes-2
+- Implementation SHA: 932158072885493b973538469dc3dd5e893732fe
+- Closed at (UTC): 2026-12-20T00:56:19+00:00
+- Fix commits: none
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 78s · Tokens: 646k/7k |

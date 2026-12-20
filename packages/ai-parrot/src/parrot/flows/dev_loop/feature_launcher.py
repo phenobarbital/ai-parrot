@@ -93,10 +93,19 @@ def is_reserved_env_name(name: str) -> bool:
     return name in RESERVED_ENV_NAMES or name.startswith(RESERVED_ENV_PREFIXES)
 
 
-def _check_env_name(name: str) -> None:
-    """Raise ``LaunchError(2)`` naming only ``name`` when it is malformed or reserved."""
+def _check_env_name(name: str, *, position: int | None = None) -> None:
+    """Raise LaunchError(2) for a malformed or reserved name.
+
+    With position (a bare argument that has no "="), a malformed argument is reported as
+    "--env argument <position>: invalid variable name (not shown; use NAME=VALUE or NAME)" and its text never
+    appears in the message. Reserved names are still named (they are valid names).
+    """
     shown = name or "<empty>"
     if _ENV_NAME_RE.fullmatch(name) is None:
+        if position is not None:  # a bare argument may be a mistyped value: never echo it
+            raise LaunchError(
+                2, f"--env argument {position}: invalid variable name (not shown; use NAME=VALUE or NAME)"
+            )
         raise LaunchError(2, f"--env {shown}: invalid variable name")
     if is_reserved_env_name(name):
         hint = "; use --sandbox" if name == "PARROT_SDD_SANDBOX_MODE" else ""
@@ -118,9 +127,9 @@ def parse_env_assignments(values: Sequence[str], base_env: Mapping[str, str]) ->
             Messages carry the variable name only, never its value.
     """
     parsed: dict[str, str] = {}
-    for raw in values:
+    for position, raw in enumerate(values, start=1):
         name, separator, value = raw.partition("=")
-        _check_env_name(name)
+        _check_env_name(name, position=None if separator else position)
         if not separator:
             if name not in base_env:
                 raise LaunchError(2, f"--env {name}: {name} is not set in the launching environment")
@@ -131,9 +140,13 @@ def parse_env_assignments(values: Sequence[str], base_env: Mapping[str, str]) ->
     return parsed
 
 
-def _handoff_parent(extra_env: Mapping[str, str]) -> str:
-    """Pick a host-owned directory for the handoff that never embeds a forwarded value in its path."""
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
+def _handoff_parent(extra_env: Mapping[str, str], base_env: Mapping[str, str]) -> str:
+    """Pick a host-owned directory for the handoff that never embeds a forwarded value in its path.
+
+    XDG_RUNTIME_DIR is read from base_env (the operator snapshot), never from os.environ, which may hold
+    values navconfig loaded from a project .env.
+    """
+    runtime = base_env.get("XDG_RUNTIME_DIR")
     if runtime and "XDG_RUNTIME_DIR" not in extra_env and os.path.isdir(runtime):
         return runtime
     if not any(name in extra_env for name in ("TMPDIR", "TEMP", "TMP")):
@@ -141,13 +154,16 @@ def _handoff_parent(extra_env: Mapping[str, str]) -> str:
     return _HANDOFF_FALLBACK_DIR if os.name == "posix" else tempfile.gettempdir()
 
 
-def write_env_handoff(extra_env: Mapping[str, str]) -> Path:
+def write_env_handoff(extra_env: Mapping[str, str], base_env: Mapping[str, str] | None = None) -> Path:
     """Write a flat JSON mapping to an exclusive 0600 file in a new 0700 directory.
+
+    base_env: operator snapshot for _handoff_parent; None means os.environ.
 
     Returns:
         The path of the written file; the child consumes and deletes it with :func:`read_env_handoff`.
     """
-    directory = tempfile.mkdtemp(prefix="parrot-sdd-env-", dir=_handoff_parent(extra_env))
+    parent = _handoff_parent(extra_env, os.environ if base_env is None else base_env)
+    directory = tempfile.mkdtemp(prefix="parrot-sdd-env-", dir=parent)
     path = Path(directory) / ENV_HANDOFF_NAME
     try:
         os.chmod(directory, 0o700)
@@ -165,47 +181,85 @@ def _handoff_unreadable() -> LaunchError:
     return LaunchError(2, "worker environment handoff is missing, unsafe or malformed")
 
 
+def _open_handoff_parent(path: Path) -> int:
+    """Open the handoff's parent directory once it is proven ours; the caller closes the descriptor.
+
+    Raises:
+        LaunchError: _handoff_unreadable() when the parent's name lacks "parrot-sdd-env-", or it is a symlink or
+            not a directory, not owned by this user, or has any group/other permission bit.
+    """
+    if not path.parent.name.startswith("parrot-sdd-env-"):
+        raise _handoff_unreadable()
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        dir_fd = os.open(path.parent, flags)  # O_NOFOLLOW: a symlinked parent fails here
+    except OSError:
+        raise _handoff_unreadable() from None
+    try:
+        info = os.fstat(dir_fd)
+    except OSError:
+        os.close(dir_fd)
+        raise _handoff_unreadable() from None
+    if not stat.S_ISDIR(info.st_mode) or (uid is not None and info.st_uid != uid) or info.st_mode & 0o077:
+        os.close(dir_fd)
+        raise _handoff_unreadable()
+    return dir_fd
+
+
 def read_env_handoff(path: Path) -> dict[str, str]:
     """Validate ownership, mode and payload; delete file and directory before returning.
 
     Raises:
         LaunchError: Exit code 2 for a missing, symlinked, non-regular, foreign-owned, group/other
-            accessible or malformed handoff. The message never contains payload content.
+            accessible or malformed handoff, or an unsafe parent directory (symlink, not a directory,
+            foreign-owned, group/other accessible or not parrot-sdd-env-); nothing inside such a parent
+            is deleted. The message never contains payload content.
     """
-    uid = os.getuid() if hasattr(os, "getuid") else None
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    dir_fd = _open_handoff_parent(path)
     try:
-        fd = os.open(path, flags)
-    except OSError:
-        _discard_env_handoff(path)
-        raise _handoff_unreadable() from None
-    try:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or (uid is not None and info.st_uid != uid)
-            or info.st_mode & 0o077
-            or info.st_size > _ENV_HANDOFF_MAX_BYTES
-        ):
-            raise _handoff_unreadable()
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            raw = handle.read(_ENV_HANDOFF_MAX_BYTES + 1)
-    except LaunchError:
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+        try:
+            if os.open in os.supports_dir_fd:
+                fd = os.open(path.name, flags, dir_fd=dir_fd)
+            else:
+                fd = os.open(path, flags)
+        except OSError:
+            _discard_env_handoff(path)
+            raise _handoff_unreadable() from None
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or (uid is not None and info.st_uid != uid)
+                or info.st_mode & 0o077
+                or info.st_size > _ENV_HANDOFF_MAX_BYTES
+            ):
+                raise _handoff_unreadable()
+            with os.fdopen(fd, "rb", closefd=False) as handle:
+                raw = handle.read(_ENV_HANDOFF_MAX_BYTES + 1)
+        except LaunchError:
+            os.close(fd)
+            _discard_env_handoff(path)
+            raise
+        except OSError:
+            os.close(fd)
+            _discard_env_handoff(path)
+            raise _handoff_unreadable() from None
         os.close(fd)
-        _discard_env_handoff(path)
-        raise
-    except OSError:
-        os.close(fd)
-        _discard_env_handoff(path)
-        raise _handoff_unreadable() from None
-    os.close(fd)
-    try:
-        # Strict: values must never stay on disk once a worker can start, so a failed delete refuses.
-        os.unlink(path)
-    except OSError:
-        _discard_env_handoff(path)
-        raise LaunchError(2, "worker environment handoff could not be deleted; refusing to launch") from None
-    _discard_env_handoff(path)  # the file is gone; this removes the now-empty private directory
+        try:
+            # Strict: values must never stay on disk once a worker can start, so a failed delete refuses.
+            if os.unlink in os.supports_dir_fd:
+                os.unlink(path.name, dir_fd=dir_fd)
+            else:
+                os.unlink(path)
+        except OSError:
+            _discard_env_handoff(path)
+            raise LaunchError(2, "worker environment handoff could not be deleted; refusing to launch") from None
+        _discard_env_handoff(path)  # the file is gone; this removes the now-empty private directory
+    finally:
+        os.close(dir_fd)
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -472,6 +526,23 @@ def _worktree_paths(primary: Path) -> list[Path]:
     return [Path(line[len("worktree ") :]) for line in result.stdout.splitlines() if line.startswith("worktree ")]
 
 
+def _repository_roots(primary: Path) -> tuple[Path, ...]:
+    """Resolved primary checkout plus every registered worktree of its repository.
+
+    Calls _worktree_paths once; a path that cannot be resolved is skipped. When Git fails, _worktree_paths
+    returns [] and the result is (primary.resolve(),), which is today's behaviour.
+    """
+    roots: list[Path] = [primary.resolve()]
+    for path in _worktree_paths(primary):
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if resolved not in roots:
+            roots.append(resolved)
+    return tuple(roots)
+
+
 def _brief_frontmatter_key(root: Path, spec: str) -> str | None:
     """Return the ``key:`` of a brief's frontmatter, ``None`` when unreadable or absent."""
     try:
@@ -698,8 +769,8 @@ def _session_path(name: str) -> Path | None:
 def _existing_session(primary: Path, ref: FeatureRef) -> str:
     """Return the session name to use for ``ref``: the new name, or a live legacy session of this repo.
 
-    A legacy ``sdd-<FEAT-ID>`` session is reused only when it was started inside ``primary`` (the feature
-    worktrees live under it); one from another repository is ignored, so it can never be attached to.
+    A legacy ``sdd-<FEAT-ID>`` session is reused only when it was started inside ``primary`` or one of its
+    registered worktrees; one from another repository is ignored, so it can never be attached to.
     """
     name = tmux_session_name(ref.feature_id, ref.slug)
     if tmux_session_exists(name):
@@ -707,7 +778,7 @@ def _existing_session(primary: Path, ref: FeatureRef) -> str:
     legacy = legacy_tmux_session_name(ref.feature_id)
     if tmux_session_exists(legacy):
         path = _session_path(legacy)
-        if path is not None and path.resolve().is_relative_to(primary.resolve()):
+        if path is not None and any(path.resolve().is_relative_to(root) for root in _repository_roots(primary)):
             return legacy
     return name
 
@@ -725,9 +796,9 @@ def tmux_session_exists(name: str) -> bool:
 def live_worker_sessions(primary: Path) -> list[str]:
     """Names (sorted) of this repository's live worker tmux sessions (FEAT-965).
 
-    A session counts when its name starts with ``sdd-``, its start directory is inside ``primary``
-    (``_session_path``) and its pane is not dead (``_dead_worker_status``). No tmux, or no server ⇒ ``[]``.
-    Read-only.
+    A session counts when its name starts with ``sdd-``, its start directory is inside ``primary`` or one
+    of the repository's registered worktrees (``git worktree list``), and its pane is not dead
+    (``_dead_worker_status``). No tmux, or no server ⇒ ``[]``. Read-only.
 
     Args:
         primary: The repository's primary checkout.
@@ -744,7 +815,7 @@ def live_worker_sessions(primary: Path) -> list[str]:
     if result.returncode != 0:
         return []
 
-    primary = primary.resolve()
+    roots = _repository_roots(primary)
     live: list[str] = []
     for name in result.stdout.splitlines():
         name = name.strip()
@@ -754,10 +825,10 @@ def live_worker_sessions(primary: Path) -> list[str]:
         if session_path is None:
             continue
         try:
-            in_primary = session_path.resolve().is_relative_to(primary)
+            in_repository = any(session_path.resolve().is_relative_to(root) for root in roots)
         except OSError:
             continue
-        if in_primary and _dead_worker_status(name) is None:
+        if in_repository and _dead_worker_status(name) is None:
             live.append(name)
     return sorted(live)
 
@@ -844,7 +915,12 @@ def _dead_worker_error(name: str, ended: str) -> LaunchError:
 
 
 def _attach_session(name: str) -> int:
-    """Attach or switch to the requested tmux session."""
+    """Attach or switch to the requested tmux session.
+
+    attach-session -E needs tmux >= 2.1 (tmux CHANGES, "CHANGES FROM 2.0 TO 2.1": "'update-environment'
+    understands '-E' when attach-session is used on an already attached client"). CHANGES records no version
+    for switch-client -E; it is verified on tmux 3.4.
+    """
     transport = _TMUX_TRANSPORT.get()
     if os.environ.get("TMUX"):
         # -E: do not apply tmux's update-environment from the (forwarded-value-bearing) client.
@@ -945,6 +1021,39 @@ def _enable_push_protection(worktree: Path) -> str:
         return f"launch-worker: push protection skipped: {exc}"
 
 
+def _defer_commit_signing(worktree: Path) -> str | None:
+    """Defer commit signing in the worker worktree (worktree_signing.defer_signing), host only.
+
+    Imports parrot.sdd.scripts.worktree_signing inside the function, like _enable_push_protection, because the
+    tmux child runs this file under python -S.
+
+    Returns:
+        None when signing is not required; otherwise the operator line to print on stderr.
+
+    Raises:
+        LaunchError: exit 2 with the SyncError / OSError text when signing is required but could not be deferred.
+    """
+    # Host-only; imported here because the tmux child runs under python -S.
+    from parrot.sdd.scripts import worktree_signing
+
+    try:
+        summary = worktree_signing.defer_signing(worktree)
+    except (worktree_signing.SyncError, OSError, subprocess.SubprocessError) as exc:
+        raise LaunchError(2, f"commit.gpgsign=true but signing could not be deferred: {exc}") from exc
+    if summary is None:
+        return None
+    if summary == "commit signing deferred":
+        return (
+            "launch-worker: commit.gpgsign=true: signing deferred in this worktree (the sandbox cannot reach your "
+            "key); 'parrot sdd worktree push-protection disable' re-signs the worker's commits before /sdd-done pushes"
+        )
+    return f"launch-worker: {summary}"
+
+
+_SESSION_RESTORED_NAMES: tuple[str, ...] = ("PATH", "HOME")
+"""Forwarded names whose operator value is set in the new session instead of being removed (later windows)."""
+
+
 def launch(
     key: str,
     *,
@@ -1006,7 +1115,8 @@ def _launch(
         agy = resolve_agy()
         require_official_agy(agy)
 
-    env = dict(os.environ if base_env is None else base_env)
+    snapshot = dict(os.environ if base_env is None else base_env)  # operator values; never edited below
+    env = dict(snapshot)
     for key_to_clear in tuple(env):
         if key_to_clear.startswith("PARROT_SDD_NOTIFY_"):
             env.pop(key_to_clear)
@@ -1064,6 +1174,9 @@ def _launch(
 
         print(stale_base_summary(worktree), file=sys.stderr)
     print(_enable_push_protection(worktree), file=sys.stderr)
+    signing = _defer_commit_signing(worktree)
+    if signing is not None:
+        print(signing, file=sys.stderr)
     if extra_env:
         sys.stderr.write(f"launch-worker: worker environment: {', '.join(sorted(extra_env))}\n")
     domain_args = (
@@ -1086,22 +1199,18 @@ def _launch(
         raise LaunchError(1, "--tmux is not available on native Windows")
     if shutil.which("tmux") is None:
         raise LaunchError(1, "tmux is not available on PATH")
+    desktop_keys = ("PATH", "HOME", "DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
+    # Built before the forwarded names are popped: notifications need the operator's display values (AC7).
+    desktop = {key: env[key] for key in desktop_keys if key in env}
     for forwarded in extra_env:  # never transmit a forwarded name through the tmux client or -e pairs
         env.pop(forwarded, None)
     handoff: Path | None = None
+    started = False
     try:
-        handoff = write_env_handoff(extra_env) if extra_env else None
-        desktop_keys = (
-            "PATH",
-            "HOME",
-            "DISPLAY",
-            "WAYLAND_DISPLAY",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "XDG_RUNTIME_DIR",
-        )
+        handoff = write_env_handoff(extra_env, base_env=snapshot) if extra_env else None
         env["PARROT_SDD_NOTIFY_FEATURE"] = ref.feature_id
         env["PARROT_SDD_NOTIFY_SLUG"] = ref.slug
-        env["PARROT_SDD_NOTIFY_DESKTOP"] = json.dumps({name: env[name] for name in desktop_keys if name in env})
+        env["PARROT_SDD_NOTIFY_DESKTOP"] = json.dumps(desktop)
         command = ["tmux", "new-session", "-d", "-s", name, "-c", str(worktree)]
         for assignment in _tmux_environment(env):
             command.extend(("-e", assignment))
@@ -1123,21 +1232,27 @@ def _launch(
         )
         if claude_args:
             command.extend(("--", *claude_args))
-        for forwarded in sorted(
-            extra_env
-        ):  # name-only: mark the names removed in the new session (the child re-applies the values itself)
-            command.extend((";", "set-environment", "-t", f"={name}:", "-r", forwarded))
+        for forwarded in sorted(extra_env):
+            if forwarded in _SESSION_RESTORED_NAMES and forwarded in snapshot:
+                # Later windows of the session keep the operator's PATH/HOME instead of none at all (AC8).
+                command.extend((";", "set-environment", "-t", f"={name}:", forwarded, snapshot[forwarded]))
+            else:  # name-only: mark the name removed in the new session (the child re-applies the value itself)
+                command.extend((";", "set-environment", "-t", f"={name}:", "-r", forwarded))
         # Same tmux invocation, so the option is set before the child's exit can be processed: a worker
         # that fails keeps its pane (and output) instead of silently taking the session with it.
         command.extend((";", "set-option", "-w", "-t", f"={name}:", "remain-on-exit", "failed"))
         # The tmux client's environment seeds a new server's global environment, which the pane inherits.
         _require(_run(command, cwd=worktree, env=env))
+        started = True  # from here on the child owns the handoff
         if detach:
             _await_worker_start(name)
             print(f"launch-worker: attach with: tmux attach -t {name}", file=sys.stderr)
             return 0
     except BaseException:
-        if handoff is not None:
+        # Remove the handoff only when no live child can read it; a starting child deletes it itself (AC9).
+        if handoff is not None and (
+            not started or not tmux_session_exists(name) or _dead_worker_status(name) is not None
+        ):
             _discard_env_handoff(handoff)
         raise
     return _attach_session(name)

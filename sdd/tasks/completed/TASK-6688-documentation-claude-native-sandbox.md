@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1059 — dev-loop feature launcher fixes 2 (commit signing, worker-slot count, `--env` transport)
 **Spec**: `sdd/specs/dev-loop-feature-launcher-fixes-2.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6684, TASK-6686, TASK-6687
@@ -204,10 +204,15 @@ When you pick up this task:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6688
+- Feature: dev-loop-feature-launcher-fixes-2
+- Implementation SHA: ddec961ffd76ae9ce13d5165d5b9573b68789fe9
+- Closed at (UTC): 2026-12-20T01:06:45+00:00
+- Fix commits: 30fc0a39385e9a9e76819ac968e1500fd410a939
 
-**Deviations from spec**: none | describe if any
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: qwen · Backend: nova · Model: qwen.qwen3-coder-next · Attempts: 2 (attempt 1 salvaged) · Duration: 484s · Tokens: 10922k/16k. Feedback: coder-feedback:8f224d0c8e24618bce878f19 |
