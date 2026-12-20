@@ -166,7 +166,7 @@ def _pth_directories() -> list[Path]:
                 continue
             for line in lines:
                 entry = line.strip()
-                if not entry or entry.startswith("#") or entry.startswith(("import ", "import\t")):
+                if not entry or entry.startswith(("#", "import ", "import\t")):
                     continue
                 try:
                     candidate = (base / entry).resolve()  # an absolute entry replaces base
@@ -177,8 +177,14 @@ def _pth_directories() -> list[Path]:
     return found
 
 
+def _private_directories(app_root: Path) -> tuple[Path, Path]:
+    """Resolved ``env/`` and ``settings/`` of the application root; either may be a symlink leading outside it."""
+    app = Path(app_root).resolve()
+    return (app / "env").resolve(), (app / "settings").resolve()
+
+
 def exposing_root(app_root: Path, roots: Sequence[Path]) -> Path | None:
-    """Return the first root that is ``app_root`` or one of its ancestors, else ``None``.
+    """Return the first root that is, or contains, ``app_root`` or its ``env/`` or ``settings/``, else ``None``.
 
     Landlock has no deny rules, so an application root beneath a readable root is readable whatever else is granted.
 
@@ -189,10 +195,10 @@ def exposing_root(app_root: Path, roots: Sequence[Path]) -> Path | None:
     Returns:
         The covering root as given, or ``None``.
     """
-    app = Path(app_root).resolve()
+    protected = (Path(app_root).resolve(), *_private_directories(app_root))
     for root in roots:
         resolved = Path(root).resolve()
-        if resolved == app or resolved in app.parents:
+        if any(resolved == path or resolved in path.parents for path in protected):
             return Path(root)
     return None
 
@@ -244,12 +250,11 @@ def worker_read_paths(own_dir: Path, *, app_root: Path | None = None) -> list[Pa
     declared_set = set(_pth_directories()) | set(_existing_directories(python_path))
     declared = [path for path in on_path if path in declared_set]
     if app_root is not None:
-        app = Path(app_root).resolve()
-        private = (app / "env", app / "settings")
+        private = _private_directories(app_root)
         allowed: list[Path] = []
         for path in declared:
-            covers_app = path == app or path in app.parents
-            if covers_app or any(path == root or root in path.parents for root in private):
+            covers = exposing_root(app_root, [path]) is not None
+            if covers or any(path == root or root in path.parents for root in private):
                 logger.debug("fs_isolation: not granting %s (it would expose the application root's files)", path)
                 continue
             allowed.append(path)
@@ -356,7 +361,7 @@ def restrict_filesystem(own_dir: Path, readable: Sequence[Path], *, app_root: Pa
         if exposed is not None:
             # FEAT-1065 (issue:c21bdf08449d): Landlock cannot deny a path beneath a granted one.
             raise FilesystemIsolationError(
-                f"the application root {Path(app_root).resolve()} lies beneath the readable root {exposed}"
+                f"the application root {Path(app_root).resolve()} (or its env/ or settings/) is readable through {exposed}"
             )
     handled = _handled_access(abi)
     attr = _RulesetAttr(handled_access_fs=handled)

@@ -255,12 +255,8 @@ class ReplPoolRegistry:
             # FEAT-1060 M3: a shared worker must be confined by the kernel. BotManager catches this RuntimeError
             # and keeps the agent on turn scope (manager.py:1628-1629).
             raise RuntimeError("REPL agent scope needs Linux Landlock filesystem isolation; this host has none")
-        from parrot import conf  # noqa: PLC0415 - read at call time so tests can patch BASE_DIR
-
-        app_root = Path(conf.BASE_DIR).resolve()
-        exposed = fs_isolation.exposing_root(
-            app_root, fs_isolation.worker_read_paths(self._output_parent(), app_root=app_root)
-        )
+        # Off the event loop: the preflight resolves paths and reads every site-directory .pth file.
+        app_root, exposed = await asyncio.to_thread(self._exposed_app_root)
         if exposed is not None:
             # FEAT-1065 (issue:c21bdf08449d): BotManager catches this and keeps the agent on turn scope
             # (manager.py:1628-1629).
@@ -302,6 +298,14 @@ class ReplPoolRegistry:
             and self._configs.get(agent) == self._effective(config)
             and self._repl_kwargs.get(agent) == dict(repl_kwargs or {})
         )
+
+    def _exposed_app_root(self) -> tuple[Path, Optional[Path]]:
+        """Return the application root and the readable root that would expose it, if any."""
+        from parrot import conf  # noqa: PLC0415 - read at call time so tests can patch BASE_DIR
+
+        app_root = Path(conf.BASE_DIR).resolve()
+        readable = fs_isolation.worker_read_paths(self._output_parent(), app_root=app_root)
+        return app_root, fs_isolation.exposing_root(app_root, readable)
 
     @staticmethod
     def _output_parent() -> Path:

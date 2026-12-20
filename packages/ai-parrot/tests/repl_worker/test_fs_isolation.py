@@ -290,6 +290,7 @@ async def test_register_refuses_agent_scope_without_landlock(
     finally:
         await registry.shutdown()
 
+
 #: Run by "python -I -c": load fs_isolation.py by path, restrict ITSELF against an app tree, report what works.
 #: argv: fs_isolation path, own dir, app dir, mode. TASK-6697 adds thread modes to this script.
 _ISOLATION_CHILD = """
@@ -466,6 +467,51 @@ def test_exposing_root_finds_the_covering_root(tmp_path: Path) -> None:
     assert fs_isolation.exposing_root(app, [unrelated, app.parent]) == app.parent
     assert fs_isolation.exposing_root(app, [app]) == app
     assert fs_isolation.exposing_root(app, [unrelated, child]) is None
+
+
+@pytest.mark.parametrize("name", ["env", "settings"])
+def test_symlinked_private_directory_is_not_readable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """A root covering the target of a symlinked env/ or settings/ is not granted and counts as exposing."""
+    app, shared, target, own = _make_dirs(
+        tmp_path / "app", tmp_path / "shared", tmp_path / "shared" / name, tmp_path / "own"
+    )
+    (app / name).symlink_to(target, target_is_directory=True)
+    monkeypatch.setenv("PYTHONPATH", str(shared))
+    monkeypatch.setattr(sys, "path", [str(shared), *sys.path])
+
+    assert shared not in worker_read_paths(own, app_root=app)
+    assert fs_isolation.exposing_root(app, [shared]) == shared
+
+
+def test_worker_computes_read_paths_before_leaving_the_startup_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """serve() resolves the grants before chdir_to_output, so a relative PYTHONPATH part keeps its meaning."""
+    start, output = _make_dirs(tmp_path / "start", tmp_path / "out")
+    monkeypatch.chdir(start)
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    for variable in ("TMPDIR", "MPLCONFIGDIR"):
+        monkeypatch.setenv(variable, str(tmp_path))
+    seen: list[Path] = []
+
+    def record(own_dir: Path, *, app_root: Path | None = None) -> list[Path]:
+        seen.append(Path.cwd())
+        return []
+
+    def refuse(own_dir: Path, readable: object, *, app_root: Path | None = None) -> None:
+        raise FilesystemIsolationError("stop before the service loop")
+
+    monkeypatch.setattr(worker_module, "WorkerNamespace", lambda **kwargs: None)
+    monkeypatch.setattr(worker_module, "worker_read_paths", record)
+    monkeypatch.setattr(worker_module, "restrict_filesystem", refuse)
+    config = _config(fs_isolation=True, chdir_to_output=True)
+
+    with pytest.raises(FilesystemIsolationError):
+        worker_module.serve(config, io.BytesIO(), io.BytesIO(), output_dir=str(output))
+    assert seen == [start]
+    assert Path.cwd() == output
 
 
 @needs_landlock
