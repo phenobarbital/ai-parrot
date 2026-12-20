@@ -87,7 +87,7 @@
       "feature_id": "FEAT-1051",
       "feature": "google-client-tech-debt",
       "spec": "sdd/specs/google-client-tech-debt.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -97,8 +97,9 @@
       "parallelism_notes": "needs TASK-6648 first: both edit packages/ai-parrot-client-google/src/parrot/clients/google/client.py (TASK-6648 adds _close_efficiency_round_and_stop)",
       "assigned_to": null,
       "started_at": "2026-12-20T18:02:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6649-google-invoke-client-and-retry-delay.md"
+      "completed_at": "2026-12-20T18:21:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6649-google-invoke-client-and-retry-delay.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6650",
