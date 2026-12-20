@@ -871,6 +871,9 @@ class DatasetManager(AbstractToolkit):
         # expose_admin_tools=True restores the ordinary registration helpers.
         "add_semantic",
         "set_semantic_toolkit",
+        # FEAT-1034: host-only public-snapshot adoption, called from Python by the server
+        # (parrot/bots/data.py). Never an LLM tool, even with expose_admin_tools=True.
+        "seed_public_snapshot",
     )
     #: FEAT-931 — programmatic source registration, storage creation, deprecated and Python-only helpers.
     #: Hidden from the LLM by default (still callable from Python); ``expose_admin_tools=True`` restores them.
