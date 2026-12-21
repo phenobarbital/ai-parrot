@@ -11,6 +11,7 @@ import hashlib
 import logging
 from asyncio import Condition
 from datetime import datetime, timezone
+from itertools import chain
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from uuid import UUID, uuid4
 
@@ -25,7 +26,13 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     SeatKind,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment
-from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats, is_cheap_seat, is_strong_seat
+from parrot.flows.dev_loop.sdd_coder.roster import (
+    ChunkAssigner,
+    advance_reservation_ring,
+    eligible_seats,
+    is_cheap_seat,
+    is_strong_seat,
+)
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     SuspensionReceipt,
@@ -108,6 +115,7 @@ class ExecutionPool:
         suspension_store: CoderSuspensionStore,
         initial_exclusions: List[ModelKey],
         inherited_records: Sequence[SuspensionRecord] = (),
+        rotation_anchors: Sequence[str] = (),
     ) -> None:
         """Initialize one execution's private pool.
 
@@ -123,6 +131,7 @@ class ExecutionPool:
                 history) before this execution began; immutable for this
                 execution's lifetime -- only `suspend()` adds further,
                 execution-local exclusions on top of these.
+            rotation_anchors: Saved cursor labels when reopening this execution.
             inherited_records: The durable `SuspensionRecord`s behind
                 `initial_exclusions` (FEAT-599 / FEAT-559 AC-12). Display and
                 attribution only: a key listed here but absent from
@@ -147,7 +156,12 @@ class ExecutionPool:
         # must free -- an attempt_uid alone does not identify which seat it holds.
         self._admitted: Dict[str, Tuple[str, ModelKey]] = {}
         self._busy_seats: Set[ModelKey] = set()
-        self._cached_assigner: Optional[ChunkAssigner] = None
+        # Separate rings keep standard reservations from consuming strong turns.
+        self._rings = [
+            [seat for seat in seats if is_strong_seat(seat, self._complexity) == strong] for strong in (False, True)
+        ]
+        for label in rotation_anchors:
+            advance_reservation_ring(self._rings, label)
         self._fallback_required = False
         self._fallback_reason = ""
         self._persistence_degraded = False
@@ -359,6 +373,7 @@ class ExecutionPool:
             feature_id=self._feature_id,
             worktree_path=self._worktree_path,
             roster_fingerprint=self._roster_fingerprint,
+            rotation_anchors=[ring[-1].label for ring in self._rings if ring],
             admitted_attempts={uid: task_id for uid, (task_id, _key) in self._admitted.items()},
             native_reservations={},
             outstanding_job_ids=[],
@@ -409,6 +424,7 @@ class ExecutionPool:
             attempt_uid = uuid4().hex
             self._admitted[attempt_uid] = (task_id, key)
             self._busy_seats.add(key)
+            advance_reservation_ring(self._rings, seat_view.label)
             seat_view.busy = True
             return attempt_uid
 
@@ -453,7 +469,6 @@ class ExecutionPool:
             self._suspension_records.append(record)
             self._attribute_seats(record, inherited=False)
             self._generation += 1
-            self._cached_assigner = None
             # Spec §2: state is active|exhausted|recovery_required|closed --
             # this suspension may have been the last eligible seat. Only ever
             # transition FROM "active": never downgrade a "closed" or already
@@ -486,20 +501,12 @@ class ExecutionPool:
         return receipt
 
     def assigner(self) -> Optional[ChunkAssigner]:
-        """Return the cached `ChunkAssigner` over currently eligible seats, or `None` when exhausted.
-
-        Never constructs a `ChunkAssigner` over an empty seat list (its
-        constructor rejects that) -- an exhausted/all-suspended-or-busy pool
-        is represented as `None`, not as an empty assigner or a raised error.
-        """
-        eligible = [seat for seat in self._seats if self.is_dispatchable(seat) and not self.is_busy(seat)]
-        cached = self._cached_assigner
-        if cached is not None and {seat.label for seat in eligible} <= cached.seat_labels:
-            return cached
-        if not eligible:
-            return None
-        self._cached_assigner = ChunkAssigner(eligible, start=cached.start if cached is not None else 0)
-        return self._cached_assigner
+        """Project the reservation rings onto a snapshot of currently free seats."""
+        rings = [
+            [seat for seat in ring if self.is_dispatchable(seat) and not self.is_busy(seat)] for ring in self._rings
+        ]
+        free = [seat for ring in rings for seat in ring]
+        return ChunkAssigner(free, reservation_rings=rings) if free else None
 
     def is_exhausted(self) -> bool:
         """True when no seat remains that could ever be selected right now.
@@ -590,7 +597,7 @@ class ExecutionPool:
                 if self._status in ("closed", "recovery_required"):
                     return None
                 busy_healthy = False
-                for seat in self._seats:
+                for seat in chain.from_iterable(self._rings):
                     if seat.kind != kind or seat.label in tried_seats:
                         continue
                     if eligible_labels is not None and seat.label not in eligible_labels:

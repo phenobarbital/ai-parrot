@@ -2138,9 +2138,9 @@ async def test_reviewed_repair_is_planned_on_its_own_seat_kind(git_sandbox_featu
     )
     task = await _recorded_handoff(engine, worktree, "repair", "req-kind-000001")
 
-    assigner = engine._executions[EXEC_ID].assigner()  # noqa: SLF001
-    for start in (0, 1):
-        assigner._start = start  # noqa: SLF001
+    pool = engine._executions[EXEC_ID]  # noqa: SLF001
+    for key in (ModelKey(backend="native", model="haiku"), ModelKey(backend="nova", model="model-a")):
+        await pool.release(await pool.admit("rotation-test", key))
         plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
         planned = next(t for c in plan.chunks for t in c.tasks if t.task_id == task.task_id)
         assert (planned.seat_label, planned.native) == ("a", False), plan.routing_blocks

@@ -9,6 +9,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from itertools import chain
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
@@ -525,12 +526,24 @@ def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> Lis
     return out
 
 
+def advance_reservation_ring(rings: List[List[RosterSeat]], label: str) -> None:
+    """Start the selected seat's group at its successor in roster order."""
+    for ring in rings:
+        for index, seat in enumerate(ring):
+            if seat.label == label:
+                ring[:] = ring[index + 1 :] + ring[: index + 1]
+                return
+
+
 class ChunkAssigner:
     """Distinct-seat chunking with a rotating start index (spec G2)."""
 
-    def __init__(self, seats: List[RosterSeat], *, start: int = 0) -> None:
+    def __init__(
+        self, seats: List[RosterSeat], *, start: int = 0, reservation_rings: Optional[List[List[RosterSeat]]] = None
+    ) -> None:
         if not seats:
             raise ValueError("ChunkAssigner needs at least one seat")
+        self._reservation_rings = reservation_rings
         self._seats, self._start = list(seats), start % len(seats)
 
     @property
@@ -558,6 +571,9 @@ class ChunkAssigner:
         different seat even when every chunk is a full `n`-sized batch (a `+= len(chunk)`
         step would be a no-op mod `n` whenever the batch is full-sized).
 
+        Execution pools supply reservation rings instead: each placement advances its
+        own group in a plan-local projection. Only admission advances the pool.
+
         `eligible_labels`, when given, maps each wave task's ID to the set of seat
         labels it may be dispatched to (spec "Models and dispatch rules"): every
         task in `wave` must have a non-empty entry, or this raises `ValueError`.
@@ -582,6 +598,7 @@ class ChunkAssigner:
                 if not eligible_labels.get(task.id):
                     raise ValueError(f"task {task.id!r} has no eligible seat labels")
 
+        rings = [ring.copy() for ring in self._reservation_rings] if self._reservation_rings is not None else None
         n = len(self._seats)
         # Exclusive tasks (`parallel: false` under the index's exclusive semantics) get a
         # chunk of their own and come first: the orchestrator dispatches only chunks[0]
@@ -601,7 +618,7 @@ class ChunkAssigner:
             for task in batch:
                 allowed = eligible_labels.get(task.id) if eligible_labels is not None else None
                 preferred = preferred_labels.get(task.id) if preferred_labels is not None else None
-                seat = self._preferred_seat(used_labels, allowed, preferred)
+                seat = self._preferred_seat(used_labels, allowed, preferred, rings)
                 if seat is None and planned_tasks:
                     # No unused eligible seat left in this chunk: close it and
                     # retry this task against a freshly-rotated, empty chunk
@@ -610,7 +627,7 @@ class ChunkAssigner:
                     self._start = (self._start + 1) % n
                     planned_tasks = []
                     used_labels = set()
-                    seat = self._preferred_seat(used_labels, allowed, preferred)
+                    seat = self._preferred_seat(used_labels, allowed, preferred, rings)
                 if seat is None:
                     raise ValueError(f"no eligible seat available for task {task.id!r}")
                 planned_tasks.append(
@@ -624,18 +641,26 @@ class ChunkAssigner:
                         model=seat.model,
                     )
                 )
+                if rings is not None:
+                    advance_reservation_ring(rings, seat.label)
                 used_labels.add(seat.label)
             if planned_tasks:
                 chunks.append(PlanChunk(index=len(chunks), tasks=planned_tasks))
                 self._start = (self._start + 1) % n
         return chunks
 
-    def _next_seat(self, used_labels: Set[str], allowed: Optional[Set[str]]) -> Optional[RosterSeat]:
+    def _next_seat(
+        self, used_labels: Set[str], allowed: Optional[Set[str]], rings: Optional[List[List[RosterSeat]]]
+    ) -> Optional[RosterSeat]:
         """First seat, in current rotation order, not in `used_labels` and (when
         `allowed` is given) within that eligible set."""
         n = len(self._seats)
-        for offset in range(n):
-            candidate = self._seats[(self._start + offset) % n]
+        candidates = (
+            chain.from_iterable(rings)
+            if rings is not None
+            else (self._seats[(self._start + offset) % n] for offset in range(n))
+        )
+        for candidate in candidates:
             if candidate.label in used_labels:
                 continue
             if allowed is not None and candidate.label not in allowed:
@@ -644,7 +669,11 @@ class ChunkAssigner:
         return None
 
     def _preferred_seat(
-        self, used_labels: Set[str], allowed: Optional[Set[str]], preferred: Optional[Set[str]]
+        self,
+        used_labels: Set[str],
+        allowed: Optional[Set[str]],
+        preferred: Optional[Set[str]],
+        rings: Optional[List[List[RosterSeat]]],
     ) -> Optional[RosterSeat]:
         """First unused preferred ∩ allowed seat, else the ordinary unused allowed seat.
 
@@ -659,10 +688,10 @@ class ChunkAssigner:
         if preferred:
             narrowed = preferred if allowed is None else (preferred & allowed)
             if narrowed:
-                seat = self._next_seat(used_labels, narrowed)
+                seat = self._next_seat(used_labels, narrowed, rings)
                 if seat is not None:
                     return seat
-        return self._next_seat(used_labels, allowed)
+        return self._next_seat(used_labels, allowed, rings)
 
     def retry_seat(
         self, failed_label: str, exclude: Set[str], *, eligible_labels: Optional[Set[str]] = None

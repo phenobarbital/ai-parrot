@@ -1023,6 +1023,7 @@ class SddCoderEngine:
                     seats=self.seats,
                     suspension_store=self._suspension_store,
                     initial_exclusions=combined_inherited,
+                    rotation_anchors=durable_snapshot.rotation_anchors,
                     inherited_records=inherited_records,
                 )
 

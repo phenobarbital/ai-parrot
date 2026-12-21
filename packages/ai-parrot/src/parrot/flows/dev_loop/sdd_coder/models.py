@@ -791,6 +791,8 @@ class ExecutionSnapshot(BaseModel):
     feature_id: str = Field(..., min_length=1)
     worktree_path: str = Field(..., min_length=1)
     roster_fingerprint: str = Field(..., min_length=1)
+    rotation_anchors: List[str] = Field(default_factory=list)
+    """Seat preceding the next turn in each nonempty reservation ring."""
     admitted_attempts: Dict[str, str] = Field(default_factory=dict)
     """attempt_uid -> task_id."""
     native_reservations: Dict[str, str] = Field(default_factory=dict)
