@@ -595,6 +595,29 @@ def _lazy_session_manager(store: InMemoryCatalogStore) -> DatasetManager:
 
 
 @pytest.mark.asyncio
+async def test_excluded_entry_is_never_adopted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A session exclusion overrides an otherwise matching published version."""
+    cache, store, fetches = await _published_cache(monkeypatch)
+    try:
+        session = _lazy_session_manager(store)
+        session.dataset_cache_policy = DatasetCachePolicy(enabled=True, exclude_entries={"sales"})
+        accounting: list[tuple[int, int]] = []
+
+        def record(*, hits: int, misses: int) -> None:
+            accounting.append((hits, misses))
+
+        monkeypatch.setattr(session, "_record_catalog_adoption", record)
+        assert "public_sales" in fetches
+        fetches.clear()
+        assert await session.seed_public_snapshot(cache) == ()
+        assert session._datasets["sales"]._df is None
+        assert accounting == []
+        assert fetches == []
+    finally:
+        await cache.close()
+
+
+@pytest.mark.asyncio
 async def test_session_provenance(monkeypatch: pytest.MonkeyPatch) -> None:
     """Adopt exact bindings only; reject spoofed identities and evict obsolete seeds."""
     cache, store, fetches = await _published_cache(monkeypatch)
