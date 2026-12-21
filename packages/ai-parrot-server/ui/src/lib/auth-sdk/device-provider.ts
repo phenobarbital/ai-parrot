@@ -80,9 +80,11 @@ export function createDeviceController(config: ResolvedAuthConfig, profile: Devi
 			if (attempt !== generation || local.signal.aborted) throw new Error("cancelled");
 			onPairing(pairing, deviceVerificationUrl(config, pairing, method));
 			let interval = pairing.intervalMs + POLL_MARGIN_MS;
-			let backoff = interval;
+			let failures = 0;
 			while (Date.now() < pairing.expiresAt) {
-				await wait(Math.min(interval, Math.max(0, pairing.expiresAt - Date.now())), local.signal);
+				// Back off after transient failures, never polling faster than the server asked.
+				const delay = Math.max(interval, Math.min(interval * 2 ** failures, TRANSIENT_BACKOFF_MAX_MS));
+				await wait(Math.min(delay, Math.max(0, pairing.expiresAt - Date.now())), local.signal);
 				if (Date.now() >= pairing.expiresAt) break;
 				const result = await pollDeviceToken(config, profile, pairing, pkce.verifier, local.signal);
 				if (attempt !== generation || local.signal.aborted) throw new Error("cancelled");
@@ -93,11 +95,8 @@ export function createDeviceController(config: ResolvedAuthConfig, profile: Devi
 				if (result.kind === "denied") throw new Error("denied");
 				if (result.kind === "expired") break;
 				if (result.kind === "slow_down") interval += SLOW_DOWN_MS;
-				if (result.kind === "failed") {
-					if (result.reason !== "network") throw new Error("device_failed");
-					backoff = Math.min(Math.max(interval, backoff * 2), TRANSIENT_BACKOFF_MAX_MS);
-					interval = backoff;
-				}
+				if (result.kind === "failed" && result.reason !== "network") throw new Error("device_failed");
+				failures = result.kind === "failed" ? failures + 1 : 0;
 			}
 			throw new Error("expired");
 		} finally {
@@ -175,6 +174,23 @@ export function createDeviceProvider(config: ResolvedAuthConfig, profile: Device
 		}
 	}
 
+	/** Renew with the refresh grant; pair again only when no usable grant is left. */
+	async function renew(next: ProviderContext): Promise<void> {
+		context = next;
+		if (!lifecycle.current()?.refreshToken) return begin(next);
+		try {
+			const tokens = await lifecycle.refresh();
+			if (live() !== next) return;
+			next.publish(tokens.accessToken, tokens.expiresAt);
+			next.render({ kind: "signedIn" });
+		} catch (error) {
+			if (live() !== next) return;
+			if (!lifecycle.current()) return begin(next);
+			next.render({ kind: "error", message: "Device sign-in could not be renewed." });
+			throw error;
+		}
+	}
+
 	return {
 		start: begin,
 		async handle(action: AuthPanelAction): Promise<void> {
@@ -183,7 +199,7 @@ export function createDeviceProvider(config: ResolvedAuthConfig, profile: Device
 				if (current) await begin(current);
 			}
 		},
-		reauthenticate: begin,
+		reauthenticate: renew,
 		cancel(): void {
 			lifecycle.cancel();
 			context = null;

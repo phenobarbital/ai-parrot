@@ -110,4 +110,21 @@ describe("Device provider", () => {
 		});
 		expect(events).toEqual(["pair", "publish", "signedIn"]);
 	});
+
+	it("reauthenticate uses the refresh grant without a new pairing", async () => {
+		mocks.createPkce.mockResolvedValue({ verifier: "v", challenge: "c" });
+		mocks.requestDeviceCode.mockReset().mockResolvedValue({ ...pairing, expiresAt: Date.now() + 60_000, intervalMs: 1 });
+		mocks.deviceVerificationUrl.mockReturnValue("https://login.example.test/login?user_code=PUBLIC");
+		mocks.pollDeviceToken.mockReset().mockResolvedValue({ kind: "tokens", tokens: { accessToken: "old", refreshToken: "r", expiresAt: Date.now() + 60_000 } });
+		mocks.refreshDeviceToken.mockReset().mockResolvedValue({ accessToken: "new", refreshToken: "r2", expiresAt: Date.now() + 60_000 });
+		const published: string[] = [];
+		const provider = createDeviceProvider(config, profile);
+		const context = { method: "device" as const, signal: new AbortController().signal, publish: (token: string) => published.push(token), render: vi.fn() };
+
+		await provider.start(context);
+		await provider.reauthenticate(context);
+
+		expect(published).toEqual(["old", "new"]);
+		expect(mocks.requestDeviceCode).toHaveBeenCalledTimes(1);
+	});
 });

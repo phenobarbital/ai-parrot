@@ -104,6 +104,8 @@ export async function requestDeviceCode(
 	challenge: string,
 	signal: AbortSignal,
 ): Promise<DevicePairing> {
+	// The pairing lifetime counts from when it was asked for, not from when the reply arrived.
+	const issuedAt = Date.now();
 	const { response, body } = await postForm(
 		config.authBase,
 		"/oauth2/device_authorization",
@@ -126,7 +128,7 @@ export async function requestDeviceCode(
 		deviceCode,
 		userCode,
 		verificationUriComplete: complete,
-		expiresAt: Date.now() + expiresIn * 1_000,
+		expiresAt: issuedAt + expiresIn * 1_000,
 		intervalMs: Math.max(MIN_INTERVAL_MS, interval * 1_000),
 	};
 }
@@ -222,11 +224,16 @@ export function deviceVerificationUrl(
 	method: "device" | "azure" | "adfs",
 ): string {
 	const login = new URL(config.loginBase);
-	const url = new URL(method === "device" ? "/login" : "/oauth2/login", login.origin);
-	if (method === "device") url.searchParams.set("user_code", pairing.userCode);
-	else {
-		url.searchParams.set("provider", method);
-		url.searchParams.set("device_user_code", pairing.userCode);
+	// A shared origin reaches navigator-auth's federated entry directly; a separate
+	// verification host only serves its own /login, which carries the provider on.
+	if (method !== "device" && login.origin === new URL(config.authBase).origin) {
+		const direct = new URL(`${config.authBase}/oauth2/login`);
+		direct.searchParams.set("provider", method);
+		direct.searchParams.set("device_user_code", pairing.userCode);
+		return direct.toString();
 	}
+	const url = new URL("/login", login.origin);
+	url.searchParams.set("user_code", pairing.userCode);
+	if (method !== "device") url.searchParams.set("provider", method);
 	return url.toString();
 }

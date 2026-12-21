@@ -68,10 +68,15 @@ describe("Device client", () => {
 		for (const method of ["device", "azure", "adfs"] as const) {
 			const url = new URL(deviceVerificationUrl(config, pairing, method));
 			expect(url.origin).toBe("https://login.example.test");
+			expect(url.pathname).toBe("/login");
 			expect(url.toString()).not.toContain(pairing.deviceCode);
-			expect(url.searchParams.get(method === "device" ? "user_code" : "device_user_code")).toBe("PUBLIC-CODE");
+			expect(url.searchParams.get("user_code")).toBe("PUBLIC-CODE");
 		}
 		expect(new URL(deviceVerificationUrl(config, pairing, "azure")).searchParams.get("provider")).toBe("azure");
+		const shared = { ...config, loginBase: config.authBase };
+		expect(deviceVerificationUrl(shared, pairing, "adfs")).toBe(
+			"https://auth.example.test/oauth2/login?provider=adfs&device_user_code=PUBLIC-CODE",
+		);
 	});
 
 	it("transient network redirects cancellation errors sanitized", async () => {
