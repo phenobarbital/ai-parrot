@@ -11,6 +11,14 @@ from ..report import parse_junit_report
 
 _TEST_SUFFIXES = (".test.ts", ".spec.ts", ".test.js", ".spec.js")
 _SOURCE_SUFFIXES = (".svelte.ts", ".svelte", ".ts")
+_DIAGNOSTIC_MAX_LINES = 30
+_DIAGNOSTIC_MAX_CHARS = 4_000
+
+
+def _bounded_diagnostic(text: str) -> str:
+    """Return a bounded tail of runner launch output."""
+    lines = text.rstrip().splitlines()[-_DIAGNOSTIC_MAX_LINES:]
+    return "\n".join(lines)[-_DIAGNOSTIC_MAX_CHARS:]
 
 
 class VitestAdapter:
@@ -89,9 +97,10 @@ class VitestAdapter:
         report_path: str,
     ) -> Invocation:
         """Build the deterministic scoped Vitest invocation."""
-        self._contained_cwd(worktree, settings)
+        cwd = self._contained_cwd(worktree, settings)
         paths = sorted({target.path for target in targets})
-        argv = ("pnpm", "exec", "vitest", "run", "--reporter=junit", f"--outputFile={report_path}", *paths)
+        executable = cwd / "node_modules" / ".bin" / "vitest"
+        argv = (str(executable), "run", "--reporter=junit", f"--outputFile={report_path}", *paths)
         return Invocation(
             distribution=distribution,
             argv=argv,
@@ -114,6 +123,28 @@ class VitestAdapter:
         suite: str,
     ) -> RunReport:
         """Parse a Vitest JUnit report, failing red when no report is available."""
+        launch_output = "\n".join(part.strip() for part in (stderr, stdout) if part.strip())
+        report_missing = report_path is None or not report_path.exists()
+        if not timed_out and exit_code == 127 and report_missing and launch_output:
+            missing_path = str(report_path) if report_path is not None else "<not configured>"
+            diagnostic = (
+                "Vitest could not start from the configured worktree; "
+                f"the expected JUnit report was not created at {missing_path}. Runner output:\n"
+                f"{_bounded_diagnostic(launch_output)}"
+            )
+            return RunReport(
+                self.kind,
+                suite,
+                0,
+                0,
+                0,
+                0,
+                0,
+                duration_s,
+                exit_code,
+                "environment_error",
+                diagnostic=diagnostic,
+            )
         if report_path is None:
             status = "timed_out" if timed_out else "no_report"
             return RunReport(self.kind, suite, 0, 0, 0, 0, 0, duration_s, exit_code, status)

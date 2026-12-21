@@ -14,7 +14,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def test_vitest_invocation_uses_spec_argv_and_configured_cwd(tmp_path: Path) -> None:
-    """The adapter builds the fixed pnpm command with stable, de-duplicated paths."""
+    """The adapter runs the worktree-local binary with stable, de-duplicated paths."""
     targets = (
         TestTarget("src/z.test.ts", "admin-ui", "declared", runner="vitest"),
         TestTarget("src/a.test.ts", "admin-ui", "mirror", runner="vitest"),
@@ -31,9 +31,7 @@ def test_vitest_invocation_uses_spec_argv_and_configured_cwd(tmp_path: Path) -> 
     )
 
     assert invocation.argv == (
-        "pnpm",
-        "exec",
-        "vitest",
+        str(tmp_path / "packages/ui/node_modules/.bin/vitest"),
         "run",
         "--reporter=junit",
         "--outputFile=/tmp/vitest.xml",
@@ -114,6 +112,57 @@ def test_vitest_missing_report_is_red() -> None:
     )
     assert report.status == "no_report"
     assert report.tests == 0
+
+
+def test_vitest_missing_executable_is_environment_error_with_bounded_diagnostic(tmp_path: Path) -> None:
+    """Exit 127 plus launch evidence identifies unavailable worktree tooling."""
+    report_path = tmp_path / "reports" / "vitest.xml"
+    stderr = "\n".join([*(f"context {number}" for number in range(40)), "[Errno 2] No such file: vitest"])
+
+    report = ADAPTER.parse_report(
+        report_path=report_path,
+        exit_code=127,
+        stdout="",
+        stderr=stderr,
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.status == "environment_error"
+    assert str(report_path) in report.diagnostic
+    assert "No such file: vitest" in report.diagnostic
+    assert len(report.diagnostic.splitlines()) <= 32
+
+
+def test_vitest_timeout_precedes_environment_error(tmp_path: Path) -> None:
+    """A timeout keeps its established status even when the process exits 127."""
+    report = ADAPTER.parse_report(
+        report_path=tmp_path / "missing.xml",
+        exit_code=127,
+        stdout="",
+        stderr="[Errno 2] No such file: vitest",
+        duration_s=120.0,
+        timed_out=True,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.status == "timed_out"
+
+
+def test_vitest_exit_127_without_launch_evidence_stays_no_report(tmp_path: Path) -> None:
+    """An ordinary missing report is not promoted without failure-to-start evidence."""
+    report = ADAPTER.parse_report(
+        report_path=tmp_path / "missing.xml",
+        exit_code=127,
+        stdout="",
+        stderr="",
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.status == "no_report"
 
 
 def test_vitest_settings_require_cwd_with_package_json(tmp_path: Path) -> None:

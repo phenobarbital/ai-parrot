@@ -505,6 +505,136 @@ def test_run_with_timeout_skips_non_pytest_runners(fixture_monorepo, monkeypatch
     assert by_runner["parrot"] == ["parrot", "e2e", "run", "--plan", e2e_plan, "--owner-id", "sdd-coder"]
 
 
+def _vitest_scope_plan(worktree: Path):
+    """Return a scoped Vitest plan rooted at the fixture UI cwd."""
+    from test_scope.datatypes import Invocation, ScopePlan, TestTarget
+
+    cwd = "packages/ui"
+    executable = str(worktree / cwd / "node_modules/.bin/vitest")
+    target = "src/form.test.ts"
+    return ScopePlan(
+        tier="task",
+        invocations=(
+            Invocation(
+                distribution="admin-ui",
+                argv=(executable, "run", "--reporter=junit", "--outputFile=unused.xml", target),
+                targets=(TestTarget(path=target, distribution="admin-ui", reason="declared", runner="vitest"),),
+                runner="vitest",
+                cwd=cwd,
+                report_path="unused.xml",
+                report_format="junit",
+            ),
+        ),
+        escalated=(),
+        core_hits=(),
+        skipped_escalations=(),
+        notes=(),
+    )
+
+
+def test_run_vitest_uses_direct_binary_and_configured_cwd(fixture_monorepo, monkeypatch):
+    """Legacy --run launches the planned local binary from the invocation cwd."""
+    from scripts.sdd.select_tests import _load_kernel
+
+    kernel = _load_kernel()
+    import scripts.sdd.select_tests as select_tests_mod
+
+    plan = _vitest_scope_plan(fixture_monorepo)
+    monkeypatch.setattr(kernel, "plan_tests", lambda **_: plan)
+    monkeypatch.setattr(kernel, "changed_files", lambda *_: [])
+    calls: list[tuple[list[str], Path]] = []
+
+    def _run(argv, worktree, *, cwd=None, **kwargs):
+        calls.append((list(argv), cwd))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(select_tests_mod, "_run_in_worktree", _run)
+
+    rc = main(["--tier", "task", "--base", "HEAD", "--worktree", str(fixture_monorepo), "--run"])
+
+    assert rc == 0
+    assert calls == [(list(plan.invocations[0].argv), fixture_monorepo / "packages/ui")]
+    assert calls[0][0][0].endswith("/packages/ui/node_modules/.bin/vitest")
+    assert "pnpm" not in calls[0][0]
+
+
+def test_run_vitest_missing_binary_is_non_green(fixture_monorepo, monkeypatch, capsys):
+    """Legacy --run reports an unstartable local binary without invoking a package manager."""
+    from scripts.sdd.select_tests import _load_kernel
+
+    kernel = _load_kernel()
+    import scripts.sdd.select_tests as select_tests_mod
+
+    plan = _vitest_scope_plan(fixture_monorepo)
+    monkeypatch.setattr(kernel, "plan_tests", lambda **_: plan)
+    monkeypatch.setattr(kernel, "changed_files", lambda *_: [])
+
+    def _run(argv, worktree, *, cwd=None, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+    monkeypatch.setattr(select_tests_mod, "_run_in_worktree", _run)
+
+    rc = main(["--tier", "task", "--base", "HEAD", "--worktree", str(fixture_monorepo), "--run"])
+
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "could not start test runner" in captured.err
+    assert "node_modules/.bin/vitest" in captured.err
+    assert "pnpm" not in captured.err
+
+
+def test_verdict_vitest_missing_binary_is_blocked_with_evidence(
+    fixture_monorepo, tmp_path, monkeypatch, capsys
+):
+    """Verdict mode preserves cwd, diagnostics, and evidence for a missing Vitest binary."""
+    from scripts.sdd.select_tests import _load_kernel
+
+    kernel = _load_kernel()
+    import scripts.sdd.select_tests as select_tests_mod
+
+    plan = _vitest_scope_plan(fixture_monorepo)
+    monkeypatch.setattr(kernel, "plan_tests", lambda **_: plan)
+    monkeypatch.setattr(kernel, "changed_files", lambda *_: [])
+    calls: list[tuple[list[str], Path]] = []
+
+    def _run(argv, **kwargs):
+        calls.append((list(argv), kwargs["cwd"]))
+        raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+    monkeypatch.setattr(select_tests_mod.subprocess, "run", _run)
+    log_dir = tmp_path / "validation"
+
+    rc = main(
+        [
+            "--tier",
+            "task",
+            "--base",
+            "HEAD",
+            "--worktree",
+            str(fixture_monorepo),
+            "--verdict",
+            "--no-baseline",
+            "--log-dir",
+            str(log_dir),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert rc == 1
+    assert captured.err == ""
+    assert payload["status"] == "blocked"
+    assert payload["runners"][0]["status"] == "environment_error"
+    assert any("Vitest could not start" in note for note in payload["notes"])
+    assert payload["evidence"] == [
+        "validation/00-vitest-admin-ui.xml",
+        "validation/validation.log",
+    ]
+    assert calls[0][1] == fixture_monorepo / "packages/ui"
+    assert calls[0][0][0].endswith("/packages/ui/node_modules/.bin/vitest")
+    assert "pnpm" not in calls[0][0]
+
+
 def test_select_tests_flags_absent_is_identical(fixture_monorepo, monkeypatch):
     """The report flags leave the original pytest argv untouched when absent."""
     seen = _captured_argvs(monkeypatch)
