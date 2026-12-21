@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1074 — Restart-safe native recovery and reviewed handoff routing
 **Spec**: `sdd/specs/sdd-coder-engine-fixes-8.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6730
@@ -168,4 +168,15 @@ Re-locate the anchors after TASK-6730. Do not edit `engine.py`; if AC-6 cannot p
 
 ## Completion Note
 
-_To be filled in on completion._
+
+- Task: TASK-6734
+- Feature: sdd-coder-engine-fixes-8
+- Implementation SHA: 07b586dd43118edfc7e0ae2647e77f9e6e668f30
+- Closed at (UTC): 2026-12-21T23:39:10+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 725s · Tokens: n/a |
