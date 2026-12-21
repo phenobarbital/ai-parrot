@@ -111,7 +111,7 @@
       "feature_id": "FEAT-1068",
       "feature": "agenttalk-standalone-sdk",
       "spec": "sdd/specs/agenttalk-standalone-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -119,8 +119,9 @@
       "parallelism_notes": "Independent asset mount using synthetic dist fixture; no prerequisite file.",
       "assigned_to": null,
       "started_at": "2026-12-21T18:33:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6705-agenttalk-sdk-serving.md"
+      "completed_at": "2026-12-21T18:43:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6705-agenttalk-sdk-serving.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6706",
