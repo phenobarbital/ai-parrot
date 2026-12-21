@@ -2819,9 +2819,7 @@ class SddCoderEngine:
             return "strong"
         return None
 
-    def _stage_labels(
-        self, seats: List[RosterSeat], stage: str, policy: Optional[ComplexityPolicy] = None
-    ) -> Set[str]:
+    def _stage_labels(self, seats: List[RosterSeat], stage: str, policy: Optional[ComplexityPolicy] = None) -> Set[str]:
         """Labels of *seats* in *stage* (``"plain"`` excludes strong and cheap identities)."""
         routing_policy = policy or self.roster.complexity
         if stage == "strong":

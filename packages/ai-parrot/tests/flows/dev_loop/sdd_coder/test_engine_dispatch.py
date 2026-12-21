@@ -1707,7 +1707,9 @@ class TestComplexityDispatchAdmission:
         await engine.plan("demo", str(worktree), execution_id=exec_id)
         assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
 
-    async def test_reviewed_routes_use_execution_bound_policy_after_roster_change(self, git_sandbox_feature, noop_probe):
+    async def test_reviewed_routes_use_execution_bound_policy_after_roster_change(
+        self, git_sandbox_feature, noop_probe
+    ):
         """TASK-6731: reviewed routing keeps the policy captured when its execution began."""
         import uuid
 
@@ -1734,9 +1736,12 @@ class TestComplexityDispatchAdmission:
         assert await engine._reviewed_route_labels(  # noqa: SLF001
             ctx, "TASK-0001", "redispatch", "plain-a", pool, exec_id, assessment=assessment
         ) == {"strong"}
-        assert await engine._eligible_retry_labels_for_id(  # noqa: SLF001
-            ctx, "TASK-0001", failed_seat=plain, assessment=assessment
-        ) is None
+        assert (
+            await engine._eligible_retry_labels_for_id(  # noqa: SLF001
+                ctx, "TASK-0001", failed_seat=plain, assessment=assessment
+            )
+            is None
+        )
 
     async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""
