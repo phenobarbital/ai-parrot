@@ -107,7 +107,7 @@
       "feature_id": "FEAT-1074",
       "feature": "sdd-coder-engine-fixes-8",
       "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -115,8 +115,9 @@
       "parallelism_notes": "Only task that modifies sdd_coder/background.py; no predecessor.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6732-launch-validation-with-working-pytest.md"
+      "completed_at": "2026-12-21T22:57:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6732-launch-validation-with-working-pytest.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6733",
