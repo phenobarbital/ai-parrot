@@ -608,9 +608,7 @@ class _PytestEnvironmentErrorSupervisor(FakeSupervisor):
                 schema=1,
                 status="blocked",
                 tier="task",
-                runners=(
-                    RunnerSummary("pytest", "ai-parrot", 0, 0, 0, 0, 0, 0, 0.1, 127, "environment_error"),
-                ),
+                runners=(RunnerSummary("pytest", "ai-parrot", 0, 0, 0, 0, 0, 0, 0.1, 127, "environment_error"),),
                 failures=(),
                 notes=("ai-parrot: pytest could not start",),
                 evidence=("artifacts/logs/pytest.xml", "artifacts/logs/validation.log"),
