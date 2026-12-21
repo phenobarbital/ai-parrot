@@ -340,7 +340,7 @@ function teardown() {
 
 ### Standalone example
 
-[`examples/agenttalk_standalone.html`](https://github.com/phenobarbital/ai-parrot/blob/28c339960a8d65cf7f7111e5915a5e3dd86548ae/examples/agenttalk_standalone.html)
+[`examples/agenttalk_standalone.html`](../../examples/agenttalk_standalone.html)
 shows an external Ask button, the default toolbar, one extra action, one host panel, a live
 context callback, teardown and a host `div` filled by `markdownToHtml()`. It has no
 credentials. Its comments show where to wire `getAccessToken` or `request`.
@@ -460,21 +460,20 @@ The toolbar contains the host-added buttons. With `toolbar: false`, `addAction()
 
 ### CORS for cross-origin hosts
 
-The AgentTalk handler in `packages/ai-parrot-server/src` does not set CORS headers. Same-origin
-pages need nothing. A page on another origin needs the deployment (reverse proxy, gateway or
-middleware) to answer the browser's preflight and the POST:
+Same-origin pages need nothing. For other origins, note that the server is not closed by
+default: the AgentTalk handler is a Navigator `BaseView`, and Navigator registers CORS for
+every non-static route with a default `"*"` rule that allows credentials and all methods and
+headers. That default lets any web origin call the endpoint from a browser, with the user's
+cookies if the browser sends them. Authentication still applies, but the CORS rule does not
+restrict which pages may call.
 
-- `Access-Control-Allow-Origin` set to the exact page origin. Do not use `*` when credentials
-  are sent.
-- `Access-Control-Allow-Methods: POST, OPTIONS`.
-- `Access-Control-Allow-Headers: Content-Type, Accept`, plus `Authorization` for bearer calls.
-  `Authorization` is not a CORS-safelisted header.
-- `Access-Control-Allow-Credentials: true` only when cookies must cross origins. The widget
-  sends `credentials: "same-origin"`, so cross-origin cookies need a host adapter that sets
-  `credentials: "include"` itself, and the server must allow that origin with credentials.
+Restrict the allowed origins in the deployment (reverse proxy, gateway or application CORS
+settings) if only known hosts should embed the widget. A proxy in front of the server must
+pass the preflight and allow `Content-Type`, `Accept` and, for bearer calls, `Authorization`.
+The widget sends `credentials: "same-origin"`, so cross-origin cookies need a host adapter that
+sets `credentials: "include"` itself.
 
-Do not widen CORS or the auth exclusions to make a conversation work. Keep the allowlist to the
-origins you need.
+Do not widen the auth exclusions to make a conversation work.
 
 ### Packaging and serving
 
@@ -506,4 +505,4 @@ major version. Do not depend on exact build contents beyond the documented API.
 - [Admin UI](admin-ui.md) — the admin SPA that shares the same server build pipeline.
 - [Standalone HTML authentication SDK proposal (FEAT-1067)](https://github.com/phenobarbital/ai-parrot/blob/0f5fc5522bd887c307eebc4cd10bd9fd03d7b1a3/sdd/proposals/standalone-html-auth-sdk.proposal.md) — the accepted proposal for the companion auth SDK.
 - [Standalone HTML authentication SDK spec (FEAT-1069)](https://github.com/phenobarbital/ai-parrot/blob/5c4e706f673a88f146aee0ef44308f98e7d3f029/sdd/specs/standalone-html-auth-sdk.spec.md) — the formal spec for that SDK.
-- [Standalone SDK example](https://github.com/phenobarbital/ai-parrot/blob/28c339960a8d65cf7f7111e5915a5e3dd86548ae/examples/agenttalk_standalone.html) — a working HTML page using every pattern above.
+- [Standalone SDK example](../../examples/agenttalk_standalone.html) — a working HTML page using every pattern above.
