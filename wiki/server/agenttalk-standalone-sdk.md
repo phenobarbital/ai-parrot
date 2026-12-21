@@ -56,7 +56,8 @@ Tables are wrapped in `<div class="chat-table-wrapper">`. The output keeps only 
 tags: `p`, `br`, `h1`–`h6`, `ul`, `ol`, `li`, `strong`, `em`, `b`, `i`, `del`, `code`,
 `pre`, `blockquote`, `a`, `hr`, `table`, `thead`, `tbody`, `tr`, `th`, `td`, `div`. The
 allowed attributes are `href`, `title`, `class`, `align`, `colspan` and `rowspan`. No
-`style`, `id`, `name`, `src`, `srcset` or event-handler attributes survive.
+`style`, `id`, `name`, `src`, `srcset` or event-handler attributes survive. Only the classes
+`chat-table-wrapper` and `language-*` are kept. Inside the widget, links open in a new tab.
 
 ### `create(options)` and the `AgentTalkWidget` instance
 
@@ -392,7 +393,8 @@ widget UI, or treat a resolved `send()` as "the turn finished".
 
 ### Retry can duplicate a question
 
-Retry sends the same question again as a new turn with a new message ID and the same
+Retry is not offered after an authorization interruption that the server marks
+`retry_safe: false`. Otherwise Retry sends the same question again as a new turn with a new message ID and the same
 session. A turn the server already saved will be saved again. The transcript shows this
 notice before the retry: "Retrying can duplicate a question the server may already have
 saved." The transport never replays a POST on its own, and a network failure does not
@@ -467,9 +469,13 @@ headers. That default lets any web origin call the endpoint from a browser, with
 cookies if the browser sends them. Authentication still applies, but the CORS rule does not
 restrict which pages may call.
 
-Restrict the allowed origins in the deployment (reverse proxy, gateway or application CORS
-settings) if only known hosts should embed the widget. A proxy in front of the server must
-pass the preflight and allow `Content-Type`, `Accept` and, for bearer calls, `Authorization`.
+Set `AGENTTALK_CORS_ORIGINS` to restrict the AgentTalk chat views (and the views derived from
+them) to known hosts (other origins get a 403; same-origin and non-browser calls still run), for
+example `https://reports.example.com,https://portal.example.com`.
+Use `none` to refuse every cross-origin browser call. Unset or blank keeps the open default,
+and `*` in the list is ignored. The setting covers these views only and does not replace
+authentication. A refused response still carries the default CORS headers, with no agent data. A proxy in front of the server must pass
+the preflight and allow `Content-Type`, `Accept` and, for bearer calls, `Authorization`.
 The widget sends `credentials: "same-origin"`, so cross-origin cookies need a host adapter that
 sets `credentials: "include"` itself.
 

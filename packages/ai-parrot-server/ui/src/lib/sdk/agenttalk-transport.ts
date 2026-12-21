@@ -271,6 +271,12 @@ class ResponseState {
     return new AgentTalkError(category, { status, partialText: this.text, turnId: this.turnId });
   }
 
+  /** The answer received so far: the streamed text, else the final envelope's own text. */
+  received(): string {
+    const envelope = this.envelope ?? {};
+    return this.text || ([envelope.output, envelope.response].find(isNonBlankString) ?? "");
+  }
+
   appendText(delta: string): void {
     if (delta === "") return;
     this.text += delta;
@@ -356,7 +362,7 @@ function applySseEvent(
         payload = {};
       }
       throw new AgentTalkError("auth-required", {
-        partialText: state.text,
+        partialText: state.received(),
         turnId: nonBlankOrNull(payload.turn_id) ?? state.turnId,
         retrySafe: payload.retry_safe === true,
       });
@@ -396,7 +402,7 @@ function applyLegacyTrailer(raw: string, state: ResponseState): void {
   const trailer = state.parseRecord(raw);
   if ("auth_required" in trailer) {
     throw new AgentTalkError("auth-required", {
-      partialText: state.text,
+      partialText: state.received(),
       turnId: nonBlankOrNull(trailer.turn_id) ?? state.turnId,
       retrySafe: trailer.retry_safe === true,
     });

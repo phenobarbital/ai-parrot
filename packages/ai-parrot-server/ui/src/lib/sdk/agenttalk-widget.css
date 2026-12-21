@@ -172,6 +172,13 @@ textarea:focus-visible {
   line-height: 1;
 }
 
+.panel-close {
+  align-self: flex-end;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
 .log {
   flex: 1;
   display: flex;
@@ -315,6 +322,11 @@ textarea:focus-visible {
 
 /* Touch-sized targets on narrow or coarse-pointer screens. */
 @media (max-width: 480px), (pointer: coarse) {
+  /* The 44px buttons make the toolbar 53px wide; keep it on screen beside the panel. */
+  :host {
+    --agenttalk-surface-width: min(var(--agenttalk-panel-width), calc(100vw - 54px));
+  }
+
   .edge-btn {
     width: 44px;
     height: 44px;

@@ -106,6 +106,15 @@ const MARKDOWN_SANITIZE_CONFIG = {
   KEEP_CONTENT: true,
 };
 
+/** The only class names the shared renderer needs; any other could pick up host page styles. */
+const MARKDOWN_CLASS = /^(?:chat-table-wrapper|language-[\w-]+)$/;
+
+function keepKnownClasses(_node: Element, data: { attrName: string; attrValue: string; keepAttr: boolean }): void {
+  if (data.attrName !== "class") return;
+  data.attrValue = data.attrValue.split(/\s+/).filter((name) => MARKDOWN_CLASS.test(name)).join(" ");
+  if (data.attrValue === "") data.keepAttr = false;
+}
+
 /**
  * Convert Markdown to a sanitized HTML fragment without mounting a widget.
  *
@@ -125,8 +134,14 @@ export function markdownToHtml(markdown: string | null | undefined): string {
   if (!DOMPurify.isSupported) return "";
   try {
     const rendered = sharedMarkdownToHtml(markdown);
-    const safe: unknown = DOMPurify.sanitize(rendered, MARKDOWN_SANITIZE_CONFIG);
-    return typeof safe === "string" ? safe : "";
+    // Hooks are global to DOMPurify, so add and remove around this synchronous call.
+    DOMPurify.addHook("uponSanitizeAttribute", keepKnownClasses);
+    try {
+      const safe: unknown = DOMPurify.sanitize(rendered, MARKDOWN_SANITIZE_CONFIG);
+      return typeof safe === "string" ? safe : "";
+    } finally {
+      DOMPurify.removeHook("uponSanitizeAttribute", keepKnownClasses);
+    }
   } catch {
     return "";
   }
@@ -324,6 +339,11 @@ function renderIcon(button: HTMLElement, icon: string | (() => Element) | undefi
 
 function renderMarkdown(target: HTMLElement, markdown: string): void {
   target.innerHTML = markdownToHtml(markdown);
+  // A link followed in place would leave the host page and lose the conversation.
+  for (const link of target.querySelectorAll("a[href]")) {
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+  }
 }
 
 function toolStatus(status: "started" | "finished" | "failed", name: string): string {
@@ -564,6 +584,14 @@ class MountedWidget implements AgentTalkWidget {
     container.hidden = true;
     container.setAttribute("inert", "");
     const entry = this.mountEntry({ id, kind: "panel", label, icon: panel.icon, container });
+    if (!this.config.toolbar) {
+      // Without the toolbar this is the only way to dismiss the panel by touch.
+      const dismiss = element("button", "icon-btn panel-close", "×");
+      dismiss.type = "button";
+      dismiss.setAttribute("aria-label", "Close");
+      dismiss.addEventListener("click", () => this.close());
+      container.append(dismiss);
+    }
     try {
       const result = panel.render(container);
       entry.cleanup = typeof result === "function" ? result : undefined;
@@ -893,7 +921,8 @@ class MountedWidget implements AgentTalkWidget {
     } else if (failure !== null) {
       if (failure.partialText !== "") renderMarkdown(bubble, failure.partialText);
       else bubble.remove();
-      this.retryQuestion = question;
+      // The server says when re-sending an authorization-interrupted turn could repeat its effects.
+      this.retryQuestion = failure.category === "auth-required" && !failure.retrySafe ? null : question;
       this.setStatus(failure.message);
     }
     this.updateControls();

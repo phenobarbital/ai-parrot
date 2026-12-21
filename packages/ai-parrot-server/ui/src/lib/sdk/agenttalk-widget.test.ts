@@ -329,3 +329,49 @@ describe("turns", () => {
     expect(statusText(root)).toBe("The agent needs an extra authorization that this chat cannot collect.");
   });
 });
+
+describe("review follow-ups", () => {
+  it("keeps only the renderer's own class names", () => {
+    const html = markdownToHtml('<div class="host-overlay chat-table-wrapper">x</div>\n\n```js\n1\n```');
+    expect(html).not.toContain("host-overlay");
+    expect(html).toContain("chat-table-wrapper");
+    expect(html).toContain("language-js");
+  });
+
+  it("opens answer links in a new tab without changing markdownToHtml output", async () => {
+    const link = "[report](https://example.test/r)";
+    const { widget, root } = mount({ request: (async () => answer(link)) as unknown as AgentTalkRequest });
+    await widget.send("q");
+    const anchor = root.querySelector(".log a");
+    expect(anchor?.getAttribute("target")).toBe("_blank");
+    expect(anchor?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(markdownToHtml(link)).not.toContain("target=");
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])("after auth_required with retry_safe=%s hides Retry: %s", async (retrySafe, hidden) => {
+    const body =
+      frame("message", { output: "Partial answer", metadata: {} }) +
+      frame("auth_required", { auth_required: {}, retry_safe: retrySafe }) +
+      frame("done", {});
+    const request = async () => new Response(body, { headers: SSE_HEADERS });
+    const { widget, root } = mount({ request: request as unknown as AgentTalkRequest });
+    await widget.send("q");
+    expect(root.querySelector(".log")?.textContent).toContain("Partial answer");
+    expect(buttonByText(root, "Retry").hidden).toBe(hidden);
+  });
+
+  it("gives a host panel a close button only when the toolbar is hidden", () => {
+    for (const toolbar of [false, true]) {
+      const { widget, root } = mount({ toolbar });
+      widget.addPanel({ id: "info", label: "Info", render: () => undefined });
+      widget.openPanel("info");
+      const dismiss = root.querySelector<HTMLButtonElement>("#info-panel .panel-close");
+      expect(dismiss === null).toBe(toolbar);
+      dismiss?.click();
+      if (!toolbar) expect((root.querySelector("#info-panel") as HTMLElement).hidden).toBe(true);
+    }
+  });
+});

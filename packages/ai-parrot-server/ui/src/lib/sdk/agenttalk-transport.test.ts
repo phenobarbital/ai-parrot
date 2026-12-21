@@ -426,3 +426,17 @@ describe("abort while a host callback is pending", () => {
     await expect(pending).rejects.toMatchObject({ category: "stopped" });
   });
 });
+
+describe("auth_required after an unstreamed answer", () => {
+  it("keeps the final envelope's answer as partial text", async () => {
+    const body =
+      frame("message", MESSAGE) +
+      frame("auth_required", { auth_required: {}, retry_safe: false }) +
+      frame("done", {});
+    const error = await captureError(
+      consumeAgentTalkResponse(sseResponse(body), new AbortController().signal, () => undefined, () => undefined),
+    );
+    expect(error.partialText).toBe(MESSAGE.output);
+    expect(error.retrySafe).toBe(false);
+  });
+});
