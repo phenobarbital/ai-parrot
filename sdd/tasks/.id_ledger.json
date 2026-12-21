@@ -1,6 +1,6 @@
 {
   "next_task_id": 6702,
-  "next_feature_id": 1067,
-  "updated_at": "2026-12-20T10:56:35+00:00",
-  "updated_by": "security-python-sanitizer-fixes-2"
+  "next_feature_id": 1069,
+  "updated_at": "2026-12-21T16:25:06+00:00",
+  "updated_by": "agenttalk-standalone-sdk-distinct-from-auth"
 }
