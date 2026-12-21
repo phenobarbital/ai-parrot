@@ -137,6 +137,26 @@
       "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6733-runner-failure-is-infrastructure.md"
+    },
+    {
+      "id": "TASK-6734",
+      "slug": "void-receipts-of-a-retaken-hold",
+      "title": "Void the old decision when an attempt is held again",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6730"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6730 also modifies recovery.py and test_delivery_recovery.py; does not touch engine.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6734-void-receipts-of-a-retaken-hold.md"
     }
   ]
 }

@@ -12,8 +12,8 @@ docs:
 **Feature ID**: FEAT-1074
 **Date**: 2026-12-21
 **Status**: approved
-**Discovered-from**: `issue:ff530fb146a7`, `issue:72c6f77eadf5`, `issue:c13ccdd4548f`, `issue:67ce408b3a5f`
-**Claim actor**: `agent:sdd-fix:9cafd34a`; `issue:67ce408b3a5f`: `agent:sdd-fix:5a0fd0b3`
+**Discovered-from**: `issue:ff530fb146a7`, `issue:72c6f77eadf5`, `issue:c13ccdd4548f`, `issue:67ce408b3a5f`, `issue:34acc928a2ab`
+**Claim actor**: `agent:sdd-fix:9cafd34a`; `issue:67ce408b3a5f`: `agent:sdd-fix:5a0fd0b3`; `issue:34acc928a2ab`: `agent:sdd-fix:4cd31a36`
 
 ## 1. Motivation & Business Requirements
 
@@ -61,6 +61,12 @@ Refuse dispatch with `validation_runner_unavailable` before any seat is launched
 
 Files: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py`, `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py`, `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py`
 
+### Module 6: Void the old decision when an attempt is held again
+
+Added for `issue:34acc928a2ab`. A failed `coder_merge` of an attempt whose handoff was already transferred takes the hold again but leaves the old receipts, so no resolution can release it. `RecoveryStore.hold` starts a new review in that case with the existing `returned_digest` commit point and receipt voiding; voiding also archives `seeded.json`. Replaying a verified transfer releases a hold that is still held.
+
+Files: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/recovery.py`, `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py`
+
 ## 4. Test Specification
 
 Reuse existing sandbox feature and real recovery-store fixtures. Each task adds targeted regression coverage.
@@ -96,6 +102,8 @@ markers: none
 - [ ] A broken `PATH` pytest falls back to the engine's interpreter; a healthy one is used unchanged.
 - [ ] When no pytest starts, dispatch is refused before any attempt; after delivery the task ends `failed` without repair, escalation or suspension.
 - [ ] The same delivery can be validated and merged after the runner is repaired, without another dispatch.
+- [ ] An attempt held again after a recorded decision can be reviewed, resolved and released; the earlier resolution is stale and its receipt is archived.
+- [ ] Replaying a verified transfer releases a hold that is still held.
 
 ## 6. Codebase Contract
 
@@ -121,7 +129,7 @@ Verified on dev 54ebdaa3b1de. Use existing symbols and imports as recorded in ta
 
 ## 7. Worktree Strategy
 
-Use the feature worktree provisioned by `parrot sdd worktree ensure`. Serialize TASK-6729, TASK-6730, TASK-6731 and TASK-6733 because they modify engine.py; TASK-6732 touches only background.py and may run alongside them. Run feature tests using worktree PYTHONPATH.
+Use the feature worktree provisioned by `parrot sdd worktree ensure`. Serialize TASK-6729, TASK-6730, TASK-6731 and TASK-6733 because they modify engine.py; TASK-6732 touches only background.py and may run alongside them. TASK-6734 modifies recovery.py and follows TASK-6730. Run feature tests using worktree PYTHONPATH.
 
 ## 8. Open Questions
 
