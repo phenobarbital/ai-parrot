@@ -1730,11 +1730,13 @@ async def test_reviewed_repair_refused_when_its_seat_is_suspended(git_sandbox_fe
 # --------------------------------------------------------------------------- return to review (TASK-6663, FEAT-1055 M2)
 
 
-async def _released_handoff(tmp_path: Path, uid: str, *, task_id: str = "T", worktree: str = ""):
-    """Resolve a repair on a captured attempt and transfer it, so the hold is released and unspent."""
+async def _released_handoff(
+    tmp_path: Path, uid: str, *, task_id: str = "T", worktree: str = "", decision: str = "repair"
+):
+    """Resolve and transfer a captured attempt, so the reviewed handoff is released and unspent."""
     store = await _captured_uid(tmp_path, uid, task_id=task_id, worktree=worktree)
     items, last = await _read_all_uid(store, uid)
-    res = _resolution(items, last, request_id=f"req-{uid[:4]}-repair", decision="repair")
+    res = _resolution(items, last, request_id=f"req-{uid[:4]}-{decision}", decision=decision)
     await store.resolve(uid, OWNER, res, classify=_classify)
     repo = tmp_path / f"attempt-{uid[:4]}"
     transfer = await store.transfer(uid, OWNER, res, base_cwd=str(repo), current_ref="HEAD")
@@ -1792,7 +1794,7 @@ async def test_return_to_review_reopens_an_unspent_handoff(tmp_path: Path) -> No
 
 
 async def test_return_to_review_refuses_spent_foreign_or_routeless_handoffs(tmp_path: Path) -> None:
-    """Seeded -> recovery_conflict; discard / adopt receipt -> recovery_conflict; FOREIGN -> recovery_scope_mismatch;
+    """Seeded -> recovery_conflict; discard/adopt/salvage routeless -> conflict; FOREIGN -> scope mismatch;
     snapshots/ removed -> recovery_stale; hold.json and decision.json bytes unchanged after each refusal."""
     uid = "e" * 32
     store, res, _repo = await _released_handoff(tmp_path, uid)
@@ -1827,11 +1829,13 @@ async def test_return_to_review_refuses_spent_foreign_or_routeless_handoffs(tmp_
     assert raised.value.code == "recovery_conflict"
     (attempt_dir / "decision.json").write_bytes(decision_bytes)
 
-    # An adopt receipt carries no route either.
-    (attempt_dir / "decision.json").write_text(json.dumps(dict(stored, decision="adopt")))
-    with pytest.raises(RecoveryReviewError) as raised:
-        await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="no route")
-    assert raised.value.code == "recovery_conflict"
+    # Adopt and salvage carry no seat route; only verified contract drift may return them.
+    for decision in ("adopt", "salvage"):
+        (attempt_dir / "decision.json").write_text(json.dumps(dict(stored, decision=decision)))
+        with pytest.raises(RecoveryReviewError) as raised:
+            await store.return_to_review(uid, OWNER, code="recovery_route_unavailable", cause="no route")
+        assert raised.value.code == "recovery_conflict"
+        assert (attempt_dir / "hold.json").read_bytes() == hold_bytes
     (attempt_dir / "decision.json").write_bytes(decision_bytes)
     _unchanged()
 
@@ -1844,6 +1848,51 @@ async def test_return_to_review_refuses_spent_foreign_or_routeless_handoffs(tmp_
     _unchanged()
     moved.rename(snapshot_dir)
     assert (attempt_dir / f"review-{payload_digest}.json").exists()
+
+
+@pytest.mark.parametrize("decision", ["adopt", "salvage"])
+async def test_contract_drift_returns_unspent_adopt_or_salvage(tmp_path: Path, decision: str) -> None:
+    """Contract drift alone re-holds adopt/salvage, retaining evidence and making the old request stale."""
+    uid = ("a" if decision == "adopt" else "s") * 32
+    store, res, _repo = await _released_handoff(tmp_path, uid, decision=decision)
+    attempt_dir = store._attempt_dir(uid)
+    before = store.hold_record(uid)
+    hold_bytes = (attempt_dir / "hold.json").read_bytes()
+    decision_bytes = (attempt_dir / "decision.json").read_bytes()
+    snapshot_dir = store.snapshot_dir(uid, str(before["snapshot_digest"]))
+
+    async def _refused(owner: str, code: str, expected: str) -> None:
+        with pytest.raises(RecoveryReviewError) as raised:
+            await store.return_to_review(uid, owner, code=code, cause="refused")
+        assert raised.value.code == expected
+        assert (attempt_dir / "hold.json").read_bytes() == hold_bytes
+        assert (attempt_dir / "decision.json").read_bytes() == decision_bytes
+
+    await _refused(FOREIGN, "recovery_scope_mismatch", "recovery_scope_mismatch")
+    await _refused(OWNER, "recovery_route_unavailable", "recovery_conflict")
+    (attempt_dir / "seeded.json").write_text("{}")
+    await _refused(OWNER, "recovery_scope_mismatch", "recovery_conflict")
+    (attempt_dir / "seeded.json").unlink()
+    moved = snapshot_dir.rename(tmp_path / f"{decision}-snapshot-aside")
+    await _refused(OWNER, "recovery_scope_mismatch", "recovery_stale")
+    moved.rename(snapshot_dir)
+
+    record = await store.return_to_review(
+        uid, OWNER, code="recovery_scope_mismatch", cause="candidate no longer matches the task contract"
+    )
+    assert store.root is not None
+    restarted = RecoveryStore(store.root.parent)
+    replay = await restarted.return_to_review(
+        uid, OWNER, code="recovery_scope_mismatch", cause="candidate no longer matches the task contract"
+    )
+
+    assert replay == record
+    assert record["state"] == "held" and record["revision"] == int(before.get("revision", 1)) + 1
+    assert record["branch"] == before["branch"] and snapshot_dir.is_dir()
+    assert not (attempt_dir / "decision.json").exists()
+    with pytest.raises(RecoveryReviewError) as stale:
+        await restarted.resolve(uid, OWNER, res, classify=_classify)
+    assert stale.value.code == "recovery_stale"
 
 
 async def test_return_to_review_is_idempotent(tmp_path: Path) -> None:
@@ -1859,11 +1908,12 @@ async def test_return_to_review_is_idempotent(tmp_path: Path) -> None:
     assert store.hold_record(uid)["revision"] == first["revision"]
 
 
-async def test_interrupted_return_is_completed_by_the_next_resolution(tmp_path: Path) -> None:
+@pytest.mark.parametrize("decision", ["repair", "adopt", "salvage"])
+async def test_interrupted_return_is_completed_by_the_next_resolution(tmp_path: Path, decision: str) -> None:
     """Simulate step 1 only (re-held hold with returned_digest; decision.json kept); a full report + a new discard
     decision is accepted (not recovery_conflict), and review.json survives the void."""
     uid = "1" * 32
-    store, res, _repo = await _released_handoff(tmp_path, uid)
+    store, res, _repo = await _released_handoff(tmp_path, uid, decision=decision)
     attempt_dir = store._attempt_dir(uid)
     hold = store.hold_record(uid)
     payload_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(res))).hexdigest()
@@ -2168,11 +2218,17 @@ async def test_plan_blocks_a_task_whose_only_eligible_seat_is_busy(git_sandbox_f
     assert any(t.task_id == "TASK-0001" for c in plan.chunks for t in c.tasks), plan.routing_blocks
 
 
-async def test_changed_task_contract_returns_the_handoff_to_review(git_sandbox_feature, noop_probe) -> None:
-    """A repair whose files left the task contract goes back to review instead of failing forever."""
+@pytest.mark.parametrize("decision", ["repair", "adopt", "salvage"])
+async def test_changed_task_contract_returns_the_handoff_to_review(
+    git_sandbox_feature, noop_probe, decision: str
+) -> None:
+    """A reviewed handoff whose files left the task contract returns for a new owner decision."""
     worktree, _fb, base_path, _ix = git_sandbox_feature
-    engine = _engine(base_path, _CountingBuilder({"nova": "leave_then_fail"}), noop_probe)
-    task = await _recorded_handoff(engine, worktree, "repair", "req-scope-000001")
+    behaviour = "declared_only" if decision == "adopt" else "leave_then_fail"
+    engine = _engine(base_path, _CountingBuilder({"nova": behaviour}), noop_probe)
+    task = await _recorded_handoff(engine, worktree, decision, f"req-scope-{decision}")
+    held = engine._recovery.hold_record(task.attempt_uid)  # noqa: SLF001
+    snapshot_dir = engine._recovery.snapshot_dir(task.attempt_uid, held["snapshot_digest"])  # noqa: SLF001
 
     task_file = worktree / "sdd/tasks/active/TASK-0001-demo.md"
     task_file.write_text(task_file.read_text("utf-8").replace("pkg/t1.py", "pkg/renamed.py"), "utf-8")
@@ -2183,6 +2239,30 @@ async def test_changed_task_contract_returns_the_handoff_to_review(git_sandbox_f
     assert block.code == "recovery_review_required", block.message
     assert block.details["attempt_uids"] == [task.attempt_uid]
     assert task.attempt_uid in await engine._recovery.pending_attempts()  # noqa: SLF001
+    returned = engine._recovery.hold_record(task.attempt_uid)  # noqa: SLF001
+    assert returned["revision"] == int(held.get("revision", 1)) + 1
+    assert returned["branch"] == task.branch and snapshot_dir.is_dir()
+
+    items, last = await _read_pages(engine, worktree, task)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="contract changed")
+        for i in items
+    ]
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _resolution(
+            items,
+            last,
+            request_id=f"req-scope-{decision}-discard",
+            decision="discard",
+            paths=excluded,
+        ),
+    )
+    assert out["receipt"]["decision"] == "discard" and EXEC_ID in engine._executions  # noqa: SLF001
 
 
 async def test_return_to_review_survives_a_failed_receipt_void(tmp_path: Path, monkeypatch) -> None:

@@ -4770,7 +4770,7 @@ class SddCoderEngine:
             selected = list(seed["transfer"]["files"])
             if not check_fidelity(list(targets), selected).ok or any(is_protected_sdd_path(p) for p in selected):
                 cause = "candidate no longer matches the task contract"
-                if seed["decision"] not in ("repair", "redispatch"):
+                if seed["decision"] not in ("repair", "redispatch", "adopt", "salvage"):
                     raise CoderFailure("recovery_scope_mismatch", cause)
                 await self._return_handoff_to_review(
                     ctx, task.task_id, execution_id, seed, cause, code="recovery_scope_mismatch"

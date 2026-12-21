@@ -1158,7 +1158,10 @@ class RecoveryStore:
                 os.unlink(attempt_dir / stale)
 
     async def return_to_review(self, attempt_uid: str, execution_id: str, *, code: str, cause: str) -> Dict[str, Any]:
-        """Re-hold a released, unspent repair/redispatch handoff and void its receipt so it is reviewed again (FEAT-1055).
+        """Re-hold a released, unspent handoff and void its receipt so it is reviewed again (FEAT-1055/1074).
+
+        Repair/redispatch may return when their route becomes unavailable. Adopt/salvage may return only after the
+        engine has verified task-contract drift and reports ``recovery_scope_mismatch``.
 
         Args:
             attempt_uid: The reviewed attempt whose handoff can no longer dispatch.
@@ -1171,7 +1174,7 @@ class RecoveryStore:
 
         Raises:
             RecoveryReviewError: ``recovery_scope_mismatch`` (unknown or foreign attempt), ``recovery_conflict`` (not an
-                unspent repair/redispatch handoff), ``recovery_stale`` (its snapshot is gone). Nothing changes on a refusal.
+                eligible unspent handoff), ``recovery_stale`` (its snapshot is gone). Nothing changes on a refusal.
         """
         async with self.lock_for(attempt_uid):
             record = await asyncio.to_thread(self._return_to_review_sync, attempt_uid, execution_id, code, cause)
@@ -1194,13 +1197,16 @@ class RecoveryStore:
             if receipt.get("payload_digest") == hold["returned_digest"]:
                 self._void_after_commit_sync(attempt_uid, directory, receipt, code, cause)
             return hold
+        allowed_decisions = {"repair", "redispatch"}
+        if code == "recovery_scope_mismatch":
+            allowed_decisions.update(("adopt", "salvage"))
         if (
             hold.get("state") != "released"
-            or receipt.get("decision") not in ("repair", "redispatch")
+            or receipt.get("decision") not in allowed_decisions
             or (directory / "seeded.json").exists()
         ):
             raise RecoveryReviewError(
-                "recovery_conflict", "only an unspent repair or redispatch handoff can return to review"
+                "recovery_conflict", "this decision and cause do not identify an eligible unspent handoff"
             )
         digest = str(hold.get("snapshot_digest") or "")
         if not digest or not (self.snapshot_dir(attempt_uid, digest) / "manifest.json").is_file():
