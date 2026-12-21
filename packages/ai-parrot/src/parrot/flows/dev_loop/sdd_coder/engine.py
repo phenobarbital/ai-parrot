@@ -699,6 +699,8 @@ class SddCoderEngine:
         self._native_prep_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
         # Attribution for feedback is checked against attempts this engine issued.
         self._feedback_sources: Dict[str, Tuple[str, str, str, str]] = {}
+        # attempt_uid -> feature_id of a cached source: one worktree can hold several feature indexes.
+        self._feedback_features: Dict[str, str] = {}
         self._feedback_contexts: Dict[str, str] = {}
         self._feedback_unknown_exposure: set[str] = set()
         # A checked-pattern claim becomes usable only when this engine observed
@@ -3331,6 +3333,21 @@ class SddCoderEngine:
                 attempt = next(
                     (number for uid, _, _, number in self._branch_attempts.values() if uid == attempt_uid), attempt
                 )
+            # Persist before any sub-worktree or hold exists, so a failed write leaves nothing behind to retry over.
+            try:
+                await self._persist_attempt_identity(
+                    ctx,
+                    attempt_uid=attempt_uid,
+                    task_id=task.task_id,
+                    backend="native",
+                    model=model,
+                    execution_id=execution_id,
+                )
+            except BaseException:
+                if pool is not None and not reused_reservation:
+                    self._native_reservations.pop(reservation_key, None)
+                    await pool.release(attempt_uid)
+                raise
             worker_id = self._worker_id(task.task_id, attempt, execution_id)
             manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
             path = self._path_for(ctx, task.task_id, attempt, execution_id)
@@ -3366,14 +3383,6 @@ class SddCoderEngine:
                 recovery_brief = ""
                 if not reused_reservation and seed:
                     recovery_brief = await self._recovery.seed_attempt(seed, path, attempt_uid)
-                await self._persist_attempt_identity(
-                    ctx,
-                    attempt_uid=attempt_uid,
-                    task_id=task.task_id,
-                    backend="native",
-                    model=model,
-                    execution_id=execution_id,
-                )
             except (CoderFailure, RecoveryReviewError) as exc:
                 if pool is not None and not reused_reservation:
                     self._native_reservations.pop(reservation_key, None)
@@ -3385,6 +3394,7 @@ class SddCoderEngine:
             branch = self._branch_for(ctx, task.task_id, attempt, execution_id)
             self._branch_attempts[branch] = (attempt_uid, execution_id or "", path, attempt)
             self._feedback_sources[attempt_uid] = (ctx.worktree, task.task_id, "native", model)
+            self._feedback_features[attempt_uid] = ctx.feature_id
             await self._capture_native_identity(
                 ctx, task, seat, model=model, execution_id=execution_id, attempt=attempt, attempt_uid=attempt_uid
             )
@@ -3688,11 +3698,14 @@ class SddCoderEngine:
         model: str,
         execution_id: Optional[str],
     ) -> None:
-        """Persist one immutable attempt identity before it becomes reviewable."""
+        """Persist one immutable attempt identity before it becomes reviewable.
+
+        Without a durable store (a supported degraded mode) the attempt stays reviewable in this
+        process only; after a restart it is rejected.
+        """
         if self._evidence_store is None:
-            raise CoderFailure(
-                "evidence_persistence_failed", "durable evidence store is unavailable for attempt attribution"
-            )
+            self.logger.warning("no durable store: attempt %s will not be reviewable after a restart", attempt_uid)
+            return
         try:
             await self._evidence_store.record_attempt_identity(
                 attempt_uid=attempt_uid,
@@ -3720,7 +3733,8 @@ class SddCoderEngine:
         expected = (ctx.worktree, task_id, backend, model)
         cached = self._feedback_sources.get(attempt_uid)
         if cached is not None:
-            if cached == expected:
+            feature_id = self._feedback_features.get(attempt_uid)
+            if cached == expected and (feature_id is None or feature_id == ctx.feature_id):
                 return
             raise CoderFailure(
                 "invalid_arguments",
@@ -3750,6 +3764,7 @@ class SddCoderEngine:
                     "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"
                 )
             self._feedback_sources[attempt_uid] = expected
+            self._feedback_features[attempt_uid] = ctx.feature_id
             return
 
         try:
@@ -3772,6 +3787,7 @@ class SddCoderEngine:
                 # Historical telemetry has no canonical worktree field. `_resolve_feature`
                 # and the task membership check above bind the request to this repository.
                 self._feedback_sources[attempt_uid] = expected
+                self._feedback_features[attempt_uid] = ctx.feature_id
                 return
         raise CoderFailure(
             "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"
@@ -5914,6 +5930,7 @@ class SddCoderEngine:
                 seat.backend,
                 record.resolved_model or record.model,
             )
+            self._feedback_features[attempt_uid] = ctx.feature_id
 
             # FEAT-1050 M5 (issue:b202be190a8b): register BEFORE any await; a cancel from here on keeps this record.
             self._latest_attempt[task.task_id] = record

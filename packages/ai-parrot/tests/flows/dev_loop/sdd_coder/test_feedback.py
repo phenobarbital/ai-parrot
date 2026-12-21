@@ -428,6 +428,63 @@ async def test_mcp_attempt_is_registered_before_identity_persistence(
     assert registered == [True]
 
 
+async def test_cached_attribution_rejects_another_feature(git_sandbox_feature: tuple, noop_probe: object) -> None:
+    """The in-memory fast path must not authorize a second feature indexed in the same worktree."""
+    worktree, _branch, base_path, index = git_sandbox_feature
+    other = json.loads(index.read_text(encoding="utf-8"))
+    other.update(feature="other", feature_id="FEAT-999")
+    (index.parent / "other.json").write_text(json.dumps(other), encoding="utf-8")
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+    review = CoderReview(
+        task_id=prep.task_id,
+        attempt_uid=prep.attempt_uid,
+        backend="native",
+        model=prep.model,
+        fix_commits=[],
+        review_evidence="Belongs to demo, not to other.",
+    )
+
+    with pytest.raises(CoderFailure, match="review must match"):
+        await engine.record_review("other", str(worktree), review)
+
+
+async def test_failed_identity_write_leaves_native_prepare_retryable(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write failure allocates nothing, so the same task can be prepared again."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-4000-8000-000000000081"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    assert engine._evidence_store is not None
+
+    async def _fail(**_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine._evidence_store, "record_attempt_identity", _fail)
+        with pytest.raises(CoderFailure, match="disk full"):
+            await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+    assert prep.attempt_uid
+
+
+async def test_native_prepare_works_without_durable_store(git_sandbox_feature: tuple, noop_probe: object) -> None:
+    """Degraded mode keeps dispatching; attribution is then in-process only."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    engine._evidence_store = None
+
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+
+    assert prep.attempt_uid in engine._feedback_sources
+
+
 async def test_durable_identity_conflicts_and_corruption_fail_closed(
     git_sandbox_feature: tuple, noop_probe: object
 ) -> None:
