@@ -1,10 +1,10 @@
 import type { AxiosInstance } from "axios";
 
-import { resolveAuthConfig } from "./config";
+import { fetchPublicAuthConfig, resolveAuthConfig } from "./config";
 import { createAuthCore, type AuthCore } from "./core";
 import { TrocAuthError, ApiError } from "./errors";
 import { createAuthHttp } from "./http";
-import type { AgentOptions, AuthCredentials, AuthMethod, AuthOptions } from "./types";
+import type { AgentOptions, AuthCredentials, AuthMethod, AuthOptions, ResolvedAuthConfig } from "./types";
 
 export interface ParrotAuthApi {
 	readonly version: string;
@@ -23,6 +23,7 @@ export interface ParrotAuthApi {
 
 const VERSION = "1.0.0";
 const API_PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const DISCOVERY_TIMEOUT_MS = 5_000;
 const installed = new WeakMap<object, ParrotAuthApi>();
 
 function scriptOptions(root: Window, script: HTMLScriptElement | null): AuthOptions {
@@ -52,6 +53,24 @@ function assertPathSegment(value: string, name: string): void {
 	if (!API_PATH_SEGMENT.test(value)) throw new ApiError("Authentication request failed.", `invalid_${name}`);
 }
 
+/** The deployment is only asked for what the page did not state: the methods or a device client. */
+function needsDiscovery(options: AuthOptions): boolean {
+	if (!options.methods) return true;
+	return options.deviceClientId === undefined && options.methods.some((method) => method !== "basic");
+}
+
+/** Resolve explicit options over the public deployment configuration; a failed discovery changes nothing. */
+async function discoverConfig(options: AuthOptions, explicit: ResolvedAuthConfig): Promise<ResolvedAuthConfig> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), DISCOVERY_TIMEOUT_MS);
+	try {
+		const defaults = await fetchPublicAuthConfig(explicit.apiBase, controller.signal);
+		return defaults ? resolveAuthConfig(options, defaults) : explicit;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 /** Install the single ParrotAuth object and its backwards-compatible TrocAuth alias. */
 export function installParrotAuth(root: Window, script: HTMLScriptElement | null): ParrotAuthApi {
 	const existing = installed.get(root);
@@ -61,20 +80,51 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 	let current: AuthCore | null = null;
 	let started = false;
 
-	// The core (and its panel) is built on first use, so configure() can still supply the bases.
-	function core(): AuthCore {
-		current ??= createAuthCore(resolveAuthConfig(options));
-		started = true;
+	let building: Promise<AuthCore> | null = null;
+
+	function build(config: ResolvedAuthConfig): AuthCore {
+		// Nothing usable (for example device-only and discovery failed): a later call retries.
+		if (!config.methods.length) throw new TrocAuthError("no_provider");
+		current = createAuthCore(config);
 		return current;
 	}
 
+	// The core (and its panel) is built on first use, so configure() can still supply the bases.
+	// Without anything to discover it is built at once, keeping the first ready() single-flight.
+	function withCore<T>(use: (core: AuthCore) => Promise<T>): Promise<T> {
+		if (current) return use(current);
+		if (!building) {
+			// An invalid configuration throws here and stays open to configure().
+			const explicit = resolveAuthConfig(options);
+			started = true;
+			if (!needsDiscovery(options)) return use(build(explicit));
+			building = discoverConfig(options, explicit)
+				.then(build)
+				.catch((error: unknown) => {
+					building = null;
+					started = false;
+					throw error;
+				});
+		}
+		return building.then(use);
+	}
+
 	const lazyCore: AuthCore = {
-		ready: () => core().ready(),
-		refresh: () => core().refresh(),
-		selectMethod: (method) => core().selectMethod(method),
-		signOut: async () => current?.signOut(),
+		ready: async () => withCore((core) => core.ready()),
+		refresh: async () => withCore((core) => core.refresh()),
+		selectMethod: async (method) => withCore((core) => core.selectMethod(method)),
+		signOut: async () => {
+			const built = current ?? (await building?.catch(() => null));
+			await built?.signOut();
+		},
 		current: () => current?.current() ?? null,
-		allowedOrigins: () => core().allowedOrigins(),
+		// The origins come from the explicit bases, which discovery never changes.
+		allowedOrigins: () => {
+			if (current) return current.allowedOrigins();
+			const config = resolveAuthConfig(options);
+			started = true;
+			return [...new Set([config.apiBase, config.agentApiBase].map((base) => new URL(base).origin))];
+		},
 	};
 	const http = createAuthHttp(lazyCore);
 

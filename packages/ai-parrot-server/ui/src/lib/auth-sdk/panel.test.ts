@@ -200,4 +200,58 @@ describe("Auth panel", () => {
     expect(shown("form.code")).toBe(false);
     expect($("#pa-status").textContent).toBe("Two-step verification is not available now. Try again later.");
   });
+
+  const PAIR = {
+    kind: "pair" as const,
+    userCode: "ABCD-EFGH",
+    verificationUrl: "https://login.example.test/login?user_code=ABCD-EFGH&provider=azure",
+    expiresAt: 1_800_000_300_000,
+  };
+
+  it("renders the pairing code with a safe link, a new code control and cancel", () => {
+    const { panel, onAction, $, shown, root } = mount();
+    panel.render(PAIR);
+    const link = $<HTMLAnchorElement>(".verify-link");
+    expect($(".user-code").textContent).toBe("ABCD-EFGH");
+    expect(link.href).toBe(PAIR.verificationUrl);
+    expect(link.target).toBe("_blank");
+    expect(link.rel).toBe("noopener noreferrer");
+    expect(root.activeElement).toBe(link);
+    expect(shown(".other-method")).toBe(false);
+
+    $<HTMLButtonElement>(".new-code").click();
+    expect(onAction).toHaveBeenLastCalledWith({ kind: "newCode" });
+    $<HTMLButtonElement>(".cancel-idle").click();
+    expect(onAction).toHaveBeenLastCalledWith({ kind: "cancel" });
+    expect($(".user-code").textContent).toBe("");
+    expect(link.hasAttribute("href")).toBe(false);
+  });
+
+  it("refuses an unsafe verification link", () => {
+    const { panel, $, shown } = mount();
+    for (const verificationUrl of ["javascript:alert(1)", "http://evil.example.test/", "https://a:b@example.test/"]) {
+      panel.render({ ...PAIR, verificationUrl });
+      expect(shown(".verify-link")).toBe(false);
+      expect($(".verify-link").hasAttribute("href")).toBe(false);
+    }
+  });
+
+  it("offers another method during pairing without ending it until one is picked", () => {
+    const { panel, onAction, $, shown } = mount();
+    panel.render({ ...PAIR, methods: ["basic", "azure", "adfs"] });
+    $<HTMLButtonElement>(".other-method").click();
+    expect(shown(".choose")).toBe(true);
+    expect(shown(".pair")).toBe(false);
+    expect(onAction).not.toHaveBeenCalled();
+    $<HTMLButtonElement>(".methods button[data-method=basic]").click();
+    expect(onAction).toHaveBeenLastCalledWith({ kind: "select", method: "basic" });
+  });
+
+  it("shows a new code control on a retryable error only", () => {
+    const { panel, shown } = mount();
+    panel.render({ kind: "error", message: "Denied." });
+    expect(shown(".new-code")).toBe(false);
+    panel.render({ kind: "error", message: "Denied.", canRetry: true });
+    expect(shown(".new-code")).toBe(true);
+  });
 });

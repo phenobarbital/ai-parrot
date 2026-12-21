@@ -1,5 +1,5 @@
 /**
- * FEAT-1069 M2 — accessible standalone C1 authentication panel (BasicAuth and MFA).
+ * FEAT-1069 M2/M5 — accessible standalone authentication panel (BasicAuth, MFA and device pairing).
  *
  * Ported from the FEAT-1130 Navigator sign-in panel (recovered from Navigator commit da4afef6a,
  * src/lib/troc-auth/standalone/panel.ts) and adapted to the AuthPanelState / AuthPanelAction contract in
@@ -52,6 +52,11 @@ const COPY = {
 	waiting: "Waiting for the sign-in to finish.",
 	unavailable: "Two-step verification is not available now. Try again later.",
 	failed: "Something went wrong. Try again.",
+	pairHelp: "Open the sign-in page and check that it shows this code.",
+	codeName: "Sign-in code",
+	verifyLink: "Open the sign-in page",
+	newCode: "Get a new code",
+	otherMethod: "Use another sign-in method",
 } as const;
 
 const TEMPLATE = `<style></style><div class="root">
@@ -77,7 +82,13 @@ const TEMPLATE = `<style></style><div class="root">
 <div class="links"></div>
 <button type="button" class="link cancel-code"></button>
 </form>
-<div class="idle" hidden><button type="button" class="link cancel-idle"></button></div>
+<div class="pair" hidden>
+<p class="pair-help"></p>
+<output class="user-code"></output>
+<a class="verify-link" target="_blank" rel="noopener noreferrer"></a>
+</div>
+<div class="idle" hidden><button type="button" class="primary new-code" hidden></button><button type="button" class="link cancel-idle"></button></div>
+<button type="button" class="link other-method" hidden></button>
 </section></div>`;
 
 const isMfaProvider = (value: string): value is MfaProvider =>
@@ -91,6 +102,18 @@ function firstProvider(preferred: string | null, offered: MfaProvider[]): MfaPro
 	const primary: MfaProvider =
 		preferred === "email" || (!offered.includes("totp") && offered.includes("email")) ? "email" : "totp";
 	return offered.includes(primary) ? primary : offered[0];
+}
+
+/** The verification page must be HTTPS (HTTP only on loopback, for development) and carry no userinfo. */
+function safeLink(value: string): string | null {
+	try {
+		const url = new URL(value);
+		const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+		const secure = url.protocol === "https:" || (url.protocol === "http:" && loopback);
+		return secure && !url.username && !url.password ? url.href : null;
+	} catch {
+		return null;
+	}
 }
 
 function queryDom(shadow: ShadowRoot) {
@@ -128,13 +151,19 @@ function queryDom(shadow: ShadowRoot) {
 		codeCancel: q<HTMLButtonElement>(".cancel-code"),
 		idle: q<HTMLElement>(".idle"),
 		idleCancel: q<HTMLButtonElement>(".cancel-idle"),
+		pair: q<HTMLElement>(".pair"),
+		pairHelp: q<HTMLElement>(".pair-help"),
+		userCode: q<HTMLOutputElement>(".user-code"),
+		verifyLink: q<HTMLAnchorElement>(".verify-link"),
+		newCode: q<HTMLButtonElement>(".new-code"),
+		otherMethod: q<HTMLButtonElement>(".other-method"),
 	};
 }
 
 /**
  * Mounts one closed Shadow DOM panel on document.body and returns its controller. Rendering follows the
- * state the core supplies; user actions (method choice, password, verification code, resend, cancel,
- * sign-out) go to onAction. Escape and the close button emit `cancel`, collapse the panel and return focus
+ * state the core supplies; user actions (method choice, password, verification code, resend, new device code,
+ * cancel, sign-out) go to onAction. Escape and the close button emit `cancel`, collapse the panel and return focus
  * to the element that had it before the panel opened.
  */
 export function mountAuthPanel(document: Document, onAction: (action: AuthPanelAction) => void): AuthPanel {
@@ -157,6 +186,11 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 	dom.codeCancel.textContent = COPY.cancel;
 	dom.idleCancel.textContent = COPY.cancel;
 	dom.chipOut.textContent = COPY.signOut;
+	dom.pairHelp.textContent = COPY.pairHelp;
+	dom.userCode.setAttribute("aria-label", COPY.codeName);
+	dom.verifyLink.textContent = COPY.verifyLink;
+	dom.newCode.textContent = COPY.newCode;
+	dom.otherMethod.textContent = COPY.otherMethod;
 	(document.body ?? document.documentElement).appendChild(host);
 
 	// One signal owns every listener this controller adds; destroy() aborts them all.
@@ -170,6 +204,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 	let challengeId: string | null = null;
 	let offered: MfaProvider[] = [];
 	let provider: MfaProvider = "totp";
+	let switchable: AuthMethod[] = [];
 
 	function emit(action: AuthPanelAction) {
 		if (!destroyed) onAction(action);
@@ -178,6 +213,12 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 	function clearSecrets() {
 		dom.pass.value = "";
 		dom.codeInput.value = "";
+	}
+
+	function clearPairing() {
+		dom.userCode.textContent = "";
+		dom.verifyLink.removeAttribute("href");
+		dom.verifyLink.hidden = true;
 	}
 
 	function enableAll() {
@@ -211,6 +252,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 	function collapse() {
 		if (destroyed) return;
 		clearSecrets();
+		clearPairing();
 		setStatus("", "error");
 		dom.dialog.hidden = true;
 		shownKind = null;
@@ -219,7 +261,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 	}
 
 	function focusables(): HTMLElement[] {
-		return Array.from(dom.dialog.querySelectorAll<HTMLElement>("button, input")).filter(
+		return Array.from(dom.dialog.querySelectorAll<HTMLElement>("button, input, a[href]")).filter(
 			(el) => !el.closest("[hidden]") && !(el as HTMLButtonElement).disabled,
 		);
 	}
@@ -249,6 +291,20 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 	on(dom.pwCancel, "click", () => collapse());
 	on(dom.codeCancel, "click", () => collapse());
 	on(dom.idleCancel, "click", () => collapse());
+	on(dom.newCode, "click", () => {
+		dom.newCode.disabled = true;
+		emit({ kind: "newCode" });
+	});
+	// Only shows the chooser; the current attempt ends when another method is picked.
+	on(dom.otherMethod, "click", () => {
+		clearSecrets();
+		const buttons = renderChoose(switchable);
+		for (const section of [dom.pw, dom.code, dom.pair, dom.idle, dom.otherMethod]) section.hidden = true;
+		dom.choose.hidden = false;
+		setStatus("", "info");
+		shownKind = "choose";
+		(buttons[0] ?? dom.close).focus();
+	});
 	on(dom.chipOut, "click", () => {
 		dom.chipOut.disabled = true;
 		emit({ kind: "signOut" });
@@ -359,6 +415,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 		if (destroyed) return;
 		// Every transition drops transient secrets and re-enables the buttons the core has not yet answered.
 		clearSecrets();
+		clearPairing();
 		enableAll();
 		if (state.kind === "signedIn") {
 			dom.chipText.textContent = state.message ?? COPY.signedIn;
@@ -403,7 +460,22 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 				}
 				break;
 			}
-			case "pair":
+			case "pair": {
+				tone = "info";
+				message = state.message ?? COPY.waiting;
+				dom.userCode.textContent = state.userCode;
+				const href = safeLink(state.verificationUrl);
+				if (href) {
+					dom.verifyLink.href = href;
+					dom.verifyLink.hidden = false;
+					focusTarget = dom.verifyLink;
+				} else {
+					tone = "error";
+					message = COPY.failed;
+					focusTarget = dom.idleCancel;
+				}
+				break;
+			}
 			case "waiting": {
 				tone = "info";
 				message = state.message ?? COPY.waiting;
@@ -423,6 +495,10 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 		dom.pw.hidden = shown !== "password";
 		dom.code.hidden = shown !== "mfa";
 		dom.idle.hidden = !(shown === "waiting" || shown === "pair" || shown === "error");
+		dom.pair.hidden = shown !== "pair";
+		dom.newCode.hidden = !(state.kind === "pair" || (state.kind === "error" && state.canRetry));
+		switchable = state.kind === "choose" ? [] : (state.methods ?? []);
+		dom.otherMethod.hidden = switchable.length < 2;
 		setStatus(message, tone);
 		if (wasHidden || shownKind !== shown) focusTarget.focus();
 		shownKind = shown;
@@ -433,6 +509,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 		destroy() {
 			if (destroyed) return;
 			clearSecrets();
+			clearPairing();
 			destroyed = true;
 			lifecycle.abort();
 			if (document.activeElement && host.contains(document.activeElement)) restoreFocus();

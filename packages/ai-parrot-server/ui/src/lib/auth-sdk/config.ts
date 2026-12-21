@@ -106,7 +106,7 @@ export function resolveAuthConfig(options: AuthOptions, defaults?: PublicAuthCon
 				options.deviceClientId ?? advertisedDevice?.clientId,
 				options.deviceScope ?? (options.deviceClientId === undefined ? advertisedDevice?.scope : undefined),
 			)
-		: advertisedDevice;
+		: advertisedDevice && normalizeDevice(advertisedDevice.clientId, advertisedDevice.scope);
 	if (!standaloneDevice) {
 		methods = methods.filter((m) => !C2_METHODS.includes(m));
 	}
