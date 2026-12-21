@@ -474,3 +474,48 @@ async def test_run_validation_rejects_foreign_task_id(
             timeout_seconds=5,
             request_id="req-brief-bad",
         )
+
+
+async def test_sandbox_runs_each_invocation_from_its_own_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every invocation is sandboxed from its own `cwd`, not the worktree root.
+
+    `protected_argv` turns the path it receives into bwrap's `--chdir`, which overrides the
+    subprocess `cwd`. Passing the worktree root ran a vitest invocation (`cwd` = the UI
+    package) from the repository root, where corepack resolved the wrong pnpm and vitest was
+    never found (no_report). Covers the first launch and the chained launches.
+    """
+    supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
+    (worktree / "packages" / "ui").mkdir(parents=True)
+    monkeypatch.setenv("SDD_TEST_REPORT_DIR", str(tmp_path / "reports"))
+    succeed = (sys.executable, "-c", "import sys; sys.exit(0)")
+    plan = ScopePlan(
+        tier="merge",
+        invocations=(
+            Invocation(distribution="root", argv=succeed, targets=()),
+            Invocation(distribution="admin-ui", argv=succeed, targets=(), cwd="packages/ui"),
+        ),
+        escalated=(),
+        core_hits=(),
+        skipped_escalations=(),
+        notes=(),
+    )
+    monkeypatch.setattr(background_module, "plan_tests", lambda **_: plan)
+    sandbox_cwds: list[Path] = []
+
+    def _recording_protected_argv(cwd: Path, argv: list[str]) -> list[str]:
+        sandbox_cwds.append(cwd)
+        return list(argv)
+
+    monkeypatch.setattr(background_module, "protected_argv", _recording_protected_argv)
+    execution_id = str(uuid.uuid4())
+    await supervisor.start(
+        feature="FEAT-902",
+        worktree=worktree,
+        execution_id=execution_id,
+        task_ids=["TASK-1"],
+        tier="merge",
+        timeout_seconds=15,
+        request_id="cwd-1",
+    )
+    await _settle(supervisor, execution_id, "cwd-1")
+    assert sandbox_cwds == [worktree, worktree / "packages" / "ui"]
