@@ -634,9 +634,7 @@ def main(argv: list[str] | None = None) -> int:
         run_cwd = worktree / invocation.cwd
         try:
             if adapter is not None:
-                result = _run_in_worktree(
-                    argv, worktree, cwd=run_cwd, capture_output=True, text=True, check=False
-                )
+                result = _run_in_worktree(argv, worktree, cwd=run_cwd, capture_output=True, text=True, check=False)
                 _echo_captured(result)
             else:
                 result = _run_in_worktree(argv, worktree, cwd=run_cwd)

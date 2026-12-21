@@ -583,9 +583,7 @@ def test_run_vitest_missing_binary_is_non_green(fixture_monorepo, monkeypatch, c
     assert "pnpm" not in captured.err
 
 
-def test_verdict_vitest_missing_binary_is_blocked_with_evidence(
-    fixture_monorepo, tmp_path, monkeypatch, capsys
-):
+def test_verdict_vitest_missing_binary_is_blocked_with_evidence(fixture_monorepo, tmp_path, monkeypatch, capsys):
     """Verdict mode preserves cwd, diagnostics, and evidence for a missing Vitest binary."""
     from scripts.sdd.select_tests import _load_kernel
 
