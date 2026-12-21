@@ -138,7 +138,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -149,8 +149,9 @@
       "parallelism_notes": "TASK-6711: consumes AuthCore current/ready/refresh and errors/protocol; TASK-6709: consumes AuthOptions, AuthCredentials and config defaults",
       "assigned_to": null,
       "started_at": "2026-12-21T18:42:27+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6712-auth-sdk-http-entry.md"
+      "completed_at": "2026-12-21T23:11:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6712-auth-sdk-http-entry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6713",
