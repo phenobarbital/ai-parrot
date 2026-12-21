@@ -118,5 +118,26 @@ describe("Auth HTTP", () => {
 		await expect(first.query("bad/path")).rejects.toMatchObject({ code: "invalid_slug" });
 		await expect(first.agent("hello", undefined, { agent: "bad/path" })).rejects.toMatchObject({ code: "invalid_agent" });
 	});
-});
 
+	it("agent posts query to the agent base of the grant", async () => {
+		const root = { location: { href: "https://page.example.test/", origin: "https://page.example.test" } };
+		const api = installParrotAuth(root as unknown as Window, null);
+		api.configure({ apiBase: "https://api.example.test", agentApiBase: "https://agent.example.test", agent: "analyst" });
+		const grant = { ...credentials, agent: { name: "analyst", api_base: "https://agent.example.test" } };
+		vi.spyOn(api, "ready").mockResolvedValue(grant);
+		const post = vi.spyOn(api.http, "post").mockResolvedValue({ data: "answer" });
+
+		await expect(api.agent("hello")).resolves.toBe("answer");
+		expect(post).toHaveBeenCalledWith(
+			"/api/v1/agents/chat/analyst",
+			{ query: "hello", context: undefined, session_id: undefined, output_mode: undefined },
+			{ baseURL: "https://agent.example.test" },
+		);
+	});
+
+	it("an offline copy installs without a base and accepts configure", () => {
+		const root = { location: { href: "file:///tmp/page.html", origin: "null" } };
+		const api = installParrotAuth(root as unknown as Window, null);
+		expect(() => api.configure({ apiBase: "https://api.example.test" })).not.toThrow();
+	});
+});

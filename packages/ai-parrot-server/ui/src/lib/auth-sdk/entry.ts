@@ -1,7 +1,7 @@
 import type { AxiosInstance } from "axios";
 
 import { resolveAuthConfig } from "./config";
-import { createAuthCore } from "./core";
+import { createAuthCore, type AuthCore } from "./core";
 import { TrocAuthError, ApiError } from "./errors";
 import { createAuthHttp } from "./http";
 import type { AgentOptions, AuthCredentials, AuthMethod, AuthOptions } from "./types";
@@ -26,7 +26,9 @@ const API_PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const installed = new WeakMap<object, ParrotAuthApi>();
 
 function scriptOptions(root: Window, script: HTMLScriptElement | null): AuthOptions {
-	const base = script?.src ? new URL(script.src, root.location.href).origin : root.location.origin;
+	const origin = script?.src ? new URL(script.src, root.location.href).origin : root.location.origin;
+	// An offline copy (file:, opaque origin) has no default base: the page must supply one.
+	const base = /^https?:/.test(origin) ? origin : undefined;
 	const value = (name: string): string | undefined => script?.dataset[name];
 	const methods = value("methods")
 		?.split(",")
@@ -56,21 +58,30 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 	if (existing) return existing;
 
 	let options = scriptOptions(root, script);
-	let config = resolveAuthConfig(options);
-	let core = createAuthCore(config);
-	let http = createAuthHttp(core);
+	let current: AuthCore | null = null;
 	let started = false;
+
+	// The core (and its panel) is built on first use, so configure() can still supply the bases.
+	function core(): AuthCore {
+		current ??= createAuthCore(resolveAuthConfig(options));
+		started = true;
+		return current;
+	}
+
+	const lazyCore: AuthCore = {
+		ready: () => core().ready(),
+		refresh: () => core().refresh(),
+		selectMethod: (method) => core().selectMethod(method),
+		signOut: async () => current?.signOut(),
+		current: () => current?.current() ?? null,
+		allowedOrigins: () => core().allowedOrigins(),
+	};
+	const http = createAuthHttp(lazyCore);
 
 	const api: ParrotAuthApi = {
 		version: VERSION,
-		ready: async () => {
-			started = true;
-			return core.ready();
-		},
-		refresh: async () => {
-			started = true;
-			return core.refresh();
-		},
+		ready: async () => lazyCore.ready(),
+		refresh: async () => lazyCore.refresh(),
 		getAccessToken: async () => (await api.ready()).token,
 		http,
 		query: async (slug, params) => {
@@ -82,30 +93,32 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 			if (typeof message !== "string" || !message.trim()) {
 				throw new ApiError("Authentication request failed.", "invalid_message");
 			}
-			const agent = agentOptions?.agent ?? config.agent;
+			// Reject a bad name before a sign-in is requested.
+			if (agentOptions?.agent) assertPathSegment(agentOptions.agent, "agent");
+			const grant = (await api.ready()).agent;
+			const agent = agentOptions?.agent ?? grant.name;
 			if (!agent) throw new ApiError("Authentication request failed.", "missing_agent");
 			assertPathSegment(agent, "agent");
-			const response = await http.post(`/api/v1/agents/chat/${encodeURIComponent(agent)}`, {
-				message,
-				context,
-				session_id: agentOptions?.session_id,
-				output_mode: agentOptions?.output_mode,
-			});
+			const response = await http.post(
+				`/api/v1/agents/chat/${encodeURIComponent(agent)}`,
+				{
+					query: message,
+					context,
+					session_id: agentOptions?.session_id,
+					output_mode: agentOptions?.output_mode,
+				},
+				{ baseURL: grant.api_base },
+			);
 			return response.data;
 		},
 		configure: (next) => {
-			if (started || core.current()) throw new TrocAuthError("provider_locked");
-			options = { ...options, ...next };
-			config = resolveAuthConfig(options);
-			core = createAuthCore(config);
-			http = createAuthHttp(core);
-			(api as { http: AxiosInstance }).http = http;
+			if (started) throw new TrocAuthError("provider_locked");
+			const merged = { ...options, ...next };
+			resolveAuthConfig(merged);
+			options = merged;
 		},
-		selectMethod: async (method) => {
-			started = true;
-			await core.selectMethod(method);
-		},
-		signOut: () => core.signOut(),
+		selectMethod: async (method) => lazyCore.selectMethod(method),
+		signOut: () => lazyCore.signOut(),
 		TrocAuthError,
 		ApiError,
 	};
@@ -116,3 +129,8 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 	return api;
 }
 
+
+// Loaded as a classic <script>: publish the API with that tag's data attributes.
+if (typeof document !== "undefined" && document.currentScript instanceof HTMLScriptElement) {
+	installParrotAuth(window, document.currentScript);
+}

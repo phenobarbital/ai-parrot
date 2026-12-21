@@ -73,6 +73,13 @@ export function createAuthHttp(core: AuthCore): AxiosInstance {
 	});
 
 	instance.interceptors.request.use(async (requestConfig) => {
+		// A foreign absolute URL is refused before it can start a sign-in.
+		const early = requestOrigin(requestConfig);
+		if (early && !core.allowedOrigins().includes(early)) {
+			throw new ApiError("Authentication request failed.", "origin_not_allowed", undefined, {
+				code: "origin_not_allowed",
+			});
+		}
 		const credentials = core.current() ?? (await core.ready());
 		if (!requestConfig.baseURL && credentials?.api_base) requestConfig.baseURL = credentials.api_base;
 		const origin = requestOrigin(requestConfig);
