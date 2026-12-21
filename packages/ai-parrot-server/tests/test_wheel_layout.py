@@ -80,6 +80,11 @@ class TestWheelContainsAdminUI:
         )
 
     @pytest.mark.wheel_build
+    def test_auth_sdk_asset_present(self, satellite_wheel_namelist):
+        """The wheel contains the standalone authentication SDK bundle."""
+        assert "parrot/server/ui/dist/parrot-auth.js" in satellite_wheel_namelist
+
+    @pytest.mark.wheel_build
     def test_dist_assets_present(self, satellite_wheel_namelist):
         """The wheel contains at least one built asset (JS/CSS bundle)."""
         assets = [n for n in satellite_wheel_namelist if n.startswith("parrot/server/ui/dist/ui/assets/")]

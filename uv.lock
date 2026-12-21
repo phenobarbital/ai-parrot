@@ -1000,7 +1000,7 @@ requires-dist = [
     { name = "navconfig", extras = ["default"], specifier = ">=2.5.2" },
     { name = "navigator-api", extras = ["google", "uvloop"], marker = "sys_platform != 'darwin' and sys_platform != 'win32'", specifier = ">=3.2.2" },
     { name = "navigator-api", extras = ["locale"], specifier = ">=3.2.2" },
-    { name = "navigator-auth", specifier = ">=0.28.8" },
+    { name = "navigator-auth", specifier = ">=0.29.6" },
     { name = "navigator-eventbus", specifier = ">=0.4.0" },
     { name = "navigator-eventbus", extras = ["grpc"], marker = "extra == 'grpc'" },
     { name = "navigator-session", specifier = ">=1.0.1" },
@@ -9948,7 +9948,7 @@ uvloop = [
 
 [[package]]
 name = "navigator-auth"
-version = "0.29.0"
+version = "0.29.8"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiogoogle" },
@@ -9971,11 +9971,11 @@ dependencies = [
     { name = "python-slugify" },
     { name = "rncryptor" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/82/07/a5f24b0b1805c9c96db78c7372ef93dbd93699aaaf112208a9924d72435f/navigator_auth-0.29.0.tar.gz", hash = "sha256:55335949e169fcf5340ed0039fc1caaca70d5a6a2c28288d0a57daae41aff443", size = 981973, upload-time = "2026-11-05T18:49:14.132Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3c/c5/07f4fb375ff72850dc2c907de448e6196bf91c1e7abf0ff24fb1665703f9/navigator_auth-0.29.8.tar.gz", hash = "sha256:1059da5065341dad5b3377145d88623cbf456ccdc997dc19f2f2e46ff35481be", size = 1345966, upload-time = "2026-12-21T01:47:34.819Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/66/0719d83c1b2374b7a8f408e86f5ff25e4a5a28c9641ae13ada7dde37fae0/navigator_auth-0.29.0-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:2d3d85389f6a2c9a1b95e791b996b2f3890949ed9da740a179f9cc7f034a451a", size = 2449305, upload-time = "2026-11-05T18:49:00.112Z" },
-    { url = "https://files.pythonhosted.org/packages/a2/73/ddf41c84f66b42f921000f9a1a023f1430e1ec9df5e80371389cd2eff9a7/navigator_auth-0.29.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:8d4fcdae3acbd8c6dcf7c5e663ba5d3994a18918f9dc71e7b5d80808aff17867", size = 2517682, upload-time = "2026-11-05T18:49:03.943Z" },
-    { url = "https://files.pythonhosted.org/packages/68/39/14382d1f25188db79291d695c30dedde47e2fc658ff22d0190bf18181786/navigator_auth-0.29.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:1a851fb43deb0e19dd2d2134ff31a99d225d793431297624a04f8f950937c85e", size = 2456957, upload-time = "2026-11-05T18:49:07.54Z" },
+    { url = "https://files.pythonhosted.org/packages/6a/9e/3a5251e3a8fe4f31632838247e24139c90506387d329ef0add8bd619fdd7/navigator_auth-0.29.8-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:a1609e381f2a9c27d7637f71a55fcb4b8d6bec7cc544a9f9fe7aa8822f65572a", size = 2595461, upload-time = "2026-12-21T01:47:21.408Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/a2/eff69927dcebbadae7b384814a69a45eec3584a631882a58829320340a9e/navigator_auth-0.29.8-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:462312fdcd60af0dd4a27d2932b7a77a8709177eb39b4d0b17320a2c16d1bd8d", size = 2664888, upload-time = "2026-12-21T01:47:25.266Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/f3/b616af93a86e3bd45089787b025b0ab21bf225c6d3a85441234834c5b404/navigator_auth-0.29.8-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:a5408f8d63df1400c140ba1e3f4fed0d8076183d94f4675fcbe6e95186c8af6d", size = 2603852, upload-time = "2026-12-21T01:47:28.972Z" },
 ]
 
 [package.optional-dependencies]
