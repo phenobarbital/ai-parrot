@@ -55,6 +55,7 @@ from .user_objects import UnknownDatasetContextError, UserObjectsHandler
 from .uploads import SafeUploadMixin
 from .scope import resolve_request_tenant, get_scope_resolver
 from .agent_rate_limit import enforce_agent_talk_rate_limit
+from .agenttalk_cors import AgentTalkCorsMixin
 from ..mcp.registry import get_factory_map as _get_factory_map
 from .mcp_persistence import MCPPersistenceService as _MCPPersistenceService
 from .toolkit_persistence import ToolkitConfigService
@@ -439,7 +440,7 @@ def _resume_session(agent: Any, authorized_bot: Any, session_id: str, user_id: s
 
 @is_authenticated()
 @user_session()
-class AgentTalk(SafeUploadMixin, BaseView):
+class AgentTalk(AgentTalkCorsMixin, SafeUploadMixin, BaseView):
     """
     AgentTalk Handler - Universal agent conversation interface.
 
