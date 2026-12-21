@@ -144,6 +144,16 @@ function categoryForErrorPayload(payload: Record<string, unknown>): AgentTalkErr
   return "server";
 }
 
+/** Settle with the host callback, or reject as soon as the turn is aborted (stop or silence timeout). */
+function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(abortFailure(signal, "", null));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 /** Build the abort failure for a signal, honouring a typed reason set by the caller (for example a timeout). */
 function abortFailure(signal: AbortSignal, partialText: string, turnId: string | null): AgentTalkError {
   const reason: unknown = signal.reason;
@@ -573,8 +583,9 @@ export async function sendAgentTalkTurn(
   if (options.getAccessToken !== undefined) {
     let token: string | null;
     try {
-      token = await options.getAccessToken();
+      token = await untilAborted(Promise.resolve(options.getAccessToken()), signal);
     } catch {
+      if (signal.aborted) throw abortFailure(signal, "", null);
       throw new AgentTalkError("unauthorized");
     }
     if (token !== null) {
@@ -603,7 +614,7 @@ export async function sendAgentTalkTurn(
 
   let response: Response;
   try {
-    response = await send(url, init);
+    response = await untilAborted(Promise.resolve(send(url, init)), signal);
   } catch (error) {
     if (signal.aborted) throw abortFailure(signal, "", null);
     if (error instanceof AgentTalkError) throw error;

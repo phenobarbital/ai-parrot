@@ -405,3 +405,24 @@ describe("AgentTalk transport: cancellation", () => {
     expect(error.category).toBe("timeout");
   });
 });
+
+describe("abort while a host callback is pending", () => {
+  const never = () => new Promise<never>(() => undefined);
+  const turn = { query: "q", session_id: "s", message_id: "m" };
+
+  it.each([
+    ["getAccessToken", { getAccessToken: never }],
+    ["request", { request: never }],
+  ])("settles when %s never resolves", async (_name, hooks) => {
+    const controller = new AbortController();
+    const pending = sendAgentTalkTurn(
+      { apiBase: "https://agents.example.com", agent: "analyst", ...hooks },
+      turn,
+      controller.signal,
+      () => undefined,
+      () => undefined,
+    );
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ category: "stopped" });
+  });
+});

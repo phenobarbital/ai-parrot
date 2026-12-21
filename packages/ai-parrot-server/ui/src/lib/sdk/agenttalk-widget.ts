@@ -777,6 +777,13 @@ class MountedWidget implements AgentTalkWidget {
     return bubble;
   }
 
+  /** Keep the log at the bottom while an answer grows, unless the reader has scrolled up. */
+  private followStream(render: () => void): void {
+    const atBottom = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 40;
+    render();
+    if (atBottom) this.log.scrollTop = this.log.scrollHeight;
+  }
+
   private appendNotice(text: string): void {
     this.log.append(element("div", "notice", text));
     this.log.scrollTop = this.log.scrollHeight;
@@ -825,7 +832,7 @@ class MountedWidget implements AgentTalkWidget {
     switch (event.type) {
       case "text":
         turn.text += event.text;
-        renderMarkdown(bubble, turn.text);
+        this.followStream(() => renderMarkdown(bubble, turn.text));
         break;
       case "tool":
         this.setStatus(toolStatus(event.status, event.name));
@@ -879,7 +886,8 @@ class MountedWidget implements AgentTalkWidget {
     bubble.removeAttribute("aria-busy");
     if (result !== null) {
       if (result.sessionId !== null) this.serverSessionId = result.sessionId;
-      renderMarkdown(bubble, result.text);
+      const answer = result.text;
+      this.followStream(() => renderMarkdown(bubble, answer));
       this.renderChips(result.suggestions);
       this.setStatus("Answer complete.");
     } else if (failure !== null) {
