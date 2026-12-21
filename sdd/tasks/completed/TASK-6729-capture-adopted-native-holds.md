@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1074 — Restart-safe native recovery and reviewed handoff routing
 **Spec**: `sdd/specs/sdd-coder-engine-fixes-8.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -106,3 +106,20 @@ Apply the changes in Scope at this anchor. Preserve current signatures and unrel
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_retry_native.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py -q`
+
+## Completion Note
+
+- Task: TASK-6729
+- Feature: sdd-coder-engine-fixes-8
+- Implementation SHA: 3e976100599f00a777da8de89ad2190ead81e130
+- Closed at (UTC): 2026-12-21T22:57:01+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| recovery | Attempts 1-2 (gpt-5.6-sol) were held by a host pytest that could not import pytest. Attempt 2 was adopted after review; attempt 1 was discarded as a duplicate. |
+| residual_risk | A concurrent second begin_execution during the first capture can omit that attempt from recovery_pending; a capture failure on one hold delays the remaining captures until retry. |
+| reuse | Reuses capture_attempt and RecoveryStore.reconstruct/release; no new helper. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 3 · Duration: n/a (native) · Tokens: n/a |
