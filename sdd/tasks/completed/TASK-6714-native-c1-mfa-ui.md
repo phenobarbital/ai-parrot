@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6713, TASK-6709
@@ -151,4 +151,16 @@ Anchor: `describe("Login", () => {` — `packages/ai-parrot-server/ui/src/pages/
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6714
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 666df73561b64743d405f4c3e14f1fe42a53e4b9
+- Closed at (UTC): 2026-12-21T23:03:48+00:00
+- Fix commits: 083a4fe10ccbdd9be5e1275c45f1dbde9faa3f8c
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 404s · Tokens: n/a |
+| validation_note | Task-tier green receipt covers the delivered code, before the review fix. Final HEAD 083a4fe1: merge tier vitest 23/23, outcome FAIL only for pytest targets that TASK-6715/6723 have yet to create; 53 auth/Login tests run by the reviewer. |
