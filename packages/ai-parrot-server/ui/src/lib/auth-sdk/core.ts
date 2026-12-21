@@ -61,6 +61,7 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 	let selected = config.method ?? (config.methods.includes("basic") ? "basic" : null);
 	let generation = 0;
 	let parentFlight: Promise<AuthCredentials> | null = null;
+	let cancelParent: (() => void) | null = null;
 	const panel = mountAuthPanel(document, (action) => {
 		void handlePanelAction(action);
 	});
@@ -76,6 +77,12 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 		current.controller.abort();
 		current.provider.cancel();
 		current.deferred.reject(reason);
+	}
+
+	/** Settles a pending parent handshake so that a late reply cannot publish credentials. */
+	function dropParentFlight(): void {
+		cancelParent?.();
+		parentFlight = null;
 	}
 
 	function credentialsFor(token: string, expiresAt: number | null, source: AuthCredentials["source"]): AuthCredentials {
@@ -105,7 +112,8 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 			method,
 			signal: controller.signal,
 			render: (state) => {
-				if (active?.generation === current.generation && !controller.signal.aborted) panel.render(state);
+				// Still the latest attempt: the provider renders `signedIn` after publish() has cleared `active`.
+				if (generation === current.generation && !controller.signal.aborted) panel.render(state);
 			},
 			publish: (token, expiresAt) => {
 				if (active?.generation !== current.generation || controller.signal.aborted || !token) return;
@@ -131,10 +139,12 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 	function parentHandshake(): Promise<AuthCredentials> {
 		const enabled = parentEnabled();
 		if (!enabled) return begin(selected ?? "basic");
-		parentFlight ??= new Promise<AuthCredentials>((resolve, reject) => {
+		if (parentFlight) return parentFlight;
+		const flight: Promise<AuthCredentials> = new Promise<AuthCredentials>((resolve, reject) => {
 			const finish = (result: () => void): void => {
 				clearTimeout(timer);
 				window.removeEventListener("message", onMessage);
+				cancelParent = null;
 				result();
 			};
 			const onMessage = (event: MessageEvent): void => {
@@ -170,12 +180,14 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 				});
 			};
 			const timer = setTimeout(() => finish(() => reject(new TrocAuthError("parent_timeout"))), PARENT_TIMEOUT_MS);
+			cancelParent = () => finish(() => reject(new TrocAuthError("cancelled")));
 			window.addEventListener("message", onMessage);
 			window.parent.postMessage({ type: AUTH_REQUEST, v: AUTH_PROTOCOL_VERSION, nonce: enabled.nonce }, enabled.origin);
 		}).finally(() => {
-			parentFlight = null;
+			if (parentFlight === flight) parentFlight = null;
 		});
-		return parentFlight;
+		parentFlight = flight;
+		return flight;
 	}
 
 	async function handlePanelAction(action: AuthPanelAction): Promise<void> {
@@ -191,12 +203,17 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 			await signOut();
 			return;
 		}
+		// After sign-out the password form is open without an attempt; submitting it starts one.
+		if (!active && action.kind === "password" && !parentEnabled()) {
+			void begin(selected ?? "basic").catch(() => undefined);
+		}
 		await active?.provider.handle(action);
 	}
 
 	async function selectMethod(method: AuthMethod): Promise<void> {
 		if (!config.methods.includes(method)) throw new TrocAuthError("unsupported_method");
 		cancelActive();
+		dropParentFlight();
 		clearCredentials();
 		try {
 			await passwordProvider.signOut();
@@ -208,10 +225,10 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 
 	async function signOut(): Promise<void> {
 		cancelActive();
-		parentFlight = null;
+		dropParentFlight();
 		clearCredentials();
 		await passwordProvider.signOut();
-		panel.render({ kind: "password" });
+		if (!active && !parentEnabled()) panel.render({ kind: "password" });
 	}
 
 	return {

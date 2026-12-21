@@ -181,4 +181,49 @@ describe("Auth core", () => {
 		fake.contexts[1].publish("token-two", null);
 		await expect(refresh).resolves.toMatchObject({ token: "token-two" });
 	});
+
+	it("renders signedIn after publish and accepts a password submit after sign-out", async () => {
+		const fake = provider();
+		seams.provider = fake.provider;
+		const core = createAuthCore(CONFIG);
+		const initial = core.ready();
+		fake.contexts[0].publish("token-one", null);
+		fake.contexts[0].render({ kind: "signedIn" });
+		await initial;
+		expect(seams.panelRender).toHaveBeenLastCalledWith({ kind: "signedIn" });
+
+		await core.signOut();
+		const submit: AuthPanelAction = { kind: "password", username: "u", password: "p" };
+		seams.action?.(submit);
+		await Promise.resolve();
+		expect(fake.start).toHaveBeenCalledTimes(2);
+		expect(fake.provider.handle).toHaveBeenCalledWith(submit);
+	});
+
+	it("sign-out cancels a pending parent handshake and ignores its late reply", async () => {
+		const fake = provider();
+		seams.provider = fake.provider;
+		const { parent, restore } = parentWindow();
+		(window as unknown as Record<string, unknown>)[AUTH_BOOT_GLOBAL] = { v: AUTH_PROTOCOL_VERSION, nonce: "nonce-3" };
+		const core = createAuthCore({ ...CONFIG, parentOrigin: "https://host.example.test" });
+		const ready = expect(core.ready()).rejects.toMatchObject({ code: "cancelled" });
+
+		await core.signOut();
+		await ready;
+		emit(
+			{
+				type: AUTH_TOKEN,
+				v: AUTH_PROTOCOL_VERSION,
+				nonce: "nonce-3",
+				token: "late-token",
+				token_type: "Bearer",
+				expires_at: null,
+				api_base: CONFIG.apiBase,
+				agent: { name: "analyst", api_base: CONFIG.agentApiBase },
+			},
+			parent,
+		);
+		expect(core.current()).toBeNull();
+		restore();
+	});
 });

@@ -14,7 +14,13 @@ const REFUSAL_MESSAGES: Record<string, string> = {
 	redirect: "The sign-in service returned an unexpected redirect.",
 	cancelled: "The sign-in request was cancelled.",
 	unknown: "The sign-in request could not be completed.",
+	insecure_base: "Sign-in requires HTTPS.",
 };
+
+/** Readable text for a refusal code; text that is not a known code is returned unchanged. */
+export function refusalText(reason: string): string {
+	return Object.hasOwn(REFUSAL_MESSAGES, reason) ? REFUSAL_MESSAGES[reason] : reason;
+}
 
 function refusalMessage(reason: string, attemptsRemaining?: number): string {
 	const message = REFUSAL_MESSAGES[reason] ?? REFUSAL_MESSAGES.unknown;
