@@ -7,6 +7,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Removed
+- **Flowtask integration moved to the flowtask package.** `parrot_tools.flowtask.FlowtaskToolkit` (#2455) and
+  `parrot.interfaces.FlowtaskInterface` now live in flowtask as `flowtask.parrot.tools.FlowtaskToolkit` and
+  `flowtask.parrot.interfaces.FlowtaskInterface`, with no shims left behind. The `ai-parrot[flowtask]` and
+  `ai-parrot-tools[flowtask]` extras are gone, and `ai-parrot[all]`, `ai-parrot-tools[all]` and
+  `ai-parrot-tools[studio]` no longer install flowtask. The workspace overrides that existed only for flowtask's
+  pins (`pgvector`, `uvloop`, `zeep`, `ortools`, `blinker`, `asyncssh`) are dropped too, so the workspace now
+  resolves `pgvector` to 0.4.1, the version asyncdb and `ai-parrot-embeddings[pgvector]` already pin.
+  `make install-all` no longer passes `--no-extra liveavatar-voice`, an extra that no longer exists.
+
 ---
 
 ## [3.1.0] — 2026-12-20 — Semantic data access, Landlock-confined REPL workers, leaner agent-server startup
