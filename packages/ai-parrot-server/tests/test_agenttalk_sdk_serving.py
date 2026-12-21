@@ -8,7 +8,6 @@ import pytest
 from aiohttp import web
 from parrot.server.ui import serving
 
-
 SDK_ROUTE = "/sdk/agenttalk/v1/agenttalk.js"
 
 
