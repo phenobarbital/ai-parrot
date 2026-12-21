@@ -242,4 +242,5 @@ Implement only declared files. Run validation commands using the worktree source
 **Post-review correction** (after the feature code review): `e6b85ce6c4` requires a `blocked` verdict before the engine
 treats a Vitest environment error as terminal, and keeps the Vitest note in mixed-run diagnostics. Merge-tier validation
 passed on that commit. Feedback: `coder-feedback:16f3a82493b8ff767c8d180c`.
-Deferred: `issue:7e3359535102` (major), `issue:56726cdc4a7b`, `issue:0d5fe4a7c9b3` (minor).
+`97ae19dde6` then fixed `issue:7e3359535102` (major): a binary resolving outside the worktree is never run and reports
+`environment_error`; close that issue once merged. Deferred: `issue:56726cdc4a7b`, `issue:0d5fe4a7c9b3` (minor).
