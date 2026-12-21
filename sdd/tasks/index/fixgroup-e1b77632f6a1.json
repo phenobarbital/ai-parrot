@@ -1,0 +1,51 @@
+{
+  "feature": "fixgroup-e1b77632f6a1",
+  "feature_id": "FEAT-1075",
+  "spec": "sdd/specs/fixgroup-e1b77632f6a1.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-21T22:52:18.385133+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_feedback.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:0f200f94b32cf1617ad1bd755662532f887a74c2fc84b0bd72b27bf333b8c55f"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6735",
+      "slug": "durable-attempt-attribution",
+      "title": "Durable attempt attribution for reviews and feedback",
+      "feature_id": "FEAT-1075",
+      "feature": "fixgroup-e1b77632f6a1",
+      "spec": "sdd/specs/fixgroup-e1b77632f6a1.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single task owns engine, evidence, telemetry and feedback regression tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6735-durable-attempt-attribution.md"
+    }
+  ]
+}
