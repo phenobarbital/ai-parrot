@@ -26,6 +26,7 @@ from parrot.sdd.scripts.closeout_hooks_config import (
     HooksConfig,
     HooksConfigError,
     load_hooks,
+    with_default_hooks,
 )
 
 EXIT_OK, EXIT_BLOCKING, EXIT_USAGE, EXIT_PENDING = 0, 1, 2, 3
@@ -320,7 +321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             context = HookContext.model_validate_json(args.context.read_text(encoding="utf-8"))
             if args.dry_run:
                 context = context.model_copy(update={"dry_run": True})
-            outcome = run_event(args.event, context, load_hooks(args.root), args.context)
+            outcome = run_event(args.event, context, with_default_hooks(load_hooks(args.root)), args.context)
     except (HooksConfigError, OSError, ValidationError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_USAGE

@@ -7,6 +7,12 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+- **`/sdd-done` blocks a push that would publish a credential.** Every `pre_pr` run now starts with a blocking
+  `secret-leaks` hook (`parrot sdd closeout check-secrets`) that compares each commit to be pushed with the values in
+  the primary checkout's `env/`, and prints setting names only. It needs no configuration; a `pre_pr` hook named
+  `secret-leaks` in `.parrot/sdd_hooks.toml` replaces or disables it.
+
 ### Removed
 - **Flowtask integration moved to the flowtask package.** `parrot_tools.flowtask.FlowtaskToolkit` (#2455) and
   `parrot.interfaces.FlowtaskInterface` now live in flowtask as `flowtask.parrot.tools.FlowtaskToolkit` and
