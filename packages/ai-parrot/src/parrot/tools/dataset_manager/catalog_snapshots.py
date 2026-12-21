@@ -13,8 +13,9 @@ import hashlib
 import json
 import logging
 import math
+import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
@@ -22,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from parrot.datacatalog.caller import CallerScope
 from parrot.datacatalog.models import Confidentiality
+from parrot.tools.dataset_manager.config import CATALOG_NAME_PATTERN
 
 if TYPE_CHECKING:
     from parrot.tools.dataset_manager.tool import DatasetManager
@@ -42,6 +44,24 @@ class DatasetCachePolicy(BaseModel):
     stale_if_error: bool = True
     max_stale_seconds: int = Field(default=3600, ge=0)
     source_revisions: dict[str, str] = Field(default_factory=dict)
+    exclude_entries: frozenset[str] = Field(default_factory=frozenset)
+    """Catalog entry names excluded from shared snapshots; sessions fetch them lazily.
+
+    Borrowers must declare the same set as the owner.
+    """
+
+    @field_validator("exclude_entries")
+    @classmethod
+    def _validate_exclude_entries(cls, value: frozenset[str]) -> frozenset[str]:
+        """Validate catalog names and retain an immutable set.
+
+        Raises:
+            ValueError: If an entry name fails the catalog name pattern.
+        """
+        for name in sorted(value):
+            if re.fullmatch(CATALOG_NAME_PATTERN, name) is None:
+                raise ValueError(f"Invalid catalog entry name in exclude_entries: {name!r}")
+        return frozenset(value)
 
     @field_validator("source_revisions")
     @classmethod
@@ -189,7 +209,10 @@ class CatalogSnapshotCache:
         return catalog
 
     def _eligible_descriptors(self, view: Any, grant: Any) -> dict[str, tuple[dict[str, Any], str, str | None]]:
-        """Keep allowlisted public query_slug descriptors with a representable identity."""
+        """Keep allowlisted public query_slug descriptors with a representable identity.
+
+        Excluded catalog names are skipped and any obsolete record is withdrawn by refresh.
+        """
         eligible: dict[str, tuple[dict[str, Any], str, str | None]] = {}
         for resolved in view.entries:
             entry = resolved.entry
@@ -200,6 +223,8 @@ class CatalogSnapshotCache:
                 continue
             if not _jsonable(payload.permanent_filter or {}):
                 continue  # unrepresentable identities bypass sharing
+            if entry.name in self.policy.exclude_entries:
+                continue
             entry_id = entry.entry_id or f"name:{entry.name}"
             revision = self.policy.source_revisions.get(entry_id)
             if entry_id in self.policy.source_revisions and revision is None:

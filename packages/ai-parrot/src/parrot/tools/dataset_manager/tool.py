@@ -3754,7 +3754,8 @@ class DatasetManager(AbstractToolkit):
         The identity is derived from the bound source and the catalog entry id recorded at
         replay time — never from client-supplied names or metadata. Returns None (fail
         closed) for governed, masked, private, user-added, refresh-bound or unregistered
-        entries, and for any identity the cache did not publish.
+        entries, for any identity the cache did not publish, and for entries excluded
+        by this manager's trusted policy.
 
         Args:
             name: The exposed dataset name.
@@ -3783,6 +3784,8 @@ class DatasetManager(AbstractToolkit):
         # therefore never adopts the republished version.
         policy = self.dataset_cache_policy
         if policy is None:
+            return None
+        if stored.name in policy.exclude_entries:
             return None
         revision = policy.source_revisions.get(entry_id)
         if entry_id in policy.source_revisions and revision is None:

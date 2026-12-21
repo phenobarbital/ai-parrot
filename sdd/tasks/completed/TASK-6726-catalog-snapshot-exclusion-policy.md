@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1072 — Catalog Snapshot Exclusions
 **Spec**: `sdd/specs/catalog-snapshot-exclusions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -268,9 +268,16 @@ Run the two inserted tests and the existing file; no new fixtures.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
-**Deviations from spec**:
+- Task: TASK-6726
+- Feature: catalog-snapshot-exclusions
+- Implementation SHA: 63ebb1e4b3d82d1808907c19d91a5f3438fb85cf
+- Closed at (UTC): 2026-12-21T22:12:41+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Added DatasetCachePolicy.exclude_entries, its validator and the publisher skip. Also passed the required frame_safe field in the existing test_policy_and_stale_limits (outside the blueprint, same listed file). Lint: 1 residual finding reported, not fixed. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 276s · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1072 — Catalog Snapshot Exclusions
 **Spec**: `sdd/specs/catalog-snapshot-exclusions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6726
@@ -286,9 +286,15 @@ Run both new regression tests and their existing file suites. The feature tier a
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
-**Deviations from spec**:
+- Task: TASK-6727
+- Feature: catalog-snapshot-exclusions
+- Implementation SHA: 89f0cb255decc018cea41b6bc0fb8560ca96a70d
+- Closed at (UTC): 2026-12-21T22:20:51+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 248s · Tokens: n/a |
