@@ -781,6 +781,8 @@ class SddCoderEngine:
         # "pending/running/unknown de validaciones admitidas bloquean checkpoint
         # y cleanup de su worktree").
         self._validation_handles: Dict[str, Set[str]] = {}
+        # attempt_uid -> gate runs that ended in a runner environment error; versions the next request id.
+        self._gate_env_reruns: Dict[str, int] = {}
         # The durable evidence store is ALWAYS bound when a durable root resolves:
         # the FEAT-584 worker protocol unconditionally requests `compact` views,
         # records native observations and persists review checkpoints, and spec R3
@@ -1724,6 +1726,46 @@ class SddCoderEngine:
             self, ctx, task.task_id, path=path, attempt_uid=attempt_uid, execution_id=execution_id
         )
 
+    async def _require_validation_runner(
+        self, ctx: _FeatureCtx, task_ids: List[str], execution_id: Optional[str]
+    ) -> None:
+        """Refuse dispatch when the tasks declare pytest commands and no pytest launcher starts.
+
+        Raises:
+            CoderFailure: ``validation_runner_unavailable``, before any seat, worktree or job is touched.
+        """
+        supervisor = self._validation_supervisor
+        if supervisor is None or execution_id is None:
+            return
+        try:
+            declares_pytest = await asyncio.to_thread(
+                supervisor.declares_pytest,
+                Path(ctx.index_path),
+                Path(ctx.worktree),
+                task_ids,
+            )
+        except ValueError:
+            self.logger.warning(
+                "could not preflight pytest launcher for %s because the task index is malformed",
+                ", ".join(task_ids),
+                exc_info=True,
+            )
+            return
+        if not declares_pytest:
+            return
+        launcher, diagnostic = await supervisor.resolve_pytest_launcher()
+        if launcher is None:
+            raise CoderFailure(
+                "validation_runner_unavailable",
+                f"pytest validation runner unavailable: {diagnostic}; repair the runner on the host and dispatch again",
+                diagnostic=diagnostic,
+            )
+
+    @staticmethod
+    def _runner_environment_error(verdict: ValidationVerdict) -> bool:
+        """Return whether a runner could not start, which says nothing about the delivered code."""
+        return any(runner.status == "environment_error" for runner in verdict.runners)
+
     async def _task_tier_gate(
         self,
         ctx: _FeatureCtx,
@@ -1763,6 +1805,9 @@ class SddCoderEngine:
         _rc, _head, _err = await _git("rev-parse", "HEAD", cwd=path)
         _sha = _head.strip()[:12] if _rc == 0 else ""
         request_id = f"gate-{attempt_uid}-{_sha}" if _sha else f"gate-{attempt_uid}"
+        rerun = self._gate_env_reruns.get(attempt_uid, 0)
+        if rerun:
+            request_id = f"{request_id}-r{rerun}"
         try:
             registration = await self._validation_supervisor.start(
                 feature=ctx.feature,
@@ -1782,7 +1827,12 @@ class SddCoderEngine:
             # instant as the children it is waiting on and report a timeout they were about to beat
             # (issue:3edabb9b953e).
             wait_s = max(1, timeout_s - _GATE_WAIT_MARGIN_S)
-            return await self._validation_supervisor.wait_verdict(execution_id, registration.handle, wait_s)
+            verdict = await self._validation_supervisor.wait_verdict(execution_id, registration.handle, wait_s)
+            if self._runner_environment_error(verdict):
+                self._gate_env_reruns[attempt_uid] = rerun + 1
+            else:
+                self._gate_env_reruns.pop(attempt_uid, None)
+            return verdict
         except asyncio.TimeoutError as exc:
             status, note = "timed_out", str(exc) or f"gate exceeded {timeout_s}s"
         except Exception as exc:  # noqa: BLE001 -- a broken gate fails closed, never merges unvalidated
@@ -3197,6 +3247,8 @@ class SddCoderEngine:
         assessment = await self._assessment_for(ctx, planned, planned.task_file, execution_id=execution_id)
         assessment_id = assessment.assessment_id
 
+        await self._require_validation_runner(ctx, [task_id], execution_id)
+
         seat = next(seat for seat in self.roster.seats if seat.label == planned.seat_label)
         seat = await self._reviewed_seat(ctx, planned, seat, pool, execution_id)
         if assessment.classification in ("complex", "unknown"):
@@ -4356,11 +4408,8 @@ class SddCoderEngine:
             execution_id=resolved_execution_id,
         )
         if verdict.status != "passed":
-            vitest_environment_error = any(
-                runner.runner == "vitest" and runner.status == "environment_error" for runner in verdict.runners
-            )
-            # A timed_out verdict keeps its repair path even when Vitest also failed to start.
-            if verdict.status == "blocked" and vitest_environment_error:
+            # A timed_out verdict keeps its repair path even when a runner also failed to start.
+            if verdict.status == "blocked" and self._runner_environment_error(verdict):
                 diagnostics = self._gate_diagnostics(verdict)
                 if verdict.failures and verdict.notes:
                     diagnostics = f"{diagnostics}; {'; '.join(verdict.notes)}"
@@ -7032,6 +7081,7 @@ class SddCoderEngine:
 
         # Whole-chunk contract admission BEFORE any job/worktree/seat is touched.
         await self._admit_contract(ctx, [(tid, first[tid].task_file) for tid in task_ids], execution_id=execution_id)
+        await self._require_validation_runner(ctx, task_ids, execution_id)
 
         # FEAT-559: Use execution pool's seats when available
         if pool is not None:
