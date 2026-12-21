@@ -45,7 +45,7 @@ AI-Parrot has its own native `/login` and `/admin` UI and a working authenticate
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:e39f50487eadd1e5a0c18d60759e878d03af4f055013b24ed172a1a4e1911693 evaluation_digest=sha256:4c0cc4e0df8a79a1986dc32d2d9c90294b8e0d784c96fe6d3fdb067886ae03e5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8a5f66e48b579abfb583ee8d370acfc8a047823f6b960e8b434cca8f93318ba7 evaluation_digest=sha256:0f3b023e5b0e20f14b3d48a13dbc6d089f24c98bc60b44e61e8591f91707cebb rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -432,6 +432,9 @@ runners:
   tests:
   - packages/ai-parrot-server/tests/test_auth_sdk_serving.py
   - packages/ai-parrot-server/tests/test_admin_ui_serving.py
+  - packages/ai-parrot-server/tests/test_wheel_layout.py::TestWheelContainsAdminUI::test_auth_sdk_asset_present
+  - packages/ai-parrot-server/tests/e2e/test_auth_sdk.py::test_auth_sdk_local_and_embedded
+  - packages/ai-parrot-server/tests/e2e/test_auth_sdk.py::test_auth_sdk_native_login
   markers: none
 - kind: vitest
   cwd: packages/ai-parrot-server/ui
@@ -451,9 +454,9 @@ runners:
 - kind: parrot-e2e
   plan: sdd/state/FEAT-1069/e2e-plan.md
 
-New test paths created before feature validation. At task tier use relevant task tests; plan runner merge/feature only. Run pnpm build then existing wheel layout suite with wheel-build opt-in as documented in its fixture. Include negative CORS/authorization cases in deterministic tests. Store logs per project convention.
-
 ### Test Data / Fixtures
+
+New test paths created before feature validation. At task tier use relevant task tests; plan runner merge/feature only. Run pnpm build then existing wheel layout suite with wheel-build opt-in as documented in its fixture. Include negative CORS/authorization cases in deterministic tests. Store logs per project convention.
 
 Fixed fake public client IDs and scopes, deterministic user profile/challenge/code, fake clock/RNG where appropriate and independently configured HTTP fixture origins. Real browser file and iframe tests allow only controlled cookie-less API CORS; verify absence of API calls for invalid config. Provider callback fixture may simulate upstream identity journey while actual installed navigator-auth behavior is covered by upstream tests and authorized live deployment checks. No external tenant credentials in test artifacts.
 
@@ -614,7 +617,7 @@ No new dependencies. Use actual released navigator-auth API and relevant upstrea
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:e39f50487eadd1e5a0c18d60759e878d03af4f055013b24ed172a1a4e1911693 evaluation_digest=sha256:4c0cc4e0df8a79a1986dc32d2d9c90294b8e0d784c96fe6d3fdb067886ae03e5 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:8a5f66e48b579abfb583ee8d370acfc8a047823f6b960e8b434cca8f93318ba7 evaluation_digest=sha256:0f3b023e5b0e20f14b3d48a13dbc6d089f24c98bc60b44e61e8591f91707cebb rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -672,10 +675,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/standalone-html-auth-sdk.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:4c0cc4e0df8a79a1986dc32d2d9c90294b8e0d784c96fe6d3fdb067886ae03e5",
+  "evaluation_digest": "sha256:0f3b023e5b0e20f14b3d48a13dbc6d089f24c98bc60b44e61e8591f91707cebb",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:e39f50487eadd1e5a0c18d60759e878d03af4f055013b24ed172a1a4e1911693",
+  "input_digest": "sha256:8a5f66e48b579abfb583ee8d370acfc8a047823f6b960e8b434cca8f93318ba7",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
