@@ -878,8 +878,18 @@ class SddCoderEngine:
         )
         for uid, rec in adopted.items():
             entry = self._recovery_meta_from_hold(uid, rec, execution_id, canonical)
-            if uid not in self._recovery_meta and entry is not None:
-                self._recovery_meta[uid] = entry
+            if uid in self._recovery_meta or entry is None:
+                continue
+            self._recovery_meta[uid] = entry
+            if not rec.get("snapshot_digest"):
+                try:
+                    snapshot = await self.capture_attempt(uid)
+                except CoderFailure:
+                    self._recovery_meta.pop(uid, None)
+                    raise
+                if snapshot.empty and snapshot.complete:
+                    await self._recovery.release(uid)
+                    self._recovery_meta.pop(uid, None)
         pending = sorted(await self._recovery.pending_attempts())
         return view.model_copy(update={"recovery_pending": pending}) if pending else view
 

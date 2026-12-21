@@ -854,6 +854,92 @@ async def test_reconstruct_adopts_only_owned_inactive_holds(tmp_path: Path) -> N
     assert await fresh.reconstruct(OWNER, active_tasks=set(), worktree="/elsewhere") == {}
 
 
+async def test_begin_execution_captures_uncaptured_adopted_native_hold(
+    git_sandbox_feature, noop_probe, monkeypatch
+) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _native_engine(base_path, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", EXEC_ID)
+    source = Path(prep.worktree_path)
+    (source / "pkg/t1.py").write_text("# recovered\n")
+
+    restarted = _native_engine(base_path, noop_probe)
+    view = await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    assert view.recovery_pending == [prep.attempt_uid]
+    items, last = await _read_pages(restarted, worktree, prep)
+    assert {(item["path"], item["layer"]) for item in items} == {("pkg/t1.py", "untracked")}
+    digest = last["snapshot_digest"]
+    assert digest and source.is_dir() and (source / "pkg/t1.py").read_text() == "# recovered\n"
+
+    repeated = await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    assert repeated.recovery_pending == [prep.attempt_uid]
+    assert (await restarted._recovery.inventory())[prep.attempt_uid]["snapshot_digest"] == digest
+
+    restarted_again = _native_engine(base_path, noop_probe)
+
+    async def _unexpected_capture(_attempt_uid: str) -> RecoverySnapshot:
+        raise AssertionError("an existing immutable snapshot must not be captured again")
+
+    monkeypatch.setattr(restarted_again, "capture_attempt", _unexpected_capture)
+    replay = await restarted_again.begin_execution("demo", str(worktree), EXEC_ID)
+    assert replay.recovery_pending == [prep.attempt_uid]
+    items, last = await _read_pages(restarted_again, worktree, prep)
+    resolution = _decision(items, last, "adopted-native-review", {"pkg/t1.py"}).model_copy(
+        update={"decision": "repair"}
+    )
+    await restarted_again.resolve_recovery("demo", str(worktree), prep.task_id, EXEC_ID, prep.attempt_uid, resolution)
+    repair = await restarted_again.prepare_native("demo", str(worktree), prep.task_id, EXEC_ID)
+    assert Path(repair.worktree_path, "pkg/t1.py").read_text() == "# recovered\n"
+    assert "read every page" in repair.validation_verdict
+
+
+async def test_begin_execution_does_not_capture_live_native_hold(git_sandbox_feature, noop_probe, monkeypatch) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _native_engine(base_path, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", EXEC_ID)
+    Path(prep.worktree_path, "pkg/t1.py").write_text("# still live\n")
+
+    async def _unexpected_capture(_attempt_uid: str) -> RecoverySnapshot:
+        raise AssertionError("ordinary resume must not capture a live native attempt")
+
+    monkeypatch.setattr(engine, "capture_attempt", _unexpected_capture)
+    view = await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    assert prep.attempt_uid not in view.recovery_pending
+    assert not (await engine._recovery.inventory())[prep.attempt_uid]["snapshot_digest"]
+
+
+async def test_adopted_native_capture_failure_is_retryable(git_sandbox_feature, noop_probe, monkeypatch) -> None:
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _native_engine(base_path, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", EXEC_ID)
+    source = Path(prep.worktree_path)
+    (source / "pkg/t1.py").write_text("# retry me\n")
+
+    restarted = _native_engine(base_path, noop_probe)
+    capture = restarted._recovery.capture
+
+    async def _fail_capture(**_kwargs) -> RecoverySnapshot:
+        raise RecoveryCaptureError("temporary capture failure")
+
+    monkeypatch.setattr(restarted._recovery, "capture", _fail_capture)
+    with pytest.raises(CoderFailure) as raised:
+        await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    assert raised.value.code == "recovery_capture_failed"
+    assert "temporary capture failure" in raised.value.message
+    assert prep.attempt_uid not in restarted._recovery_meta
+    record = (await restarted._recovery.inventory())[prep.attempt_uid]
+    assert record["state"] == "held" and not record["snapshot_digest"]
+    assert source.is_dir() and (source / "pkg/t1.py").read_text() == "# retry me\n"
+
+    monkeypatch.setattr(restarted._recovery, "capture", capture)
+    retried = await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    assert retried.recovery_pending == [prep.attempt_uid]
+    assert (await restarted._recovery.inventory())[prep.attempt_uid]["snapshot_digest"]
+
+
 async def test_cleanup_gate_serializes_with_resolution_and_purges_after_removal(tmp_path: Path) -> None:
     store = await _captured(tmp_path)
     items, last = await _read_all(store)
