@@ -246,7 +246,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -256,8 +256,9 @@
       "parallelism_notes": "TASK-6716: consumes setup_auth_sdk(app) from serving.py and exact mount tests",
       "assigned_to": null,
       "started_at": "2026-12-21T18:42:27+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6717-auth-sdk-manager-wiring.md"
+      "completed_at": "2026-12-21T23:49:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6717-auth-sdk-manager-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6718",

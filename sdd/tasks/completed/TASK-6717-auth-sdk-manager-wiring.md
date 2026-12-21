@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6716
@@ -110,4 +110,17 @@ setup_admin_ui(self.app)
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6717
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: f947618d3a784364bdb3e810049dfbd62b520588
+- Closed at (UTC): 2026-12-21T23:49:43+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 0 |
+| recovery_note | Attempts 1 and 2 were held: the task named a test node without its class, so pytest exited 4. Contract fixed; a2 adopted, a1 discarded. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 · Duration: 483s · Tokens: n/a |
+| validation_note | Task tier green. Merge tier FAIL only for the two e2e scenarios TASK-6723 creates. |
