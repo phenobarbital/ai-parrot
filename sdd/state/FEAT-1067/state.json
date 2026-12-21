@@ -3,7 +3,7 @@
   "feat_id": "FEAT-1067",
   "feature_slug": "standalone-html-auth-sdk",
   "started_at": "2026-12-21T16:06:49Z",
-  "updated_at": "2026-12-21T16:12:30.501856+00:00",
+  "updated_at": "2026-12-21T16:21:04.625312+00:00",
   "source": {
     "kind": "inline",
     "jira_key": null,
@@ -21,12 +21,12 @@
     },
     "plan": {
       "status": "completed",
-      "queries_total": 9,
+      "queries_total": 10,
       "plan_path": "sdd/state/FEAT-1067/research_plan.json"
     },
     "research": {
       "status": "completed",
-      "queries_executed": 9,
+      "queries_executed": 10,
       "queries_skipped": 0,
       "depth_reached": 0,
       "files_read": 35,
@@ -44,16 +44,16 @@
       "status": "completed",
       "synthesis_path": "sdd/state/FEAT-1067/synthesis.json",
       "overall_confidence": "medium",
-      "claims_total": 5,
-      "claims_high_conf": 3,
+      "claims_total": 7,
+      "claims_high_conf": 5,
       "claims_medium_conf": 2,
       "claims_low_conf": 0,
       "unknowns_count": 0
     },
     "qa": {
       "status": "completed",
-      "questions_total": 2,
-      "questions_answered": 2,
+      "questions_total": 3,
+      "questions_answered": 3,
       "skipped_reason": null
     },
     "output": {

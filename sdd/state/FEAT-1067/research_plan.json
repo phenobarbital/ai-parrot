@@ -130,6 +130,19 @@
       "params": {
         "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/src/lib/troc-auth/core.ts"
       }
+    },
+    {
+      "id": "Q010",
+      "intent": "Verify Azure/ADFS federated Device Flow and record existing AgentTalk access",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/backends/oauth2/backend.py",
+        "related_paths": [
+          "/home/jesuslara/proyectos/navigator-auth/sdd/specs/oauth2-federated-device-authorization.spec.md",
+          "sdd/state/FEAT-1067/source.md"
+        ]
+      }
     }
   ]
 }

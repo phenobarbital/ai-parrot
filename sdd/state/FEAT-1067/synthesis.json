@@ -381,6 +381,15 @@
       "evidence": [
         "F009"
       ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/backends/oauth2/backend.py",
+      "symbol": "_start_device_upstream_login",
+      "lines": "1399-1437",
+      "role": "Federated device pairing callback continuation",
+      "evidence": [
+        "F010"
+      ]
     }
   ],
   "constraints": [
@@ -426,6 +435,13 @@
         "F009"
       ],
       "implication": "Use explicit method selection, validate parent origin/source/nonce, and test sandbox/opaque-origin contexts."
+    },
+    {
+      "statement": "C2 includes Azure and ADFS via navigator-auth federated device login; preserve current local HTML AgentTalk token access.",
+      "evidence": [
+        "F010"
+      ],
+      "implication": "Reuse registered federated callbacks and explicit device consent, expose enabled providers, collect bearer via existing polling, and regression-test both provider selections and current AgentTalk behavior."
     }
   ],
   "investigation": null,
@@ -516,13 +532,32 @@
     },
     {
       "id": "C5",
-      "statement": "Standalone file:// and cross-origin AgentTalk access require live verification of CORS, token audience and authorization.",
+      "statement": "AgentTalk access after SDK migration requires CORS and authorization regression coverage.",
       "evidence": [
         "F006",
-        "F008"
+        "F008",
+        "F010"
       ],
       "confidence": "medium",
-      "reasoning": "Upstream protocol is documented; no live deployment exercised."
+      "reasoning": "User confirms the current HTML works; the migrated SDK still needs regression coverage."
+    },
+    {
+      "id": "C6",
+      "statement": "navigator-auth supports Azure and ADFS device callback continuation.",
+      "evidence": [
+        "F010"
+      ],
+      "confidence": "high",
+      "reasoning": "Verified dispatch and device continuation implementation and upstream spec."
+    },
+    {
+      "id": "C7",
+      "statement": "The current local HTML accepts device-flow Bearers through AgentTalk.",
+      "evidence": [
+        "F010"
+      ],
+      "confidence": "high",
+      "reasoning": "Explicit user confirmation, without independent execution."
     }
   ],
   "unknowns": [],
@@ -541,10 +576,11 @@
       "F006",
       "F007",
       "F008",
-      "F009"
+      "F009",
+      "F010"
     ],
     "findings_unused": [],
-    "notes": "Static research. User confirmed one SDK for embedded HTML; affirmative response interpreted as accepting native initiation and approval. Formal contracts remain for spec."
+    "notes": "Static research. User confirmed one SDK for embedded HTML; affirmative response interpreted as accepting native initiation and approval. Formal contracts remain for spec. User explicitly expanded C2 to Azure and ADFS and confirmed existing local HTML AgentTalk token access."
   },
   "resolved_questions": [
     {
@@ -573,6 +609,12 @@
       ],
       "ask_user": true,
       "answer": "si, la idea es un unico SDK con los metodos y que un usuario pueda meter en un html embebido",
+      "resolved": true
+    },
+    {
+      "id": "U3",
+      "question": "Should C2 explicitly offer Azure and ADFS?",
+      "answer": "Perfecto, ampliar C2 para incorporar Microsoft ADFS y Microsoft Azure, la ultima parte (\"la aceptaci\u00f3n de esos tokens por AgentTalk desde un HTML local real\") ya est\u00e1 confirmada en el html.",
       "resolved": true
     }
   ]

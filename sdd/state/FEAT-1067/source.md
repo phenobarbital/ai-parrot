@@ -10,3 +10,7 @@ Pues han cometido un error garrafal, y he tomado una decisión, vamos a mudar es
 ## User confirmation — 2026-12-21
 
 si, la idea es un unico SDK con los metodos y que un usuario pueda meter en un html embebido
+
+## Federated SSO scope confirmation — 2026-12-21
+
+Perfecto, ampliar C2 para incorporar Microsoft ADFS y Microsoft Azure, la ultima parte ("la aceptación de esos tokens por AgentTalk desde un HTML local real") ya está confirmada en el html.
