@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6713, TASK-6718
@@ -138,4 +138,16 @@ Anchor: `describe("AuthStore", () => {` — `packages/ai-parrot-server/ui/src/li
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6720
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 2745ba4d2a376e6fc71a54f3f1ac17400cc39eb9
+- Closed at (UTC): 2026-12-21T23:51:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 199s · Tokens: n/a |
+| validation_note | Task tier green. Merge tier vitest passes; FAIL only for the two e2e scenarios TASK-6723 creates. |
