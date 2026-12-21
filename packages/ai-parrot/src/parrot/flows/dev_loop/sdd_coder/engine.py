@@ -3753,9 +3753,7 @@ class SddCoderEngine:
             return
 
         try:
-            row = await asyncio.to_thread(
-                read_attempt_usage, self._evidence_store.root, ctx.feature_id, attempt_uid
-            )
+            row = await asyncio.to_thread(read_attempt_usage, self._evidence_store.root, ctx.feature_id, attempt_uid)
         except (OSError, ValueError):
             raise CoderFailure(
                 "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"

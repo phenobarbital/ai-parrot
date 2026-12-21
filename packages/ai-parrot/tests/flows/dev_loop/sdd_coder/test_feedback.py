@@ -338,9 +338,7 @@ async def test_record_review_publishes_review_artifact(git_sandbox_feature: tupl
     assert artifact.feature_slug == "demo"
 
 
-async def test_restart_authenticates_native_review_and_feedback(
-    git_sandbox_feature: tuple, noop_probe: object
-) -> None:
+async def test_restart_authenticates_native_review_and_feedback(git_sandbox_feature: tuple, noop_probe: object) -> None:
     """Durable attribution survives restart and does not bind review to the delivery execution."""
     worktree, _branch, base_path, _index = git_sandbox_feature
     roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
@@ -370,14 +368,10 @@ async def test_restart_authenticates_native_review_and_feedback(
     assert feedback_receipt.feedback_id.startswith("coder-feedback:")
 
 
-async def test_restart_authenticates_mcp_actual_model_review(
-    git_sandbox_feature: tuple, noop_probe: object
-) -> None:
+async def test_restart_authenticates_mcp_actual_model_review(git_sandbox_feature: tuple, noop_probe: object) -> None:
     """Settled MCP identity uses the actual model and survives a new engine instance."""
     worktree, _branch, base_path, _index = git_sandbox_feature
-    roster = RosterConfig(
-        seats=[RosterSeat(label="q", backend="nova", model="qwen")], feedback={"enabled": False}
-    )
+    roster = RosterConfig(seats=[RosterSeat(label="q", backend="nova", model="qwen")], feedback={"enabled": False})
     delivery = SddCoderEngine(
         roster=roster,
         probe=noop_probe,
@@ -475,9 +469,7 @@ async def test_historical_telemetry_authenticates_only_exact_unambiguous_identit
 
     restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
     with pytest.raises(CoderFailure, match="review must match"):
-        await restarted.record_review(
-            "demo", str(worktree), review.model_copy(update={"model": "configured-model"})
-        )
+        await restarted.record_review("demo", str(worktree), review.model_copy(update={"model": "configured-model"}))
 
 
 @pytest.mark.parametrize(
