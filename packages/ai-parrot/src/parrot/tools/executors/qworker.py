@@ -6,8 +6,7 @@ Two transports are supported, picked at construction:
   HTTP endpoint via ``Qclient.run()`` when the optional ``qworker`` /
   ``qclient`` package is installed, otherwise via an aiohttp client
   that follows the same conventions used elsewhere in the repo
-  (``parrot/integrations/telegram/auth.py`` and
-  ``parrot/interfaces/flowtask.py``).
+  (``parrot/integrations/telegram/auth.py``).
 * ``transport="redis"`` — publishes the envelope to a Redis Stream
   (``parrot:tool_tasks``) and blocks reading from a result stream
   (``parrot:tool_results``). Mirrors the pattern in
