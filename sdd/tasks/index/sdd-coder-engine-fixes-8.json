@@ -19,7 +19,14 @@
           "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
           "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
           "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py",
-          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool_encapsulation.py"
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool_encapsulation.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_validation.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_contract.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_task_tier.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_mcp.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_task_tier_end_to_end.py"
         ],
         "settings": {
           "markers": ""
@@ -31,7 +38,7 @@
         ]
       }
     ],
-    "digest": "sha256:2bf6a89c18d7391960e58631f8dd63432ba4c92cf92656c616c3244dbeb83223"
+    "digest": "sha256:a14c852367c2510ad0cd4cd123daf70d5bc34887abe037e2014dbbcec4479077"
   },
   "tasks": [
     {
@@ -91,6 +98,45 @@
       "started_at": null,
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6731-bind-reviewed-routing-policy.md"
+    },
+    {
+      "id": "TASK-6732",
+      "slug": "launch-validation-with-working-pytest",
+      "title": "Launch validation through a pytest that starts",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Only task that modifies sdd_coder/background.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6732-launch-validation-with-working-pytest.md"
+    },
+    {
+      "id": "TASK-6733",
+      "slug": "runner-failure-is-infrastructure",
+      "title": "Treat an unstartable test runner as infrastructure, not a red delivery",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6731",
+        "TASK-6732"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6731 also modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py; calls resolve_pytest_launcher and declares_pytest from TASK-6732 (packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/background.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6733-runner-failure-is-infrastructure.md"
     }
   ]
 }
