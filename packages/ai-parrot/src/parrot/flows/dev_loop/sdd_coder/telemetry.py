@@ -9,6 +9,7 @@ timings ONLY — never prompt text, tool arguments or exception messages
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -115,6 +116,48 @@ def feature_file_name(feature_id: str) -> str:
     if not _SAFE_FEATURE_ID.match(feature_id or ""):
         raise ValueError(f"unsafe feature_id for a filename: {feature_id!r}")
     return f"{feature_id}.jsonl"
+
+
+def read_attempt_usage(root: str | Path, feature_id: str, attempt_uid: str) -> AttemptUsageRow | None:
+    """Read one unambiguous typed attempt row from a feature telemetry file.
+
+    The caller runs this blocking, streaming lookup through ``asyncio.to_thread``.
+    Duplicate identical rows are tolerated, while malformed or conflicting rows
+    fail closed rather than authorizing from ambiguous historical evidence.
+    """
+    if not isinstance(attempt_uid, str) or not (8 <= len(attempt_uid) <= 64):
+        raise ValueError(f"invalid attempt_uid for telemetry lookup: {attempt_uid!r}")
+    path = Path(root) / feature_file_name(feature_id)
+    if not path.exists():
+        return None
+
+    match: AttemptUsageRow | None = None
+    with path.open("rb") as stream:
+        for line_number, raw_line in enumerate(stream, start=1):
+            if len(raw_line) > MAX_LINE_BYTES:
+                raise ValueError(f"oversized telemetry row at {path}:{line_number}")
+            try:
+                payload = json.loads(raw_line)
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"invalid telemetry JSON at {path}:{line_number}: {exc}") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"telemetry row at {path}:{line_number} is not an object")
+            if payload.get("kind") != "attempt":
+                continue
+            try:
+                row = AttemptUsageRow.model_validate(payload)
+            except ValueError as exc:
+                raise ValueError(f"invalid attempt telemetry at {path}:{line_number}: {exc}") from exc
+            if row.feature_id != feature_id:
+                raise ValueError(
+                    f"telemetry feature mismatch at {path}:{line_number}: {row.feature_id!r} != {feature_id!r}"
+                )
+            if row.attempt_uid != attempt_uid:
+                continue
+            if match is not None and row != match:
+                raise ValueError(f"conflicting telemetry rows for attempt_uid {attempt_uid!r}")
+            match = row
+    return match
 
 
 def resolve_durable_root(configured: Optional[str], *, worktree_base_path: str) -> Path:
