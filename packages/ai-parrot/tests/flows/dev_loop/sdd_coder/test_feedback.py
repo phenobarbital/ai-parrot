@@ -399,6 +399,35 @@ async def test_restart_authenticates_mcp_actual_model_review(git_sandbox_feature
     assert receipt.review_ref is not None
 
 
+async def test_mcp_attempt_is_registered_before_identity_persistence(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel during the durable write must still find the attempt record (FEAT-1050 M5)."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="q", backend="nova", model="qwen")], feedback={"enabled": False})
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_builder_factory({}),
+    )
+    registered: list[bool] = []
+    persist = engine._persist_attempt_identity
+
+    async def _spy(*args: object, **kwargs: object) -> None:
+        latest = engine._latest_attempt.get(kwargs["task_id"])
+        registered.append(latest is not None and latest.attempt_uid == kwargs["attempt_uid"])
+        await persist(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_persist_attempt_identity", _spy)
+    execution_id = "550e0000-0000-4000-8000-000000000080"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
+    await engine.wait(job.job_id, 10)
+
+    assert registered == [True]
+
+
 async def test_durable_identity_conflicts_and_corruption_fail_closed(
     git_sandbox_feature: tuple, noop_probe: object
 ) -> None:

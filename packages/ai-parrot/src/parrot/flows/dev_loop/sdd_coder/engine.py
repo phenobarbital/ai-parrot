@@ -5908,31 +5908,33 @@ class SddCoderEngine:
             # FEAT-1047: stamp the score identity snapshotted at launch before the telemetry write.
             record = self._with_score_snapshot(record, attempt_uid)
 
-            feedback_source = (
+            self._feedback_sources[attempt_uid] = (
                 ctx.worktree,
                 task.task_id,
                 seat.backend,
                 record.resolved_model or record.model,
             )
-            try:
-                await self._persist_attempt_identity(
-                    ctx,
-                    attempt_uid=attempt_uid,
-                    task_id=task.task_id,
-                    backend=seat.backend,
-                    model=record.resolved_model or record.model,
-                    execution_id=execution_id,
-                )
-            except CoderFailure:
-                # The provider already delivered. Preserve that delivery and its
-                # in-process review path while making the durability loss visible.
-                self.logger.error("attempt identity persistence failed for %s", attempt_uid, exc_info=True)
-            self._feedback_sources[attempt_uid] = feedback_source
 
             # FEAT-1050 M5 (issue:b202be190a8b): register BEFORE any await; a cancel from here on keeps this record.
             self._latest_attempt[task.task_id] = record
             if attempts_log is not None:
                 attempts_log.append(record)
+            try:
+                # Shielded: a cancel must not lose the durable attribution of a finished delivery.
+                await self._shielded(
+                    self._persist_attempt_identity(
+                        ctx,
+                        attempt_uid=attempt_uid,
+                        task_id=task.task_id,
+                        backend=seat.backend,
+                        model=record.resolved_model or record.model,
+                        execution_id=execution_id,
+                    )
+                )
+            except CoderFailure:
+                # The provider already delivered. Preserve that delivery and its
+                # in-process review path while making the durability loss visible.
+                self.logger.error("attempt identity persistence failed for %s", attempt_uid, exc_info=True)
             settling = True
             await self._shielded(
                 self._settle_attempt(
