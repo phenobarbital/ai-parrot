@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgentTalk SDK example</title>
+</head>
+<body>
+  <h1>AgentTalk standalone SDK</h1>
+  <p>Use the external button or the default edge toolbar to open the same conversation.</p>
+
+  <label for="agent">Agent</label>
+  <input id="agent" value="analyst" autocomplete="off">
+  <label for="base">API base</label>
+  <input id="base" autocomplete="url">
+  <label for="context">Reporting context</label>
+  <input id="context" value="Current month" autocomplete="off">
+  <button id="ask" type="button">Ask the analyst</button>
+  <button id="teardown" type="button">Destroy widget</button>
+
+  <h2>Independent host Markdown</h2>
+  <div id="agent-answer"></div>
+  <p id="host-status" role="status" aria-live="polite"></p>
+
+  <script src="/sdk/agenttalk/v1/agenttalk.js"></script>
+  <script>
+    const answer = document.getElementById("agent-answer");
+    const status = document.getElementById("host-status");
+    const agentInput = document.getElementById("agent");
+    const baseInput = document.getElementById("base");
+    const contextInput = document.getElementById("context");
+    const askButton = document.getElementById("ask");
+    const teardownButton = document.getElementById("teardown");
+
+    // This host render is deliberately before create(): it needs no widget,
+    // network request, authentication, or additional stylesheet.
+    answer.innerHTML = ParrotAgentTalk.markdownToHtml(
+      "## Summary\n\n- **42** completed visits\n- [View the report](https://example.test/report)"
+    );
+
+    // An empty API base means the page origin. The value is shown as a hint, not written into the input.
+    baseInput.placeholder = window.location.origin;
+
+    let widget = null;
+
+    function setControls(live) {
+      askButton.disabled = !live;
+      teardownButton.disabled = !live;
+      askButton.setAttribute("aria-expanded", "false");
+    }
+
+    function destroyWidget() {
+      if (widget === null) return;
+      const current = widget;
+      widget = null;
+      current.destroy();
+    }
+
+    // Recreates the widget from the current agent and API base inputs.
+    function mountWidget() {
+      destroyWidget();
+      const agent = agentInput.value.trim() || "analyst";
+      const apiBase = baseInput.value.trim() || window.location.origin;
+      let next = null;
+      try {
+        next = ParrotAgentTalk.create({
+          apiBase,
+          agent,
+          title: "Ask the analyst",
+          welcome: "Ask a question about the current report.",
+          toolbar: true,
+          getContext: () => ({ text: `Reporting context: ${contextInput.value}` }),
+          onOpenChange: (open) => {
+            askButton.setAttribute("aria-expanded", String(open));
+          }
+        });
+
+        // Same-origin cookie sessions need no auth callback. For a cross-origin
+        // deployment, provide either getAccessToken (from the host auth SDK) or a
+        // request(url, init) bridge; do not put credentials in this example.
+        // getAccessToken: () => hostAuth.getAccessToken(),
+        // request: (url, init) => hostAuth.fetch(url, init),
+
+        next.addAction({
+          id: "context-note",
+          label: "Show context",
+          icon: "ⓘ",
+          onClick: () => {
+            status.textContent = `Current context: ${contextInput.value}`;
+          }
+        });
+
+        next.addPanel({
+          id: "report-context",
+          label: "Report context",
+          icon: "☷",
+          render: (container) => {
+            const heading = document.createElement("strong");
+            heading.textContent = "Live report context";
+            const value = document.createElement("p");
+            const syncContext = () => {
+              value.textContent = contextInput.value;
+            };
+            syncContext();
+            contextInput.addEventListener("input", syncContext);
+            container.append(heading, value);
+            return () => {
+              contextInput.removeEventListener("input", syncContext);
+              status.textContent = "Report context panel closed.";
+            };
+          }
+        });
+      } catch (error) {
+        if (next !== null) next.destroy();
+        widget = null;
+        setControls(false);
+        const reason = error instanceof Error ? error.message : "invalid configuration";
+        status.textContent = `AgentTalk is not started: ${reason}`;
+        return;
+      }
+
+      widget = next;
+      setControls(true);
+      status.textContent = `AgentTalk ready for agent "${agent}".`;
+    }
+
+    askButton.addEventListener("click", () => {
+      if (widget !== null) widget.open();
+    });
+
+    teardownButton.addEventListener("click", () => {
+      destroyWidget();
+      setControls(false);
+      status.textContent = "AgentTalk widget destroyed.";
+    });
+
+    agentInput.addEventListener("change", mountWidget);
+    baseInput.addEventListener("change", mountWidget);
+
+    mountWidget();
+  </script>
+</body>
+</html>
