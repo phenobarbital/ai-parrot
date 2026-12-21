@@ -1,0 +1,54 @@
+{
+  "feature": "runners-vitest-fixes",
+  "feature_id": "FEAT-1071",
+  "spec": "sdd/specs/runners-vitest-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-21T19:00:00Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/test_scope/test_runner_vitest.py",
+          "packages/ai-parrot/tests/flows/dev_loop/test_scope/test_verdict.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py",
+          "tests/sdd_scripts/test_select_tests.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:3d6eecec7a3d065a619db1d2b5b7160d2049e5d5c811903b8b769ca97f9f3f45"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6725",
+      "slug": "vitest-worktree-validation",
+      "title": "Vitest worktree validation without implicit installation",
+      "feature_id": "FEAT-1071",
+      "feature": "runners-vitest-fixes",
+      "spec": "sdd/specs/runners-vitest-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single end-to-end delivery of runner status and its consumer, with independent test fixtures.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6725-vitest-worktree-validation.md"
+    }
+  ]
+}
