@@ -5,6 +5,7 @@ import { AUTH_BOOT_GLOBAL, AUTH_DENIED, AUTH_PROTOCOL_VERSION, AUTH_REQUEST, AUT
 const seams = vi.hoisted(() => ({
 	action: null as ((action: AuthPanelAction) => void) | null,
 	provider: null as AuthProvider | null,
+	device: null as (() => AuthProvider | null) | null,
 	panelRender: vi.fn(),
 	panelDestroy: vi.fn(),
 }));
@@ -20,7 +21,12 @@ vi.mock("./password-provider", () => ({
 	createPasswordProvider: vi.fn(() => seams.provider),
 }));
 
+vi.mock("./device-provider", () => ({
+	createDeviceProvider: vi.fn(() => seams.device?.()),
+}));
+
 import { createAuthCore } from "./core";
+import { installParrotAuth } from "./entry";
 
 const CONFIG: ResolvedAuthConfig = {
 	apiBase: "https://api.example.test",
@@ -64,6 +70,7 @@ function emit(data: unknown, parent: object, origin = "https://host.example.test
 beforeEach(() => {
 	seams.action = null;
 	seams.provider = null;
+	seams.device = null;
 	seams.panelRender.mockReset();
 	seams.panelDestroy.mockReset();
 	delete (window as unknown as Record<string, unknown>)[AUTH_BOOT_GLOBAL];
@@ -72,6 +79,7 @@ beforeEach(() => {
 afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
 	delete (window as unknown as Record<string, unknown>)[AUTH_BOOT_GLOBAL];
 });
 
@@ -225,5 +233,144 @@ describe("Auth core", () => {
 		);
 		expect(core.current()).toBeNull();
 		restore();
+	});
+});
+
+const C2_CONFIG: ResolvedAuthConfig = {
+	...CONFIG,
+	methods: ["basic", "device", "azure"],
+	method: null,
+	standaloneDevice: { clientId: "client", scope: "read" },
+};
+
+function bothProviders(): { basic: ReturnType<typeof provider>; device: ReturnType<typeof provider> } {
+	const basic = provider();
+	const device = provider();
+	seams.provider = basic.provider;
+	seams.device = () => device.provider;
+	return { basic, device };
+}
+
+const inSeconds = (seconds: number): number => Date.now() + seconds * 1000;
+
+describe("Auth core with C1 and C2", () => {
+	it("offers the chooser and settles its waiters with the chosen method", async () => {
+		const { basic, device } = bothProviders();
+		const core = createAuthCore(C2_CONFIG);
+		const ready = core.ready();
+
+		expect(core.ready()).toBe(ready);
+		expect(seams.panelRender).toHaveBeenLastCalledWith({ kind: "choose", methods: C2_CONFIG.methods });
+		expect(basic.start).not.toHaveBeenCalled();
+		seams.action?.({ kind: "select", method: "azure" });
+		expect(device.contexts[0].method).toBe("azure");
+		device.contexts[0].publish("azure-token", null);
+		await expect(ready).resolves.toMatchObject({ token: "azure-token" });
+	});
+
+	it("switching cancels the active pairing, discards its late success and keeps C1 available", async () => {
+		const { basic, device } = bothProviders();
+		const core = createAuthCore({ ...C2_CONFIG, method: "device" });
+		const first = expect(core.ready()).rejects.toMatchObject({ code: "cancelled" });
+		const pairing = device.contexts[0];
+
+		await core.selectMethod("basic");
+		await first;
+		expect(pairing.signal.aborted).toBe(true);
+		expect(device.provider.cancel).toHaveBeenCalled();
+		expect(device.provider.signOut).toHaveBeenCalledTimes(1);
+		pairing.publish("stale", null);
+		expect(core.current()).toBeNull();
+
+		const next = core.ready();
+		expect(basic.start).toHaveBeenCalledTimes(1);
+		basic.contexts[0].publish("password-token", null);
+		await expect(next).resolves.toMatchObject({ token: "password-token" });
+		expect(device.start).toHaveBeenCalledTimes(1);
+	});
+
+	it("renews device credentials before they expire, once", async () => {
+		const { device } = bothProviders();
+		const core = createAuthCore({ ...C2_CONFIG, method: "device" });
+		const initial = core.ready();
+		device.contexts[0].publish("old", inSeconds(20));
+		await initial;
+
+		expect(core.current()).toBeNull();
+		const first = core.ready();
+		expect(core.ready()).toBe(first);
+		expect(device.reauthenticate).toHaveBeenCalledTimes(1);
+		device.contexts[1].publish("new", inSeconds(3600));
+		await expect(first).resolves.toMatchObject({ token: "new" });
+		expect(core.current()?.token).toBe("new");
+	});
+
+	it("keeps a still-valid token when the early renewal fails", async () => {
+		const { device } = bothProviders();
+		const core = createAuthCore({ ...C2_CONFIG, method: "device" });
+		const initial = core.ready();
+		device.contexts[0].publish("old", inSeconds(20));
+		await initial;
+		device.reauthenticate.mockImplementationOnce(async (context: ProviderContext) => {
+			context.render({ kind: "error", message: "renewal failed" });
+			throw new Error("network");
+		});
+
+		await expect(core.ready()).resolves.toMatchObject({ token: "old" });
+		expect(core.current()?.token).toBe("old");
+		expect(seams.panelRender).toHaveBeenLastCalledWith({ kind: "signedIn" });
+		expect(device.reauthenticate).toHaveBeenCalledTimes(1);
+	});
+
+	it("never returns expired password credentials", async () => {
+		const { basic } = bothProviders();
+		const core = createAuthCore(CONFIG);
+		const initial = core.ready();
+		basic.contexts[0].publish("old", inSeconds(20));
+		await initial;
+		await expect(core.ready()).resolves.toMatchObject({ token: "old" });
+
+		vi.spyOn(Date, "now").mockReturnValue(inSeconds(60));
+		expect(core.current()).toBeNull();
+		const renewed = core.ready();
+		expect(basic.reauthenticate).toHaveBeenCalledTimes(1);
+		basic.contexts[1].publish("new", null);
+		await expect(renewed).resolves.toMatchObject({ token: "new" });
+	});
+
+	it("a failed pairing offers a new code, which starts a fresh attempt", async () => {
+		const { device } = bothProviders();
+		device.start.mockImplementationOnce(async (context: ProviderContext) => {
+			context.render({ kind: "error", message: "denied" });
+			throw new Error("denied");
+		});
+		const core = createAuthCore({ ...C2_CONFIG, method: "device" });
+
+		await expect(core.ready()).rejects.toMatchObject({ code: "unauthorized" });
+		expect(seams.panelRender).toHaveBeenLastCalledWith({
+			kind: "error",
+			message: "denied",
+			methods: C2_CONFIG.methods,
+			canRetry: true,
+		});
+		seams.action?.({ kind: "newCode" });
+		expect(device.start).toHaveBeenCalledTimes(2);
+	});
+
+	it("the script API enables device sign-in from the deployment configuration", async () => {
+		const { device } = bothProviders();
+		const fetchMock = vi.fn(async () =>
+			Response.json({ methods: ["device"], standaloneDevice: { clientId: "client", scope: "read" } }),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		const root = { location: { href: "https://api.example.test/", origin: "https://api.example.test" } };
+		const api = installParrotAuth(root as unknown as Window, null);
+		const ready = api.ready();
+
+		await vi.waitFor(() => expect(device.start).toHaveBeenCalledTimes(1));
+		expect(() => api.configure({ agent: "late" })).toThrow();
+		device.contexts[0].publish("token", null);
+		await expect(ready).resolves.toMatchObject({ token: "token" });
+		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 });
