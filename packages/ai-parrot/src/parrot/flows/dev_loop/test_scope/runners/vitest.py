@@ -13,6 +13,9 @@ _TEST_SUFFIXES = (".test.ts", ".spec.ts", ".test.js", ".spec.js")
 _SOURCE_SUFFIXES = (".svelte.ts", ".svelte", ".ts")
 _DIAGNOSTIC_MAX_LINES = 30
 _DIAGNOSTIC_MAX_CHARS = 4_000
+# Stands in for a refused binary. Every executor runs the argv, so the refusal travels in it: exit 127 plus the
+# reason on stderr is what `parse_report` already reports as `environment_error`.
+_REFUSAL_SCRIPT = 'printf "%s\\n" "$1" >&2; exit 127'
 
 
 def _bounded_diagnostic(text: str) -> str:
@@ -101,6 +104,14 @@ class VitestAdapter:
         paths = sorted({target.path for target in targets})
         executable = cwd / "node_modules" / ".bin" / "vitest"
         argv = (str(executable), "run", "--reporter=junit", f"--outputFile={report_path}", *paths)
+        root = Path(worktree).resolve()
+        resolved = executable.resolve()
+        if root not in resolved.parents:
+            reason = (
+                f"vitest: refusing to run {executable}: it resolves to {resolved}, outside the worktree. "
+                "Install dependencies inside the worktree instead of linking them."
+            )
+            argv = ("/bin/sh", "-c", _REFUSAL_SCRIPT, "vitest-refused", reason)
         return Invocation(
             distribution=distribution,
             argv=argv,
