@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1074 — Restart-safe native recovery and reviewed handoff routing
 **Spec**: `sdd/specs/sdd-coder-engine-fixes-8.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6731, TASK-6732
@@ -187,3 +187,17 @@ Insert before `async def test_vitest_environment_error_does_not_override_timeout
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_task_tier_end_to_end.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_mcp.py -q`
+
+## Completion Note
+
+- Task: TASK-6733
+- Feature: sdd-coder-engine-fixes-8
+- Implementation SHA: c087d3846c143f828fb3a3ab00bae446297a84eb
+- Closed at (UTC): 2026-12-21T23:57:28+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 555s · Tokens: n/a |
