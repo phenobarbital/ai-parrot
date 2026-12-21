@@ -1,0 +1,8 @@
+---
+kind: inline
+jira_key: null
+fetched_at: 2026-12-21T16:06:49Z
+summary_oneline: AI-Parrot-owned standalone authentication SDK with coexisting C1 BasicAuth and C2 OAuth2 device flow
+---
+
+Pues han cometido un error garrafal, y he tomado una decisión, vamos a mudar esa lógica para dentro de ai-parrot tal y como existe el /login y el /admin, vamos a mudar el proposal para acá, permitir a un HTML standalone la opción C1 (he guardado troc-auth-basic.js que era la versión antigua) y luego implementar C2, tanto en la propia UI de /login de ai-parrot como en el .js para el HTML standalone, revisa y lee codebase antes de lanzar un sdd-proposal

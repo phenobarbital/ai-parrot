@@ -1,0 +1,555 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1067",
+  "mode": "enrichment",
+  "summary_oneline": "AI-Parrot-owned standalone authentication SDK with BasicAuth/MFA and OAuth2 Device Flow",
+  "localization": [
+    {
+      "path": "sdd/specs/passkey-support.spec.md",
+      "symbol": "FEAT-772",
+      "lines": "1-100",
+      "role": "BasicAuth form, passkey and shared AuthStore.",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/pages/Login.svelte",
+      "symbol": "handleSubmit / nextTarget / onMount",
+      "lines": "34-90",
+      "role": "Login calls authStore.login(username, password); nextTarget validates the SPA route.",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/stores/auth.svelte.ts",
+      "symbol": "AuthStore._storeLoginEnvelope / login / loginWithPasskey / handle401",
+      "lines": "64-155",
+      "role": "A token is required; token and session keys are persisted; login uses apiClient.",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/components/ProviderButtons.svelte",
+      "symbol": "providers",
+      "lines": "28-83",
+      "role": "BasicAuth and PasskeyAuth are excluded from generic buttons; external providers are links.",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/api/http.ts",
+      "symbol": "apiClient",
+      "lines": "110-153",
+      "role": "Bearer injection; non-policy 401 calls authStore.handle401().",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/server/ui/serving.py",
+      "symbol": "SPA_SECTIONS / setup_admin_ui / _register_auth_exclusions_on_startup",
+      "lines": "40,98-147,232-337",
+      "role": "SPA sections and deferred public exclusions.",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/manager/manager.py",
+      "symbol": "BotManager.setup",
+      "lines": "3193",
+      "role": "setup_admin_ui(self.app)",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "app.py",
+      "symbol": "AuthHandler setup",
+      "lines": "298-299",
+      "role": "auth = AuthHandler(); auth.setup(self.app)",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/vite.config.ts",
+      "symbol": "defineConfig",
+      "lines": "45-99",
+      "role": "Vite uses a Svelte SPA and writes dist/ui/assets.",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/pyproject.toml",
+      "symbol": "tool.setuptools.package-data",
+      "lines": "138-151",
+      "role": "Wheel contains dist/* and dist/ui/assets/*.",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/config.ts",
+      "symbol": "config",
+      "lines": "52-74",
+      "role": "Login, home, appSections, API URLs and storage keys.",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/App.svelte",
+      "symbol": "routes",
+      "lines": "20-80",
+      "role": "Login is public; admin / agent routes require auth.",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "examples/auth_ui/troc-auth-basic.js",
+      "symbol": "BasicAuth bundle",
+      "lines": "2-81",
+      "role": "Contains /api/v1/login, /auth/mfa/verify, /auth/mfa/challenge and /api/v1/logout.",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "examples/auth_ui/troc-auth.js",
+      "symbol": "TrocAuthBundle / device provider",
+      "lines": "10,75-88",
+      "role": "Device authorization, token, revoke, code and link panel.",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "examples/auth_ui/verizon_visits_executive_narrative.html",
+      "symbol": "askAgent / vcStream",
+      "lines": "14,723-736,984-1098",
+      "role": "TrocAuth.agent and TrocAuth.http.post with session_id, stream:true, stream_format:sse.",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/manager/manager.py",
+      "symbol": "AgentTalk route",
+      "lines": "2905-2906",
+      "role": "router.add_view('/api/v1/agents/chat/{agent_id}', AgentTalk)",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "AgentTalk",
+      "lines": "440-461,2379",
+      "role": "Authenticated conversation handler.",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/proposals/html-dashboards-bearer-auth.proposal.md",
+      "symbol": "C1/C2",
+      "lines": "184-198",
+      "role": "C1 basic auth now; C2 after navigator-auth patch.",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/specs/html-dashboards-standalone-login.spec.md",
+      "symbol": "FEAT-1130",
+      "lines": "50-55,107-118",
+      "role": "BasicAuth and MFA contract.",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/specs/html-dashboards-navigator-login.spec.md",
+      "symbol": "FEAT-1137 G1/G6/U3",
+      "lines": "52-74,625-628",
+      "role": "Device flow replaces password panel.",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/tasks/active/TASK-6471-registration-removal-bundle.md",
+      "symbol": "TASK-6471",
+      "lines": "15-37",
+      "role": "Delete login client and register device provider.",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/src/lib/troc-auth/entry.ts",
+      "symbol": "installTrocAuth",
+      "lines": "55-62",
+      "role": "registerStandaloneProvider(createDeviceProvider()).",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/src/lib/troc-auth/standalone/device-client.ts",
+      "symbol": "device client",
+      "lines": "156-277",
+      "role": "Pairing, poll, renew, revoke.",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "uv.lock",
+      "symbol": "navigator-auth",
+      "lines": "9956-9960",
+      "role": "version = 0.29.0",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/pyproject.toml",
+      "symbol": "navigator-auth dependency",
+      "lines": "105-116",
+      "role": "navigator-auth>=0.28.8",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/version.py",
+      "symbol": "__version__",
+      "lines": "7",
+      "role": "0.29.8 in local checkout.",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/backends/oauth2/backend.py",
+      "symbol": "Oauth2Provider / device_authorization / device_verification",
+      "lines": "289,3258-3365,3366-3550",
+      "role": "PKCE, public client allow-list, device code, review and decision checks.",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/conf.py",
+      "symbol": "device configuration",
+      "lines": "879-900",
+      "role": "OAUTH_DEVICE_REFRESH_CLIENT_ID, verification URI, poll interval and TTL.",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/migrations/sql/oauth2/001_oauth2_schema.sql",
+      "symbol": "managed OAuth schema",
+      "lines": "117-194",
+      "role": "refresh/access grants and oauth_device_codes.",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/docs/oauth2_federated_device_authorization.md",
+      "symbol": "deployment, panel, renewal, browser checklist",
+      "lines": "1-100",
+      "role": "PKCE, fixed origin, no secrets stored, explicit CORS, device refresh opt-in.",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/handlers/mfa.py",
+      "symbol": "MFA verification and resend",
+      "lines": "121,220",
+      "role": "POST /auth/mfa/verify and /auth/mfa/challenge.",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/src/routes/auth/device/+page.server.ts",
+      "symbol": "CODE_COOKIE / verification target",
+      "lines": "16-64",
+      "role": "SvelteKit cookie preserves device code; fixed API /oauth2/device.",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/navigator_auth/backends/oauth2/backend.py",
+      "symbol": "check_session / _session_auth_context",
+      "lines": "598-612,888-930",
+      "role": "Browser session and MFA assurance binding.",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/pages/Login.svelte",
+      "symbol": "nextTarget",
+      "lines": "36-43",
+      "role": "Only in-app path, excluding login.",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/config.ts",
+      "symbol": "apiBaseUrl / apiWithCredentials",
+      "lines": "39-74",
+      "role": "Configurable API host and credentials.",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/test_admin_ui_serving.py",
+      "symbol": "serving tests",
+      "lines": "188-255",
+      "role": "AuthHandler setup after UI mounting.",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/stores/auth.test.ts",
+      "symbol": "AuthStore tests",
+      "lines": "1-40",
+      "role": "Existing UI auth test suite.",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/api/http.ts",
+      "symbol": "createApiClient",
+      "lines": "119-191",
+      "role": "Bearer injection and 401 handling.",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/package.json",
+      "symbol": "build/test dependencies",
+      "lines": "12-14,33,83",
+      "role": "pnpm build, axios and vitest.",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator-auth/docs/oauth2_federated_device_authorization.md",
+      "symbol": "Browser and deployment checklist",
+      "lines": "88-100",
+      "role": "Opaque Origin:null requires explicit cookie-less CORS; hosted fallback.",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "examples/auth_ui/verizon_visits_executive_narrative.html",
+      "symbol": "vcStream",
+      "lines": "1023-1045",
+      "role": "Agent chat streaming POST carries session_id; caller owns cancellation.",
+      "evidence": [
+        "F008"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "Use navigator-auth for login, MFA and OAuth issuance, verification, consent and revocation.",
+      "evidence": [
+        "F002",
+        "F006",
+        "F007"
+      ],
+      "implication": "Extend AI-Parrot browser clients and configuration; preserve server-side authorization."
+    },
+    {
+      "statement": "AI-Parrot owns a Svelte 5 SPA and versioned wheel build.",
+      "evidence": [
+        "F003"
+      ],
+      "implication": "Share framework-independent TypeScript transport and publish a stable script via server packaging."
+    },
+    {
+      "statement": "C1 and C2 coexist; preserve the standalone public SDK and current dashboard calls.",
+      "evidence": [
+        "F004",
+        "F005"
+      ],
+      "implication": "Recover typed source from Git, make provider selection explicit before authentication, preserve ready/http/agent and add compatibility coverage."
+    },
+    {
+      "statement": "Standalone and first-party session lifecycles have different browser contexts.",
+      "evidence": [
+        "F002",
+        "F006",
+        "F007",
+        "F008"
+      ],
+      "implication": "Keep standalone secrets memory-only; maintain first-party native session interoperability and verify real cookie/consent behavior."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "item": "Versioned portable SDK and provider selection",
+        "if_not_built": "Standalone HTML remains dependent on the external Navigator bundle and cannot choose both flows.",
+        "evidence": [
+          "F003",
+          "F004",
+          "F005"
+        ]
+      },
+      {
+        "item": "Device flow client and login/verification continuation",
+        "if_not_built": "C2 cannot complete from AI-Parrot UI and standalone HTML.",
+        "evidence": [
+          "F006",
+          "F007"
+        ]
+      }
+    ],
+    "modified": [
+      {
+        "item": "Native Login, AuthStore, routing, wheel build, dependency/config and tests",
+        "evidence": [
+          "F002",
+          "F003",
+          "F006",
+          "F008"
+        ]
+      }
+    ],
+    "deferred": [
+      "Extracting dashboard-specific chat UI into a reusable widget is a separate feature."
+    ],
+    "patterns": [
+      "Recover typed C1/C2 source from Navigator Git; reuse AuthStore and navigator-auth device endpoints."
+    ],
+    "risks": [
+      "MFA 401 interception, cookie continuation and consent, token trust boundaries, CORS on opaque origins, release packaging and chat POST replay."
+    ]
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "The saved C1 bundle implements BasicAuth and MFA, and C2 source is recoverable.",
+      "evidence": [
+        "F004",
+        "F005"
+      ],
+      "confidence": "high",
+      "reasoning": "Direct bundle and Git history inspection."
+    },
+    {
+      "id": "C2",
+      "statement": "AI-Parrot already owns a login session store, admin UI mount and AgentTalk route.",
+      "evidence": [
+        "F002",
+        "F003",
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "Verified source and call sites."
+    },
+    {
+      "id": "C3",
+      "statement": "The current navigator-auth dependency predates the C2 refresh/CORS capabilities.",
+      "evidence": [
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "Lock and installed version verified against upstream source and FEAT-1137."
+    },
+    {
+      "id": "C4",
+      "statement": "A shared auth client layer and provider selection can serve both browser UIs.",
+      "evidence": [
+        "F002",
+        "F003",
+        "F004",
+        "F005",
+        "F007"
+      ],
+      "confidence": "medium",
+      "reasoning": "Source seams exist; final UI behavior and release packaging need formal design."
+    },
+    {
+      "id": "C5",
+      "statement": "Standalone file:// and cross-origin AgentTalk access require live verification of CORS, token audience and authorization.",
+      "evidence": [
+        "F006",
+        "F008"
+      ],
+      "confidence": "medium",
+      "reasoning": "Upstream protocol is documented; no live deployment exercised."
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "Should AI-Parrot /login both initiate Device Flow and resume approval of an external HTML, or only serve its verification continuation?",
+      "blocks_claims": [
+        "C4"
+      ],
+      "plausible_answers": [
+        "Initiate and approve",
+        "Approve external flow only"
+      ],
+      "ask_user": true
+    },
+    {
+      "id": "U2",
+      "question": "One SDK with both choices, or separate independently selectable bundles?",
+      "blocks_claims": [
+        "C4"
+      ],
+      "plausible_answers": [
+        "One SDK with selector and explicit configuration",
+        "Two independent bundles"
+      ],
+      "ask_user": true
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "The implementation boundaries are identified; resolve the two UI choices and specify contracts and acceptance tests."
+  },
+  "overall_confidence": "medium",
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008"
+    ],
+    "findings_unused": [],
+    "notes": "Static research, no live auth integration run. User has explicitly requested the proposal; UX details asked asynchronously. Preliminary proposal ID, formal reservation belongs to sdd-spec."
+  }
+}

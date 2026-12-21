@@ -1,0 +1,126 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "Port C1 and C2 to AI-Parrot by extending the existing UI and packaging, preserving both choices.",
+  "queries": [
+    {
+      "id": "Q001",
+      "intent": "Orient on existing AI-Parrot sign-in and passkey integration",
+      "type": "wiki_page",
+      "priority": 0,
+      "params": {
+        "page_id": "file:sdd/specs/passkey-support.spec.md"
+      }
+    },
+    {
+      "id": "Q002",
+      "intent": "Inspect the current sign-in page and shared session state",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "packages/ai-parrot-server/ui/src/pages/Login.svelte",
+        "related_paths": [
+          "packages/ai-parrot-server/ui/src/lib/stores/auth.svelte.ts",
+          "packages/ai-parrot-server/ui/src/lib/components/ProviderButtons.svelte",
+          "packages/ai-parrot-server/ui/src/lib/api/http.ts"
+        ]
+      }
+    },
+    {
+      "id": "Q003",
+      "intent": "Locate aiohttp UI serving and packaging entry points",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "packages/ai-parrot-server/src/parrot/server/ui/serving.py",
+        "related_paths": [
+          "packages/ai-parrot-server/src/parrot/manager/manager.py",
+          "app.py",
+          "packages/ai-parrot-server/ui/vite.config.ts",
+          "packages/ai-parrot-server/pyproject.toml",
+          "packages/ai-parrot-server/ui/src/lib/config.ts",
+          "packages/ai-parrot-server/ui/src/App.svelte"
+        ]
+      }
+    },
+    {
+      "id": "Q004",
+      "intent": "Compare the preserved standalone C1 and C2 implementations and dashboard usage",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "examples/auth_ui/troc-auth-basic.js",
+        "related_paths": [
+          "examples/auth_ui/troc-auth.js",
+          "examples/auth_ui/verizon_visits_executive_narrative.html",
+          "packages/ai-parrot-server/src/parrot/manager/manager.py",
+          "packages/ai-parrot-server/src/parrot/handlers/agent.py"
+        ]
+      }
+    },
+    {
+      "id": "Q005",
+      "intent": "Trace the origin of the two flows and recover source rather than editing minified bundles",
+      "type": "git_log",
+      "priority": 1,
+      "params": {
+        "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/proposals/html-dashboards-bearer-auth.proposal.md",
+        "related_paths": [
+          "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/specs/html-dashboards-standalone-login.spec.md",
+          "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/specs/html-dashboards-navigator-login.spec.md",
+          "/home/jesuslara/proyectos/navigator/navigator-svelte/sdd/tasks/active/TASK-6471-registration-removal-bundle.md",
+          "/home/jesuslara/proyectos/navigator/navigator-svelte/src/lib/troc-auth/entry.ts",
+          "/home/jesuslara/proyectos/navigator/navigator-svelte/src/lib/troc-auth/standalone/device-client.ts"
+        ]
+      }
+    },
+    {
+      "id": "Q006",
+      "intent": "Verify installed dependency and upstream device protocol",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "uv.lock",
+        "related_paths": [
+          "packages/ai-parrot/pyproject.toml",
+          "/home/jesuslara/proyectos/navigator-auth/navigator_auth/version.py",
+          "/home/jesuslara/proyectos/navigator-auth/navigator_auth/backends/oauth2/backend.py",
+          "/home/jesuslara/proyectos/navigator-auth/navigator_auth/conf.py",
+          "/home/jesuslara/proyectos/navigator-auth/navigator_auth/migrations/sql/oauth2/001_oauth2_schema.sql",
+          "/home/jesuslara/proyectos/navigator-auth/docs/oauth2_federated_device_authorization.md",
+          "/home/jesuslara/proyectos/navigator-auth/navigator_auth/handlers/mfa.py"
+        ]
+      }
+    },
+    {
+      "id": "Q007",
+      "intent": "Check how the existing Navigator verification page resumes after login",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/src/routes/auth/device/+page.server.ts",
+        "related_paths": [
+          "/home/jesuslara/proyectos/navigator-auth/navigator_auth/backends/oauth2/backend.py",
+          "packages/ai-parrot-server/ui/src/pages/Login.svelte",
+          "packages/ai-parrot-server/ui/src/lib/config.ts"
+        ]
+      }
+    },
+    {
+      "id": "Q008",
+      "intent": "Locate tests, transport and deployment hazards",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "packages/ai-parrot-server/tests/test_admin_ui_serving.py",
+        "related_paths": [
+          "packages/ai-parrot-server/ui/src/lib/stores/auth.test.ts",
+          "packages/ai-parrot-server/ui/src/lib/api/http.ts",
+          "packages/ai-parrot-server/ui/package.json",
+          "/home/jesuslara/proyectos/navigator-auth/docs/oauth2_federated_device_authorization.md",
+          "examples/auth_ui/verizon_visits_executive_narrative.html"
+        ]
+      }
+    }
+  ]
+}
