@@ -266,7 +266,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -278,8 +278,9 @@
       "parallelism_notes": "TASK-6709: consumes ResolvedAuthConfig/DeviceProfile and provider types; TASK-6711: consumes core provider contract and safe error concepts; TASK-6715: consumes compatible navigator-auth version and built C1 SDK baseline. Independent of exact server route registration.",
       "assigned_to": null,
       "started_at": "2026-12-21T18:42:27+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6718-auth-sdk-device-client.md"
+      "completed_at": "2026-12-21T23:34:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6718-auth-sdk-device-client.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6719",
