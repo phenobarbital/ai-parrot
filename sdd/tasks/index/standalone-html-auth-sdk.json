@@ -76,14 +76,14 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Leaf: shared framework-independent C1/config types; no prerequisite writes.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6709-auth-sdk-c1-clients.md"
     },
@@ -94,7 +94,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -103,7 +103,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6709: consumes shared types AuthPanel, AuthPanelAction, AuthPanelState, MfaChallenge",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6710-auth-sdk-panel-c1.md"
     },
@@ -114,7 +114,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -124,7 +124,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6709: consumes typed config/password-client and provider contracts; TASK-6710: consumes mountAuthPanel and its action/state contract",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6711-auth-sdk-core-password.md"
     },
@@ -135,7 +135,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -145,7 +145,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6711: consumes AuthCore current/ready/refresh and errors/protocol; TASK-6709: consumes AuthOptions, AuthCredentials and config defaults",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6712-auth-sdk-http-entry.md"
     },
@@ -156,7 +156,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -165,7 +165,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6709: consumes shared loginWithPassword verifyMfa resendMfaCode and native transport types",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6713-native-c1-auth-store.md"
     },
@@ -176,7 +176,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -186,7 +186,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6713: consumes AuthStore.login NativeLoginResult, completeMfa and resendMfa; TASK-6709: consumes MfaChallenge type",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6714-native-c1-mfa-ui.md"
     },
@@ -197,7 +197,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -206,7 +206,7 @@
       "parallel": false,
       "parallelism_notes": "TASK-6712: consumes entry.ts installParrotAuth bundle entry; exclusive: Build emits shared dist outputs and uv.lock changes dependency resolution; coordinate with FEAT-1068 bundle task.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6715-auth-sdk-build-dependency.md"
     },
@@ -217,7 +217,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -227,7 +227,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6709: consumes PublicAuthConfig definition and configuration semantics; TASK-6715: consumes dist/parrot-auth.js output and navigator-auth resolved version",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6716-auth-sdk-serving.md"
     },
@@ -238,7 +238,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -247,7 +247,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6716: consumes setup_auth_sdk(app) from serving.py and exact mount tests",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6717-auth-sdk-manager-wiring.md"
     },
@@ -258,7 +258,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -269,7 +269,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6709: consumes ResolvedAuthConfig/DeviceProfile and provider types; TASK-6711: consumes core provider contract and safe error concepts; TASK-6715: consumes compatible navigator-auth version and built C1 SDK baseline. Independent of exact server route registration.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6718-auth-sdk-device-client.md"
     },
@@ -280,7 +280,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -291,7 +291,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6712: consumes core, entry and HTTP global SDK; TASK-6718: consumes createDeviceProvider and deviceVerificationUrl shared controller; TASK-6710: consumes C1 panel renderer and style",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6719-auth-sdk-device-integration.md"
     },
@@ -302,7 +302,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -312,7 +312,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6713: serializes AuthStore/auth.test.ts and consumes NativeLoginResult; TASK-6718: consumes DeviceController/DeviceTokens. Native store work can run alongside standalone method registration.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6720-native-device-auth-store.md"
     },
@@ -323,7 +323,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -332,7 +332,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6720: consumes AuthStore.ensureAccessToken and native device lifecycle",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6721-native-device-http-refresh.md"
     },
@@ -343,7 +343,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -355,7 +355,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6714: consumes native Login and MFA form; TASK-6720: consumes native AuthStore.adoptDeviceSession and controller handoff; TASK-6721: consumes native API refresh transport; TASK-6719: consumes device provider and effective methods shared config",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6722-native-device-verification-ui.md"
     },
@@ -366,7 +366,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -377,7 +377,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6717: consumes SDK mount from BotManager and public route; TASK-6719: consumes unified C1/C2 SDK entry and panel; TASK-6722: consumes native C2 verification and login UI",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6723-auth-sdk-example-e2e.md"
     },
@@ -388,7 +388,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -408,7 +408,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6712: consumes ParrotAuth/TrocAuth compatibility API; TASK-6713: consumes native MFA AuthStore contract; TASK-6714: consumes native C1 form; TASK-6715: consumes build URL, release/version migration; TASK-6716: consumes public config/route and deployment settings; TASK-6717: consumes BotManager mount; TASK-6718: consumes C2 device client and controller; TASK-6719: consumes combined SDK chooser and SSO; TASK-6720: consumes native device session; TASK-6721: consumes proactive native HTTP refresh; TASK-6722: consumes native approval/initiation UX; TASK-6723: consumes reference HTML and E2E/browser evidence",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T18:42:27+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6724-auth-sdk-documentation.md"
     }
