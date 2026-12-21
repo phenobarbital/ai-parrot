@@ -35,7 +35,7 @@ from parrot.flows.dev_loop.sdd_coder.background import (
 )
 from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
 from parrot.flows.dev_loop.sdd_coder.optimization_models import BackgroundRegistration, BackgroundStatus
-from parrot.flows.dev_loop.test_scope.datatypes import Invocation, ScopePlan
+from parrot.flows.dev_loop.test_scope.datatypes import Invocation, RunReport, ScopePlan
 
 
 def _make_supervisor(
@@ -54,6 +54,24 @@ def _single_invocation_plan(argv: tuple[str, ...], *, tier: str = "merge") -> Sc
     """A `ScopePlan` carrying exactly one controlled, synthetic pytest-shaped invocation."""
     invocation = Invocation(distribution="root", argv=argv, targets=())
     return ScopePlan(tier=tier, invocations=(invocation,), escalated=(), core_hits=(), skipped_escalations=(), notes=())
+
+
+def _two_pytest_invocation_plan(*, tier: str = "feature") -> ScopePlan:
+    """Return a plan that exercises both the initial and chained pytest launch paths."""
+    invocations = (
+        Invocation(distribution="first", argv=("pytest", "--version"), targets=()),
+        Invocation(distribution="second", argv=("pytest", "--version"), targets=()),
+    )
+    return ScopePlan(tier=tier, invocations=invocations, escalated=(), core_hits=(), skipped_escalations=(), notes=())
+
+
+def _write_pytest_stub(bin_dir: Path, body: str) -> Path:
+    """Create one executable ``pytest`` stub in *bin_dir*."""
+    bin_dir.mkdir()
+    stub = bin_dir / "pytest"
+    stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    return stub
 
 
 async def _settle(supervisor: ValidationSupervisor, execution_id: str, handle: str) -> None:
@@ -156,6 +174,183 @@ async def test_idempotent_launch_and_scope(tmp_path: Path, monkeypatch: pytest.M
     assert empty_status.state == "finished"
     assert empty_status.outcome == "completed"
     assert empty_status.exit_code == 0
+
+
+async def test_pytest_falls_back_to_engine_interpreter_for_initial_and_chained_invocations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken PATH pytest selects the engine interpreter for every pytest invocation (AC-1)."""
+    supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
+    execution_id = str(uuid.uuid4())
+    bin_dir = tmp_path / "bin"
+    _write_pytest_stub(bin_dir, 'echo "PATH pytest is broken" >&2\nexit 1')
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(background_module, "plan_tests", lambda **_: _two_pytest_invocation_plan())
+
+    protected_calls: list[tuple[str, ...]] = []
+
+    def _recording_protected_argv(_cwd: Path, argv: list[str]) -> list[str]:
+        protected_calls.append(tuple(argv))
+        return list(argv)
+
+    monkeypatch.setattr(background_module, "protected_argv", _recording_protected_argv)
+    registration = await supervisor.start(
+        feature="demo-feature",
+        worktree=worktree,
+        execution_id=execution_id,
+        task_ids=["TASK-1"],
+        tier="feature",
+        timeout_seconds=15,
+        request_id="fallback-launcher",
+    )
+    await _settle(supervisor, execution_id, registration.handle)
+
+    assert len(protected_calls) == 2
+    assert all(call[:3] == (sys.executable, "-m", "pytest") for call in protected_calls)
+
+
+async def test_healthy_path_pytest_preserves_executed_and_recorded_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A healthy PATH pytest remains bare for initial and chained invocations (AC-2)."""
+    supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
+    execution_id = str(uuid.uuid4())
+    bin_dir = tmp_path / "bin"
+    _write_pytest_stub(bin_dir, 'echo "pytest 1.0"\nexit 0')
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(background_module, "plan_tests", lambda **_: _two_pytest_invocation_plan())
+
+    protected_calls: list[tuple[str, ...]] = []
+    recorded_argv: list[tuple[str, ...]] = []
+    original_parse = supervisor._parse_invocation_report
+
+    def _recording_protected_argv(_cwd: Path, argv: list[str]) -> list[str]:
+        protected_calls.append(tuple(argv))
+        return list(argv)
+
+    async def _recording_parse(**kwargs: object) -> RunReport:
+        invocation = kwargs["invocation"]
+        assert isinstance(invocation, Invocation)
+        recorded_argv.append(invocation.argv)
+        return await original_parse(**kwargs)
+
+    monkeypatch.setattr(background_module, "protected_argv", _recording_protected_argv)
+    monkeypatch.setattr(supervisor, "_parse_invocation_report", _recording_parse)
+    registration = await supervisor.start(
+        feature="demo-feature",
+        worktree=worktree,
+        execution_id=execution_id,
+        task_ids=["TASK-1"],
+        tier="feature",
+        timeout_seconds=15,
+        request_id="path-launcher",
+    )
+    await _settle(supervisor, execution_id, registration.handle)
+
+    assert len(protected_calls) == 2
+    assert all(call[0] == "pytest" for call in protected_calls)
+    assert len(recorded_argv) == 2
+    assert all(argv[0] == "pytest" for argv in recorded_argv)
+
+
+async def test_unavailable_pytest_launchers_settle_blocked_without_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two broken launchers produce a blocked environment verdict without spawning tests (AC-3)."""
+    supervisor, registry, _store, worktree = _make_supervisor(tmp_path)
+    execution_id = str(uuid.uuid4())
+    bin_dir = tmp_path / "bin"
+    _write_pytest_stub(bin_dir, 'echo "PATH launcher broken" >&2\nexit 31')
+    broken_interpreter = tmp_path / "broken-python"
+    broken_interpreter.write_text('#!/bin/sh\necho "module launcher broken" >&2\nexit 32\n', encoding="utf-8")
+    broken_interpreter.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(background_module.sys, "executable", str(broken_interpreter))
+    monkeypatch.setattr(background_module, "plan_tests", lambda **_: _single_invocation_plan(("pytest", "tests")))
+    monkeypatch.setattr(
+        background_module.asyncio,
+        "create_subprocess_exec",
+        lambda *_args, **_kwargs: pytest.fail("test process must not be spawned"),
+    )
+
+    registration = await supervisor.start(
+        feature="demo-feature",
+        worktree=worktree,
+        execution_id=execution_id,
+        task_ids=["TASK-1"],
+        tier="feature",
+        timeout_seconds=5,
+        request_id="no-launcher",
+    )
+    verdict = await supervisor.wait_verdict(execution_id, registration.handle, timeout_s=2)
+    status = await registry.status(execution_id, registration.handle)
+
+    assert status.state == "finished"
+    assert status.outcome == "failed"
+    assert status.exit_code == 127
+    assert verdict.status == "blocked"
+    assert len(verdict.runners) == 1
+    assert verdict.runners[0].runner == "pytest"
+    assert verdict.runners[0].status == "environment_error"
+    notes = "\n".join(verdict.notes)
+    assert "pytest: exit 31: PATH launcher broken" in notes
+    assert f"{broken_interpreter} -m pytest: exit 32: module launcher broken" in notes
+
+
+async def test_non_pytest_plan_does_not_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A plan without pytest bypasses launcher resolution entirely (AC-4)."""
+    supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
+    execution_id = str(uuid.uuid4())
+    invocation = Invocation(
+        distribution="root",
+        argv=(sys.executable, "-c", "pass"),
+        targets=(),
+        runner="cargo",
+        report_format="",
+    )
+    plan = ScopePlan(
+        tier="feature",
+        invocations=(invocation,),
+        escalated=(),
+        core_hits=(),
+        skipped_escalations=(),
+        notes=(),
+    )
+    monkeypatch.setattr(background_module, "plan_tests", lambda **_: plan)
+    monkeypatch.setattr(background_module, "protected_argv", lambda _cwd, argv: list(argv))
+    monkeypatch.setattr(
+        background_module,
+        "_probe_pytest_launchers",
+        lambda: pytest.fail("a non-pytest plan must not probe pytest launchers"),
+    )
+
+    registration = await supervisor.start(
+        feature="demo-feature",
+        worktree=worktree,
+        execution_id=execution_id,
+        task_ids=["TASK-1"],
+        tier="feature",
+        timeout_seconds=5,
+        request_id="non-pytest",
+    )
+    await _settle(supervisor, execution_id, registration.handle)
+
+
+async def test_pytest_probe_runs_outside_worktree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hostile worktree conftest cannot affect the launcher probe (AC-5)."""
+    supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
+    (worktree / "conftest.py").write_text('raise RuntimeError("must not be imported")\n', encoding="utf-8")
+    probe_cwd = tmp_path / "probe-cwd.txt"
+    bin_dir = tmp_path / "bin"
+    _write_pytest_stub(bin_dir, f'pwd > "{probe_cwd}"\necho "pytest 1.0"\nexit 0')
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+
+    launcher, diagnostic = await supervisor.resolve_pytest_launcher()
+
+    assert launcher == ("pytest",)
+    assert diagnostic == ""
+    assert Path(probe_cwd.read_text(encoding="utf-8").strip()) == Path(background_module.tempfile.gettempdir())
+    assert Path(probe_cwd.read_text(encoding="utf-8").strip()) != worktree
 
 
 async def test_exit_signal_and_deadline_receipts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -34,6 +34,8 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -97,6 +99,38 @@ _DRAIN_CHUNK_BYTES = 65536
 #: Grace window between an owned tree's SIGTERM and an escalation to SIGKILL
 #: once a deadline is imposed (spec R8: "terminar árbol propio, esperar reap").
 _TERMINATE_GRACE_SECONDS = 5.0
+#: Bound on one `pytest --version` launcher probe.
+_PYTEST_PROBE_TIMEOUT_S = 20
+
+
+def _probe_pytest_launchers() -> Tuple[Optional[Tuple[str, ...]], str]:
+    """Return the first pytest launcher that starts, or ``None`` plus why each one failed.
+
+    The ``PATH`` pytest comes first (a foreign repository's own venv), then the engine's interpreter, which
+    ``baseline.classify_failures`` already uses. Probed outside the worktree so that a delivered ``conftest.py``
+    can never look like a broken runner.
+    """
+    problems: list[str] = []
+    for launcher in (("pytest",), (sys.executable, "-m", "pytest")):
+        try:
+            done = subprocess.run(
+                [*launcher, "--version"],
+                cwd=tempfile.gettempdir(),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=_PYTEST_PROBE_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            problems.append(f"{shlex.join(launcher)}: {exc}")
+            continue
+        if done.returncode == 0:
+            return launcher, ""
+        output_lines = [line.strip() for line in (*done.stderr.splitlines(), *done.stdout.splitlines()) if line.strip()]
+        last_line = output_lines[-1] if output_lines else "no output"
+        problems.append(f"{shlex.join(launcher)}: exit {done.returncode}: {last_line}")
+    return None, "; ".join(problems)
 
 
 def _utcnow() -> datetime:
@@ -500,6 +534,19 @@ class ValidationSupervisor:
         # of polling `coder_bg_status` in a tight loop.
         self._background_tasks: Dict[Tuple[str, str], "asyncio.Task[None]"] = {}
         self._verdict_refs: Dict[Tuple[str, str], EvidenceRef] = {}
+        # Last launcher that passed the probe; the probe runs again on every request that needs pytest.
+        self._pytest_launcher: Tuple[str, ...] = ("pytest",)
+
+    async def resolve_pytest_launcher(self) -> Tuple[Optional[Tuple[str, ...]], str]:
+        """Probe the pytest launchers and remember the healthy one; ``None`` plus a diagnostic when none starts."""
+        launcher, diagnostic = await asyncio.to_thread(_probe_pytest_launchers)
+        if launcher is not None:
+            self._pytest_launcher = launcher
+        return launcher, diagnostic
+
+    def declares_pytest(self, index_path: Path, worktree: Path, task_ids: Sequence[str]) -> bool:
+        """Return whether any of the tasks' declared validation commands is a pytest command."""
+        return any(command[:1] == ["pytest"] for command in self._load_declared_commands(index_path, worktree, task_ids))
 
     async def start(
         self,
@@ -659,6 +706,48 @@ class ValidationSupervisor:
                     exit_code=0,
                 )
                 return registration
+
+            pytest_invocations = [item for item in plan.invocations if item.argv[:1] == ("pytest",)]
+            if pytest_invocations:
+                launcher, diagnostic = await self.resolve_pytest_launcher()
+                if launcher is None:
+                    await asyncio.to_thread(
+                        self._append_log,
+                        log_path,
+                        self._selection_header(plan) + f"# pytest launcher unavailable: {diagnostic}\n",
+                    )
+                    reports = tuple(
+                        RunReport(
+                            runner="pytest",
+                            suite=test_report.suite_name(invocation),
+                            tests=0,
+                            passed=0,
+                            failed=0,
+                            errors=0,
+                            skipped=0,
+                            duration_s=0.0,
+                            exit_code=127,
+                            status="environment_error",
+                            diagnostic=diagnostic,
+                        )
+                        for invocation in pytest_invocations
+                    )
+                    await self._persist_verdict_and_settle(
+                        execution_id=execution_id,
+                        handle=handle,
+                        log_path=log_path,
+                        verdict=build_verdict(
+                            tier=tier,
+                            reports=reports,
+                            cached=plan.cached,
+                            notes=plan.notes,
+                        ),
+                        outcome="failed",
+                        exit_code=127,
+                    )
+                    return registration
+                if launcher != ("pytest",):
+                    self.logger.warning("PATH pytest does not start; validating with %s", shlex.join(launcher))
 
             launched_keys = await asyncio.to_thread(green_cache.target_keys, worktree, plan)
             first, *rest = plan.invocations
@@ -1139,6 +1228,8 @@ class ValidationSupervisor:
                 f"--outputFile={report_path}" if argument.startswith("--outputFile=") else argument for argument in argv
             ]
             prepared = replace(prepared, argv=tuple(argv))
+        if argv[:1] == ["pytest"]:
+            argv = [*self._pytest_launcher, *argv[1:]]
         return prepared, argv, report_path
 
     @staticmethod
