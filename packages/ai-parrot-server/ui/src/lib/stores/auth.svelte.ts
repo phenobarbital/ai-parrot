@@ -19,6 +19,8 @@
  * `parrot/autonomous/admin.py`'s inline admin login page.
  */
 import apiClient from "$lib/api/http";
+import { loginWithPassword, resendMfaCode, verifyMfa } from "$lib/auth-sdk/password-client";
+import type { MfaChallenge } from "$lib/auth-sdk/types";
 import { postPasskeyLogin } from "$lib/api/passkey";
 import { config } from "$lib/config";
 import { isInAppPath, router } from "$lib/router.svelte";
@@ -26,6 +28,22 @@ import type { PublicKeyCredentialJSON } from "$lib/webauthn";
 
 export interface AuthUser {
   [key: string]: unknown;
+}
+
+export type NativeLoginResult =
+  | { success: true }
+  | { success: false; error?: string; mfa?: MfaChallenge };
+
+function nativeLoginTransport(): {
+  base: string;
+  credentials: "omit" | "include";
+} {
+  const base = new URL(config.apiBaseUrl || "/", window.location.origin);
+  const sameOrigin = base.origin === window.location.origin;
+  return {
+    base: base.href,
+    credentials: sameOrigin || config.apiWithCredentials ? "include" : "omit",
+  };
 }
 
 function readStoredToken(): string | null {
@@ -80,24 +98,68 @@ class AuthStore {
     this.user = data;
   }
 
-  /** POST /api/v1/login with X-Auth-Method: BasicAuth; stores token + user payload. */
-  async login(username: string, password: string): Promise<{ success: boolean; error?: string }> {
+  /** Use the shared BasicAuth transport and persist only a final session envelope. */
+  async login(username: string, password: string): Promise<NativeLoginResult> {
     this.loading = true;
     try {
-      const { data } = await apiClient.post(
-        config.loginUrl,
-        { username, password },
-        { headers: { "X-Auth-Method": "BasicAuth" } },
-      );
+      const outcome = await loginWithPassword(nativeLoginTransport(), username, password);
+      if (outcome.kind === "session") {
+        this._storeLoginEnvelope(outcome.envelope);
+        return { success: true };
+      }
+      if (outcome.kind === "mfa") {
+        return { success: false, mfa: outcome.challenge };
+      }
+      return { success: false, error: outcome.reason };
+    } catch (error: unknown) {
+      const message = error instanceof Error && error.message ? error.message : "Login failed";
+      return { success: false, error: message };
+    } finally {
+      this.loading = false;
+    }
+  }
 
-      this._storeLoginEnvelope(data);
-      return { success: true };
+  /** Verify an offered MFA factor and persist only the resulting final session envelope. */
+  async completeMfa(
+    challenge: MfaChallenge,
+    provider: string,
+    code: string,
+  ): Promise<NativeLoginResult> {
+    this.loading = true;
+    try {
+      const outcome = await verifyMfa(nativeLoginTransport(), challenge, provider, code);
+      if (outcome.kind === "session") {
+        this._storeLoginEnvelope(outcome.envelope);
+        return { success: true };
+      }
+      if (outcome.kind === "mfa") {
+        return { success: false, mfa: outcome.challenge };
+      }
+      return { success: false, error: outcome.reason };
     } catch (error: unknown) {
       const message =
-        (error as { response?: { data?: { message?: string } }; message?: string })?.response
-          ?.data?.message ||
-        (error as Error)?.message ||
-        "Login failed";
+        error instanceof Error && error.message ? error.message : "MFA verification failed";
+      return { success: false, error: message };
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  /** Resend an MFA challenge without changing its original deadline or stored session. */
+  async resendMfa(challenge: MfaChallenge): Promise<NativeLoginResult> {
+    this.loading = true;
+    try {
+      const outcome = await resendMfaCode(nativeLoginTransport(), challenge);
+      if (outcome.kind === "mfa") {
+        return { success: false, mfa: outcome.challenge };
+      }
+      if (outcome.kind === "session") {
+        this._storeLoginEnvelope(outcome.envelope);
+        return { success: true };
+      }
+      return { success: false, error: outcome.reason };
+    } catch (error: unknown) {
+      const message = error instanceof Error && error.message ? error.message : "MFA resend failed";
       return { success: false, error: message };
     } finally {
       this.loading = false;
