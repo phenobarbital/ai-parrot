@@ -66,6 +66,17 @@ describe("Login", () => {
     expect(alert.textContent).toBe("Invalid credentials");
   });
 
+  it("shows readable text for a refusal code", async () => {
+    vi.spyOn(authStore, "login").mockResolvedValue({ success: false, error: "bad_credentials" });
+
+    const { getByLabelText, getByRole, findByRole } = render(Login);
+    await fireEvent.input(getByLabelText("Username"), { target: { value: "alice" } });
+    await fireEvent.input(getByLabelText("Password"), { target: { value: "wrong" } });
+    await fireEvent.click(getByRole("button", { name: /sign in/i }));
+
+    expect((await findByRole("alert")).textContent?.trim()).toBe("The username or password was not accepted.");
+  });
+
   it("completes an offered MFA challenge and preserves the original ?next target", async () => {
     const challenge: MfaChallenge = {
       challenge: "challenge-1",

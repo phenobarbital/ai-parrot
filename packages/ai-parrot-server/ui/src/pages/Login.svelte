@@ -16,6 +16,7 @@
   import ProviderButtons, { type AuthMethodInfo } from "$lib/components/ProviderButtons.svelte";
   import MfaStep from "$lib/components/auth/MfaStep.svelte";
   import PasskeySignIn from "$lib/components/auth/PasskeySignIn.svelte";
+  import { refusalText } from "$lib/auth-sdk/password-provider";
   import type { MfaChallenge } from "$lib/auth-sdk/types";
   import { isInAppPath, router } from "$lib/router.svelte";
   import { authStore } from "$lib/stores/auth.svelte";
@@ -84,13 +85,14 @@
     } else if (result.mfa) {
       challenge = result.mfa;
     } else {
-      error = result.error || "Login failed";
+      error = refusalText(result.error || "Login failed");
     }
   }
 
   function clearMfa(): void {
+    const expired = challenge !== null && Date.now() >= challenge.expiresAt;
     challenge = null;
-    error = "";
+    error = expired ? refusalText("challenge_expired") : "";
     loading = false;
   }
 
@@ -110,8 +112,9 @@
       challenge = { ...result.mfa, expiresAt: active.expiresAt };
     } else if (result.error === "challenge_expired") {
       clearMfa();
+      error = refusalText(result.error);
     } else {
-      error = result.error || "MFA verification failed";
+      error = refusalText(result.error || "MFA verification failed");
     }
   }
 
@@ -131,8 +134,9 @@
       challenge = { ...result.mfa, expiresAt: active.expiresAt };
     } else if (result.error === "challenge_expired") {
       clearMfa();
+      error = refusalText(result.error);
     } else {
-      error = result.error || "MFA resend failed";
+      error = refusalText(result.error || "MFA resend failed");
     }
   }
 </script>
