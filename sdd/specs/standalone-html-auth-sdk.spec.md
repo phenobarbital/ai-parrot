@@ -16,7 +16,7 @@ e2e:
 **Feature ID**: FEAT-1069
 **Date**: 2026-12-21
 **Author**: Jesus Lara / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next compatible ai-parrot-server release (current 3.1.0)
 
 **Exploration**: [accepted proposal](../proposals/standalone-html-auth-sdk.proposal.md), [research evidence](../state/FEAT-1067/). FEAT-1067 was the provisional research ID; the SDD reservation allocated FEAT-1069. FEAT-1068 is the companion AgentTalk widget feature, whose reference to FEAT-1067 means this accepted proposal.
