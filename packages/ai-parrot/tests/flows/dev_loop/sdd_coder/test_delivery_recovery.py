@@ -2296,9 +2296,7 @@ async def test_holding_a_decided_attempt_starts_a_new_review(
 
     attempt_dir = store._attempt_dir(uid)
     old_hold = store.hold_record(uid)
-    old_digest = hashlib.sha256(
-        recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))
-    ).hexdigest()
+    old_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))).hexdigest()
     if changed:
         (repo / "f00.txt").write_text("print('changed')\n")
 
@@ -2347,9 +2345,7 @@ async def test_rehold_archives_seeded_marker_and_new_handoff_seeds_once(tmp_path
     worktree = str(tmp_path / "feature-wt")
     store, old_resolution, repo = await _released_handoff(tmp_path, uid, task_id="T", worktree=worktree)
     attempt_dir = store._attempt_dir(uid)
-    old_digest = hashlib.sha256(
-        recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))
-    ).hexdigest()
+    old_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))).hexdigest()
     (attempt_dir / "seeded.json").write_text("{}")
 
     await store.hold(
@@ -2391,9 +2387,7 @@ async def test_rehold_void_failure_is_finished_after_restart(tmp_path: Path, mon
     uid = "9" * 32
     store, old_resolution, repo = await _released_handoff(tmp_path, uid)
     attempt_dir = store._attempt_dir(uid)
-    old_digest = hashlib.sha256(
-        recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))
-    ).hexdigest()
+    old_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))).hexdigest()
     (attempt_dir / "seeded.json").write_text("{}")
 
     def _fail_void(*_args: object, **_kwargs: object) -> None:
@@ -2464,9 +2458,7 @@ async def test_failed_merge_of_transferred_attempt_returns_to_review(
 
     from parrot.flows.dev_loop.test_scope.datatypes import ValidationVerdict
 
-    async def _red_gate(
-        self: SddCoderEngine, ctx: object, planned: PlannedTask, **kwargs: object
-    ) -> ValidationVerdict:
+    async def _red_gate(self: SddCoderEngine, ctx: object, planned: PlannedTask, **kwargs: object) -> ValidationVerdict:
         return ValidationVerdict(
             schema=1, status="failed", tier="task", runners=(), failures=(), notes=("red re-merge",)
         )
