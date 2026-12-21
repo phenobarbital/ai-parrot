@@ -39,14 +39,14 @@
       "feature_id": "FEAT-1072",
       "feature": "catalog-snapshot-exclusions",
       "spec": "sdd/specs/catalog-snapshot-exclusions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Owns policy and publisher code plus publisher tests; independent of downstream tasks.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:03:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6726-catalog-snapshot-exclusion-policy.md"
     },
@@ -57,7 +57,7 @@
       "feature_id": "FEAT-1072",
       "feature": "catalog-snapshot-exclusions",
       "spec": "sdd/specs/catalog-snapshot-exclusions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -66,7 +66,7 @@
       "parallel": true,
       "parallelism_notes": "Consumes DatasetCachePolicy.exclude_entries created by TASK-6726 (packages/ai-parrot/src/parrot/tools/dataset_manager/catalog_snapshots.py); independent files.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:03:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6727-catalog-snapshot-exclusion-adoption.md"
     },
@@ -77,7 +77,7 @@
       "feature_id": "FEAT-1072",
       "feature": "catalog-snapshot-exclusions",
       "spec": "sdd/specs/catalog-snapshot-exclusions.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -86,7 +86,7 @@
       "parallel": true,
       "parallelism_notes": "Documents DatasetCachePolicy.exclude_entries created by TASK-6726 (packages/ai-parrot/src/parrot/tools/dataset_manager/catalog_snapshots.py); owns only the wiki page.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:03:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6728-catalog-snapshot-exclusion-docs.md"
     }
