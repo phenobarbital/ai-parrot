@@ -121,6 +121,15 @@
           "examples/auth_ui/verizon_visits_executive_narrative.html"
         ]
       }
+    },
+    {
+      "id": "Q009",
+      "intent": "Verify embedded HTML parent context behavior",
+      "type": "read",
+      "priority": 1,
+      "params": {
+        "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/src/lib/troc-auth/core.ts"
+      }
     }
   ]
 }

@@ -3,7 +3,7 @@
   "feat_id": "FEAT-1067",
   "feature_slug": "standalone-html-auth-sdk",
   "started_at": "2026-12-21T16:06:49Z",
-  "updated_at": "2026-12-21T16:06:49Z",
+  "updated_at": "2026-12-21T16:12:30.501856+00:00",
   "source": {
     "kind": "inline",
     "jira_key": null,
@@ -21,12 +21,12 @@
     },
     "plan": {
       "status": "completed",
-      "queries_total": 8,
+      "queries_total": 9,
       "plan_path": "sdd/state/FEAT-1067/research_plan.json"
     },
     "research": {
       "status": "completed",
-      "queries_executed": 8,
+      "queries_executed": 9,
       "queries_skipped": 0,
       "depth_reached": 0,
       "files_read": 35,
@@ -48,19 +48,19 @@
       "claims_high_conf": 3,
       "claims_medium_conf": 2,
       "claims_low_conf": 0,
-      "unknowns_count": 2
+      "unknowns_count": 0
     },
     "qa": {
-      "status": "pending",
+      "status": "completed",
       "questions_total": 2,
-      "questions_answered": 0,
-      "skipped_reason": "UX questions sent to user; proposal records pending decisions."
+      "questions_answered": 2,
+      "skipped_reason": null
     },
     "output": {
       "status": "completed",
       "proposal_path": "sdd/proposals/standalone-html-auth-sdk.proposal.md",
       "next_command_recommended": "sdd-spec",
-      "next_command_rationale": "The implementation boundaries are identified; resolve the two UI choices and specify contracts and acceptance tests.",
+      "next_command_rationale": "User confirmed a single SDK with embedded HTML support; formalize the design in sdd-spec.",
       "commit_sha": null
     }
   },
@@ -79,7 +79,7 @@
     "wall_seconds": 0
   },
   "resume_hint": {
-    "next_phase": "qa_pending",
-    "next_action": "Resolve open UI choices and continue to spec."
+    "next_phase": "committed",
+    "next_action": "Run sdd-spec standalone-html-auth-sdk"
   }
 }

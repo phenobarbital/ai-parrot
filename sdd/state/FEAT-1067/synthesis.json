@@ -372,6 +372,15 @@
       "evidence": [
         "F008"
       ]
+    },
+    {
+      "path": "/home/jesuslara/proyectos/navigator/navigator-svelte/src/lib/troc-auth/core.ts",
+      "symbol": "probe / decide / parentHandshake",
+      "lines": "219-280",
+      "role": "Reference parent handshake and standalone fallback",
+      "evidence": [
+        "F009"
+      ]
     }
   ],
   "constraints": [
@@ -408,6 +417,15 @@
         "F008"
       ],
       "implication": "Keep standalone secrets memory-only; maintain first-party native session interoperability and verify real cookie/consent behavior."
+    },
+    {
+      "statement": "A single versioned SDK must be importable into arbitrary standalone or embedded HTML; parent token sharing requires explicit trusted integration.",
+      "evidence": [
+        "F004",
+        "F005",
+        "F009"
+      ],
+      "implication": "Use explicit method selection, validate parent origin/source/nonce, and test sandbox/opaque-origin contexts."
     }
   ],
   "investigation": null,
@@ -507,35 +525,10 @@
       "reasoning": "Upstream protocol is documented; no live deployment exercised."
     }
   ],
-  "unknowns": [
-    {
-      "id": "U1",
-      "question": "Should AI-Parrot /login both initiate Device Flow and resume approval of an external HTML, or only serve its verification continuation?",
-      "blocks_claims": [
-        "C4"
-      ],
-      "plausible_answers": [
-        "Initiate and approve",
-        "Approve external flow only"
-      ],
-      "ask_user": true
-    },
-    {
-      "id": "U2",
-      "question": "One SDK with both choices, or separate independently selectable bundles?",
-      "blocks_claims": [
-        "C4"
-      ],
-      "plausible_answers": [
-        "One SDK with selector and explicit configuration",
-        "Two independent bundles"
-      ],
-      "ask_user": true
-    }
-  ],
+  "unknowns": [],
   "recommended_next_command": {
     "command": "sdd-spec",
-    "rationale": "The implementation boundaries are identified; resolve the two UI choices and specify contracts and acceptance tests."
+    "rationale": "User confirmed SDK selection; define implementation contracts and acceptance tests in a formal spec."
   },
   "overall_confidence": "medium",
   "meta": {
@@ -547,9 +540,40 @@
       "F005",
       "F006",
       "F007",
-      "F008"
+      "F008",
+      "F009"
     ],
     "findings_unused": [],
-    "notes": "Static research, no live auth integration run. User has explicitly requested the proposal; UX details asked asynchronously. Preliminary proposal ID, formal reservation belongs to sdd-spec."
-  }
+    "notes": "Static research. User confirmed one SDK for embedded HTML; affirmative response interpreted as accepting native initiation and approval. Formal contracts remain for spec."
+  },
+  "resolved_questions": [
+    {
+      "id": "U1",
+      "question": "Should AI-Parrot /login both initiate Device Flow and resume approval of an external HTML, or only serve its verification continuation?",
+      "blocks_claims": [
+        "C4"
+      ],
+      "plausible_answers": [
+        "Initiate and approve",
+        "Approve external flow only"
+      ],
+      "ask_user": true,
+      "answer": "Affirmative response to the preceding recommendation, interpreted as both initiation and approval.",
+      "resolved": true
+    },
+    {
+      "id": "U2",
+      "question": "One SDK with both choices, or separate independently selectable bundles?",
+      "blocks_claims": [
+        "C4"
+      ],
+      "plausible_answers": [
+        "One SDK with selector and explicit configuration",
+        "Two independent bundles"
+      ],
+      "ask_user": true,
+      "answer": "si, la idea es un unico SDK con los metodos y que un usuario pueda meter en un html embebido",
+      "resolved": true
+    }
+  ]
 }
