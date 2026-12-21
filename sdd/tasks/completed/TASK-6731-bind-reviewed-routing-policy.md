@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1074 — Restart-safe native recovery and reviewed handoff routing
 **Spec**: `sdd/specs/sdd-coder-engine-fixes-8.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S
 **Depends-on**: TASK-6730
@@ -141,3 +141,17 @@ Apply the changes in Scope at this anchor. Preserve current signatures and unrel
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool_encapsulation.py -q`
+
+## Completion Note
+
+- Task: TASK-6731
+- Feature: sdd-coder-engine-fixes-8
+- Implementation SHA: 058d91d1a16a2d9fc792956d843f017591c6b6fc
+- Closed at (UTC): 2026-12-21T23:39:18+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 713s · Tokens: n/a |
