@@ -142,6 +142,7 @@ from parrot.flows.dev_loop.sdd_coder.background import (
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
     ComplexityBlock,
+    ComplexityPolicy,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_collectors import (
     collect_complexity,
@@ -2800,31 +2801,36 @@ class SddCoderEngine:
             }
         )
 
-    def _retry_stage_of(self, seat: RosterSeat) -> str:
+    def _retry_stage_of(self, seat: RosterSeat, policy: Optional[ComplexityPolicy] = None) -> str:
         """The rung a seat occupies on the cheap -> plain -> strong ladder (FEAT-1047)."""
-        if is_strong_seat(seat, self.roster.complexity):
+        routing_policy = policy or self.roster.complexity
+        if is_strong_seat(seat, routing_policy):
             return "strong"
-        if is_cheap_seat(seat, self.roster.complexity):
+        if is_cheap_seat(seat, routing_policy):
             return "cheap"
         return "plain"
 
-    def _stage_transition(self, seat: RosterSeat) -> Optional[str]:
+    def _stage_transition(self, seat: RosterSeat, policy: Optional[ComplexityPolicy] = None) -> Optional[str]:
         """Next rung after *seat*, or ``None`` once strong has failed (FEAT-1047)."""
-        stage = self._retry_stage_of(seat)
+        stage = self._retry_stage_of(seat, policy)
         if stage == "cheap":
             return "plain"
         if stage == "plain":
             return "strong"
         return None
 
-    def _stage_labels(self, seats: List[RosterSeat], stage: str) -> Set[str]:
+    def _stage_labels(self, seats: List[RosterSeat], stage: str, policy: Optional[ComplexityPolicy] = None) -> Set[str]:
         """Labels of *seats* in *stage* (``"plain"`` excludes strong and cheap identities)."""
-        policy = self.roster.complexity
+        routing_policy = policy or self.roster.complexity
         if stage == "strong":
-            return {s.label for s in seats if is_strong_seat(s, policy)}
+            return {s.label for s in seats if is_strong_seat(s, routing_policy)}
         if stage == "cheap":
-            return {s.label for s in seats if is_cheap_seat(s, policy) and not is_strong_seat(s, policy)}
-        return {s.label for s in seats if not is_strong_seat(s, policy) and not is_cheap_seat(s, policy)}
+            return {
+                s.label for s in seats if is_cheap_seat(s, routing_policy) and not is_strong_seat(s, routing_policy)
+            }
+        return {
+            s.label for s in seats if not is_strong_seat(s, routing_policy) and not is_cheap_seat(s, routing_policy)
+        }
 
     async def _eligible_retry_labels(
         self,
@@ -2876,16 +2882,16 @@ class SddCoderEngine:
             # `_select_retry_seat` search the full, unrestricted roster
             # (issue:e01c03baf493).
             return set()
-        policy = self.roster.complexity
+        pool = self._executions.get(execution_id) if execution_id is not None else None
+        policy = pool.complexity if pool is not None else self.roster.complexity
         if assessment.classification not in ("complex", "unknown") and not (
             policy.strong_models or policy.cheap_models
         ):
             return None
-        seats = self._executions[execution_id]._seats if execution_id in self._executions else self.seats
+        seats = pool.seats if pool is not None else self.seats
         if assessment.classification in ("complex", "unknown"):
             # Restricted tasks never downgrade: strong seats only.
-            return self._stage_labels(seats, "strong")
-        policy = self.roster.complexity
+            return self._stage_labels(seats, "strong", policy)
         if not policy.cheap_models:
             # FEAT-1040: one plain failure sends a standard task to a strong seat.
             return {s.label for s in seats if is_strong_seat(s, policy)}
@@ -2894,15 +2900,15 @@ class SddCoderEngine:
             # FEAT-1040 strong-only restriction rather than guessing a rung.
             return {s.label for s in seats if is_strong_seat(s, policy)}
         eligible = eligible_seats(assessment, seats, policy)
-        stage = self._stage_transition(failed_seat)
+        stage = self._stage_transition(failed_seat, policy)
         if stage is None:
             return set()
         # `eligible_seats` never offers a strong seat to a standard task, so the
         # strong rung is read from the full seat list.
-        stage_labels = self._stage_labels(seats if stage == "strong" else eligible, stage)
+        stage_labels = self._stage_labels(seats if stage == "strong" else eligible, stage, policy)
         if stage == "plain" and not stage_labels:
             # AC4: missing plain capacity skips straight to strong.
-            return self._stage_labels(seats, "strong")
+            return self._stage_labels(seats, "strong", policy)
         return stage_labels
 
     async def _escalates(
@@ -4946,7 +4952,7 @@ class SddCoderEngine:
             return set()
         standard = assessment.classification == "standard"
         original = next((s for s in pool.seats if s.label == original_seat), None)
-        policy = self.roster.complexity
+        policy = pool.complexity
         ladder_seat = (
             original
             if decision == "redispatch" and standard and original is not None and not is_strong_seat(original, policy)
