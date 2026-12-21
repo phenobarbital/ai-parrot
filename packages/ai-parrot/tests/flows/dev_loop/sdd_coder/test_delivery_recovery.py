@@ -888,17 +888,13 @@ async def test_begin_execution_captures_uncaptured_adopted_native_hold(
     resolution = _decision(items, last, "adopted-native-review", {"pkg/t1.py"}).model_copy(
         update={"decision": "repair"}
     )
-    await restarted_again.resolve_recovery(
-        "demo", str(worktree), prep.task_id, EXEC_ID, prep.attempt_uid, resolution
-    )
+    await restarted_again.resolve_recovery("demo", str(worktree), prep.task_id, EXEC_ID, prep.attempt_uid, resolution)
     repair = await restarted_again.prepare_native("demo", str(worktree), prep.task_id, EXEC_ID)
     assert Path(repair.worktree_path, "pkg/t1.py").read_text() == "# recovered\n"
     assert "read every page" in repair.validation_verdict
 
 
-async def test_begin_execution_does_not_capture_live_native_hold(
-    git_sandbox_feature, noop_probe, monkeypatch
-) -> None:
+async def test_begin_execution_does_not_capture_live_native_hold(git_sandbox_feature, noop_probe, monkeypatch) -> None:
     worktree, _fb, base_path, _ix = git_sandbox_feature
     engine = _native_engine(base_path, noop_probe)
     await engine.begin_execution("demo", str(worktree), EXEC_ID)
@@ -914,9 +910,7 @@ async def test_begin_execution_does_not_capture_live_native_hold(
     assert not (await engine._recovery.inventory())[prep.attempt_uid]["snapshot_digest"]
 
 
-async def test_adopted_native_capture_failure_is_retryable(
-    git_sandbox_feature, noop_probe, monkeypatch
-) -> None:
+async def test_adopted_native_capture_failure_is_retryable(git_sandbox_feature, noop_probe, monkeypatch) -> None:
     worktree, _fb, base_path, _ix = git_sandbox_feature
     engine = _native_engine(base_path, noop_probe)
     await engine.begin_execution("demo", str(worktree), EXEC_ID)
