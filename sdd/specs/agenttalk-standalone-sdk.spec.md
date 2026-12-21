@@ -38,6 +38,8 @@ author currently needs to reproduce this integration to offer conversations.
    in release wheels. Provide a copyable, working standalone HTML example.
 5. Isolate chat instances and host styles, safely render untrusted output, and
    preserve server-side authorization and AgentTalk protocol semantics.
+6. Expose a standalone Markdown-to-HTML function for host dashboards rendering
+   AgentTalk responses in their own elements, without creating a chat instance.
 
 ### Non-Goals (explicitly out of scope)
 
@@ -52,7 +54,7 @@ author currently needs to reproduce this integration to offer conversations.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:feef71aeab1889f4e2c757110776432bc1cd1e614787f831de63d4f4b28000db evaluation_digest=sha256:720ae24668eacfd2c28ea6c90300cc05188ef425b7f082f906ea96461d50b861 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:dde8e7df1bc8af09db4b89426fe876a588025d8852f13249b0c32ed90d5997fe evaluation_digest=sha256:eb7840c278f8180b9faa2f33c7a0ccc2f0716a6503d6674d817e13dff45375bf rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -168,6 +170,7 @@ interface AgentTalkWidget {
 }
 interface ParrotAgentTalkSDK {
   create(options: WidgetOptions): AgentTalkWidget;
+  markdownToHtml(markdown: string | null | undefined): string;
   readonly version: string;
 }
 ```
@@ -179,6 +182,34 @@ dependency on AgentTalk internals. Action/Panel IDs are unique per instance,
 with the reserved ID `agenttalk`. Duplicate IDs fail synchronously. Removing
 an active custom panel closes it and calls its cleanup. Host panels are trusted
 host-created DOM; model content is never passed to their render callbacks.
+
+### Standalone Markdown rendering
+
+After loading the same SDK script, a host can render the Markdown string from
+an AgentTalk answer into any element in its page:
+
+```html
+<div id="agent-answer"></div>
+<script>
+  const markdown = "## Summary\n\n- **42** completed visits\n- Sales increased 8%";
+  document.getElementById("agent-answer").innerHTML =
+    ParrotAgentTalk.markdownToHtml(markdown);
+</script>
+```
+
+`ParrotAgentTalk.markdownToHtml` is synchronous and independent of `create()`,
+agent configuration, authentication and network access. It returns a sanitized
+HTML fragment for `innerHTML`, with empty string for null, undefined or empty
+input. Other runtime input types are rejected with TypeError. Reuse the AgentChat
+Markdown utility, including GFM tables (and normalization of LLM-generated
+table formatting), headings, lists, emphasis, links, blockquotes, fenced code,
+and line breaks. The panel and the global function use the same safe renderer.
+The host controls final styling through its own CSS, including the existing
+`chat-table-wrapper` class around Markdown tables. The function injects no
+styles or DOM elements, and it may be called repeatedly with accumulated
+streaming text. The strict sanitizer contract in M2 applies to every return
+path, including malformed Markdown and parser fallbacks. If safe rendering
+cannot be guaranteed, return an empty fragment.
 
 ### Visual and interaction contract
 
@@ -252,11 +283,11 @@ Async completions from a previous generation cannot mutate a new instance state.
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
 | M1: Transport | R7 | HTTP SSE contract verified: packages/ai-parrot-server/src/parrot/handlers/agent.py:3904; baseline vcStream; browser Fetch and TextDecoder. Does NOT Exist consumeAgentTalkResponse (query: rg consumeAgentTalkResponse packages/ai-parrot-server) | Goals 2,3,5 | isolated transport and parser | ~220 |
-| M2: Widget and toolbar | R7 | Markdown utility verified: packages/ai-parrot-server/ui/src/lib/utils/markdown.ts:252; reference chat and edge toolbar. Does NOT Exist ParrotAgentTalk (query: rg ParrotAgentTalk packages/ai-parrot-server) | Goals 1,2,5 | instance, panel, actions, styling | ~450 |
+| M2: Widget and toolbar | R7 | Markdown utility verified: packages/ai-parrot-server/ui/src/lib/utils/markdown.ts:252; reference chat and edge toolbar. Does NOT Exist ParrotAgentTalk (query: rg ParrotAgentTalk packages/ai-parrot-server) | Goals 1,2,5,6 | instance, panel, actions, styling and reusable safe Markdown export | ~465 |
 | M3: Bundle and serving | R7 | Vite build verified: packages/ai-parrot-server/ui/vite.config.ts:48; startup auth exclusion verified: packages/ai-parrot-server/src/parrot/server/ui/serving.py:98. Does NOT Exist setup_agenttalk_sdk (query: rg setup_agenttalk_sdk packages/ai-parrot-server) | Goals 1,4,5 | Vite IIFE config and exact route registration | ~65 |
-| M4: Standalone example | R7 | Existing local HTML baselines and public factory contract. Does NOT Exist ParrotAgentTalk (query: rg ParrotAgentTalk packages/ai-parrot-server) | Goals 1,3,4 | portable HTML demo with external button and additional toolbar action | ~60 |
+| M4: Standalone example | R7 | Existing local HTML baselines and public factory contract. Does NOT Exist ParrotAgentTalk (query: rg ParrotAgentTalk packages/ai-parrot-server) | Goals 1,3,4,6 | portable HTML demo with external button, additional toolbar action and independent Markdown rendering | ~65 |
 
-Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 2 · est. new LOC 795
+Totals: 4 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 2 · est. new LOC 815
 
 #### Delegation-eligible modules
 
@@ -293,14 +324,20 @@ Preserve partial text and never include raw upstream exception detail.
   `packages/ai-parrot-server/ui/src/lib/sdk/agenttalk-widget.css`
 - **Responsibility**: Implement factory and instance methods in §2. Bundle CSS via Vite
   inline import into Shadow DOM. Use existing markdownToHtml followed by strict
-  DOMPurify HTML-only allowlist for headings, lists, tables, code, emphasis and
+  DOMPurify HTML-only allowlist for paragraphs, headings, lists, tables (including
+  the table wrapper), code, emphasis, blockquotes, line breaks and
   safe links; forbid remote images, SVG, inline styles, executable URLs and
-  raw HTML interactivity. Sanitize even on markdownToHtml fallback.
+  raw HTML interactivity, event handlers, and untrusted id/name attributes that
+  could clobber host DOM properties. Sanitize even on markdownToHtml fallback;
+  never return raw input if safe rendering fails. Export the same sanitized
+  rendering function at the SDK global so host DIVs and the panel share it.
 - **Depends on**: M1, existing markdown utility, declared marked/DOMPurify.
 - **Interface Skeleton**:
 ```ts
 /** Mount isolated closed widget; validate config; register optional toolbar. */
 export function create(options: WidgetOptions): AgentTalkWidget;
+/** Convert Markdown to a sanitized HTML fragment without mounting a widget. */
+export function markdownToHtml(markdown: string | null | undefined): string;
 /** The version exported by the standalone IIFE global. */
 export const version: string;
 ```
@@ -337,7 +374,8 @@ directory listing, filesystem path parameter or blanket /sdk wildcard exclusion.
 - **Path**: `examples/agenttalk_standalone.html`
 - **Responsibility**: A small HTML page demonstrating configurable endpoint/agent,
   same-origin session with external Ask button, default toolbar, one extra host
-  action and one host panel, live context callback and teardown. Documentation
+  action and one host panel, live context callback, teardown, and a host DIV
+  populated via the global Markdown-to-HTML function. Documentation
   includes FEAT-1067/TrocAuth adapter wiring and sample bearer callback from
   host auth state. Keep deployment credentials out of examples.
 - **Depends on**: M1–M3.
@@ -355,6 +393,8 @@ directory listing, filesystem path parameter or blanket /sdk wildcard exclusion.
 | toolbar and host button activate same panel; extra action/panel switch/remove | M2 | one instance/session and correct selected/aria state |
 | reset during stream, stop, timeout, retry, destroy, multiple independent instances | M2 | no stale writes, cleanup, no duplicate automatic send |
 | malicious Markdown/HTML, user and host strings; keyboard and focus | M2 | safe content and accessible interactions |
+| standalone markdownToHtml with no widget, null/undefined/empty, headings, GFM tables (including malformed LLM table layout), lists, code, blockquotes and links | M2 | correctly formatted safe HTML fragment, no fetch, auth or DOM mount |
+| standalone Markdown with scripts, event handlers, executable links, remote images, injected SVG, id/name clobbering and parser/sanitizer failures | M2 | returned fragment remains safe when assigned to an external div.innerHTML; no unsafe fallback |
 | SDK route public even with admin disabled or SPA absent, missing asset, no broad exclusion | M3 | exact asset only, proper MIME and cache controls |
 | smoke-load HTML with built IIFE and stubbed AgentTalk response | M4 | standalone toolbar and external trigger both functional |
 
@@ -365,6 +405,9 @@ directory listing, filesystem path parameter or blanket /sdk wildcard exclusion.
 - Load actual generated script in a plain HTML browser page, send two questions
   via fixture server, inspect session ID continuity and context updates. Open and
   close from both toolbar and external button. Add/switch/remove a host panel.
+- With the built script, render Markdown in a host DIV before creating any
+  widget; verify parsed headings, tables, list and code elements, safe links
+  and absence of executable payloads or network requests.
 - Verify authorized and denied AgentTalk calls against existing protected routes;
   cross-origin fixture with configured CORS, one host transport and same-origin
   session. Validate 380px desktop panel and narrow mobile behavior in browser.
@@ -412,6 +455,10 @@ a deterministic fixture endpoint, with no external LLM or real token required.
   panels per instance, no cross-instance state leakage.
 - [ ] AC8. Standalone example and documentation show both triggers, toolbar
   extensibility, auth integration and current-context callback.
+- [ ] AC9. `ParrotAgentTalk.markdownToHtml(markdown)` renders AgentTalk Markdown
+  directly into host elements, including normalized tables, lists and code,
+  without widget initialization or authentication. Returned HTML is sanitized
+  on every path and the same renderer is used by the chat panel.
 
 ## 6. Codebase Contract
 
@@ -427,6 +474,7 @@ before worktree implementation. They are not implementation edit sites.
 | AgentTalk.post(), SSE framing and event order | packages/ai-parrot-server/src/parrot/handlers/agent.py:2379, 2421, 3904–3908, 4075, 4104, 4128 |
 | AgentTalk route registration | packages/ai-parrot-server/src/parrot/manager/manager.py:2905–2906 |
 | `markdownToHtml(markdown, options): string` | packages/ai-parrot-server/ui/src/lib/utils/markdown.ts:252; fallback at 270 needs sanitization |
+| AgentChat uses the shared Markdown utility for answer content | packages/ai-parrot-server/ui/src/lib/components/agents/ChatBubble.svelte:541 |
 | `parseSseBlock(block): ConnectionEvent \| null` | packages/ai-parrot-server/ui/src/lib/api/connections.ts:56; specific to connections |
 | `streamChatWithAgent(...)` | packages/ai-parrot-server/ui/src/lib/api/stream.ts:179; legacy NUL parser and SPA auth/config |
 | `_dist_dir() -> Path` | packages/ai-parrot-server/src/parrot/server/ui/serving.py:51 |
@@ -472,7 +520,7 @@ Verified against: 0f5fc5522b
 
 ## 7. Implementation Notes & Constraints
 
-Ladder: reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 2 · est. new LOC 795
+Ladder: reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 4 · deferred 2 · est. new LOC 815
 
 ### Worktree Strategy
 
@@ -512,7 +560,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:feef71aeab1889f4e2c757110776432bc1cd1e614787f831de63d4f4b28000db evaluation_digest=sha256:720ae24668eacfd2c28ea6c90300cc05188ef425b7f082f906ea96461d50b861 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:dde8e7df1bc8af09db4b89426fe876a588025d8852f13249b0c32ed90d5997fe evaluation_digest=sha256:eb7840c278f8180b9faa2f33c7a0ccc2f0716a6503d6674d817e13dff45375bf rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -559,10 +607,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/agenttalk-standalone-sdk.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:720ae24668eacfd2c28ea6c90300cc05188ef425b7f082f906ea96461d50b861",
+  "evaluation_digest": "sha256:eb7840c278f8180b9faa2f33c7a0ccc2f0716a6503d6674d817e13dff45375bf",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:feef71aeab1889f4e2c757110776432bc1cd1e614787f831de63d4f4b28000db",
+  "input_digest": "sha256:dde8e7df1bc8af09db4b89426fe876a588025d8852f13249b0c32ed90d5997fe",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -589,6 +637,7 @@ Coverage:
 
 - [x] Both launch modes coexist (user confirmed 2026-12-21): floating right toolbar and public API invoked by arbitrary host button.
 - [x] Toolbar design source is ask-the-data-dashboard-v7.html, including additional buttons/panels.
+- [x] Expose Markdown-to-HTML conversion independently of the widget for host-owned DIVs (user confirmed 2026-12-21).
 - [ ] Confirm release version during review; draft uses next server release.
 - [ ] Before phase 2, reconcile diverged dev and ensure both local example references
   are available to implementation worktrees. FEAT-1067 already holds local
@@ -606,10 +655,13 @@ proposal reviewed in this run.
 - **Pages**:
   - wiki/server/agenttalk-standalone-sdk.md — create: embedding, programmatic
     triggers, toolbar actions/panels, lifecycle, authentication adapter,
-    context, deployment CORS/CSP, supported response framing, wheel serving.
+    context, deployment CORS/CSP, supported response framing, wheel serving,
+    standalone `markdownToHtml` usage in custom elements, safe content policy,
+    and example host CSS for Markdown tables and code blocks.
 
 ## Revision History
 
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-21 | Codex | Draft extraction, extensible edge toolbar and public controls |
+| 0.2 | 2026-12-21 | Codex | Public standalone Markdown-to-HTML renderer shared with the chat panel |
