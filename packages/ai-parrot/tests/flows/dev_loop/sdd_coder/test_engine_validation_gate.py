@@ -40,6 +40,30 @@ class FakeSupervisor:
         failures = () if status == "passed" else (Failure("pytest", "tests/test_x.py::test_y", "new_red", "boom"),)
         return ValidationVerdict(schema=1, status=status, tier="task", runners=(), failures=failures)
 
+    def declares_pytest(self, index_path: Path, worktree: Path, task_ids: list[str]) -> bool:
+        return False
+
+    async def resolve_pytest_launcher(self) -> tuple[tuple[str, ...] | None, str]:
+        return ("pytest",), "pytest starts"
+
+
+class _PreflightSupervisor(FakeSupervisor):
+    """Control whether dispatch declares pytest and whether its launcher starts."""
+
+    def __init__(self, *, declares_pytest: bool, launcher: tuple[str, ...] | None, diagnostic: str = "") -> None:
+        super().__init__([])
+        self._declares_pytest = declares_pytest
+        self._launcher = launcher
+        self._diagnostic = diagnostic
+        self.resolve_calls = 0
+
+    def declares_pytest(self, index_path: Path, worktree: Path, task_ids: list[str]) -> bool:
+        return self._declares_pytest
+
+    async def resolve_pytest_launcher(self) -> tuple[tuple[str, ...] | None, str]:
+        self.resolve_calls += 1
+        return self._launcher, self._diagnostic
+
 
 def _engine(base_path: Path, builder, supervisor, *, repair: bool = True, roster: RosterConfig | None = None):
     roster = roster or _roster(("a", "nova"), ("b", "codex"), ("c", "google-compat"))
@@ -503,6 +527,128 @@ async def test_gate_unavailable_never_suspends(git_sandbox_feature):
 
     assert task.outcome == "validation_failed"
     assert not suspend_calls
+
+
+async def test_run_chunk_refuses_unavailable_pytest_before_dispatch(git_sandbox_feature):
+    """A declared pytest command with no launcher creates no job, attempt, or worktree."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _PreflightSupervisor(
+        declares_pytest=True,
+        launcher=None,
+        diagnostic="pytest: stale executable; python -m pytest: module missing",
+    )
+    builder = _recording_builder()
+    engine = _engine(base_path, builder, supervisor)
+    del engine._execution_for
+    await engine.begin_execution("demo", str(worktree), EXECUTION_ID)
+    await engine.plan("demo", str(worktree), execution_id=EXECUTION_ID)
+
+    with pytest.raises(engine_mod.CoderFailure) as refused:
+        await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=EXECUTION_ID)
+
+    assert refused.value.code == "validation_runner_unavailable"
+    assert "stale executable" in refused.value.message
+    assert "repair the runner on the host and dispatch again" in refused.value.message
+    assert not engine._jobs._jobs
+    assert not engine._managers
+    assert not engine._latest_attempt
+    assert not engine._branch_attempts
+    assert not engine._executions[EXECUTION_ID].snapshot().admitted_attempts
+    assert not _calls(builder)
+
+
+async def test_prepare_native_refuses_unavailable_pytest_before_reservation(git_sandbox_feature):
+    """Native preflight runs before a reservation or sub-worktree is allocated."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    roster = RosterConfig(
+        seats=[
+            RosterSeat(label="h", kind="native", model="model-h"),
+            RosterSeat(label="a", backend="nova", model="model-a"),
+        ]
+    )
+    supervisor = _PreflightSupervisor(declares_pytest=True, launcher=None, diagnostic="no launcher starts")
+    engine = _engine(base_path, fake_builder_factory({}), supervisor, roster=roster)
+    del engine._execution_for
+    await engine.begin_execution("demo", str(worktree), EXECUTION_ID)
+    plan = await engine.plan("demo", str(worktree), execution_id=EXECUTION_ID)
+    task_id = next(task.task_id for task in plan.chunks[0].tasks if task.native)
+
+    with pytest.raises(engine_mod.CoderFailure) as refused:
+        await engine.prepare_native("demo", str(worktree), task_id, execution_id=EXECUTION_ID)
+
+    assert refused.value.code == "validation_runner_unavailable"
+    assert refused.value.details["diagnostic"] == "no launcher starts"
+    assert not engine._managers
+    assert not engine._native_reservations
+    assert not engine._latest_attempt
+    assert not engine._branch_attempts
+    assert not engine._executions[EXECUTION_ID].snapshot().admitted_attempts
+
+
+async def test_preflight_skips_non_pytest_tasks_and_calls_without_execution(git_sandbox_feature):
+    """Only execution-scoped tasks that declare pytest probe the launcher."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _PreflightSupervisor(declares_pytest=False, launcher=None, diagnostic="must not be used")
+    engine = _engine(base_path, fake_builder_factory({}), supervisor)
+    ctx = await engine._resolve_feature("demo", str(worktree))
+
+    await engine._require_validation_runner(ctx, ["TASK-0001"], EXECUTION_ID)
+    supervisor._declares_pytest = True
+    await engine._require_validation_runner(ctx, ["TASK-0001"], None)
+
+    assert supervisor.resolve_calls == 0
+
+
+class _PytestEnvironmentErrorSupervisor(FakeSupervisor):
+    """Return one blocked pytest environment error, then pass after host repair."""
+
+    async def wait_verdict(self, execution_id: str, handle: object, timeout_s: int) -> ValidationVerdict:
+        if len(self.starts) == 1:
+            return ValidationVerdict(
+                schema=1,
+                status="blocked",
+                tier="task",
+                runners=(RunnerSummary("pytest", "ai-parrot", 0, 0, 0, 0, 0, 0, 0.1, 127, "environment_error"),),
+                failures=(),
+                notes=("ai-parrot: pytest could not start",),
+                evidence=("artifacts/logs/pytest.xml", "artifacts/logs/validation.log"),
+            )
+        return ValidationVerdict(schema=1, status="passed", tier="task", runners=(), failures=())
+
+
+async def test_pytest_environment_error_is_terminal_then_same_attempt_can_rerun(git_sandbox_feature):
+    """Infrastructure failure keeps the delivery and a repaired host validates it under a new request id."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    builder = _recording_builder()
+    supervisor = _PytestEnvironmentErrorSupervisor([])
+    engine = _engine(base_path, builder, supervisor, repair=True)
+    suspend_calls: list[dict] = []
+
+    async def _suspend(**kwargs):
+        suspend_calls.append(kwargs)
+
+    engine._classify_and_suspend = _suspend  # type: ignore[method-assign]
+    failed = await _run_one(engine, worktree)
+
+    assert failed.outcome == "failed"
+    assert len(failed.attempts) == 1
+    assert len(_calls(builder)) == 1
+    assert failed.validation is not None
+    assert failed.validation.runners[0].runner == "pytest"
+    assert failed.validation.runners[0].status == "environment_error"
+    assert failed.validation.evidence == ["artifacts/logs/pytest.xml", "artifacts/logs/validation.log"]
+    assert Path(failed.worktree_path).exists()
+    assert not suspend_calls
+
+    merged = await engine.merge("demo", str(worktree), "TASK-0001")
+
+    assert merged.outcome == "merged", merged.diagnostics
+    assert len(_calls(builder)) == 1
+    assert len(supervisor.starts) == 2
+    first_request = supervisor.starts[0]["request_id"]
+    second_request = supervisor.starts[1]["request_id"]
+    assert second_request == f"{first_request}-r1"
+    assert not engine._gate_env_reruns
 
 
 class _VitestEnvironmentErrorSupervisor(FakeSupervisor):
