@@ -130,7 +130,7 @@
       "feature_id": "FEAT-1068",
       "feature": "agenttalk-standalone-sdk",
       "spec": "sdd/specs/agenttalk-standalone-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -140,8 +140,9 @@
       "parallelism_notes": "Consumes packages/ai-parrot-server/src/parrot/server/ui/serving.py from TASK-6705",
       "assigned_to": null,
       "started_at": "2026-12-21T18:33:24+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6706-agenttalk-sdk-manager-wiring.md"
+      "completed_at": "2026-12-21T18:49:21+00:00",
+      "file": "sdd/tasks/completed/TASK-6706-agenttalk-sdk-manager-wiring.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6707",
