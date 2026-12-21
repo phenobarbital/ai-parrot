@@ -302,9 +302,7 @@ class TestLoginBase:
             "login.example.com",
         ],
     )
-    async def test_invalid_login_base_disables_standalone_device(
-        self, fake_dist, aiohttp_client, monkeypatch, value
-    ):
+    async def test_invalid_login_base_disables_standalone_device(self, fake_dist, aiohttp_client, monkeypatch, value):
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
         monkeypatch.setenv("PARROT_AUTH_LOGIN_BASE", value)
         app = _make_app(device_route=True)
@@ -338,9 +336,7 @@ class TestLoginBase:
         assert loopback["loginBase"] is None
         assert loopback["standaloneDevice"] is not None
 
-        insecure = await (
-            await client.get("/sdk/auth/v1/config.json", headers={"Host": "agents.example.com"})
-        ).json()
+        insecure = await (await client.get("/sdk/auth/v1/config.json", headers={"Host": "agents.example.com"})).json()
         assert insecure["standaloneDevice"] is None
 
 
