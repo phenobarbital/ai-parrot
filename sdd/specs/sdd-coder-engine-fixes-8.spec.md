@@ -12,8 +12,8 @@ docs:
 **Feature ID**: FEAT-1074
 **Date**: 2026-12-21
 **Status**: approved
-**Discovered-from**: `issue:ff530fb146a7`, `issue:72c6f77eadf5`, `issue:c13ccdd4548f`
-**Claim actor**: `agent:sdd-fix:9cafd34a`
+**Discovered-from**: `issue:ff530fb146a7`, `issue:72c6f77eadf5`, `issue:c13ccdd4548f`, `issue:67ce408b3a5f`
+**Claim actor**: `agent:sdd-fix:9cafd34a`; `issue:67ce408b3a5f`: `agent:sdd-fix:5a0fd0b3`
 
 ## 1. Motivation & Business Requirements
 
@@ -49,6 +49,18 @@ Expose execution-bound ComplexityPolicy through a typed read-only pool accessor 
 
 Files: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py`, `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/pool.py`, `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py`, `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py`
 
+### Module 4: Launch validation through a pytest that starts
+
+Added for `issue:67ce408b3a5f`, found while running this feature. The supervisor launches a bare `pytest` resolved on the engine's inherited `PATH`; a stale `~/.local/bin/pytest` made every gate report `no_report`. Probe `pytest` from `PATH`, then `sys.executable -m pytest`, and launch through the first that starts. When none starts, spawn nothing and settle with a `blocked` verdict carrying `environment_error`. Recorded argv stays bare.
+
+Files: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/background.py`, `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_validation.py`
+
+### Module 5: Treat an unstartable test runner as infrastructure
+
+Refuse dispatch with `validation_runner_unavailable` before any seat is launched when a task declares pytest and no launcher starts. Extend the existing Vitest environment-error path in `_consolidate` to every runner, and give the gate a new request id after such a verdict so the same delivery can be validated once the host is repaired.
+
+Files: `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py`, `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py`, `packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py`
+
 ## 4. Test Specification
 
 Reuse existing sandbox feature and real recovery-store fixtures. Each task adds targeted regression coverage.
@@ -62,6 +74,13 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool_encapsulation.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_validation.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_contract.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_task_tier.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_mcp.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py
+- packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_task_tier_end_to_end.py
 markers: none
 
 ## 5. Acceptance Criteria
@@ -74,6 +93,9 @@ markers: none
 - [ ] Reviewed route and retry eligibility use the same execution-bound policy even when the engine roster policy changes; legacy callers retain behavior.
 - [ ] Existing busy-only dispatch test still reports seat_busy and keeps handoff; excluded or suspended seats remain unavailable.
 - [ ] Shared predicates remain in use and no additional routing implementation is introduced.
+- [ ] A broken `PATH` pytest falls back to the engine's interpreter; a healthy one is used unchanged.
+- [ ] When no pytest starts, dispatch is refused before any attempt; after delivery the task ends `failed` without repair, escalation or suspension.
+- [ ] The same delivery can be validated and merged after the runner is repaired, without another dispatch.
 
 ## 6. Codebase Contract
 
@@ -99,7 +121,7 @@ Verified on dev 54ebdaa3b1de. Use existing symbols and imports as recorded in ta
 
 ## 7. Worktree Strategy
 
-Use the feature worktree provisioned by `parrot sdd worktree ensure`. Serialize the three tasks because they modify engine.py. Run feature tests using worktree PYTHONPATH.
+Use the feature worktree provisioned by `parrot sdd worktree ensure`. Serialize TASK-6729, TASK-6730, TASK-6731 and TASK-6733 because they modify engine.py; TASK-6732 touches only background.py and may run alongside them. Run feature tests using worktree PYTHONPATH.
 
 ## 8. Open Questions
 
