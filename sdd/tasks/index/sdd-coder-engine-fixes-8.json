@@ -1,0 +1,96 @@
+{
+  "feature": "sdd-coder-engine-fixes-8",
+  "feature_id": "FEAT-1074",
+  "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-21T22:05:10.053080+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_retry_native.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool_encapsulation.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:2bf6a89c18d7391960e58631f8dd63432ba4c92cf92656c616c3244dbeb83223"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6729",
+      "slug": "capture-adopted-native-holds",
+      "title": "Make uncaptured adopted native holds reviewable after restart",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "First writer of engine.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6729-capture-adopted-native-holds.md"
+    },
+    {
+      "id": "TASK-6730",
+      "slug": "return-drifted-adopt-salvage-to-review",
+      "title": "Return contract-drifted adopt and salvage handoffs to review",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6729"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6729 also modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py; serialize shared file updates.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6730-return-drifted-adopt-salvage-to-review.md"
+    },
+    {
+      "id": "TASK-6731",
+      "slug": "bind-reviewed-routing-policy",
+      "title": "Use the execution-bound reviewed routing policy",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "pending",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6730"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6730 also modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py; serialize shared file updates.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6731-bind-reviewed-routing-policy.md"
+    }
+  ]
+}
