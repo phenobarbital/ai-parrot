@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -217,4 +217,14 @@ describe("Password client", () => {
 
 ## Completion Note
 
-Pending implementation and verification.
+Done. Delivered by the native `haiku` seat (execution `36175917…`, attempt 3, commit `46accd7987`).
+
+- **Merged by hand** (`91ae57ccd7`) with the owner's approval: the engine could not release the recovery hold
+  (`issue:34acc928a2ab`). There is therefore no engine review or validation receipt for this task, and the hold for
+  attempt `1e8808bc…` is still on disk.
+- **Review fixes** (`ace7b7d90a`): explicit `deviceScope` now applies to the advertised client; login, verify and resend
+  time out after 15 s. Model feedback NOT recorded (attempt not registered in this engine).
+- **Validation** on `ace7b7d90a`: the task's vitest command, 11/11 passed; `tsc --noEmit` reports no error under
+  `src/lib/auth-sdk/` (the project has errors elsewhere). No Python files, so no lint pass applies.
+- **Deferred**: `issue:8cf786499a94` (no timeout on public config discovery; MFA envelope may have an empty username —
+  relevant to TASK-6713).
