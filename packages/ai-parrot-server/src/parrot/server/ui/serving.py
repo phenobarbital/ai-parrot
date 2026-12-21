@@ -526,10 +526,10 @@ def _standalone_device_profile(app: web.Application, secure_base: bool) -> dict[
     return {"clientId": client_id, "scope": scope}
 
 
-def _native_device_profile(app: web.Application) -> dict[str, str] | None:
+def _native_device_profile(app: web.Application, secure_base: bool) -> dict[str, str] | None:
     """Public native device profile, or ``None`` when native C2 is unavailable."""
     client_id = _normalize_client_id(config.get("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", fallback=""))
-    if client_id is None or not _device_route_registered(app):
+    if client_id is None or not secure_base or not _device_route_registered(app):
         return None
     scope = _normalize_scope(
         config.get("PARROT_AUTH_NATIVE_DEVICE_SCOPE", fallback="") or _AUTH_SDK_DEFAULT_SCOPE,
@@ -571,7 +571,7 @@ def _auth_sdk_config_payload(request: web.Request) -> dict[str, object]:
         lambda: _standalone_device_profile(app, secure_base),
         None,
     )
-    native = _probe("native device", lambda: _native_device_profile(app), None)
+    native = _probe("native device", lambda: _native_device_profile(app, secure_base), None)
     return {
         "methods": _auth_sdk_methods(app, standalone),
         "loginBase": login_base,

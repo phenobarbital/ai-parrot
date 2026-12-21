@@ -265,6 +265,15 @@ class TestConfigDocument:
         assert body["nativeDevice"] == {"clientId": "native-client", "scope": "read"}
         assert body["standaloneDevice"] is None
 
+    async def test_native_profile_disabled_on_insecure_base(self, fake_dist, aiohttp_client, monkeypatch):
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
+        monkeypatch.setenv("PARROT_AUTH_LOGIN_BASE", "http://ui.example.test")
+        app = _make_app(device_route=True)
+        serving.setup_auth_sdk(app)
+        body = await _get_config(aiohttp_client, app)
+        assert body["nativeDevice"] is None
+        assert body["standaloneDevice"] is None
+
     async def test_native_profile_disabled_without_route(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
         app = _make_app(device_route=False)
