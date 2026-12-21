@@ -36,14 +36,14 @@
       "feature_id": "FEAT-1075",
       "feature": "fixgroup-e1b77632f6a1",
       "spec": "sdd/specs/fixgroup-e1b77632f6a1.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single task owns engine, evidence, telemetry and feedback regression tests.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T22:59:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6735-durable-attempt-attribution.md"
     }
