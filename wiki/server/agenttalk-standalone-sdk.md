@@ -1,0 +1,509 @@
+---
+title: Standalone AgentTalk JavaScript SDK
+summary: Embed the AgentTalk chat widget and render safe Markdown in a plain HTML host.
+---
+
+# Standalone AgentTalk JavaScript SDK
+
+## Purpose
+
+The standalone SDK is one classic browser script that gives any HTML page an AgentTalk
+chat panel, with no npm install, no host framework and no second stylesheet. Use it when
+a page outside the AI-Parrot admin UI needs to ask an agent questions, or when a host
+dashboard needs to render an AgentTalk Markdown answer in its own elements.
+
+The SDK has two parts that share one renderer:
+
+- **Chat widget** (`ParrotAgentTalk.create()`): a Shadow DOM chat panel with an optional
+  right-edge toolbar. Nothing is sent over the network until `send()` is called, or the
+  user submits a question in the panel.
+- **Markdown helper** (`ParrotAgentTalk.markdownToHtml()`): a synchronous function that
+  returns a sanitized HTML fragment. It needs no widget, no authentication and no network
+  access.
+
+The bundle is served by the AI-Parrot server at
+`/sdk/agenttalk/v1/agenttalk.js`. It talks to the existing AgentTalk chat endpoint,
+`POST /api/v1/agents/chat/{agent}`; it does not add a new server API.
+
+Companion authentication work is not part of this SDK. The accepted FEAT-1067 proposal
+([`standalone-html-auth-sdk.proposal.md`](https://github.com/phenobarbital/ai-parrot/blob/0f5fc5522bd887c307eebc4cd10bd9fd03d7b1a3/sdd/proposals/standalone-html-auth-sdk.proposal.md))
+and the FEAT-1069 formal spec
+([`standalone-html-auth-sdk.spec.md`](https://github.com/phenobarbital/ai-parrot/blob/5c4e706f673a88f146aee0ef44308f98e7d3f029/sdd/specs/standalone-html-auth-sdk.spec.md))
+describe a planned TrocAuth-compatible auth SDK. That SDK is not shipped by this page's
+feature. The widget accepts any host credential source through `getAccessToken` or
+`request`, so it does not depend on that SDK.
+
+## Public API
+
+Loading the script defines one global, `window.ParrotAgentTalk`, with three members.
+
+| Member | Signature | Behavior |
+|---|---|---|
+| `create` | `create(options: WidgetOptions): AgentTalkWidget` | Validates `options` synchronously, mounts an isolated (Shadow DOM) widget and returns it. Makes no request. |
+| `markdownToHtml` | `markdownToHtml(markdown: string \| null \| undefined): string` | Returns a sanitized HTML fragment. Synchronous. Creates no DOM and no widget. |
+| `version` | `string` (`"1.0.0"`) | Version of the bundle. |
+
+### `markdownToHtml(markdown)`
+
+- Returns `""` for `null`, `undefined` or `""`.
+- Throws `TypeError` for any other non-string input.
+- Returns `""` when the browser cannot sanitize (DOMPurify unsupported) or when rendering
+  throws. It never returns the raw input as HTML.
+- Accepts accumulated streaming text; call it again with the longer string each time.
+- Injects no styles, scripts or wrapper elements beyond the Markdown output itself.
+
+Tables are wrapped in `<div class="chat-table-wrapper">`. The output keeps only these
+tags: `p`, `br`, `h1`–`h6`, `ul`, `ol`, `li`, `strong`, `em`, `b`, `i`, `del`, `code`,
+`pre`, `blockquote`, `a`, `hr`, `table`, `thead`, `tbody`, `tr`, `th`, `td`, `div`. The
+allowed attributes are `href`, `title`, `class`, `align`, `colspan` and `rowspan`. No
+`style`, `id`, `name`, `src`, `srcset` or event-handler attributes survive.
+
+### `create(options)` and the `AgentTalkWidget` instance
+
+`create()` throws an `Error` named `AgentTalkError` with the message
+`The AgentTalk configuration is invalid.` when an option is invalid. The error's name
+is `AgentTalkError`, but the class itself is not exported on the global. Check
+`error.name` and show `error.message`.
+
+| Method | Behavior |
+|---|---|
+| `open()` | Shows the chat panel and focuses the composer. Selects AgentTalk even when a host panel is open. |
+| `close()` | Hides the active surface and keeps the session. An active turn keeps running to completion. |
+| `toggle()` | Opens AgentTalk if it is not the active panel, otherwise closes it. |
+| `send(question)` | Sends one turn. Resolves when the turn finishes, succeeds or fails. See the failure note in Gotchas. |
+| `newConversation()` | Aborts any in-flight turn, clears the transcript and starts a new session ID. |
+| `stop()` | Aborts the in-flight turn. The partial answer is kept and a Retry is offered. |
+| `destroy()` | Aborts any turn, runs host panel cleanups, removes listeners and removes the host element. Idempotent. |
+| `addAction(action)` | Adds a host toolbar button. Returns a function that removes it. |
+| `addPanel(panel)` | Adds a host toolbar panel and calls `render` at once. Returns a function that removes it. |
+| `openPanel(id)` | Selects a panel by ID. Throws `Error` for an unknown ID or an action ID. The reserved ID `agenttalk` selects the chat panel. |
+
+`send()` rejects (instead of resolving) in three cases: a non-string argument (`TypeError`),
+an empty question after trimming (`AgentTalkError` with the configuration message), and a
+turn already in progress or a destroyed instance (`Error`). A failed model or network turn
+is not a rejection.
+
+`addAction()` and `addPanel()` throw `Error` for a duplicate ID, an ID that is not
+`[A-Za-z][\w-]{0,63}`, the reserved ID `agenttalk`, an invalid label (1–120 characters), a
+missing callback, or a call after `destroy()`. `addPanel()` rethrows any error from `render`
+after removing the panel it had added.
+
+## Configuration & Parameters
+
+### Loading the bundle
+
+```html
+<script src="https://agents.example.com/sdk/agenttalk/v1/agenttalk.js"></script>
+```
+
+Use the origin of the AI-Parrot server. For a same-origin page, a relative `src` works.
+
+### `WidgetOptions`
+
+| Option | Type | Default | Rules |
+|---|---|---|---|
+| `agent` | `string` | required | Non-blank, at most 200 characters, no surrounding whitespace, no control characters. Sent as one URL path segment (`encodeURIComponent`). |
+| `apiBase` | `string` | required | An absolute URL. `https:` is allowed. `http:` is allowed only for `localhost`, `127.0.0.1`, `[::1]` or the page's own origin. No username, password, query or hash. A path prefix is kept (`https://host/prefix` calls `https://host/prefix/api/v1/agents/chat/{agent}`). |
+| `title` | `string` | `"AgentTalk"` | At most 120 characters. |
+| `placeholder` | `string` | `"Ask a question"` | At most 120 characters. |
+| `welcome` | `string` | none | At most 2000 characters. Shown as the first assistant message. |
+| `suggestions` | `string[]` | `[]` | At most 8 items, each at most 120 characters. Shown as chips. |
+| `getContext` | `() => {text: string} \| null` | none | Called on every `send()`. Non-blank `text` is appended to the query (see Context). |
+| `getAccessToken` | `() => Promise<string \| null>` | none | Bearer token source. Mutually exclusive with `request`. |
+| `request` | `(url: string, init: RequestInit) => Promise<Response>` | none | Host request adapter. Mutually exclusive with `getAccessToken`. |
+| `timeoutMs` | `number` | `120000` | Silence timeout, greater than 0 and at most `3600000`. Reset by every byte received (see Response framing). |
+| `toolbar` | `boolean` | `true` | Shows or hides the whole right-edge toolbar. |
+| `accentColor` | `string` | theme blue | `#rgb` to `#rrggbbaa`, or an `rgb()`, `rgba()`, `hsl()` or `hsla()` value. |
+| `panelWidth` | `number` | `380` | CSS pixels, from 240 to 1200. The panel is clamped to the viewport. |
+| `zIndex` | `integer` | `2147483000` | From 0 to 2147483647. |
+| `onOpenChange` | `(open: boolean) => void` | none | Called when the surface opens or closes, and on `destroy()` if it was open. Not called when switching between panels. |
+
+Passing both `request` and `getAccessToken` throws the configuration error.
+
+### Credentials
+
+Choose one of three modes.
+
+1. **Same-origin cookie session** (default). Omit `getAccessToken` and `request`. Requests
+   use `credentials: "same-origin"`, so the page's cookies are sent to same-origin
+   endpoints only. No `Authorization` header is added.
+2. **Bearer callback** (`getAccessToken`). Called before each POST. A returned non-null
+   token is sent as `Authorization: Bearer <token>` to the configured `apiBase` only. The
+   token must be printable ASCII, otherwise the turn fails with a configuration error. A
+   rejected callback fails the turn as unauthorized. A `null` result sends no header.
+3. **Host request adapter** (`request`). The widget calls
+   `request(url, init)` with the validated endpoint, a `RequestInit` (POST, JSON body,
+   `Accept: text/event-stream`, `credentials: "same-origin"`, `redirect: "error"`) and the
+   abort signal. The adapter owns authentication and must respect the signal. It may
+   return a streaming `Response`. The widget reads its body and does not add an
+   `Authorization` header in this mode.
+
+Never put a token, password or client secret in the page source, a URL or the
+transcript. Tokens are passed only to the request and are not stored by the widget.
+
+### Context
+
+`getContext()` is called once per turn, including a Retry. A non-blank `text` is appended to the
+question sent to the server as:
+
+```text
+<question>
+
+Context:
+<text>
+```
+
+The transcript shows only the question, not the appended context. A `null` return, an
+empty text or a thrown error does not send extra context. A thrown error fails the turn
+with the configuration message.
+
+### Session and request fields
+
+Each turn sends this JSON body:
+
+```json
+{
+  "query": "<question with optional context>",
+  "output_format": "json",
+  "session_id": "<server session ID, or a random conversation ID>",
+  "stream": true,
+  "stream_format": "sse",
+  "message_id": "<random per turn>"
+}
+```
+
+The conversation ID is random per widget conversation and changes on `newConversation()`.
+The widget switches to the server's `metadata.session_id` from the last successful turn
+of the same conversation. A turn never replays automatically: one user action is one POST.
+
+### Response framing
+
+The transport reads the response by `Content-Type`:
+
+| Content-Type | Mode | Success requires |
+|---|---|---|
+| `text/event-stream` | SSE | A `message` event followed by `done`. |
+| `application/json` | JSON | One JSON object. Its `output` or `response` text is shown, or a plain value or structured JSON is shown as text. |
+| anything else | Legacy NUL-separated | A valid envelope trailer after the `\n\0` separator. |
+
+SSE events handled: `chunk` (text delta), `tool_event` (`started`, `finished` or `failed`
+with a tool name), `message` (final envelope, once), `suggestions`, `auth_required`
+(terminal), `done` (terminal, needs a prior `message`) and `error` (terminal). Comments and
+heartbeats count as activity. Unknown events are ignored. An `auth_required` event never
+opens a URL. A stream that ends without `done` is a malformed failure.
+
+A successful turn needs a non-blank answer, taken from `output` or `response` in the final
+envelope or, if absent, from the accumulated text. An empty answer is a failure; the widget
+never reports success for it.
+
+### Error categories shown to the user
+
+The widget shows a fixed message for each category. Raw upstream detail is never shown.
+
+| Category | Shown message | When |
+|---|---|---|
+| `config` | The AgentTalk configuration is invalid. | Invalid options, empty question, failing `getContext`. |
+| `unauthorized` | Your session is not authorized for this agent. Sign in again, then retry. | HTTP 401, or `getAccessToken` rejects. |
+| `forbidden` | Your account does not have access to this agent. | HTTP 403. |
+| `not-found` | This server does not have the requested agent. | HTTP 404. |
+| `rate-limited` | Too many questions in a short time. Wait a moment, then try again. | HTTP 429. |
+| `auth-required` | The agent needs an extra authorization that this chat cannot collect. | `auth_required` event or trailer. |
+| `bad-request` | The agent rejected the request. | Other 4xx. |
+| `server` | The agent could not answer right now. | HTTP 5xx, or an `error` event. |
+| `malformed` | The agent response was incomplete or invalid. | Bad frame, unknown terminal state, EOF without `done`. |
+| `timeout` | The agent took too long to answer. | No bytes within `timeoutMs`. |
+| `network` | The agent could not be reached. Check your connection. | Fetch failure, unreadable body. |
+| `stopped` | The answer was stopped. | `stop()`, `newConversation()` or `destroy()` during a turn. |
+| `redirect` | The agent request was redirected, which is not allowed. | A 3xx or redirected response that the adapter returns to the widget. |
+| `empty` | The agent sent an empty answer. | No answer text in a complete turn. |
+
+## Usage Examples
+
+### Classic script with an external button
+
+```html
+<button id="ask" type="button" aria-expanded="false">Ask the analyst</button>
+<script src="https://agents.example.com/sdk/agenttalk/v1/agenttalk.js"></script>
+<script>
+  const chat = ParrotAgentTalk.create({
+    apiBase: "https://agents.example.com",
+    agent: "analyst",
+    title: "Ask the analyst",
+    welcome: "Ask a question about the current report.",
+    suggestions: ["Summarize this period", "Show the top regions"],
+    getContext: () => ({ text: "Reporting period: " + currentPeriod() }),
+    toolbar: true,
+    onOpenChange: (open) => {
+      document.getElementById("ask").setAttribute("aria-expanded", String(open));
+    }
+  });
+  document.getElementById("ask").addEventListener("click", () => chat.open());
+</script>
+```
+
+`currentPeriod()` is a host function. The example uses same-origin cookies; for a
+cross-origin API see the bearer and adapter examples below.
+
+### Programmatic questions
+
+```js
+const chat = ParrotAgentTalk.create({ apiBase: window.location.origin, agent: "analyst" });
+chat.open();
+chat.send("Which region grew fastest?").catch((error) => {
+  // Only invalid input or a busy or destroyed instance rejects. Network and model failures
+  // are shown in the widget's status line and Retry button instead.
+  console.warn(error.message);
+});
+```
+
+### Toolbar action and host panel
+
+```js
+const removeExport = chat.addAction({
+  id: "export",
+  label: "Export report",
+  icon: "↓",
+  onClick: () => exportReport()
+});
+
+chat.addPanel({
+  id: "report-context",
+  label: "Report context",
+  icon: "☷",
+  render: (container) => {
+    const value = document.createElement("p");
+    value.textContent = currentPeriod();
+    container.append(value);
+    return () => {
+      // Runs when the panel is removed or the instance is destroyed.
+    };
+  }
+});
+
+// Later: remove the action and close the panel if it is active.
+removeExport();
+```
+
+Host panels are trusted host DOM. Build them with `createElement` and `textContent`; never
+pass model output to `render`.
+
+### Host Markdown in a custom element
+
+```html
+<div id="agent-answer"></div>
+<script src="https://agents.example.com/sdk/agenttalk/v1/agenttalk.js"></script>
+<script>
+  const markdown = "## Summary\n\n- **42** completed visits\n- Sales increased 8%";
+  document.getElementById("agent-answer").innerHTML = ParrotAgentTalk.markdownToHtml(markdown);
+</script>
+```
+
+No widget is created, so no request, authentication or toolbar is involved. During
+streaming, call `markdownToHtml()` on the accumulated text each time it grows.
+
+### Bearer callback from a host auth state
+
+```js
+const chat = ParrotAgentTalk.create({
+  apiBase: "https://agents.example.com",
+  agent: "analyst",
+  getAccessToken: async () => {
+    // hostAuth is the host's own auth module. Return null for an anonymous session.
+    return hostAuth.currentAccessToken();
+  }
+});
+```
+
+Cross-origin bearer calls need the server to allow the page origin and the
+`Authorization` header (see Configuration & Parameters, CORS).
+
+### Host request adapter
+
+```js
+const chat = ParrotAgentTalk.create({
+  apiBase: "https://agents.example.com",
+  agent: "analyst",
+  request: (url, init) => hostAuth.fetch(url, init)
+});
+```
+
+The adapter must honor `init.signal`, must not follow redirects for credentialed requests,
+and must return the server's response unchanged so the widget can read the stream.
+
+### Teardown
+
+```js
+function teardown() {
+  chat.destroy();   // aborts a turn, runs panel cleanups, removes the host element
+}
+```
+
+### Standalone example
+
+[`examples/agenttalk_standalone.html`](https://github.com/phenobarbital/ai-parrot/blob/28c339960a8d65cf7f7111e5915a5e3dd86548ae/examples/agenttalk_standalone.html)
+shows an external Ask button, the default toolbar, one extra action, one host panel, a live
+context callback, teardown and a host `div` filled by `markdownToHtml()`. It has no
+credentials. Its comments show where to wire `getAccessToken` or `request`.
+
+### Host CSS for Markdown tables and code
+
+The widget's own panel styles live in its Shadow DOM and cannot be restyled from the host.
+For Markdown you render into your own elements, style the output with host rules scoped to
+your container. These rules mirror the widget's panel styles:
+
+```css
+.agent-answer .chat-table-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.agent-answer .chat-table-wrapper table {
+  border-collapse: collapse;
+}
+.agent-answer .chat-table-wrapper th,
+.agent-answer .chat-table-wrapper td {
+  padding: 4px 6px;
+  border: 1px solid #d0d5dd;
+  text-align: left;
+}
+.agent-answer pre {
+  overflow-x: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #101828;
+  color: #f2f4f7;
+}
+.agent-answer code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+```
+
+Output has no inline styles, so host CSS is the only styling for these elements.
+
+## Gotchas
+
+### Failures are shown in the widget, not thrown from `send()`
+
+`send()` resolves when a turn fails. Network, timeout, stop, server, auth and empty-answer
+failures do not reject the promise. The widget shows the failure message in its status line
+and offers **Retry**. The SDK exposes no failure callback or status getter, so a host that
+needs to know whether a turn succeeded cannot learn it from the returned promise. Use the
+widget UI, or treat a resolved `send()` as "the turn finished".
+
+### Retry can duplicate a question
+
+Retry sends the same question again as a new turn with a new message ID and the same
+session. A turn the server already saved will be saved again. The transcript shows this
+notice before the retry: "Retrying can duplicate a question the server may already have
+saved." The transport never replays a POST on its own, and a network failure does not
+trigger a retry.
+
+### Redirects surface as network errors
+
+The widget sends `redirect: "error"`. A cookie session that redirects a POST to a login
+page therefore fails at fetch, and the user sees the `network` message, not the `redirect`
+message. The `redirect` message appears only when a host adapter returns a redirected or
+3xx response to the widget.
+
+### Lifecycle and generations
+
+- `newConversation()` aborts the in-flight turn and invalidates its late events, so no
+  output from the old turn reaches the new transcript.
+- `close()` keeps the session and lets the active turn finish. `stop()` aborts it.
+- `destroy()` aborts the turn, runs each host panel cleanup inside its own `try`/`catch` (a
+  throwing cleanup logs a warning and does not stop the rest of teardown), removes listeners,
+  removes the host element, and calls `onOpenChange(false)` if the surface was open. After
+  `destroy()`, `open()`, `close()`, `toggle()` and `newConversation()` do nothing; `send()` and
+  `addAction()`/`addPanel()` throw.
+- Only one turn runs per instance. A second `send()` while one is running rejects. A
+  submitted question while a turn is running shows "Wait for the current answer to finish, or
+  press Stop." and is not sent.
+
+### Silence timeout, not total time
+
+`timeoutMs` (default 120 seconds) is a silence timer. Each byte received, including
+heartbeat comments, restarts it. A long answer that keeps streaming does not time out.
+
+### `toolbar: false` hides host actions and panels too
+
+The toolbar contains the host-added buttons. With `toolbar: false`, `addAction()` and
+`addPanel()` still work, but their buttons are hidden. Drive them from host controls through
+`open()`, `close()`, `toggle()` and `openPanel(id)`.
+
+### Safe HTML, and what Shadow DOM does not do
+
+- Every user, context and host string is written with `textContent`. The widget's Markdown
+  output is sanitized twice, once by the shared renderer and once by DOMPurify with the
+  allowlist above. Remote images, SVG, MathML, forms, inline styles and event handlers are
+  removed. Links keep `href` only for `http:`, `https:`, `mailto:` and relative URLs.
+- The Shadow root is created in `open` mode. Shadow DOM keeps styles and DOM scoped; it is not
+  an access-control boundary. Host scripts on the same page can reach the widget's DOM.
+- Host panels run in the page document with full access to it. Do not pass model output to a
+  panel's `render` function, and do not put secrets into host panels.
+
+### Content Security Policy
+
+- `script-src` must allow the origin that serves `agenttalk.js`.
+- `connect-src` must allow the `apiBase` origin. For an adapter, the adapter's `fetch` is
+  still subject to `connect-src`.
+- `style-src`: the widget injects its stylesheet as one `<style>` element. If the page's CSP
+  does not allow inline styles, the bundle applies the nonce of the first `script[nonce]`
+  element in the document to that `<style>`. Put the same nonce on the SDK `<script>` tag and
+  allow it in `style-src`. Without a nonce or `'unsafe-inline'`, the browser blocks the
+  widget's stylesheet and the widget renders unstyled.
+- The widget sets a few custom properties through `element.style` (for example the accent
+  color and panel width). CSSOM writes are not blocked by `style-src`.
+- Markdown rendered with `markdownToHtml()` into host elements contains no `<style>`, no
+  `style` attributes and no scripts. It needs no nonce.
+- This page documents the widget in the top-level document. Embedding it in a sandboxed
+  iframe is not covered here.
+
+### CORS for cross-origin hosts
+
+The AgentTalk handler in `packages/ai-parrot-server/src` does not set CORS headers. Same-origin
+pages need nothing. A page on another origin needs the deployment (reverse proxy, gateway or
+middleware) to answer the browser's preflight and the POST:
+
+- `Access-Control-Allow-Origin` set to the exact page origin. Do not use `*` when credentials
+  are sent.
+- `Access-Control-Allow-Methods: POST, OPTIONS`.
+- `Access-Control-Allow-Headers: Content-Type, Accept`, plus `Authorization` for bearer calls.
+  `Authorization` is not a CORS-safelisted header.
+- `Access-Control-Allow-Credentials: true` only when cookies must cross origins. The widget
+  sends `credentials: "same-origin"`, so cross-origin cookies need a host adapter that sets
+  `credentials: "include"` itself, and the server must allow that origin with credentials.
+
+Do not widen CORS or the auth exclusions to make a conversation work. Keep the allowlist to the
+origins you need.
+
+### Packaging and serving
+
+- The bundle is built by `pnpm build` in `packages/ai-parrot-server/ui`. The build script runs
+  the SPA build, then the SDK build (`vite.agenttalk.config.ts`), which writes
+  `dist/agenttalk.js` as one IIFE with the global `ParrotAgentTalk`. CSS is inlined into the
+  bundle, so there are no separate stylesheets or chunks.
+- The wheel ships `parrot/server/ui/dist/*`, so `agenttalk.js` is included when it was built
+  before packaging. A source checkout without the build has no file to serve.
+- Route: `GET` and `HEAD` `/sdk/agenttalk/v1/agenttalk.js`. Response: `Content-Type:
+  application/javascript`, `Cache-Control: no-cache`, `X-Content-Type-Options: nosniff`.
+  It is served whether or not the admin UI is enabled, and it is excluded from authentication
+  by this exact path only. There is no directory listing and no wildcard.
+- If the file is missing at startup, the route is not registered and the server logs an info
+  message. The `/v1/` path is a stable URL, not a content hash, so caches revalidate on each
+  load.
+
+### Versioning
+
+`ParrotAgentTalk.version` is `"1.0.0"` in this bundle. The URL segment `v1` names the public
+major version. Do not depend on exact build contents beyond the documented API.
+
+## Related
+
+- [AgentTalk Streaming](agenttalk-streaming.md) — the server side of the chat endpoint, its
+  SSE and chunked framings, headers and turn IDs.
+- [AgentTalk Scoped Agents](agenttalk-scoped-agents.md) — how AgentTalk instances are scoped per
+  tenant, agent, user and session.
+- [Admin UI](admin-ui.md) — the admin SPA that shares the same server build pipeline.
+- [Standalone HTML authentication SDK proposal (FEAT-1067)](https://github.com/phenobarbital/ai-parrot/blob/0f5fc5522bd887c307eebc4cd10bd9fd03d7b1a3/sdd/proposals/standalone-html-auth-sdk.proposal.md) — the accepted proposal for the companion auth SDK.
+- [Standalone HTML authentication SDK spec (FEAT-1069)](https://github.com/phenobarbital/ai-parrot/blob/5c4e706f673a88f146aee0ef44308f98e7d3f029/sdd/specs/standalone-html-auth-sdk.spec.md) — the formal spec for that SDK.
+- [Standalone SDK example](https://github.com/phenobarbital/ai-parrot/blob/28c339960a8d65cf7f7111e5915a5e3dd86548ae/examples/agenttalk_standalone.html) — a working HTML page using every pattern above.
