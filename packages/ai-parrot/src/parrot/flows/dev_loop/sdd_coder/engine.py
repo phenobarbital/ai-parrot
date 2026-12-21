@@ -4343,7 +4343,11 @@ class SddCoderEngine:
             vitest_environment_error = any(
                 runner.runner == "vitest" and runner.status == "environment_error" for runner in verdict.runners
             )
-            if vitest_environment_error:
+            # A timed_out verdict keeps its repair path even when Vitest also failed to start.
+            if verdict.status == "blocked" and vitest_environment_error:
+                diagnostics = self._gate_diagnostics(verdict)
+                if verdict.failures and verdict.notes:
+                    diagnostics = f"{diagnostics}; {'; '.join(verdict.notes)}"
                 return TaskResult(
                     task_id=task.task_id,
                     outcome="failed",
@@ -4351,7 +4355,7 @@ class SddCoderEngine:
                     worktree_path=path,
                     lint=lint_report,
                     validation=ValidationVerdictModel.from_kernel(verdict),
-                    diagnostics=self._gate_diagnostics(verdict),
+                    diagnostics=diagnostics,
                 )
             self._record_validation_red(task.task_id, branch, render_for_prompt(verdict))
             return TaskResult(

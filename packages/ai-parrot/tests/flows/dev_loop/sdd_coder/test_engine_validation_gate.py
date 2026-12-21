@@ -547,6 +547,51 @@ async def test_vitest_environment_error_is_terminal_infrastructure_failure(git_s
     assert not suspend_calls
 
 
+class _MixedVitestEnvironmentErrorSupervisor(FakeSupervisor):
+    """Return a verdict where Vitest could not start next to a real pytest failure."""
+
+    def __init__(self, status: str) -> None:
+        super().__init__([])
+        self.status = status
+
+    async def wait_verdict(self, execution_id: str, handle: object, timeout_s: int) -> ValidationVerdict:
+        return ValidationVerdict(
+            schema=1,
+            status=self.status,
+            tier="task",
+            runners=(
+                RunnerSummary("vitest", "admin-ui", 0, 0, 0, 0, 0, 0, 0.1, 127, "environment_error"),
+                RunnerSummary("pytest", "ai-parrot", 1, 0, 1, 0, 0, 0, 1.0, 1, "failed"),
+            ),
+            failures=(Failure("pytest", "tests/test_x.py::test_x", "unknown", "assert False"),),
+            notes=("admin-ui: Vitest could not start",),
+            evidence=(),
+        )
+
+
+async def test_vitest_environment_error_mixed_with_failure_keeps_diagnostic(git_sandbox_feature):
+    """A blocked mixed run stays terminal and still names the unstartable runner."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _MixedVitestEnvironmentErrorSupervisor("blocked")
+    engine = _engine(base_path, _recording_builder(), supervisor, repair=True)
+    task = await _run_one(engine, worktree)
+
+    assert task.outcome == "failed"
+    assert len(supervisor.starts) == 1
+    assert "1 failure(s)" in task.diagnostics
+    assert "Vitest could not start" in task.diagnostics
+
+
+async def test_vitest_environment_error_does_not_override_timeout(git_sandbox_feature):
+    """A timed_out verdict keeps the normal red-validation handling."""
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    supervisor = _MixedVitestEnvironmentErrorSupervisor("timed_out")
+    engine = _engine(base_path, _recording_builder(), supervisor, repair=True)
+    task = await _run_one(engine, worktree)
+
+    assert task.outcome == "validation_failed"
+
+
 async def test_prepare_native_carries_previous_red_verdict(git_sandbox_feature):
     worktree, _fb, base_path, _ix = git_sandbox_feature
     roster = RosterConfig(
