@@ -631,12 +631,13 @@ def main(argv: list[str] | None = None) -> int:
             if adapter is not None and invocation.report_format == "junit":
                 argv = [f"--outputFile={junit}" if argument.startswith("--outputFile=") else argument for argument in argv]
         started = time.monotonic()
+        run_cwd = worktree / invocation.cwd
         try:
             if adapter is not None:
-                result = _run_in_worktree(argv, worktree, capture_output=True, text=True, check=False)
+                result = _run_in_worktree(argv, worktree, cwd=run_cwd, capture_output=True, text=True, check=False)
                 _echo_captured(result)
             else:
-                result = _run_in_worktree(argv, worktree)
+                result = _run_in_worktree(argv, worktree, cwd=run_cwd)
         except OSError as exc:
             # A repo without the planned runner (no pytest in a foreign repo's environment) must
             # stop with one line per runner, never a traceback (FEAT-633 rev 0.5 D2 / C21).
