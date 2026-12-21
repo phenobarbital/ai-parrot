@@ -56,7 +56,11 @@ MAX_READ_LIMIT: int = 16384
 
 _EXECUTION_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _ARTIFACT_ID_RE = re.compile(r"^[0-9a-f]{64}$")
-_ATTEMPT_UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{7,63}$")
+#: The one shape of an attempt UID, shared by the evidence store, the recovery store and the tool schemas.
+ATTEMPT_UID_PATTERN: str = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+_ATTEMPT_UID_RE = re.compile(ATTEMPT_UID_PATTERN)
+#: Shortest UID accepted as a durable attribution key (engine-issued UIDs are 32 hex characters).
+_MIN_IDENTITY_UID_LEN = 8
 
 
 class EvidenceConflictError(ValueError):
@@ -267,7 +271,8 @@ class ExecutionEvidenceStore:
 
     def _confined_attempt_identity_path(self, attempt_uid: str) -> Path:
         """Resolve one attempt identity path without allowing path traversal or symlinks."""
-        if not _ATTEMPT_UID_RE.fullmatch(attempt_uid or ""):
+        uid = attempt_uid or ""
+        if len(uid) < _MIN_IDENTITY_UID_LEN or not _ATTEMPT_UID_RE.fullmatch(uid):
             raise ValueError(f"attempt_uid is unsafe for durable storage: {attempt_uid!r}")
         identities_dir = self.root / "attempt-identities"
         if identities_dir.exists() and identities_dir.is_symlink():

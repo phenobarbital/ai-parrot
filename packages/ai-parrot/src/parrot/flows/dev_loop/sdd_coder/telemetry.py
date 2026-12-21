@@ -122,8 +122,20 @@ def read_attempt_usage(root: str | Path, feature_id: str, attempt_uid: str) -> A
     """Read one unambiguous typed attempt row from a feature telemetry file.
 
     The caller runs this blocking, streaming lookup through ``asyncio.to_thread``.
-    Duplicate identical rows are tolerated, while malformed or conflicting rows
-    fail closed rather than authorizing from ambiguous historical evidence.
+    Duplicate identical rows are tolerated. A bad row (torn, oversized, invalid,
+    conflicting or of another feature) fails closed only when it concerns
+    *attempt_uid*; unrelated damage does not disable the lookup.
+
+    Args:
+        root: Durable telemetry root.
+        feature_id: Feature whose telemetry file is read.
+        attempt_uid: Attempt to look up.
+
+    Returns:
+        The matching row, or ``None`` when the file or the attempt is absent.
+
+    Raises:
+        ValueError: *attempt_uid* is invalid, or a row concerning it cannot be trusted.
     """
     if not isinstance(attempt_uid, str) or not (8 <= len(attempt_uid) <= 64):
         raise ValueError(f"invalid attempt_uid for telemetry lookup: {attempt_uid!r}")
@@ -131,9 +143,13 @@ def read_attempt_usage(root: str | Path, feature_id: str, attempt_uid: str) -> A
     if not path.exists():
         return None
 
+    needle = attempt_uid.encode("utf-8")
     match: AttemptUsageRow | None = None
     with path.open("rb") as stream:
         for line_number, raw_line in enumerate(stream, start=1):
+            # Cheap and damage-proof: a row that never names the UID cannot concern it.
+            if needle not in raw_line:
+                continue
             if len(raw_line) > MAX_LINE_BYTES:
                 raise ValueError(f"oversized telemetry row at {path}:{line_number}")
             try:
@@ -142,7 +158,7 @@ def read_attempt_usage(root: str | Path, feature_id: str, attempt_uid: str) -> A
                 raise ValueError(f"invalid telemetry JSON at {path}:{line_number}: {exc}") from exc
             if not isinstance(payload, dict):
                 raise ValueError(f"telemetry row at {path}:{line_number} is not an object")
-            if payload.get("kind") != "attempt":
+            if payload.get("kind") != "attempt" or payload.get("attempt_uid") != attempt_uid:
                 continue
             try:
                 row = AttemptUsageRow.model_validate(payload)
@@ -152,8 +168,6 @@ def read_attempt_usage(root: str | Path, feature_id: str, attempt_uid: str) -> A
                 raise ValueError(
                     f"telemetry feature mismatch at {path}:{line_number}: {row.feature_id!r} != {feature_id!r}"
                 )
-            if row.attempt_uid != attempt_uid:
-                continue
             if match is not None and row != match:
                 raise ValueError(f"conflicting telemetry rows for attempt_uid {attempt_uid!r}")
             match = row
