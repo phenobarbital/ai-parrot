@@ -14,7 +14,9 @@
 
   import { config } from "$lib/config";
   import ProviderButtons, { type AuthMethodInfo } from "$lib/components/ProviderButtons.svelte";
+  import MfaStep from "$lib/components/auth/MfaStep.svelte";
   import PasskeySignIn from "$lib/components/auth/PasskeySignIn.svelte";
+  import type { MfaChallenge } from "$lib/auth-sdk/types";
   import { isInAppPath, router } from "$lib/router.svelte";
   import { authStore } from "$lib/stores/auth.svelte";
   import { Button } from "$lib/ui/internal/shadcn/ui/button/index.js";
@@ -27,6 +29,7 @@
   let showPassword = $state(false);
   let loading = $state(false);
   let error = $state("");
+  let challenge = $state<MfaChallenge | null>(null);
   let methods = $state<Record<string, AuthMethodInfo> | null>(null);
   // Gated: "webauthn" autofill token is only emitted once passkeys are confirmed
   // available, so the markup is unchanged when PasskeyAuth is disabled (AC01).
@@ -69,15 +72,67 @@
   async function handleSubmit(event: Event) {
     event.preventDefault();
     error = "";
+    challenge = null;
     loading = true;
 
     const result = await authStore.login(username, password);
+    password = "";
     loading = false;
 
     if (result.success) {
       router.navigate(nextTarget(), { replace: true });
+    } else if (result.mfa) {
+      challenge = result.mfa;
     } else {
       error = result.error || "Login failed";
+    }
+  }
+
+  function clearMfa(): void {
+    challenge = null;
+    error = "";
+    loading = false;
+  }
+
+  async function handleMfaVerify(provider: string, code: string): Promise<void> {
+    const active = challenge;
+    if (!active) return;
+    error = "";
+    loading = true;
+    const result = await authStore.completeMfa(active, provider, code);
+
+    if (challenge?.challenge !== active.challenge) return;
+    loading = false;
+    if (result.success) {
+      challenge = null;
+      router.navigate(nextTarget(), { replace: true });
+    } else if (result.mfa) {
+      challenge = { ...result.mfa, expiresAt: active.expiresAt };
+    } else if (result.error === "challenge_expired") {
+      clearMfa();
+    } else {
+      error = result.error || "MFA verification failed";
+    }
+  }
+
+  async function handleMfaResend(): Promise<void> {
+    const active = challenge;
+    if (!active) return;
+    error = "";
+    loading = true;
+    const result = await authStore.resendMfa(active);
+
+    if (challenge?.challenge !== active.challenge) return;
+    loading = false;
+    if (result.success) {
+      challenge = null;
+      router.navigate(nextTarget(), { replace: true });
+    } else if (result.mfa) {
+      challenge = { ...result.mfa, expiresAt: active.expiresAt };
+    } else if (result.error === "challenge_expired") {
+      clearMfa();
+    } else {
+      error = result.error || "MFA resend failed";
     }
   }
 </script>
@@ -88,7 +143,7 @@
       <CardTitle class="text-xl">Sign in to AI-Parrot</CardTitle>
     </CardHeader>
     <CardContent class="flex flex-col gap-4">
-      {#if error}
+      {#if error && !challenge}
         <div
           class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
           role="alert"
@@ -97,6 +152,16 @@
         </div>
       {/if}
 
+      {#if challenge}
+        <MfaStep
+          {challenge}
+          busy={loading}
+          {error}
+          onVerify={handleMfaVerify}
+          onResend={handleMfaResend}
+          onCancel={clearMfa}
+        />
+      {:else}
       <form class="flex flex-col gap-4" onsubmit={handleSubmit}>
         <div class="flex flex-col gap-1.5">
           <Label for="username">Username</Label>
@@ -147,6 +212,7 @@
       />
 
       <ProviderButtons {methods} />
+      {/if}
     </CardContent>
   </Card>
 </main>
