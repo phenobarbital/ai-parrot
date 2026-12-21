@@ -664,7 +664,9 @@ class ValidationSupervisor:
             first, *rest = plan.invocations
             await asyncio.to_thread(self._append_log, log_path, self._selection_header(plan))
             first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0)
-            sandboxed_argv = protected_argv(worktree, first_argv)
+            # bwrap's --chdir comes from this path and overrides the subprocess cwd below, so it must be
+            # the invocation's own cwd (a vitest invocation runs from its UI package, not the worktree root).
+            sandboxed_argv = protected_argv(worktree / first.cwd, first_argv)
             await asyncio.to_thread(
                 self._append_log, log_path, f"# $ {shlex.join(first.argv)} (distribution={first.distribution})\n"
             )
@@ -1007,7 +1009,7 @@ class ValidationSupervisor:
                     last_exit_code = 124
                     continue
                 try:
-                    sandboxed_argv = protected_argv(worktree, argv)
+                    sandboxed_argv = protected_argv(worktree / invocation.cwd, argv)
                     await asyncio.to_thread(
                         self._append_log,
                         log_path,
