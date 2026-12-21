@@ -546,7 +546,9 @@ class ValidationSupervisor:
 
     def declares_pytest(self, index_path: Path, worktree: Path, task_ids: Sequence[str]) -> bool:
         """Return whether any of the tasks' declared validation commands is a pytest command."""
-        return any(command[:1] == ["pytest"] for command in self._load_declared_commands(index_path, worktree, task_ids))
+        return any(
+            command[:1] == ["pytest"] for command in self._load_declared_commands(index_path, worktree, task_ids)
+        )
 
     async def start(
         self,
