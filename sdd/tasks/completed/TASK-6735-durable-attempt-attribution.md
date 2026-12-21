@@ -194,3 +194,5 @@ Read the spec, verify anchors at implementation HEAD, preserve concurrent work, 
 | review_fix | Attempt registration moved ahead of the durable identity write (FEAT-1050 M5); regression test added. Feedback coder-feedback:c3fdc255e11ed864eba70727. |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 478s · Tokens: n/a |
 | validation | test_feedback.py: 43 passed on final HEAD; lint check clean. |
+
+**Post-close review fixes** (31d8111ad7eae5799064a3eda6a5bd14ff4e5e84): independent code review found a cross-feature cache hit, a leaked sub-worktree on identity-write failure and native dispatch blocked without a durable store; all fixed with tests. Feedback coder-feedback:3a7d385a1cc083f6e21cd802, coder-feedback:8a1c3923d7758b9d95356b29. Final HEAD: merge-tier 46 passed; 826 related tests passed with 2 load-dependent failures in test_engine_dispatch.py, which passed on rerun (101 passed). Deferred: issue:02ac9d948afb, issue:941a24e63253, issue:a132ee07b65a.
