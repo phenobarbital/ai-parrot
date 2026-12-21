@@ -522,7 +522,13 @@ class MountedWidget implements AgentTalkWidget {
       turn.controller.abort();
     }
     this.activeId = null;
-    for (const entry of this.entries.values()) entry.cleanup?.();
+    for (const entry of this.entries.values()) {
+      try {
+        entry.cleanup?.();
+      } catch (error) {
+        console.warn("AgentTalk: a panel cleanup failed.", error);
+      }
+    }
     this.entries.clear();
     for (const off of this.teardown.splice(0)) off();
     this.host.remove();

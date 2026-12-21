@@ -218,6 +218,23 @@ describe("create and panel lifecycle", () => {
     expect(first.host.isConnected).toBe(false);
     expect(second.host.isConnected).toBe(true);
   });
+
+  it("finishes destroy when a host panel cleanup throws", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { widget, host } = mount();
+    const later = vi.fn();
+    widget.addPanel({
+      id: "broken",
+      label: "Broken",
+      render: () => () => {
+        throw new Error("boom");
+      },
+    });
+    widget.addPanel({ id: "later", label: "Later", render: () => later });
+    expect(() => widget.destroy()).not.toThrow();
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(host.isConnected).toBe(false);
+  });
 });
 
 describe("turns", () => {
