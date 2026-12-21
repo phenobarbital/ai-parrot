@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-21T19:00:00Z",
-  "completed_at": null,
+  "completed_at": "2026-12-21T20:30:20+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1071",
       "feature": "runners-vitest-fixes",
       "spec": "sdd/specs/runners-vitest-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -47,8 +47,9 @@
       "parallelism_notes": "Single end-to-end delivery of runner status and its consumer, with independent test fixtures.",
       "assigned_to": null,
       "started_at": "2026-12-21T20:17:31+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6725-vitest-worktree-validation.md"
+      "completed_at": "2026-12-21T20:30:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6725-vitest-worktree-validation.md",
+      "verification": "verified"
     }
   ]
 }

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1071 — Vitest worktree validation without implicit installation
 **Spec**: `sdd/specs/runners-vitest-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -224,3 +224,17 @@ Use temporary worktrees, existing JUnit fixtures, mocked subprocess calls, and f
 ## Agent Instructions
 
 Implement only declared files. Run validation commands using the worktree source and shared environment. Keep the claim for sdd-done to close after verified merge.
+
+## Completion Note
+
+- Task: TASK-6725
+- Feature: runners-vitest-fixes
+- Implementation SHA: e169c8e9907ed61dd0bff35cd72ec4aa1b36cd64
+- Closed at (UTC): 2026-12-21T20:30:20+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 442s · Tokens: n/a |
