@@ -173,6 +173,25 @@ describe("Password client", () => {
 		expect(resend).toHaveBeenCalledTimes(1);
 	});
 
+	it("gives up on a hung login, verify or resend after 15 s", async () => {
+		const hang = fakeFetch(
+			(_url, init) =>
+				new Promise<Response>((_resolve, reject) => {
+					init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+				}),
+		);
+		const pending = [
+			loginWithPassword(transportFor(hang), "jdoe", "pa55"),
+			verifyMfa(transportFor(hang), offeredChallenge(), "totp", "123456"),
+			resendMfaCode(transportFor(hang), offeredChallenge()),
+		];
+		await vi.advanceTimersByTimeAsync(15_000);
+		for (const outcome of await Promise.all(pending)) {
+			expect(outcome).toEqual({ kind: "refused", reason: "network" });
+		}
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	it("sanitizes malformed failures redirects cancellation and logout", async () => {
 		// A 200 without a token is never a session.
 		const noToken = fakeFetch(() => json(200, { username: "jdoe" }));

@@ -60,6 +60,18 @@ describe("Auth config", () => {
 		expect(fromServer.standaloneDevice).toEqual({ clientId: "server-client", scope: "read" });
 	});
 
+	it("explicit device scope applies to the advertised client", () => {
+		const defaults: PublicAuthConfig = {
+			methods: ["basic", "device"],
+			loginBase: null,
+			standaloneDevice: { clientId: "server-client", scope: "read" },
+			nativeDevice: null,
+		};
+		const scoped = resolveAuthConfig({ apiBase: API, deviceScope: "read profile" }, defaults);
+		expect(scoped.standaloneDevice).toEqual({ clientId: "server-client", scope: "read profile" });
+		expect(resolveAuthConfig({ apiBase: API, deviceScope: "offline_access" }, defaults).methods).toEqual(["basic"]);
+	});
+
 	it("intersects enabled methods and disables incomplete C2", async () => {
 		const defaults: PublicAuthConfig = {
 			methods: ["basic", "azure"],

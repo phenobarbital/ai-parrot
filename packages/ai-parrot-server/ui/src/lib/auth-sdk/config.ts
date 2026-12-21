@@ -98,10 +98,15 @@ export function resolveAuthConfig(options: AuthOptions, defaults?: PublicAuthCon
 	if (explicit && advertised) methods = explicit.filter((m) => advertised.includes(m));
 	else methods = explicit ?? advertised ?? ["basic"];
 
-	const hasExplicitDevice = options.deviceClientId !== undefined;
+	const advertisedDevice = defaults?.standaloneDevice ?? null;
+	const hasExplicitDevice = options.deviceClientId !== undefined || options.deviceScope !== undefined;
+	// An explicit client ID never inherits the advertised scope; an explicit scope applies to either client.
 	const standaloneDevice = hasExplicitDevice
-		? normalizeDevice(options.deviceClientId, options.deviceScope)
-		: (defaults?.standaloneDevice ?? null);
+		? normalizeDevice(
+				options.deviceClientId ?? advertisedDevice?.clientId,
+				options.deviceScope ?? (options.deviceClientId === undefined ? advertisedDevice?.scope : undefined),
+			)
+		: advertisedDevice;
 	if (!standaloneDevice) {
 		methods = methods.filter((m) => !C2_METHODS.includes(m));
 	}

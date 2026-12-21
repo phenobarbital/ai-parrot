@@ -12,6 +12,8 @@ import type { LoginOutcome, LoginTransport, MfaChallenge, RefusalReason } from "
 
 /** Longest the logout call may take before the panel reports that the server did not confirm. */
 const LOGOUT_TIMEOUT_MS = 5_000;
+/** Longest a login, verify or resend request (including its body) may take before it counts as `network`. */
+const REQUEST_TIMEOUT_MS = 15_000;
 /** Second-factor providers the SDK knows how to present. */
 const KNOWN_PROVIDERS: readonly string[] = ["totp", "email", "backup"];
 
@@ -39,28 +41,36 @@ async function send(transport: LoginTransport, path: string, init: RequestInit):
 	const signal = transport.signal;
 	if (signal?.aborted) return { refused: "cancelled" };
 	const fetchImpl = transport.fetchImpl ?? fetch;
-	let response: Response;
+	const controller = new AbortController();
+	const onCallerAbort = (): void => controller.abort();
+	signal?.addEventListener("abort", onCallerAbort);
+	const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+	const aborted = (): Sent => ({ refused: signal?.aborted ? "cancelled" : "network" });
 	try {
-		response = await fetchImpl(`${base}${path}`, {
+		const response = await fetchImpl(`${base}${path}`, {
 			...init,
 			credentials: transport.credentials,
 			redirect: "manual",
-			signal,
+			signal: controller.signal,
 		});
+		if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+			return { refused: "redirect" };
+		}
+		let body: unknown = {};
+		try {
+			const text = await response.text();
+			body = text ? JSON.parse(text) : {};
+		} catch {
+			if (controller.signal.aborted) return aborted();
+			body = {};
+		}
+		return { reply: { status: response.status, ok: response.ok, body: isRecord(body) ? body : {} } };
 	} catch {
-		return { refused: signal?.aborted ? "cancelled" : "network" };
+		return aborted();
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onCallerAbort);
 	}
-	if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-		return { refused: "redirect" };
-	}
-	let body: unknown = {};
-	try {
-		const text = await response.text();
-		body = text ? JSON.parse(text) : {};
-	} catch {
-		body = {};
-	}
-	return { reply: { status: response.status, ok: response.ok, body: isRecord(body) ? body : {} } };
 }
 
 /** A reply that carries a token is a session; expires_in (relative) wins over expires_at (epoch seconds). */
