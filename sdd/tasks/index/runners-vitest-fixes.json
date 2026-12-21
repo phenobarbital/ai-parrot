@@ -39,14 +39,14 @@
       "feature_id": "FEAT-1071",
       "feature": "runners-vitest-fixes",
       "spec": "sdd/specs/runners-vitest-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Single end-to-end delivery of runner status and its consumer, with independent test fixtures.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-21T20:17:31+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6725-vitest-worktree-validation.md"
     }
