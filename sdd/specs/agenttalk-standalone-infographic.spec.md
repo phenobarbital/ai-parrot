@@ -14,7 +14,7 @@ docs:
 **Feature ID**: FEAT-1070
 **Date**: 2026-12-21
 **Author**: Jesus / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next ai-parrot-server release following FEAT-1068
 **Dependency**: [FEAT-1068 Standalone AgentTalk JavaScript SDK](agenttalk-standalone-sdk.spec.md) must land first.
 
