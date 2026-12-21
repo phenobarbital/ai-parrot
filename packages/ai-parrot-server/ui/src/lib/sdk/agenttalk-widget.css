@@ -1,0 +1,334 @@
+:host {
+  --agenttalk-accent: #2563eb;
+  --agenttalk-panel-width: 380px;
+  --agenttalk-surface-width: min(var(--agenttalk-panel-width), calc(100vw - 44px));
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  z-index: var(--agenttalk-z, 2147483000);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  color: #101828;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Right-edge toolbar: white, vertically centred, flush with the viewport edge when closed. */
+.edge-toolbar {
+  position: fixed;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: #ffffff;
+  border: 1px solid #d5d9df;
+  border-right: 0;
+  border-radius: 10px 0 0 10px;
+  box-shadow: -2px 2px 8px rgba(16, 24, 40, 0.1);
+  transition: right 200ms ease;
+  z-index: 1;
+}
+
+/* Follows the left edge of the open panel. */
+.edge-toolbar.is-open {
+  right: var(--agenttalk-surface-width);
+}
+
+.edge-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--agenttalk-accent);
+  font: inherit;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.edge-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.edge-btn:hover {
+  background: color-mix(in srgb, var(--agenttalk-accent) 10%, transparent);
+}
+
+.edge-btn[aria-expanded="true"],
+.edge-btn.is-selected {
+  background: color-mix(in srgb, var(--agenttalk-accent) 18%, transparent);
+}
+
+.edge-btn:focus-visible,
+.icon-btn:focus-visible,
+.btn:focus-visible,
+.chip:focus-visible,
+.send:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--agenttalk-accent);
+  outline-offset: 2px;
+}
+
+/* Left-side tooltip. */
+.edge-btn::after {
+  content: attr(data-label);
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 8px);
+  transform: translateY(-50%);
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #101828;
+  color: #ffffff;
+  font-size: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.edge-btn:hover::after,
+.edge-btn:focus-visible::after {
+  opacity: 1;
+}
+
+/* Content surface: one visible panel at a time, anchored to the viewport's right edge. */
+.surface {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: var(--agenttalk-surface-width);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: #ffffff;
+  border-left: 1px solid #d5d9df;
+  box-shadow: -4px 0 16px rgba(16, 24, 40, 0.12);
+}
+
+.panel,
+.host-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid #eaecf0;
+}
+
+.title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.icon-btn,
+.btn {
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #344054;
+  font: inherit;
+  cursor: pointer;
+}
+
+.icon-btn {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.log {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  overflow-y: auto;
+}
+
+.msg {
+  max-width: 92%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+
+.msg.user {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--agenttalk-accent) 12%, #ffffff);
+  white-space: pre-wrap;
+}
+
+.msg.assistant {
+  align-self: flex-start;
+  background: #f2f4f7;
+}
+
+.msg p {
+  margin: 0 0 0.5em;
+}
+
+.msg p:last-child {
+  margin-bottom: 0;
+}
+
+.notice {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fffaeb;
+  color: #b54708;
+  font-size: 12px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 14px;
+}
+
+.chip {
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--agenttalk-accent) 40%, transparent);
+  border-radius: 999px;
+  background: #ffffff;
+  color: var(--agenttalk-accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.status {
+  min-height: 1.2em;
+  padding: 4px 14px 0;
+  color: #475467;
+  font-size: 12px;
+}
+
+.controls {
+  display: flex;
+  gap: 6px;
+  padding: 6px 14px;
+}
+
+.composer {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid #eaecf0;
+}
+
+.composer textarea {
+  flex: 1;
+  resize: none;
+  padding: 8px;
+  border: 1px solid #d0d5dd;
+  border-radius: 8px;
+  font: inherit;
+}
+
+.send {
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--agenttalk-accent);
+  color: #ffffff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.send:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Markdown output from the shared renderer. Hosts may restyle `.chat-table-wrapper`. */
+.chat-table-wrapper {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.chat-table-wrapper table {
+  border-collapse: collapse;
+}
+
+.chat-table-wrapper th,
+.chat-table-wrapper td {
+  padding: 4px 6px;
+  border: 1px solid #d0d5dd;
+  text-align: left;
+}
+
+.msg pre {
+  overflow-x: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #101828;
+  color: #f2f4f7;
+}
+
+.msg code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.msg blockquote {
+  margin: 0;
+  padding-left: 8px;
+  border-left: 3px solid #d0d5dd;
+}
+
+/* Touch-sized targets on narrow or coarse-pointer screens. */
+@media (max-width: 480px), (pointer: coarse) {
+  .edge-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .icon-btn,
+  .btn,
+  .chip,
+  .send {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .edge-toolbar,
+  .edge-btn::after {
+    transition: none;
+  }
+}
+
+@media print {
+  :host {
+    display: none !important;
+  }
+}
