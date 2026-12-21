@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1071 — Vitest worktree validation without implicit installation
 **Spec**: `sdd/specs/runners-vitest-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -224,3 +224,23 @@ Use temporary worktrees, existing JUnit fixtures, mocked subprocess calls, and f
 ## Agent Instructions
 
 Implement only declared files. Run validation commands using the worktree source and shared environment. Keep the claim for sdd-done to close after verified merge.
+
+## Completion Note
+
+- Task: TASK-6725
+- Feature: runners-vitest-fixes
+- Implementation SHA: e169c8e9907ed61dd0bff35cd72ec4aa1b36cd64
+- Closed at (UTC): 2026-12-21T20:30:20+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 442s · Tokens: n/a |
+
+**Post-review correction** (after the feature code review): `e6b85ce6c4` requires a `blocked` verdict before the engine
+treats a Vitest environment error as terminal, and keeps the Vitest note in mixed-run diagnostics. Merge-tier validation
+passed on that commit. Feedback: `coder-feedback:16f3a82493b8ff767c8d180c`.
+`97ae19dde6` then fixed `issue:7e3359535102` (major): a binary resolving outside the worktree is never run and reports
+`environment_error`; close that issue once merged. Deferred: `issue:56726cdc4a7b`, `issue:0d5fe4a7c9b3` (minor).
