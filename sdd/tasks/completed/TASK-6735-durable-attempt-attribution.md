@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1075 — Durable attempt attribution for reviews and feedback
 **Spec**: `sdd/specs/fixgroup-e1b77632f6a1.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -178,3 +178,19 @@ Why: a test that reuses the same engine will never exercise the original cache-m
 ## Agent Instructions
 
 Read the spec, verify anchors at implementation HEAD, preserve concurrent work, implement only declared files, run the validation command and report verified delivery evidence. Close by `$sdd-done FEAT-1075` after merge.
+
+## Completion Note
+
+- Task: TASK-6735
+- Feature: fixgroup-e1b77632f6a1
+- Implementation SHA: 02f01f618f23bc5e6d3910bd8dbfa326ab5f3d74
+- Closed at (UTC): 2026-12-21T23:14:39+00:00
+- Fix commits: 02f01f618f23bc5e6d3910bd8dbfa326ab5f3d74
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fix | Attempt registration moved ahead of the durable identity write (FEAT-1050 M5); regression test added. Feedback coder-feedback:c3fdc255e11ed864eba70727. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 478s · Tokens: n/a |
+| validation | test_feedback.py: 43 passed on final HEAD; lint check clean. |
