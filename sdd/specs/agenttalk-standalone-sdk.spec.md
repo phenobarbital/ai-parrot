@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-1068
 **Date**: 2026-12-21
 **Author**: AI-Parrot / Codex
-**Status**: draft
+**Status**: approved
 **Target version**: next ai-parrot-server release (current 3.1.0)
 
 ## 1. Motivation & Business Requirements
