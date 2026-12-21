@@ -336,11 +336,30 @@ class RecoveryStore:
             "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         async with self.lock_for(attempt_uid):
+            receipt: Optional[Dict[str, Any]] = None
             if self.root is not None:
+                directory = self._attempt_dir(attempt_uid)
+                receipt = await asyncio.to_thread(self._read_json, directory / "decision.json")
+                if receipt:
+                    previous = await asyncio.to_thread(self._read_json, directory / "hold.json") or {}
+                    record["revision"] = max(
+                        int(previous.get("revision", 0)),
+                        int(receipt.get("revision", 0)),
+                    )
+                    record["returned_digest"] = str(receipt.get("payload_digest", ""))
                 try:
                     await asyncio.to_thread(self._write_hold_sync, attempt_uid, record)
                 except OSError as exc:
                     raise RecoveryCaptureError(f"cannot persist hold for {attempt_uid}: {exc}") from exc
+                if receipt:
+                    await asyncio.to_thread(
+                        self._void_after_commit_sync,
+                        attempt_uid,
+                        directory,
+                        receipt,
+                        "recovery_reheld",
+                        "attempt was held again after its decision",
+                    )
             self._held[attempt_uid] = record
 
     def _write_hold_sync(self, attempt_uid: str, record: Dict[str, Any]) -> None:
@@ -995,6 +1014,8 @@ class RecoveryStore:
             if stored.get("payload_digest") == returned:
                 # FEAT-1055: finish a return that stopped after re-holding. decision.json only -- review.json now
                 # holds the reviewer's fresh report at the new revision.
+                with contextlib.suppress(FileNotFoundError):
+                    os.replace(attempt_dir / "seeded.json", attempt_dir / f"seeded-{returned}.json")
                 with contextlib.suppress(OSError):
                     os.unlink(attempt_dir / "decision.json")
 
@@ -1124,6 +1145,9 @@ class RecoveryStore:
                 self._transfer_precheck_sync, attempt_uid, execution_id, resolution
             )
             if prior is not None:
+                # The candidate is verified, so a hold that is still held (interrupted release, or taken again over
+                # the same snapshot by an older engine) has nothing left to protect.
+                await self._release_locked(attempt_uid)
                 return prior  # replay of a completed transfer
             try:
                 record = await self._transfer_locked(
@@ -1251,6 +1275,9 @@ class RecoveryStore:
             "request_id": receipt.get("request_id", ""),
         }
         _atomic_write(directory / "transfer.json", _canonical(transfer))
+        # A later decision of this attempt must not look spent because an earlier one was seeded.
+        with contextlib.suppress(FileNotFoundError):
+            os.replace(directory / "seeded.json", directory / f"seeded-{payload_digest}.json")
         for stale in ("decision.json", "review.json"):
             with contextlib.suppress(OSError):
                 os.unlink(directory / stale)

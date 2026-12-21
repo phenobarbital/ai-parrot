@@ -2265,6 +2265,228 @@ async def test_changed_task_contract_returns_the_handoff_to_review(
     assert out["receipt"]["decision"] == "discard" and EXEC_ID in engine._executions  # noqa: SLF001
 
 
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize("first_decision", ["repair", "discard"])
+async def test_holding_a_decided_attempt_starts_a_new_review(
+    tmp_path: Path, changed: bool, first_decision: str
+) -> None:
+    """A re-hold voids either old decision, then capture advances the revision and accepts a fresh handoff."""
+    uid = f"{first_decision[0]}{'c' if changed else 'u'}" * 16
+    worktree = str(tmp_path / "feature-wt")
+    if first_decision == "repair":
+        store, old_resolution, repo = await _released_handoff(
+            tmp_path, uid, task_id="T", worktree=worktree, decision=first_decision
+        )
+    else:
+        store = await _captured_uid(tmp_path, uid, task_id="T", worktree=worktree)
+        items, last = await _read_all_uid(store, uid)
+        excluded = [
+            RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="discarded")
+            for i in items
+        ]
+        old_resolution = _resolution(
+            items,
+            last,
+            request_id=f"req-{uid[:4]}-discard",
+            decision="discard",
+            paths=excluded,
+        )
+        await store.resolve(uid, OWNER, old_resolution, classify=_classify)
+        repo = tmp_path / f"attempt-{uid[:4]}"
+
+    attempt_dir = store._attempt_dir(uid)
+    old_hold = store.hold_record(uid)
+    old_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))).hexdigest()
+    if changed:
+        (repo / "f00.txt").write_text("print('changed')\n")
+
+    await store.hold(
+        uid,
+        task_id="T",
+        branch="b",
+        path=str(repo),
+        execution_id=OWNER,
+        meta={"feature_worktree": worktree},
+    )
+    reheld = store.hold_record(uid)
+    assert reheld["revision"] == old_hold["revision"]
+    assert reheld["returned_digest"] == old_digest
+    assert not (attempt_dir / "decision.json").exists()
+    assert (attempt_dir / f"returned-{old_digest}.json").exists()
+
+    base = _git("rev-parse", "HEAD", cwd=repo).strip()
+    snapshot = await store.capture(
+        attempt_uid=uid,
+        task_id="T",
+        branch="b",
+        path=str(repo),
+        base_ref=base,
+        declared=[],
+        execution_id=OWNER,
+    )
+    pending = store.hold_record(uid)
+    assert pending["revision"] == old_hold["revision"] + 1
+    assert pending["snapshot_digest"] == snapshot.digest
+    with pytest.raises(RecoveryReviewError) as stale:
+        await store.resolve(uid, OWNER, old_resolution, classify=_classify)
+    assert stale.value.code == "recovery_stale"
+
+    items, last = await _read_all_uid(store, uid)
+    fresh = _resolution(items, last, request_id=f"req-{uid[:4]}-fresh", decision="repair")
+    await store.resolve(uid, OWNER, fresh, classify=_classify)
+    transfer = await store.transfer(uid, OWNER, fresh, base_cwd=str(repo), current_ref="HEAD")
+    assert transfer["state"] == "verified"
+    assert store.hold_record(uid)["state"] == "released"
+
+
+async def test_rehold_archives_seeded_marker_and_new_handoff_seeds_once(tmp_path: Path) -> None:
+    """The spent marker belongs to the old receipt; a fresh decision is pending and can be seeded exactly once."""
+    uid = "6" * 32
+    worktree = str(tmp_path / "feature-wt")
+    store, old_resolution, repo = await _released_handoff(tmp_path, uid, task_id="T", worktree=worktree)
+    attempt_dir = store._attempt_dir(uid)
+    old_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))).hexdigest()
+    (attempt_dir / "seeded.json").write_text("{}")
+
+    await store.hold(
+        uid,
+        task_id="T",
+        branch="b",
+        path=str(repo),
+        execution_id=OWNER,
+        meta={"feature_worktree": worktree},
+    )
+    assert not (attempt_dir / "seeded.json").exists()
+    assert (attempt_dir / f"seeded-{old_digest}.json").exists()
+    await store.capture(
+        attempt_uid=uid,
+        task_id="T",
+        branch="b",
+        path=str(repo),
+        base_ref=_git("rev-parse", "HEAD", cwd=repo).strip(),
+        declared=[],
+        execution_id=OWNER,
+    )
+    items, last = await _read_all_uid(store, uid)
+    fresh = _resolution(items, last, request_id="req-6666-fresh", decision="repair")
+    await store.resolve(uid, OWNER, fresh, classify=_classify)
+    await store.transfer(uid, OWNER, fresh, base_cwd=str(repo), current_ref="HEAD")
+
+    seed = store.pending_seed(OWNER, "T", worktree)
+    assert seed is not None
+    destination = tmp_path / "seed-destination"
+    _git("worktree", "add", str(destination), "-b", "seed-destination", cwd=repo)
+    await store.seed_attempt(seed, str(destination), "7" * 32)
+    with pytest.raises(RecoveryReviewError) as spent:
+        await store.seed_attempt(seed, str(destination), "8" * 32)
+    assert spent.value.code == "recovery_conflict"
+
+
+async def test_rehold_void_failure_is_finished_after_restart(tmp_path: Path, monkeypatch) -> None:
+    """A failed post-commit void remains reviewable; resolving after restart archives the old seeded marker."""
+    uid = "9" * 32
+    store, old_resolution, repo = await _released_handoff(tmp_path, uid)
+    attempt_dir = store._attempt_dir(uid)
+    old_digest = hashlib.sha256(recovery_mod._canonical(recovery_mod._resolution_payload(old_resolution))).hexdigest()
+    (attempt_dir / "seeded.json").write_text("{}")
+
+    def _fail_void(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(RecoveryStore, "_void_receipt_sync", staticmethod(_fail_void))
+    await store.hold(uid, task_id="T", branch="b", path=str(repo), execution_id=OWNER)
+    monkeypatch.undo()
+    assert (attempt_dir / "decision.json").exists()
+    assert (attempt_dir / "seeded.json").exists()
+
+    assert store.root is not None
+    restarted = RecoveryStore(store.root.parent)
+    await restarted.capture(
+        attempt_uid=uid,
+        task_id="T",
+        branch="b",
+        path=str(repo),
+        base_ref=_git("rev-parse", "HEAD", cwd=repo).strip(),
+        declared=[],
+        execution_id=OWNER,
+    )
+    items, last = await _read_all_uid(restarted, uid)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="done") for i in items
+    ]
+    fresh = _resolution(
+        items,
+        last,
+        request_id="req-9999-discard",
+        decision="discard",
+        paths=excluded,
+    )
+    receipt, is_new = await restarted.resolve(uid, OWNER, fresh, classify=_classify)
+    assert is_new and receipt.decision == "discard"
+    assert not (attempt_dir / "seeded.json").exists()
+    assert (attempt_dir / f"seeded-{old_digest}.json").exists()
+
+
+async def test_verified_transfer_replay_releases_a_still_held_attempt(tmp_path: Path) -> None:
+    """A transfer interrupted after publication is released on an identical replay without rewriting its candidate."""
+    uid = "0" * 32
+    store, resolution, _repo = await _released_handoff(tmp_path, uid)
+    attempt_dir = store._attempt_dir(uid)
+    transfer_before = (attempt_dir / "transfer.json").read_bytes()
+    hold = store.hold_record(uid)
+    held = dict(hold, state="held")
+    store._write_hold_sync(uid, held)
+    store._held[uid] = held
+
+    replay = await store.transfer(uid, OWNER, resolution, base_cwd=str(tmp_path), current_ref="HEAD")
+
+    assert replay["state"] == "verified"
+    assert (attempt_dir / "transfer.json").read_bytes() == transfer_before
+    assert store.hold_record(uid)["state"] == "released"
+    assert not store.is_held(uid)
+
+
+async def test_failed_merge_of_transferred_attempt_returns_to_review(
+    git_sandbox_feature, noop_probe, monkeypatch
+) -> None:
+    """A red re-merge takes and captures a fresh hold; after review the task is dispatchable again."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    builder = _CountingBuilder({"nova": "declared_only"})
+    engine = _engine(base_path, builder, noop_probe)
+    task = await _recorded_handoff(engine, worktree, "adopt", "req-reheld-adopt")
+    old_hold = engine._recovery.hold_record(task.attempt_uid)  # noqa: SLF001
+
+    from parrot.flows.dev_loop.test_scope.datatypes import ValidationVerdict
+
+    async def _red_gate(self: SddCoderEngine, ctx: object, planned: PlannedTask, **kwargs: object) -> ValidationVerdict:
+        return ValidationVerdict(
+            schema=1, status="failed", tier="task", runners=(), failures=(), notes=("red re-merge",)
+        )
+
+    monkeypatch.setattr(SddCoderEngine, "_task_tier_gate", _red_gate)
+    merged = await engine.merge("demo", str(worktree), task.task_id, execution_id=EXEC_ID)
+    assert merged.outcome == "validation_failed" and merged.recovery_state == "captured"
+    reheld = engine._recovery.hold_record(task.attempt_uid)  # noqa: SLF001
+    assert reheld["state"] == "held" and reheld["revision"] > old_hold["revision"]
+
+    items, last = await _read_pages(engine, worktree, merged)
+    excluded = [
+        RecoveryPathDisposition(path=i["path"], layer=i["layer"], action="exclude", reason="reject re-merge")
+        for i in items
+    ]
+    out = await engine.resolve_recovery(
+        "demo",
+        str(worktree),
+        task.task_id,
+        EXEC_ID,
+        task.attempt_uid,
+        _resolution(items, last, request_id="req-reheld-discard", decision="discard", paths=excluded),
+    )
+    assert out["receipt"]["decision"] == "discard"
+    plan = await engine.plan("demo", str(worktree), execution_id=EXEC_ID)
+    assert any(planned.task_id == task.task_id for chunk in plan.chunks for planned in chunk.tasks)
+
+
 async def test_return_to_review_survives_a_failed_receipt_void(tmp_path: Path, monkeypatch) -> None:
     """issue:4dbfbf57fbcc: an OSError after the commit point still returns the re-held record."""
     uid = "a" * 32
