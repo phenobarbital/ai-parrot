@@ -2,8 +2,9 @@ import axios from "axios";
 import { fireEvent, render, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import apiClient from "$lib/api/http";
+import type { MfaChallenge } from "$lib/auth-sdk/types";
 import { router } from "$lib/router.svelte";
+import { authStore } from "$lib/stores/auth.svelte";
 
 import Login from "./Login.svelte";
 
@@ -25,9 +26,7 @@ describe("Login", () => {
   });
 
   it("submits credentials and navigates to the ?next target on success", async () => {
-    const postSpy = vi
-      .spyOn(apiClient, "post")
-      .mockResolvedValue({ data: { token: "tok-1", username: "alice" } });
+    const login = vi.spyOn(authStore, "login").mockResolvedValue({ success: true });
 
     window.history.pushState({}, "", "/login?next=%2Fadmin%2Fdashboard");
 
@@ -37,12 +36,12 @@ describe("Login", () => {
     await fireEvent.input(getByLabelText("Password"), { target: { value: "secret" } });
     await fireEvent.click(getByRole("button", { name: /sign in/i }));
 
-    await waitFor(() => expect(postSpy).toHaveBeenCalled());
+    await waitFor(() => expect(login).toHaveBeenCalledWith("alice", "secret"));
     await waitFor(() => expect(router.path).toBe("/admin/dashboard"));
   });
 
   it("submits credentials and navigates to the agent list when there is no ?next", async () => {
-    vi.spyOn(apiClient, "post").mockResolvedValue({ data: { token: "tok-1" } });
+    vi.spyOn(authStore, "login").mockResolvedValue({ success: true });
 
     const { getByLabelText, getByRole } = render(Login);
     await fireEvent.input(getByLabelText("Username"), { target: { value: "alice" } });
@@ -53,8 +52,9 @@ describe("Login", () => {
   });
 
   it("renders the server's JSON error message inline on failure", async () => {
-    vi.spyOn(apiClient, "post").mockRejectedValue({
-      response: { data: { message: "Invalid credentials" } },
+    vi.spyOn(authStore, "login").mockResolvedValue({
+      success: false,
+      error: "Invalid credentials",
     });
 
     const { getByLabelText, getByRole, findByRole } = render(Login);
@@ -64,6 +64,91 @@ describe("Login", () => {
 
     const alert = await findByRole("alert");
     expect(alert.textContent).toBe("Invalid credentials");
+  });
+
+  it("completes an offered MFA challenge and preserves the original ?next target", async () => {
+    const challenge: MfaChallenge = {
+      challenge: "challenge-1",
+      providers: ["totp", "backup"],
+      preferred: "totp",
+      expiresAt: Date.now() + 60_000,
+    };
+    vi.spyOn(authStore, "login").mockResolvedValue({ success: false, mfa: challenge });
+    const complete = vi.spyOn(authStore, "completeMfa").mockResolvedValue({ success: true });
+    window.history.pushState({}, "", "/login?next=%2Fadmin%2Fdashboard");
+
+    const { getByLabelText, getByRole, findByRole } = render(Login);
+    await fireEvent.input(getByLabelText("Username"), { target: { value: "alice" } });
+    await fireEvent.input(getByLabelText("Password"), { target: { value: "secret" } });
+    await fireEvent.click(getByRole("button", { name: /sign in/i }));
+
+    const code = await findByRole("textbox", { name: "Authenticator code" });
+    expect(getByRole("button", { name: "Backup code" })).toBeTruthy();
+    expect(() => getByRole("button", { name: "Email" })).toThrow();
+    await fireEvent.input(code, { target: { value: "123456" } });
+    await fireEvent.click(getByRole("button", { name: "Verify" }));
+
+    await waitFor(() => expect(complete).toHaveBeenCalledWith(challenge, "totp", "123456"));
+    await waitFor(() => expect(router.path).toBe("/admin/dashboard"));
+  });
+
+  it("cancels MFA, clears the code, and returns to a cleared password form", async () => {
+    vi.spyOn(authStore, "login").mockResolvedValue({
+      success: false,
+      mfa: {
+        challenge: "challenge-2",
+        providers: ["backup"],
+        preferred: "backup",
+        expiresAt: Date.now() + 60_000,
+      },
+    });
+
+    const { getByLabelText, getByRole, findByLabelText, queryByLabelText } = render(Login);
+    await fireEvent.input(getByLabelText("Username"), { target: { value: "alice" } });
+    await fireEvent.input(getByLabelText("Password"), { target: { value: "secret" } });
+    await fireEvent.click(getByRole("button", { name: /sign in/i }));
+    await fireEvent.input(await findByLabelText("Backup code"), { target: { value: "backup-1" } });
+    await fireEvent.click(getByRole("button", { name: "Cancel" }));
+
+    expect(queryByLabelText("Backup code")).toBeNull();
+    expect((getByLabelText("Password") as HTMLInputElement).value).toBe("");
+    expect(router.path).toBe("/login");
+  });
+
+  it("keeps the original email deadline after resend and clears the expired challenge", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2030-01-01T00:00:00Z"));
+    try {
+      const challenge: MfaChallenge = {
+        challenge: "challenge-3",
+        providers: ["email"],
+        preferred: "email",
+        expiresAt: Date.now() + 1_000,
+      };
+      vi.spyOn(authStore, "login").mockResolvedValue({ success: false, mfa: challenge });
+      const resend = vi.spyOn(authStore, "resendMfa").mockResolvedValue({
+        success: false,
+        mfa: { ...challenge, expiresAt: Date.now() + 60_000 },
+      });
+
+      const { getByLabelText, getByRole, queryByLabelText } = render(Login);
+      await fireEvent.input(getByLabelText("Username"), { target: { value: "alice" } });
+      await fireEvent.input(getByLabelText("Password"), { target: { value: "secret" } });
+      await fireEvent.click(getByRole("button", { name: /sign in/i }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      await fireEvent.input(getByLabelText("Email code"), { target: { value: "654321" } });
+      await fireEvent.click(getByRole("button", { name: "Send a new code" }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resend).toHaveBeenCalledWith(challenge);
+      expect((getByLabelText("Email code") as HTMLInputElement).value).toBe("");
+
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(queryByLabelText("Email code")).toBeNull();
+      expect(getByLabelText("Password")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("renders discovered providers from GET /api/v1/auth/methods", async () => {
