@@ -106,15 +106,26 @@ export function extractServerMessage(data: unknown, status: number): string {
   return `HTTP ${status}`;
 }
 
+function originOf(url: string | undefined, baseURL: string | undefined): string | null {
+  try {
+    return new URL(url ?? "", baseURL || window.location.origin).origin;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Register auth token injection and error-handling interceptors
  * on an Axios instance.
  */
 function registerInterceptors(instance: AxiosInstance): void {
+  const trustedOrigin = originOf(undefined, instance.defaults.baseURL);
+
   // Request interceptor — attach the bearer token.
   instance.interceptors.request.use(
-    (requestConfig) => {
-      const token = localStorage.getItem(config.tokenStorageKey);
+    async (requestConfig) => {
+      const requestOrigin = originOf(requestConfig.url, requestConfig.baseURL);
+      const token = requestOrigin === trustedOrigin ? await authStore.ensureAccessToken() : null;
       if (token) {
         requestConfig.headers.Authorization = `Bearer ${token}`;
       }
