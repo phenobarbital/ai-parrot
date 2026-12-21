@@ -96,7 +96,7 @@ setup_admin_ui(self.app)
 
 ## Validation Commands
 
-- `pytest packages/ai-parrot-server/tests/test_admin_ui_serving.py::test_survives_real_entrypoint_ordering -q`
+- `pytest packages/ai-parrot-server/tests/test_admin_ui_serving.py::TestMountedDist::test_survives_real_entrypoint_ordering -q`
 
 ## Test Specification
 
