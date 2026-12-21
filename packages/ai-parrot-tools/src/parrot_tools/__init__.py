@@ -39,7 +39,6 @@ TOOL_REGISTRY: dict[str, str] = {
     "data_frame_to_excel": "parrot_tools.excel.DataFrameToExcelTool",
     "expert_knowledge": "parrot_tools.experts.toolkit.ExpertKnowledgeToolkit",
     "file_reader": "parrot_tools.file_reader.FileReaderTool",
-    "flowtask": "parrot_tools.flowtask.tool.FlowtaskToolkit",
     "fred_api": "parrot_tools.fred_api.FredAPITool",
     "gig_smart": "parrot_tools.gigsmart.toolkit.GigSmartToolkit",
     "git": "parrot_tools.gittoolkit.GitToolkit",

@@ -2042,7 +2042,6 @@ all = [
     { name = "boto3" },
     { name = "docker" },
     { name = "feedparser" },
-    { name = "flowtask" },
     { name = "fpdf" },
     { name = "gitpython" },
     { name = "gmqtt" },
@@ -2138,9 +2137,6 @@ finance = [
     { name = "pandas-datareader" },
     { name = "ta-lib" },
     { name = "yfinance" },
-]
-flowtask = [
-    { name = "flowtask" },
 ]
 forecasting = [
     { name = "prophet" },
@@ -2265,7 +2261,6 @@ studio = [
     { name = "beautifulsoup4" },
     { name = "biopython" },
     { name = "feedparser" },
-    { name = "flowtask" },
     { name = "fpdf" },
     { name = "gmqtt" },
     { name = "google-api-python-client" },
@@ -2332,8 +2327,8 @@ requires-dist = [
     { name = "ai-parrot", editable = "packages/ai-parrot" },
     { name = "ai-parrot", extras = ["docling"], marker = "extra == 'document-converter'", editable = "packages/ai-parrot" },
     { name = "ai-parrot-loaders", marker = "extra == 'business-automation'", editable = "packages/ai-parrot-loaders" },
-    { name = "ai-parrot-tools", extras = ["analysis", "arxiv", "aws", "bm25", "business-automation", "charts", "codeinterpreter", "db", "docker", "document-converter", "excel", "finance", "flowtask", "forecasting", "git", "google", "hooba", "jira", "kubernetes", "messaging", "msteams", "msword", "notification", "office365", "pdf", "powerbi", "powerpoint", "pulumi", "reddit", "research", "rss", "sandbox", "scraping", "security", "sitesearch", "slack", "stats", "weather", "wikipedia"], marker = "extra == 'all'", editable = "packages/ai-parrot-tools" },
-    { name = "ai-parrot-tools", extras = ["analysis", "arxiv", "bm25", "business-automation", "charts", "db", "document-converter", "excel", "finance", "flowtask", "forecasting", "google", "hooba", "jira", "messaging", "msteams", "msword", "notification", "office365", "pdf", "powerbi", "powerpoint", "reddit", "research", "rss", "scraping", "sitesearch", "slack", "stats", "weather", "wikipedia"], marker = "extra == 'studio'", editable = "packages/ai-parrot-tools" },
+    { name = "ai-parrot-tools", extras = ["analysis", "arxiv", "aws", "bm25", "business-automation", "charts", "codeinterpreter", "db", "docker", "document-converter", "excel", "finance", "forecasting", "git", "google", "hooba", "jira", "kubernetes", "messaging", "msteams", "msword", "notification", "office365", "pdf", "powerbi", "powerpoint", "pulumi", "reddit", "research", "rss", "sandbox", "scraping", "security", "sitesearch", "slack", "stats", "weather", "wikipedia"], marker = "extra == 'all'", editable = "packages/ai-parrot-tools" },
+    { name = "ai-parrot-tools", extras = ["analysis", "arxiv", "bm25", "business-automation", "charts", "db", "document-converter", "excel", "finance", "forecasting", "google", "hooba", "jira", "messaging", "msteams", "msword", "notification", "office365", "pdf", "powerbi", "powerpoint", "reddit", "research", "rss", "scraping", "sitesearch", "slack", "stats", "weather", "wikipedia"], marker = "extra == 'studio'", editable = "packages/ai-parrot-tools" },
     { name = "ai-parrot-tools", extras = ["business-automation", "excel", "scraping"], marker = "extra == 'hooba'", editable = "packages/ai-parrot-tools" },
     { name = "ai-parrot-tools", extras = ["office365"], marker = "extra == 'msteams'", editable = "packages/ai-parrot-tools" },
     { name = "aiogoogle", marker = "extra == 'google'", specifier = ">=5.17" },
@@ -2355,7 +2350,6 @@ requires-dist = [
     { name = "docker", marker = "extra == 'docker'", specifier = ">=7.1" },
     { name = "docker", marker = "extra == 'sandbox'", specifier = ">=7.1" },
     { name = "feedparser", marker = "extra == 'rss'", specifier = ">=6.0.11" },
-    { name = "flowtask", marker = "extra == 'flowtask'", specifier = ">=5.12.3" },
     { name = "fpdf", marker = "extra == 'pdf'", specifier = "==1.7.2" },
     { name = "gitpython", marker = "extra == 'git'", specifier = ">=3.1" },
     { name = "gmqtt", marker = "extra == 'messaging'", specifier = ">=0.6" },
@@ -2418,7 +2412,7 @@ requires-dist = [
     { name = "yfinance", marker = "extra == 'finance'", specifier = ">=0.2.54" },
     { name = "zeep", extras = ["async"], marker = "extra == 'workday'", specifier = ">=4.3.3" },
 ]
-provides-extras = ["pdf", "msword", "jira", "slack", "aws", "docker", "git", "analysis", "charts", "excel", "sandbox", "codeinterpreter", "pulumi", "kubernetes", "sitesearch", "office365", "scraping", "rss", "finance", "db", "flowtask", "google", "arxiv", "wikipedia", "weather", "messaging", "security", "workday", "research", "business-automation", "powerpoint", "reddit", "stats", "forecasting", "bm25", "notification", "powerbi", "msteams", "document-converter", "hooba", "all", "studio"]
+provides-extras = ["pdf", "msword", "jira", "slack", "aws", "docker", "git", "analysis", "charts", "excel", "sandbox", "codeinterpreter", "pulumi", "kubernetes", "sitesearch", "office365", "scraping", "rss", "finance", "db", "google", "arxiv", "wikipedia", "weather", "messaging", "security", "workday", "research", "business-automation", "powerpoint", "reddit", "stats", "forecasting", "bm25", "notification", "powerbi", "msteams", "document-converter", "hooba", "all", "studio"]
 
 [[package]]
 name = "ai-parrot-visualizations"
