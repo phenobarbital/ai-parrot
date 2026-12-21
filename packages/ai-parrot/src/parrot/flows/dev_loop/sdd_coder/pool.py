@@ -24,7 +24,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     RosterSeat,
     SeatKind,
 )
-from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment
+from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessment, ComplexityPolicy
 from parrot.flows.dev_loop.sdd_coder.roster import ChunkAssigner, eligible_seats, is_cheap_seat, is_strong_seat
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
@@ -134,7 +134,7 @@ class ExecutionPool:
         self._feature_id = feature_id
         self._worktree_path = worktree_path
         self._roster_fingerprint = roster_fingerprint(roster)
-        self._complexity = roster.complexity
+        self._complexity = roster.complexity.model_copy(deep=True)
         self._seats: List[RosterSeat] = list(seats)
         self._suspension_store = suspension_store
         self._initial_exclusions: Set[ModelKey] = set(initial_exclusions)
@@ -232,6 +232,11 @@ class ExecutionPool:
     def seats(self) -> List[RosterSeat]:
         """A copy of this pool's effective seats (probed, before any exclusion)."""
         return list(self._seats)
+
+    @property
+    def complexity(self) -> ComplexityPolicy:
+        """The complexity policy snapshotted for this execution."""
+        return self._complexity
 
     @property
     def persistence_degraded(self) -> bool:

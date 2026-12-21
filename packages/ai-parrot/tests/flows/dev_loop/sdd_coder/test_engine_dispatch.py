@@ -1707,6 +1707,37 @@ class TestComplexityDispatchAdmission:
         await engine.plan("demo", str(worktree), execution_id=exec_id)
         assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
 
+    async def test_reviewed_routes_use_execution_bound_policy_after_roster_change(self, git_sandbox_feature, noop_probe):
+        """TASK-6731: reviewed routing keeps the policy captured when its execution began."""
+        import uuid
+
+        worktree, _fb, base_path, _ix = git_sandbox_feature
+        engine = SddCoderEngine(
+            roster=self._escalation_roster(),
+            probe=noop_probe,
+            worktree_base_path=str(base_path),
+            dispatcher_builder=fake_builder_factory({}),
+        )
+        exec_id = str(uuid.uuid4())
+        await engine.begin_execution("demo", str(worktree), exec_id)
+        plan = await engine.plan("demo", str(worktree), execution_id=exec_id)
+        ctx = await engine._resolve_feature("demo", str(worktree))  # noqa: SLF001
+        pool = engine._executions[exec_id]  # noqa: SLF001
+        assessment = plan.assessments["TASK-0001"]
+        plain = next(seat for seat in pool.seats if seat.label == "plain-a")
+
+        engine.roster.complexity = ComplexityPolicy()
+
+        assert await engine._eligible_retry_labels_for_id(  # noqa: SLF001
+            ctx, "TASK-0001", execution_id=exec_id, failed_seat=plain, assessment=assessment
+        ) == {"strong"}
+        assert await engine._reviewed_route_labels(  # noqa: SLF001
+            ctx, "TASK-0001", "redispatch", "plain-a", pool, exec_id, assessment=assessment
+        ) == {"strong"}
+        assert await engine._eligible_retry_labels_for_id(  # noqa: SLF001
+            ctx, "TASK-0001", failed_seat=plain, assessment=assessment
+        ) is None
+
     async def test_complex_fidelity_violation_stays_terminal(self, git_sandbox_feature, noop_probe, monkeypatch):
         """FEAT-1040: a complex task's fidelity violation is terminal -- one attempt only."""
         worktree, _fb, base_path, _ix = git_sandbox_feature
