@@ -180,3 +180,6 @@ Re-locate the anchors after TASK-6730. Do not edit `engine.py`; if AC-6 cannot p
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 725s · Tokens: n/a |
+
+### Review fixes (feature review)
+- 4b4ef18260: re-hold keeps the seat label and refuses another execution. The seat loss predates this task, so no model feedback was filed.

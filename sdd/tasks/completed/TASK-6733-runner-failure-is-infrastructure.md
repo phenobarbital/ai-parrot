@@ -201,3 +201,6 @@ Insert before `async def test_vitest_environment_error_does_not_override_timeout
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 555s · Tokens: n/a |
+
+### Review fixes (feature review)
+- 0981d3ad96: rerun counter kept; gate double in test_review_checks_merge.py completed. Feedback coder-feedback:7e0eaed872a11b10eed372f2.

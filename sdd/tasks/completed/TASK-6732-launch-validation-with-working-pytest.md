@@ -198,3 +198,6 @@ Insert before `async def test_exit_signal_and_deadline_receipts` (occurrences: 1
 | validation_refs | 1 |
 | fix_commits | 0 |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 350s · Tokens: n/a |
+
+### Review fixes (feature review)
+- aa30d007b4: private probe directory (critical) and prefixed pytest commands. Feedback coder-feedback:cfdb319396856e3dfc44b6e7.
