@@ -167,6 +167,7 @@ from parrot.flows.dev_loop.sdd_coder.telemetry import (
     CoderTelemetrySink,
     OutcomeRow,
     build_attempt_row,
+    read_attempt_usage,
     resolve_durable_root,
 )
 from parrot.core.events.lifecycle import EventRegistry, get_global_registry
@@ -698,6 +699,8 @@ class SddCoderEngine:
         self._native_prep_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
         # Attribution for feedback is checked against attempts this engine issued.
         self._feedback_sources: Dict[str, Tuple[str, str, str, str]] = {}
+        # attempt_uid -> feature_id of a cached source: one worktree can hold several feature indexes.
+        self._feedback_features: Dict[str, str] = {}
         self._feedback_contexts: Dict[str, str] = {}
         self._feedback_unknown_exposure: set[str] = set()
         # A checked-pattern claim becomes usable only when this engine observed
@@ -3331,6 +3334,21 @@ class SddCoderEngine:
                 attempt = next(
                     (number for uid, _, _, number in self._branch_attempts.values() if uid == attempt_uid), attempt
                 )
+            # Persist before any sub-worktree or hold exists, so a failed write leaves nothing behind to retry over.
+            try:
+                await self._persist_attempt_identity(
+                    ctx,
+                    attempt_uid=attempt_uid,
+                    task_id=task.task_id,
+                    backend="native",
+                    model=model,
+                    execution_id=execution_id,
+                )
+            except BaseException:
+                if pool is not None and not reused_reservation:
+                    self._native_reservations.pop(reservation_key, None)
+                    await pool.release(attempt_uid)
+                raise
             worker_id = self._worker_id(task.task_id, attempt, execution_id)
             manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
             path = self._path_for(ctx, task.task_id, attempt, execution_id)
@@ -3377,6 +3395,7 @@ class SddCoderEngine:
             branch = self._branch_for(ctx, task.task_id, attempt, execution_id)
             self._branch_attempts[branch] = (attempt_uid, execution_id or "", path, attempt)
             self._feedback_sources[attempt_uid] = (ctx.worktree, task.task_id, "native", model)
+            self._feedback_features[attempt_uid] = ctx.feature_id
             await self._capture_native_identity(
                 ctx, task, seat, model=model, execution_id=execution_id, attempt=attempt, attempt_uid=attempt_uid
             )
@@ -3534,11 +3553,14 @@ class SddCoderEngine:
         ``implementation_defect``; an attempt without a hold or a cause is recorded as before.
         """
         ctx = await self._resolve_feature(feature, worktree)
-        expected = (ctx.worktree, feedback.task_id, feedback.backend, feedback.model)
-        if self._feedback_sources.get(feedback.attempt_uid) != expected:
-            raise CoderFailure(
-                "invalid_arguments", "feedback must match a known attempt's task, backend and actual model"
-            )
+        await self._validate_attempt_attribution(
+            ctx,
+            attempt_uid=feedback.attempt_uid,
+            task_id=feedback.task_id,
+            backend=feedback.backend,
+            model=feedback.model,
+            operation="feedback",
+        )
         cause = await asyncio.to_thread(self._recovery.hold_cause, feedback.attempt_uid)
         if cause is not None and cause != "implementation_defect":
             raise CoderFailure(
@@ -3587,11 +3609,14 @@ class SddCoderEngine:
         caller-supplied `review.execution_id` that conflicts with it) before recording.
         """
         ctx = await self._resolve_feature(feature, worktree)
-        expected = (ctx.worktree, review.task_id, review.backend, review.model)
-        if self._feedback_sources.get(review.attempt_uid) != expected:
-            raise CoderFailure(
-                "invalid_arguments", "review must match a known attempt's task, backend and actual model"
-            )
+        await self._validate_attempt_attribution(
+            ctx,
+            attempt_uid=review.attempt_uid,
+            task_id=review.task_id,
+            backend=review.backend,
+            model=review.model,
+            operation="review",
+        )
         if execution_id is not None:
             if review.execution_id and review.execution_id != execution_id:
                 raise CoderFailure("invalid_arguments", "review execution_id does not match the calling execution")
@@ -3663,6 +3688,111 @@ class SddCoderEngine:
         store = await asyncio.to_thread(CoderFeedbackStore.from_root, Path(ctx.worktree))
         ledger_receipt = await CoderReviewStore(store.log).record(measurement)
         return CoderReviewReceipt(feedback_id=ledger_receipt.feedback_id, review_ref=review_ref)
+
+    async def _persist_attempt_identity(
+        self,
+        ctx: _FeatureCtx,
+        *,
+        attempt_uid: str,
+        task_id: str,
+        backend: str,
+        model: str,
+        execution_id: Optional[str],
+    ) -> None:
+        """Persist one immutable attempt identity before it becomes reviewable.
+
+        Without a durable store (a supported degraded mode) the attempt stays reviewable in this
+        process only; after a restart it is rejected.
+        """
+        if self._evidence_store is None:
+            self.logger.warning("no durable store: attempt %s will not be reviewable after a restart", attempt_uid)
+            return
+        try:
+            await self._evidence_store.record_attempt_identity(
+                attempt_uid=attempt_uid,
+                feature_id=ctx.feature_id,
+                worktree=ctx.worktree,
+                task_id=task_id,
+                backend=backend,
+                model=model,
+                execution_id=execution_id or "",
+            )
+        except (ValueError, OSError, EvidenceCorruptionError) as exc:
+            raise CoderFailure("evidence_persistence_failed", str(exc), attempt_uid=attempt_uid) from exc
+
+    async def _validate_attempt_attribution(
+        self,
+        ctx: _FeatureCtx,
+        *,
+        attempt_uid: str,
+        task_id: str,
+        backend: str,
+        model: str,
+        operation: Literal["feedback", "review"],
+    ) -> None:
+        """Authorize feedback or review from engine-issued attempt identity."""
+        expected = (ctx.worktree, task_id, backend, model)
+        cached = self._feedback_sources.get(attempt_uid)
+        if cached is not None:
+            feature_id = self._feedback_features.get(attempt_uid)
+            if cached == expected and (feature_id is None or feature_id == ctx.feature_id):
+                return
+            raise CoderFailure(
+                "invalid_arguments",
+                f"{operation} must match a known attempt's task, backend and actual model",
+            )
+        if self._evidence_store is None:
+            raise CoderFailure(
+                "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"
+            )
+
+        try:
+            durable = await self._evidence_store.read_attempt_identity(attempt_uid)
+        except (ValueError, OSError, EvidenceCorruptionError):
+            raise CoderFailure(
+                "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"
+            ) from None
+        if durable is not None:
+            durable_expected = {
+                "feature_id": ctx.feature_id,
+                "worktree": ctx.worktree,
+                "task_id": task_id,
+                "backend": backend,
+                "model": model,
+            }
+            if any(durable.get(key) != value for key, value in durable_expected.items()):
+                raise CoderFailure(
+                    "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"
+                )
+            self._feedback_sources[attempt_uid] = expected
+            self._feedback_features[attempt_uid] = ctx.feature_id
+            return
+
+        try:
+            row = await asyncio.to_thread(read_attempt_usage, self._evidence_store.root, ctx.feature_id, attempt_uid)
+        except (OSError, ValueError):
+            raise CoderFailure(
+                "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"
+            ) from None
+        if row is not None:
+            scheduler = await self._scheduler_for(ctx)
+            task_belongs_to_feature = any(task.id == task_id for task in scheduler.all_tasks())
+            actual_model = row.resolved_model or row.configured_model
+            if (
+                task_belongs_to_feature
+                and row.feature_id == ctx.feature_id
+                and row.task_id == task_id
+                and row.backend == backend
+                and actual_model == model
+            ):
+                # Historical telemetry has no canonical worktree field. `_resolve_feature`
+                # and the task membership check above bind the request to this repository.
+                self._feedback_sources[attempt_uid] = expected
+                self._feedback_features[attempt_uid] = ctx.feature_id
+                return
+        raise CoderFailure(
+            "invalid_arguments", f"{operation} must match a known attempt's task, backend and actual model"
+        )
 
     def _verified_review_checks(self, review: CoderReview, execution_id: Optional[str]) -> Tuple[str, ...]:
         """Return engine-owned checks after validating checked-pattern claims.
@@ -5801,11 +5931,28 @@ class SddCoderEngine:
                 seat.backend,
                 record.resolved_model or record.model,
             )
+            self._feedback_features[attempt_uid] = ctx.feature_id
 
             # FEAT-1050 M5 (issue:b202be190a8b): register BEFORE any await; a cancel from here on keeps this record.
             self._latest_attempt[task.task_id] = record
             if attempts_log is not None:
                 attempts_log.append(record)
+            try:
+                # Shielded: a cancel must not lose the durable attribution of a finished delivery.
+                await self._shielded(
+                    self._persist_attempt_identity(
+                        ctx,
+                        attempt_uid=attempt_uid,
+                        task_id=task.task_id,
+                        backend=seat.backend,
+                        model=record.resolved_model or record.model,
+                        execution_id=execution_id,
+                    )
+                )
+            except CoderFailure:
+                # The provider already delivered. Preserve that delivery and its
+                # in-process review path while making the durability loss visible.
+                self.logger.error("attempt identity persistence failed for %s", attempt_uid, exc_info=True)
             settling = True
             await self._shielded(
                 self._settle_attempt(
