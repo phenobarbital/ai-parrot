@@ -27,6 +27,7 @@ import {
   type TransportOptions,
 } from "./agenttalk-transport";
 
+export { createWidgetSelection } from "./agenttalk-widget-selection";
 export type { AgentTalkRequest };
 
 /** Explicit host context appended to each question when supplied. */
@@ -271,6 +272,7 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
     infographic !== undefined &&
     (typeof infographic.getWidgets !== "function" ||
       (infographic.getContext !== undefined && typeof infographic.getContext !== "function") ||
+      (infographic.onWidgetsChanged !== undefined && typeof infographic.onWidgetsChanged !== "function") ||
       (infographic.onSelectionModeChange !== undefined && typeof infographic.onSelectionModeChange !== "function") ||
       (infographic.timeoutMs !== undefined &&
         (typeof infographic.timeoutMs !== "number" ||

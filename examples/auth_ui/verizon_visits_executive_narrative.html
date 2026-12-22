@@ -1,0 +1,1102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Verizon Store Visits — Executive Narrative</title>
+<!-- AI-Parrot SDKs, both served by the AI-Parrot server:
+       parrot-auth.js  sign-in panel and authenticated requests (FEAT-1069) -> window.ParrotAuth
+       agenttalk.js    chat widget (FEAT-1068)                              -> window.ParrotAgentTalk
+     LOCAL: sign-in, data and agent all use http://localhost:5000. For another server, change the origin in the two src
+     attributes and in data-api-base. If the agent runs on a different host, add data-agent-api-base="https://...";
+     that host must accept the sessions that data-api-base issues.
+     The server only serves both files after "pnpm build:auth" and "pnpm build:agenttalk" (packages/ai-parrot-server/ui) and a restart. -->
+<script src="http://localhost:5000/sdk/auth/v1/parrot-auth.js" data-api-base="http://localhost:5000"></script>
+<script src="http://localhost:5000/sdk/agenttalk/v1/agenttalk.js"></script>
+<script>
+// ---- AI agent (AgentTalk REST API v1): "Visits & Sales" slide and "Ask the analyst" chat ----
+// The host and the signed-in user's session come from ParrotAuth (data-* attributes above).
+// Open the page with ?agent=<name> to talk to another agent of the same server.
+window.__VV_AGENT = { agent: new URLSearchParams(location.search).get('agent') || "verizon_analyst", timeoutMs: 120000 };
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Libre+Baskerville:wght@400;700&display=swap">
+<style>
+:root{--bg:#EEF1F7;--ink:#1F3864;--dim:#5B6B8C;--accent:#1F3864}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);font-family:Inter,Arial,sans-serif;color:var(--ink)}
+.bar{position:sticky;top:0;z-index:10;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;background:#FFFFFF;border-bottom:1px solid #D7DCE6}
+.bar b{font-weight:600;font-size:14px} .bar .sub{font-size:12px;color:var(--dim)}
+.bar{margin:12px 12px 0;border:1px solid #D7DCE6;border-top:4px solid #EE0F24;border-radius:10px;padding:14px 20px;gap:16px}
+.hdr-left{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.hdr-left img{height:46px;width:auto;display:block}
+.hdr-left .sep{width:1px;height:42px;background:#D7DCE6}
+.hdr-left .eyebrow{font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-weight:700;color:var(--dim)}
+.hdr-left h1{margin:2px 0 0;font-size:24px;font-weight:700;letter-spacing:-.01em;color:var(--ink)}
+.hdr-left .sub{display:block;margin-top:3px}
+.ctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ctrl label{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.ctrl select{font:600 13px Inter,Arial,sans-serif;color:var(--ink);background:#F5F7FB;border:1px solid #D7DCE6;border-radius:7px;padding:7px 10px;cursor:pointer}
+.btn{font:600 13px Inter,Arial,sans-serif;color:#FFFFFF;background:var(--accent);border:none;border-radius:7px;padding:8px 14px;cursor:pointer}
+.btn.ghost{background:#F5F7FB;color:var(--ink);border:1px solid #D7DCE6}
+.btn:disabled{opacity:.5;cursor:default}
+.widget{position:relative}
+.agenttalk-widget-select{position:absolute;z-index:2;right:4px;top:4px;width:36px;height:36px;accent-color:#b30000;cursor:pointer}
+@media print{.agenttalk-widget-select{display:none}}
+.deck{max-width:none;margin:0;padding:16px 12px 40px;display:flex;flex-direction:column;gap:14px}
+.status{max-width:none;margin:40px auto;padding:0 16px;text-align:center;font-size:14px;color:var(--dim)}
+.status.error{color:#C0392B}
+.frame{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;border-radius:10px;box-shadow:0 6px 24px rgba(31,56,100,.18);background:#F5F7FB}
+.scaler{position:absolute;left:0;top:0;width:1920px;height:1080px;transform-origin:0 0}
+.scaler section{position:relative;width:1920px;height:1080px;overflow:hidden}
+.scaler section *{margin:0;box-sizing:border-box}
+.scaler table{border-collapse:collapse;width:100%}
+.scaler th,.scaler td{padding:.35em .6em;border-bottom:1px solid #D7DCE6}
+.scaler th{font-weight:600;border-bottom:2px solid #1F3864}
+.scaler hr{border:none}
+.notes{font-size:13px;color:var(--dim);margin:0 4px 18px} .notes summary{cursor:pointer;font-weight:600} .notes p{line-height:1.5;max-width:1000px}
+body.present{background:#0F1C33;overflow:hidden} body.present .bar,body.present .notes,body.present .status{display:none}
+body.present .deck{max-width:none;padding:0;height:100vh;justify-content:center;align-items:center}
+body.present .frame{display:none;border-radius:0;box-shadow:none;aspect-ratio:auto} body.present .frame.cur{display:block}
+.hint{position:fixed;right:14px;bottom:10px;font-size:12px;color:#8FA3C7;display:none} body.present .hint{display:block}
+/* PDF export: one 16:9 slide per page (16in × 9in = 1536 × 864 CSS px = 0.8 × the 1920 × 1080 canvas) */
+@page{size:16in 9in;margin:0}
+@media print{
+  html,body{background:#fff !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .bar,.notes,.hint,.status{display:none !important}
+  .deck{display:block;padding:0;margin:0;max-width:none;height:auto}
+  .frame{display:block !important;width:1536px !important;height:864px !important;aspect-ratio:auto;border-radius:0;box-shadow:none;break-after:page;page-break-after:always;break-inside:avoid}
+  .frame:last-child{break-after:auto;page-break-after:auto}
+  .scaler{position:static;width:1920px !important;height:1080px;transform:none !important;zoom:.8}
+  .scaler section{width:1920px !important}
+  .vs-retry{display:none !important}
+}
+/* Visits & Sales slide: agent answer rendered from Markdown */
+.scaler .vs-md{font-family:Inter,Arial,sans-serif;font-size:26px;line-height:1.5;color:#5A5A62}
+.scaler .vs-md p{margin:0 0 .55em}
+.scaler .vs-md h1,.scaler .vs-md h2,.scaler .vs-md h3,.scaler .vs-md h4{font-size:1.15em;font-weight:600;color:#0A0A0A;margin:.4em 0 .35em}
+.scaler .vs-md ul,.scaler .vs-md ol{margin:0 0 .55em;padding-left:1.3em}
+.scaler .vs-md li{margin-bottom:.3em}
+.scaler .vs-md li::marker{color:#EE0000}
+.scaler .vs-md strong{color:#0A0A0A;font-weight:600}
+.scaler .vs-md table{font-size:.88em;margin:0 0 .8em;font-variant-numeric:tabular-nums}
+.scaler .vs-md td:not(:first-child),.scaler .vs-md th:not(:first-child){text-align:right}
+.scaler .vs-md th{text-align:left;white-space:nowrap}
+.scaler .vs-md td{white-space:nowrap}
+.vs-spin{width:56px;height:56px;border-radius:50%;border:6px solid #EFE6E7;border-top-color:#EE0000;animation:vsSpin 1s linear infinite}
+@keyframes vsSpin{to{transform:rotate(360deg)}}
+/* Ask the agent: the AgentTalk widget brings its own styles; the page only makes room for it */
+@media (min-width:1100px){ body.vc-open:not(.present){padding-right:380px} }
+@media print{ body.vc-open{padding-right:0 !important} }
+</style>
+<style id="vz-pearl-theme">
+/* ===== Verizon Pearl template (same look as the other Verizon reports) ===== */
+@property --vz-ang { syntax:'<angle>'; initial-value:0deg; inherits:false; }
+:root[data-vz="pearl"]{ color-scheme:light; --bg:#f3f1f2; --ink:#0a0a0a; --dim:#5a5a62; --accent:#EE0000;
+  --vz-glass:rgba(255,255,255,.80); --vz-glass-2:rgba(255,255,255,.58); --vz-edge:rgba(255,255,255,.95);
+  --shadow:0 16px 44px rgba(120,0,0,.10), 0 2px 6px rgba(0,0,0,.05); }
+:root[data-vz] body{ background:var(--bg); overflow-x:hidden; }
+.vz-bgfx{ display:none; }
+:root[data-vz] .vz-bgfx{ display:block; position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden; }
+.vz-orb{ position:absolute; border-radius:50%; filter:blur(90px); mix-blend-mode:multiply; }
+.vz-orb.a{ width:640px; height:640px; background:rgba(238,0,0,.20); left:-170px; top:-240px; animation:vzDrift1 22s ease-in-out infinite alternate; }
+.vz-orb.b{ width:540px; height:540px; background:rgba(255,120,120,.22); right:-150px; top:140px; animation:vzDrift2 26s ease-in-out infinite alternate; }
+.vz-orb.c{ width:720px; height:720px; background:rgba(255,190,190,.45); left:30%; bottom:-460px; animation:vzDrift3 30s ease-in-out infinite alternate; }
+@keyframes vzDrift1{ to{ transform:translate(180px,120px) scale(1.15); } }
+@keyframes vzDrift2{ to{ transform:translate(-200px,160px) scale(.9); } }
+@keyframes vzDrift3{ to{ transform:translate(-160px,-120px) scale(1.1); } }
+.vz-gridfx{ position:absolute; inset:0; background-image:linear-gradient(rgba(0,0,0,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(0,0,0,.035) 1px,transparent 1px); background-size:48px 48px;
+  -webkit-mask-image:radial-gradient(ellipse at 50% 0%,#000 0%,transparent 75%); mask-image:radial-gradient(ellipse at 50% 0%,#000 0%,transparent 75%); }
+:root[data-vz] .deck, :root[data-vz] .status{ position:relative; z-index:1; }
+
+/* header bar: glass + spinning red edge */
+:root[data-vz] .bar{ z-index:20; border:2px solid transparent; border-radius:22px; padding:20px 26px; margin:14px 12px 0;
+  background:linear-gradient(135deg,rgba(255,255,255,.96),rgba(253,246,246,.92)) padding-box,
+    conic-gradient(from var(--vz-ang), transparent 0deg, #EE0000 40deg, #ff9a9a 70deg, transparent 120deg, transparent 220deg, rgba(238,0,0,.6) 280deg, transparent 330deg) border-box;
+  animation:vzRise .8s cubic-bezier(.2,.9,.2,1) both, vzSpin 7s linear infinite; box-shadow:0 0 60px rgba(238,0,0,.18), 0 20px 50px rgba(0,0,0,.08);
+  -webkit-backdrop-filter:blur(18px); backdrop-filter:blur(18px); }
+@keyframes vzSpin{ to{ --vz-ang:360deg; } }
+@keyframes vzRise{ from{ opacity:0; transform:translateY(16px) scale(.985); } to{ opacity:1; transform:none; } }
+:root[data-vz] .hdr-left img{ height:50px; mix-blend-mode:multiply; filter:drop-shadow(0 0 10px rgba(238,0,0,.45)); }
+:root[data-vz] .hdr-left .sep{ height:54px; background:linear-gradient(180deg,transparent,rgba(0,0,0,.14),transparent); }
+:root[data-vz] .hdr-left .eyebrow{ letter-spacing:.18em; color:#EE0000; }
+:root[data-vz] .hdr-left h1{ font-size:32px; font-weight:800; letter-spacing:-.025em;
+  background:linear-gradient(180deg,#0a0a0a 30%,#5a5a62); -webkit-background-clip:text; background-clip:text; color:transparent; }
+:root[data-vz] .bar .sub{ color:var(--dim); }
+:root[data-vz] .ctrl label{ letter-spacing:.12em; color:var(--dim); }
+:root[data-vz] .ctrl select{ background:#fff; color:var(--ink); border:1px solid rgba(0,0,0,.12); border-radius:10px; transition:border-color .2s, box-shadow .2s; }
+:root[data-vz] .ctrl select:hover{ border-color:rgba(238,0,0,.45); }
+:root[data-vz] .ctrl select:focus{ outline:none; border-color:#EE0000; box-shadow:0 0 0 3px rgba(238,0,0,.15), 0 0 18px rgba(238,0,0,.2); }
+:root[data-vz] .btn{ position:relative; overflow:hidden; color:#fff; border:none; border-radius:12px; padding:9px 18px;
+  background:linear-gradient(180deg,#ff3b3b 0%,#EE0000 50%,#a80000 100%); box-shadow:0 8px 26px rgba(238,0,0,.4), inset 0 1px 0 rgba(255,255,255,.5), inset 0 -2px 0 rgba(0,0,0,.25); }
+:root[data-vz] .btn:not(.ghost):not(:disabled)::after{ content:""; position:absolute; top:0; left:-60%; width:40%; height:100%; transform:skewX(-20deg); background:linear-gradient(90deg,transparent,rgba(255,255,255,.55),transparent); animation:vzSheen 3.6s ease-in-out infinite; }
+@keyframes vzSheen{ 0%,60%{ left:-60%; } 100%{ left:140%; } }
+:root[data-vz] .btn.ghost{ color:#EE0000; background:rgba(255,255,255,.8); border:1px solid rgba(238,0,0,.35); box-shadow:none; transition:box-shadow .2s, background .2s; }
+:root[data-vz] .btn.ghost:not(:disabled):hover{ background:rgba(238,0,0,.10); border-color:rgba(238,0,0,.55); box-shadow:0 0 16px rgba(238,0,0,.25); }
+
+/* slides */
+:root[data-vz] .frame{ border-radius:18px; background:#fff; box-shadow:0 20px 50px rgba(120,0,0,.14), 0 2px 6px rgba(0,0,0,.06), 0 0 0 1px rgba(255,255,255,.9); }
+:root[data-vz] .scaler th{ border-bottom:2px solid #EE0000; }
+:root[data-vz] .scaler th, :root[data-vz] .scaler td{ border-bottom-color:#efe6e7; }
+:root[data-vz] .notes summary{ color:#b30000; }
+:root[data-vz] .notes{ color:var(--dim); }
+:root[data-vz] .status{ color:var(--dim); } :root[data-vz] .status.error{ color:#e06a00; }
+:root[data-vz] body.present{ background:#0a0a0a; }
+:root[data-vz] body.present .vz-bgfx{ display:none; }
+:root[data-vz] .hint{ color:#ff8a8a; }
+@media print{ [data-parrot-auth]{ display:none !important; } .vz-bgfx{ display:none !important; } :root[data-vz] .frame{ border-radius:0; box-shadow:none; } }
+@media (prefers-reduced-motion: reduce){ :root[data-vz] *, :root[data-vz] *::before, :root[data-vz] *::after{ animation:none !important; transition:none !important; } }
+</style>
+<script>document.documentElement.setAttribute('data-vz','pearl');</script>
+</head>
+<body>
+<div class="vz-bgfx" aria-hidden="true"><div class="vz-orb a"></div><div class="vz-orb b"></div><div class="vz-orb c"></div><div class="vz-gridfx"></div></div>
+<div class="bar">
+  <div class="hdr-left">
+    <img src="data:image/png;base64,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" alt="Verizon" />
+    <div class="sep"></div>
+    <div>
+      <div class="eyebrow">T-ROC Reports &middot; Verizon</div>
+      <h1>Store Visits &middot; Executive Narrative</h1>
+      <span class="sub" id="subTitle"></span>
+    </div>
+  </div>
+  <div class="ctrl">
+    <label for="monthSel">Month</label>
+    <select id="monthSel" disabled><option>Loading…</option></select>
+    <label for="areaSel">Area</label>
+    <select id="areaSel" disabled><option value="">All areas</option></select>
+    <label for="regionSel">Region</label>
+    <select id="regionSel" disabled><option value="">All regions</option></select>
+    <label for="clusterSel">Cluster</label>
+    <select id="clusterSel" disabled><option value="">All clusters</option></select>
+    <button class="btn ghost" id="resetBtn" type="button" disabled>Reset filters</button>
+    <button class="btn" id="signInBtn" type="button" hidden>Sign in</button>
+    <button class="btn ghost" id="askBtn" type="button" disabled aria-expanded="false">Ask the analyst</button>
+    <button class="btn ghost" id="pres" type="button" disabled>&#9654; Present</button>
+    <button class="btn" id="pdfBtn" type="button" disabled title="Opens the print dialog. Choose &quot;Save as PDF&quot; as the destination.">&#8681; Export PDF</button>
+  </div>
+</div>
+<div class="status" id="status">Loading Verizon visits…</div>
+<div class="deck" id="deck"></div>
+<div class="hint">← → to move · Esc to exit</div>
+
+<script>
+(function(){
+// ============================================================
+// QUESTIONS (short labels for slides)
+// ============================================================
+const SCORED = [
+  ['store_leader', 'Store leader present'], ['store_appearance', 'Store appearance'], ['attire', 'Proper attire'],
+  ['greeting', 'Customers greeted'], ['two_sales_employees', 'Two sales reps on floor'], ['merchandising', 'Merchandising'],
+  ['sales_targets', 'Knows sales targets'], ['vz_engage', 'VZ Engage in use'], ['overcome_objections', 'Overcame objections'],
+  ['vhi_map_tool', 'VHI map tool used'], ['perks_pitched', 'Perks pitched'], ['internet_sales_pitch', 'Home internet pitched'],
+  ['close_sale', 'Asked for the sale'], ['promo_knowledge', 'Knows current promos'], ['omni_tools', 'Omni tools used'],
+  ['pull_through', 'Pull-through offered'], ['pc_question_2', 'PC Question 2'], ['pc_question_3', 'PC Question 3']
+];
+const LBL = Object.fromEntries(SCORED);
+const SELLING = ['overcome_objections', 'vhi_map_tool', 'perks_pitched', 'internet_sales_pitch', 'close_sale', 'promo_knowledge', 'omni_tools', 'pull_through'];
+const OTHER = ['location_open', 'sales_opportunity', 'new_account', 'bill_upload', 'growth_opportunities'];
+const ACTIONS = {
+  store_leader:        ['Users', 'Book visits with store leaders', 'Schedule ahead so coaching reaches the person who runs the store'],
+  pull_through:        ['GraduationCap', 'Coach the full pitch', 'Role-play VHI map check, home internet, Perks and pull-through on every visit'],
+  perks_pitched:       ['GraduationCap', 'Coach the full pitch', 'Role-play VHI map check, home internet, Perks and pull-through on every visit'],
+  vhi_map_tool:        ['GraduationCap', 'Coach the full pitch', 'Role-play VHI map check, home internet, Perks and pull-through on every visit'],
+  internet_sales_pitch:['GraduationCap', 'Coach the full pitch', 'Role-play VHI map check, home internet, Perks and pull-through on every visit'],
+  overcome_objections: ['Chat', 'Sharpen objection handling', 'Practice the top customer objections with reps during each visit'],
+  close_sale:          ['Chat', 'Sharpen objection handling', 'Practice the top customer objections and the close with reps'],
+  two_sales_employees: ['Users', 'Staff the floor', 'Work with store leaders so two reps cover the floor at peak hours'],
+  vz_engage:           ['Settings', 'Drive tool adoption', 'Walk reps through VZ Engage and Omni workflows on every visit'],
+  omni_tools:          ['Settings', 'Drive tool adoption', 'Walk reps through VZ Engage and Omni workflows on every visit'],
+  store_appearance:    ['Star', 'Raise store standards', 'Use the visit checklist to fix appearance, merchandising and attire'],
+  merchandising:       ['Star', 'Raise store standards', 'Use the visit checklist to fix appearance, merchandising and attire'],
+  attire:              ['Star', 'Raise store standards', 'Use the visit checklist to fix appearance, merchandising and attire'],
+  greeting:            ['Star', 'Raise store standards', 'Reinforce the greeting standard and the visit checklist'],
+  sales_targets:       ['Activity', 'Make targets visible', 'Review daily and monthly targets with the team on each visit'],
+  promo_knowledge:     ['Lightbulb', 'Refresh promo knowledge', 'Share the current offers and quiz reps during visits'],
+  pc_question_2:       ['Check', 'Close PC follow-ups', 'Confirm the PC follow-up items are completed on the next visit'],
+  pc_question_3:       ['Check', 'Close PC follow-ups', 'Confirm the PC follow-up items are completed on the next visit']
+};
+const ICONS = {
+  Users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  GraduationCap: '<path d="M22 10 12 5 2 10l10 5 10-5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/>',
+  Search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  Clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  Chat: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  Settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  Star: '<path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z"/>',
+  Activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  Lightbulb: '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/>',
+  Check: '<path d="M20 6 9 17l-5-5"/>'
+};
+
+// ============================================================
+// STYLE TOKENS (slide canvas 1920×1080)
+// ============================================================
+const C = { bg: '#FBF8F8', bg2: '#F7ECEC', ink: '#0A0A0A', body: '#5A5A62', soft: '#0A0A0A', foot: '#5A5A62', eyebrow: '#EE0000',
+  accent: '#EE0000', light: '#9A9AA2', pale: '#D6CCCE', track: '#EFE6E7', good: '#0A9A43', bad: '#E06A00', badSoft: '#F0A35C', badBg: '#FFF1E6', gold: '#B98A00', goldBg: '#FDF4D8' };
+const SANS = "font-family:'Inter', Arial, sans-serif;";
+const SERIF = "font-family:'Libre Baskerville', Georgia, serif;";
+const SEC = (id, bg, extra) => '<section id="' + id + '" style="background:' + bg + ';color:' + C.ink + ';' + SERIF + 'padding:128px 128px 160px;display:flex;flex-direction:column;gap:56px;' + (extra || '') + '">';
+const H2 = t => '<h2 style="' + SANS + 'font-size:64px;font-weight:400;line-height:1.15;color:' + C.ink + ';display:flex;align-items:center;gap:28px"><span style="flex:none;width:10px;height:60px;border-radius:5px;background:linear-gradient(180deg,#ff4d4d,#a00000)"></span><span>' + t + '</span></h2>';
+const H3 = (t, color) => '<h3 style="' + SANS + 'font-size:32px;font-weight:500;color:' + (color || C.ink) + '">' + t + '</h3>';
+const FOOT = t => '<p style="position:absolute;left:128px;bottom:64px;width:1664px;' + SANS + 'font-size:24px;color:' + C.foot + '">' + t + '</p>';
+const BODY = (t, size) => '<p style="font-size:' + (size || 26) + 'px;line-height:1.6;color:' + C.body + '">' + t + '</p>';
+const BAR = (pct, color, h) => '<div style="height:' + (h || 16) + 'px;background:' + C.track + ';border-radius:8px;display:flex"><div style="width:' + Math.max(0, Math.min(100, pct * 100)).toFixed(1) + '%;background:' + color + ';border-radius:8px"></div></div>';
+const ICON = (name, color, size) => '<svg viewBox="0 0 24 24" fill="none" stroke="' + color + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:' + size + 'px;height:' + size + 'px" aria-label="' + name + '">' + (ICONS[name] || ICONS.Check) + '</svg>';
+
+// ============================================================
+// HELPERS
+// ============================================================
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const isBlank = v => v === null || v === undefined || String(v).trim() === '' || /^(null|none|nan)$/i.test(String(v).trim());
+const clean = v => isBlank(v) ? '' : String(v).replace(/\s+/g, ' ').trim();
+const pct = r => r == null ? '–' : Math.round(r * 100) + '%';
+const pct1 = r => r == null ? '–' : (r * 100).toFixed(1) + '%';
+const pts = d => (d >= 0 ? '+' : '−') + Math.abs(d * 100).toFixed(1) + ' pts';
+const fmtInt = n => Math.round(n).toLocaleString('en-US');
+const s_ = n => n === 1 ? '' : 's';
+const lc = s => /^[A-Z]{2}/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1);
+const tc = s => s.replace(/(^|\s)([a-z])/g, (m, a, b) => a + b.toUpperCase());
+const titleCase = s => s.toLowerCase().replace(/(^|[\s/(-])([a-z])/g, (m, a, b) => a + b.toUpperCase());
+function parseDate(v){ if (isBlank(v)) return null; const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return new Date(+m[1], +m[2] - 1, +m[3]); const d = new Date(v); return isNaN(d) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const fmtShort = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+const monthName = k => { const [y, m] = k.split('-'); return new Date(+y, +m - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); };
+const weekStart = d => { const x = new Date(d); x.setDate(x.getDate() - (x.getDay() + 6) % 7); return x; };
+const groupBy = (rows, fn) => { const m = new Map(); rows.forEach(r => { const k = fn(r); if (!m.has(k)) m.set(k, []); m.get(k).push(r); }); return m; };
+function findRecordArray(p){ if (Array.isArray(p) && p.length && typeof p[0] === 'object') return p; if (p && typeof p === 'object') for (const k of Object.keys(p)){ const f = findRecordArray(p[k]); if (f) return f; } return null; }
+
+// ============================================================
+// DATA
+// ============================================================
+let VISITS = [];   // every visit from the query
+let DATA = [];     // visits that match the Area / Region / Cluster filters
+let SCOPE = '';    // filter label shown on the cover ('' = overall)
+let FSEL = { area: '', region: '', cluster: '' };   // current filter values (picks the breakdown level)
+function ans(k, v){
+  const s = clean(v).toLowerCase(); if (!s) return null;
+  if (k === 'store_appearance') return s === 'excellent' || s === 'good' ? 'Y' : 'N';
+  if (s === 'yes' || s === 'y') return 'Y'; if (s === 'no' || s === 'n') return 'N'; return 'X';
+}
+function normalize(records){
+  const byKey = new Map(), photos = new Map();
+  records.forEach(r => {
+    // One visit per logical submission (root_submission_id), the query's grain.
+    const k = clean(r.root_submission_id) || (clean(r.form_id || r.id) + '|' + clean(r.form_version) + '|' + clean(r.visit_id));
+    if (!byKey.has(k)){ byKey.set(k, r); photos.set(k, new Set()); }
+    const ck = clean(r.visit_photo_checksum); if (ck) photos.get(k).add(ck);
+  });
+  const out = [];
+  byKey.forEach((r, key) => {
+    const vd = parseDate(r.visit_date), sd = parseDate(r.date_submitted);
+    const date = vd || sd;   // visit_date = date typed on the form (query's visit day)
+    if (!date) return;
+    const a = {}; SCORED.forEach(([k]) => a[k] = ans(k, r[k])); OTHER.forEach(k => a[k] = ans(k, r[k]));
+    // Visit type = the form submitted: ifl-intro-visit-form → Intro, ifl-standard-visit-form → Standard (same rule as the Visits Analysis report)
+    const fid = clean(r.form_id || r.id);
+    const type = /intro/i.test(fid) ? 'Intro' : (!fid || /standard/i.test(fid)) ? 'Standard'
+      : titleCase(fid.replace(/^ifl-/i, '').replace(/-?visit-?form$|-?form$/i, '').replace(/[-_]+/g, ' ').trim()).replace(/\b(Vhi|Ifl|Pc|Vz)\b/g, m => m.toUpperCase()) || 'Other';
+    let y = 0, n = 0; SCORED.forEach(([k]) => { if (a[k] === 'Y'){ y++; n++; } else if (a[k] === 'N') n++; });
+    out.push({ key, type, date, dIso: iso(date), month: iso(date).slice(0, 7), a, y, n, score: n >= 3 ? y / n : null,
+      store: clean(r.outlet_id) || clean(r.store_number), storeNo: clean(r.store_number) || clean(r.outlet_id), storeName: clean(r.store_name), city: clean(r.city), region: clean(r.region) || '(No region)', area: clean(r.area),
+      market: clean(r.district_name) || '(No market)', cluster: clean(r.cluster) || '(No cluster)', ifl: clean(r.ifl) || '(No IFL)',
+      agent: clean(r.master_agent), follow: parseDate(r.follow_up), photos: photos.get(key).size });
+  });
+  return out.sort((a, b) => a.date - b.date);
+}
+const qs = (l, k) => { let y = 0, n = 0; l.forEach(v => { if (v.a[k] === 'Y') y++; else if (v.a[k] === 'N') n++; }); return { y, n, t: y + n, r: y + n ? y / (y + n) : null }; };
+const score = l => { let y = 0, n = 0; l.forEach(v => { y += v.y; n += v.n; }); return n ? y / n : null; };
+
+// ============================================================
+// SLIDES
+// ============================================================
+// Explicit display data for AgentTalk. Attribute values may contain QuerySource labels.
+function widget(id, title, value){
+  return 'class="widget" data-widget-id="' + esc(id) + '" data-widget-title="' + esc(title) + '"' +
+    (value === undefined ? '' : ' data-widget-value="' + esc(JSON.stringify(value)) + '"');
+}
+
+function build(monthKey){
+  const M = DATA.filter(v => v.month === monthKey);
+  const PTD = DATA.filter(v => v.month <= monthKey);
+  if (!M.length) return [];
+  const mName = monthName(monthKey);
+  const first = M[0].date, last = M[M.length - 1].date;
+  const range = fmtShort(first) + '–' + (first.getMonth() === last.getMonth() ? last.getDate() : fmtShort(last)) + ', ' + last.getFullYear();
+  const sc = score(M), so = qs(M, 'sales_opportunity'), na = qs(M, 'new_account');
+  const stores = new Set(M.map(v => v.store)).size, ifls = new Set(M.map(v => v.ifl)).size;
+  const rates = SCORED.map(([k, l]) => ({ k, l, ...qs(M, k) })).filter(x => x.t >= 5);
+  const low = rates.slice().sort((a, b) => a.r - b.r), high = rates.slice().sort((a, b) => b.r - a.r);
+  const slides = [];
+
+  // ---------- weeks ----------
+  const wk = groupBy(M, v => iso(weekStart(v.date)));
+  const wkeys = [...wk.keys()].sort();
+  const W2k = wkeys[wkeys.length - 1], W1k = wkeys[wkeys.length - 2];
+  const W2 = wk.get(W2k) || [], W1 = W1k ? wk.get(W1k) : [];
+  const wLabel = l => l.length ? fmtShort(l[0].date) + '–' + (l[0].date.getMonth() === l[l.length - 1].date.getMonth() ? l[l.length - 1].date.getDate() : fmtShort(l[l.length - 1].date)) : '';
+  const wsc = W1.length ? score(W2) - score(W1) : null;
+
+  // ---------- 1. cover ----------
+  const tile = (big, lbl, sub) => '<div ' + widget('cover-' + lbl, lbl, {value: big, detail: sub}) + ' style="background:' + C.bg2 + ';border-radius:20px;padding:40px;display:flex;flex-direction:column;gap:8px">' +
+    '<p style="' + SANS + 'font-size:88px;font-weight:300;color:' + C.ink + ';line-height:1.1">' + big + '</p>' +
+    '<p style="' + SANS + 'font-size:26px;font-weight:500;color:' + C.ink + '">' + lbl + '</p>' +
+    '<p style="font-size:24px;color:' + C.body + ';line-height:1.4">' + sub + '</p></div>';
+  slides.push({ html: '<section id="cover" style="background:radial-gradient(900px circle at 88% 12%, rgba(238,0,0,.10), transparent 60%), radial-gradient(700px circle at 0% 100%, rgba(238,0,0,.07), transparent 60%), ' + C.bg + ';color:' + C.ink + ';' + SERIF + 'padding:128px;display:grid;grid-template-columns:1fr 760px;gap:96px;align-items:center">' +
+    '<div style="display:flex;flex-direction:column;gap:40px">' +
+    '<p style="' + SANS + 'font-size:24px;font-weight:600;letter-spacing:3px;text-transform:uppercase;color:' + C.eyebrow + '">T-ROC · Verizon IFL Program · ' + (SCOPE ? esc(SCOPE) + ' · ' : '') + esc(range) + '</p>' +
+    '<h1 style="' + SANS + 'font-size:80px;font-weight:400;line-height:1.12;color:' + C.ink + '">Store Visits: ' + esc(mName) + ' Findings &amp; Insights</h1>' +
+    BODY('This review covers the ' + fmtInt(M.length) + ' store visits (all forms) our IFLs completed in ' + esc(mName) + '. It looks at the mix of visit types, how stores score on each visit question, what changed week over week, which behaviors go with new accounts, how visits relate to store sales, and where results differ by region, market and cluster. It closes with the actions we recommend.', 28) +
+    '</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">' +
+    tile(fmtInt(M.length), 'Store visits', fmtInt(stores) + ' stores, ' + fmtInt(ifls) + ' IFLs') +
+    tile(pct(sc), 'Visit Score', 'Yes on scored questions') +
+    tile(pct(so.r), 'Sales seen', 'Visits with a live sales interaction') +
+    tile(fmtInt(na.y), 'New accounts', pct(na.r) + ' of observed interactions') +
+    '</div></section>',
+    notes: 'All visit forms, ' + range + '. ' + fmtInt(M.length) + ' visits after removing duplicate photo rows. Visit Score = Yes ÷ (Yes + No) across 18 scored questions; N/A and Not Eligible are excluded; store appearance counts Excellent or Good as a pass.' });
+
+  // ---------- 2. visits performed by visit type ----------
+  let VT = null;   // visit-type helpers, reused by the store list
+  const storeLabel = v => v.storeName ? titleCase(v.storeName) : 'Store #' + (v.storeNo || v.store);
+  {
+    const rank = t => { const i = ['Standard', 'Intro'].indexOf(t); return i < 0 ? 9 : i; };
+    const types = [...new Set(M.map(v => v.type))].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+    const others = types.filter(t => rank(t) === 9), extra = [C.gold, '#2F6DB5', '#7A1FA2', C.pale];
+    const tcol = t => ({ Standard: C.accent, Intro: C.light })[t] || extra[others.indexOf(t) % extra.length];
+    const cnt = (l, t) => l.filter(v => v.type === t).length;
+    const mix = (l, h) => '<div style="display:flex;height:' + h + 'px;border-radius:6px;overflow:hidden;gap:3px;background:' + C.track + '">' +
+      types.map(t => { const n = cnt(l, t); return n ? '<div style="flex:' + n + ';background:' + tcol(t) + '"></div>' : ''; }).join('') + '</div>';
+    const legend = '<div style="display:flex;flex-wrap:wrap;gap:10px 28px;' + SANS + 'font-size:22px;color:' + C.body + '">' + types.map(t =>
+      '<span style="display:flex;align-items:center;gap:10px;white-space:nowrap"><span style="width:20px;height:20px;border-radius:5px;background:' + tcol(t) + '"></span>' + esc(t) + '</span>').join('') + '</div>';
+
+    // type tiles: one full-width row, number beside the label so any number of types fits
+    const big = types.length > 3 ? 56 : 72;
+    const tiles = '<div style="display:grid;grid-template-columns:repeat(' + types.length + ',minmax(0,1fr));gap:24px">' + types.map(t => {
+      const l = M.filter(v => v.type === t);
+      return '<div ' + widget('type-' + t, t + ' visits', {visits: l.length, share: pct(l.length / M.length), stores: new Set(l.map(v => v.store)).size}) + ' style="background:' + C.bg2 + ';border-radius:20px;padding:24px 28px;display:flex;align-items:center;gap:24px;border-left:10px solid ' + tcol(t) + '">' +
+        '<p style="' + SANS + 'font-size:' + big + 'px;font-weight:300;line-height:1;color:' + C.ink + '">' + fmtInt(l.length) + '</p>' +
+        '<div style="display:flex;flex-direction:column;gap:4px;min-width:0">' +
+        '<p style="' + SANS + 'font-size:26px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(t) + '</p>' +
+        '<p style="' + SANS + 'font-size:21px;color:' + C.body + ';white-space:nowrap">' + pct(l.length / M.length) + ' of visits · ' + fmtInt(new Set(l.map(v => v.store)).size) + ' stores</p></div></div>';
+    }).join('') + '</div>';
+
+    // visits per week, stacked by type
+    const maxW = Math.max(1, ...wkeys.map(k => wk.get(k).length));
+    const weeks = '<div style="display:grid;grid-template-columns:170px 1fr 70px;gap:12px 18px;align-items:center">' + wkeys.map(k => { const l = wk.get(k);
+      return '<p style="' + SANS + 'font-size:24px;color:' + C.body + ';white-space:nowrap">' + esc(wLabel(l)) + '</p>' +
+        '<div><div style="width:' + (l.length / maxW * 100).toFixed(1) + '%">' + mix(l, 28) + '</div></div>' +
+        '<p style="' + SANS + 'font-size:24px;font-weight:600;text-align:right">' + fmtInt(l.length) + '</p>'; }).join('') + '</div>';
+
+    // breakdown one level below the current filter
+    const byStore = new Map(M.map(v => [v.store, v]));
+    const storeNoOf = v => v.storeNo || v.store, cityOf = v => v.city ? titleCase(v.city) : '–';
+    const by = FSEL.cluster ? { label: 'Store', get: v => v.store, name: n => 'Store #' + storeNoOf(byStore.get(n)) + (byStore.get(n).city ? ' (' + cityOf(byStore.get(n)) + ')' : ''),
+        cols: [['Store #', n => storeNoOf(byStore.get(n))], ['City', n => cityOf(byStore.get(n))]] }   // cluster selected: store # and city instead of the store name
+      : FSEL.region ? { label: 'Cluster', get: v => v.cluster, name: n => n }
+      : { label: 'Region', get: v => v.region, name: n => n };
+    if (!by.cols) by.cols = [[by.label, by.name]];
+    const grp = [...groupBy(M, by.get).entries()].map(([n, l]) => ({ n, l })).sort((a, b) => b.l.length - a.l.length);
+    const shownG = grp.slice(0, 7);
+    const fs = types.length > 3 ? 20 : 22;
+    const cell = 'padding:9px 10px;white-space:nowrap';
+    const td = (x, b) => '<td style="' + cell + ';text-align:right' + (b ? ';font-weight:600' : '') + '">' + x + '</td>';
+    const lbl = x => '<td style="' + cell + '"><div style="max-width:' + (by.cols.length > 1 ? 190 : 250) + 'px;overflow:hidden;text-overflow:ellipsis" title="' + esc(x) + '">' + esc(x) + '</div></td>';
+    const trow = (key, l, total) => '<tr' + (total ? ' style="background:' + C.bg2 + ';font-weight:600"' : '') + '>' +
+      by.cols.map((c, i) => lbl(total ? (i ? '' : 'Total') : c[1](key))).join('') + td(fmtInt(l.length), 1) +
+      types.map(t => td(fmtInt(cnt(l, t)))).join('') + '<td style="' + cell + ';padding-left:18px;width:24%">' + mix(l, 16) + '</td></tr>';
+    const table = '<table style="' + SANS + 'font-size:' + fs + 'px;color:' + C.ink + ';table-layout:auto"><tr>' + by.cols.map(c => '<th style="' + cell + ';text-align:left">' + c[0] + '</th>').join('') + '<th style="' + cell + ';text-align:right">Visits</th>' +
+      types.map(t => '<th style="' + cell + ';text-align:right">' + esc(t) + '</th>').join('') + '<th style="' + cell + ';text-align:left;padding-left:18px">Mix</th></tr>' +
+      shownG.map(g => trow(g.n, g.l)).join('') + trow(null, M, true) + '</table>';
+
+    // narrative
+    const pk = (() => { const [y, m] = monthKey.split('-'); return iso(new Date(+y, +m - 2, 1)).slice(0, 7); })();
+    const prevM = DATA.filter(v => v.month === pk);
+    const main = types.length > 1 ? types.filter(t => t !== 'Standard').sort((a, b) => cnt(M, b) - cnt(M, a))[0] : null;   // largest non-standard type
+    const mainR = main ? cnt(M, main) / M.length : null, prevR = main && prevM.length ? cnt(prevM, main) / prevM.length : null;
+    const top = main ? grp.filter(g => g.l.length >= 5).map(g => ({ n: g.n, r: cnt(g.l, main) / g.l.length })).sort((a, b) => b.r - a.r)[0] : null;
+    const text = fmtInt(M.length) + ' visits in ' + esc(mName) + ': ' + types.map(t => fmtInt(cnt(M, t)) + ' ' + esc(t) + ' (' + pct(cnt(M, t) / M.length) + ')').join(', ') + '. ' +
+      (prevR != null ? esc(main) + ' visits were ' + pct(mainR) + ' of the mix, ' + (Math.round(mainR * 100) === Math.round(prevR * 100) ? 'level with' : mainR > prevR ? 'up from' : 'down from') + ' ' + pct(prevR) + ' last month. ' : '') +
+      (top && top.r > 0 && grp.length > 1 ? esc(by.name(top.n)) + ' had the highest share of ' + esc(main) + ' visits (' + pct(top.r) + ').' : '');
+
+    slides.push({ html: SEC('visit-types', C.bg, 'gap:44px') + H2('Visits Performed by Visit Type') + tiles +
+      '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:80px">' +
+      '<div ' + widget('visits-per-week', 'Visits per Week', wkeys.map(k => ({week: k, visits: wk.get(k).length, byType: Object.fromEntries(types.map(t => [t, cnt(wk.get(k), t)]))}))) + ' style="display:flex;flex-direction:column;gap:18px">' + H3('Visits per Week') + legend + weeks + BODY(text, 22) + '</div>' +
+      '<div ' + widget('visits-by-' + by.label, 'Visits by ' + by.label) + ' style="display:flex;flex-direction:column;gap:16px">' + H3('By ' + by.label) + table + '</div></div>' +
+      FOOT('Visit type = the form submitted.' + (grp.length > shownG.length ? ' Top ' + shownG.length + ' of ' + grp.length + ' ' + by.label.toLowerCase() + 's by visits; the total covers all.' : '') + (FSEL.cluster ? ' Full store list on the next slide' + (grp.length > 12 ? 's' : '') + '.' : '')) + '</section>',
+      notes: 'Visit type comes from the form submitted (for example ifl-standard-visit-form → Standard, ifl-intro-visit-form → Intro). Intro visits capture the store leader, acquired location and action items, so they count as visits but answer few scored questions. Weeks run Monday to Sunday within ' + mName + '. The breakdown table goes one level below the current filter (region → cluster → store).' });
+    VT = { types, cnt, tcol };
+  }
+
+  // ---------- 2b. stores visited (only when a cluster is selected) ----------
+  if (FSEL.cluster && VT){
+    const { types, cnt, tcol } = VT;
+    const rows = [...groupBy(M, v => v.store).entries()].map(([k, l]) => ({ k, l, last: l[l.length - 1], sc: score(l) }))
+      .sort((a, b) => b.l.length - a.l.length || storeLabel(a.last).localeCompare(storeLabel(b.last)));
+    const PER = 12, pages = Math.ceil(rows.length / PER);
+    const scCol = r => r == null ? C.body : r >= 0.85 ? C.good : r < 0.7 ? C.bad : C.ink;
+    const cell = 'padding:10px 12px;white-space:nowrap';
+    const th = (t, right) => '<th style="' + cell + ';text-align:' + (right ? 'right' : 'left') + '">' + t + '</th>';
+    const td = (t, right, extra) => '<td style="' + cell + ';text-align:' + (right ? 'right' : 'left') + (extra ? ';' + extra : '') + '">' + t + '</td>';
+    const head = '<tr>' + th('Store') + th('Store #') + th('City') + th('Visits', 1) +
+      types.map(t => '<th style="' + cell + ';text-align:right"><span style="display:inline-block;width:14px;height:14px;border-radius:4px;background:' + tcol(t) + ';margin-right:8px"></span>' + esc(t) + '</th>').join('') +
+      th('Last visit', 1) + th('Visit Score', 1) + '</tr>';
+    const row = r => '<tr>' + td('<div style="max-width:470px;overflow:hidden;text-overflow:ellipsis">' + esc(storeLabel(r.last)) + '</div>') +
+      td(esc(r.last.storeNo || '–')) + td('<div style="max-width:240px;overflow:hidden;text-overflow:ellipsis">' + esc(r.last.city ? titleCase(r.last.city) : '–') + '</div>') +
+      td(fmtInt(r.l.length), 1, 'font-weight:600') + types.map(t => td(cnt(r.l, t) ? fmtInt(cnt(r.l, t)) : '<span style="color:' + C.pale + '">0</span>', 1)).join('') +
+      td(esc(fmtShort(r.last.date)), 1) + td(pct(r.sc), 1, 'font-weight:600;color:' + scCol(r.sc)) + '</tr>';
+    const total = '<tr style="background:' + C.bg2 + ';font-weight:600">' + td('Total · ' + fmtInt(rows.length) + ' stores') + td('') + td('') + td(fmtInt(M.length), 1) +
+      types.map(t => td(fmtInt(cnt(M, t)), 1)).join('') + td('') + td(pct(score(M)), 1, 'color:' + scCol(score(M))) + '</tr>';
+    for (let p = 0; p < pages; p++){
+      const chunk = rows.slice(p * PER, (p + 1) * PER);
+      slides.push({ html: SEC('stores-' + (p + 1), C.bg, 'gap:40px') +
+        H2('Stores Visited: ' + esc(FSEL.cluster) + (pages > 1 ? ' <span style="color:' + C.body + ';font-size:40px">(' + (p + 1) + ' of ' + pages + ')</span>' : '')) +
+        '<div ' + widget('stores-' + (p + 1), 'Stores visited · page ' + (p + 1)) + '><table style="' + SANS + 'font-size:23px;color:' + C.ink + '">' + head + chunk.map(row).join('') + (p === pages - 1 ? total : '') + '</table></div>' +
+        FOOT(fmtInt(rows.length) + ' stores, ' + fmtInt(M.length) + ' visits in ' + esc(mName) + '. Sorted by visits. Visit Score = Yes ÷ (Yes + No) on scored questions; green 85%+, red under 70%.') + '</section>',
+        notes: 'Every store visited in cluster ' + FSEL.cluster + ' during ' + mName + ', with visits by type, the date of the latest visit and the store\'s Visit Score across those visits.' });
+    }
+  }
+
+
+  // ---------- 2. week over week ----------
+  {
+    let body, title, foot = '', notes = '';
+    if (W1.length >= 5 && W2.length >= 5){
+      const ch = SCORED.map(([k, l]) => { const a = qs(W1, k), b = qs(W2, k); return { k, l, a: a.r, b: b.r, ok: a.t >= 5 && b.t >= 5 }; })
+        .filter(x => x.ok && x.a != null && x.b != null).map(x => ({ ...x, d: x.b - x.a })).sort((p, q) => Math.abs(q.d) - Math.abs(p.d)).slice(0, 3);
+      const items = [{ l: 'Visit Score', a: score(W1), b: score(W2), d: wsc }].concat(ch);
+      const ups = ch.filter(x => x.d > 0.005), downs = ch.filter(x => x.d < -0.005);
+      title = 'Week over Week: ' + (wsc >= 0 ? 'Visit Score Up' : 'Visit Score Down') + (downs.length && wsc >= 0 ? ', ' + tc(downs[0].l) + ' Slipping' : ups.length && wsc < 0 ? ', ' + tc(ups[0].l) + ' Improving' : '');
+      body = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:56px 80px">' + items.map(x => {
+        const up = x.d >= 0;
+        return '<div ' + widget('weekly-' + x.l, x.l + ' week over week', [{week: W1k, rate: pct1(x.a)}, {week: W2k, rate: pct1(x.b)}]) + ' style="display:flex;flex-direction:column;gap:14px"><div style="display:flex;justify-content:space-between;align-items:baseline">' +
+          '<h3 style="' + SANS + 'font-size:32px;font-weight:500;color:' + C.ink + '">' + esc(x.l) + '</h3><p style="' + SANS + 'font-size:32px;font-weight:600;color:' + (up ? C.good : C.bad) + '">' + pts(x.d) + ', ' + (up ? 'up' : 'down') + '</p></div>' +
+          BAR(x.a, C.light, 14) + BAR(x.b, C.accent, 14) +
+          '<p style="font-size:24px;color:' + C.body + ';line-height:1.5">' + (up ? 'Rose' : 'Fell') + ' from ' + pct1(x.a) + ' to ' + pct1(x.b) + '</p></div>';
+      }).join('') + '</div>' +
+      BODY('The Visit Score ' + (wsc >= 0 ? 'rose ' : 'fell ') + Math.abs(wsc * 100).toFixed(1) + ' points to ' + pct1(score(W2)) + '. ' +
+        (ups.length ? 'The biggest gain was ' + esc(lc(ups[0].l)) + ' (' + pts(ups[0].d) + ')' : 'No question improved by much') + '; ' +
+        (downs.length ? 'the biggest drop was ' + esc(lc(downs[0].l)) + ' (' + pts(downs[0].d) + ').' : 'no question declined by much.') +
+        ' New-account rate moved from ' + pct1(qs(W1, 'new_account').r) + ' to ' + pct1(qs(W2, 'new_account').r) + '.');
+      foot = 'Top bar: ' + wLabel(W1) + ' (' + W1.length + ' visits) · Bottom bar: ' + wLabel(W2) + ' (' + W2.length + ' visits)';
+      notes = 'Weeks run Monday to Sunday and are limited to ' + mName + '. The three questions shown are the ones that moved most between the two weeks (at least 5 answers in each week).' + (W2.length < W1.length / 2 ? ' The latest week is partial, so treat its changes as early signals.' : '');
+    } else {
+      title = 'Week over Week';
+      body = BODY('There is only one week with enough visits in ' + esc(mName) + ' (at least 5 visits per week are needed), so a week-over-week comparison is not available yet.', 32);
+      notes = 'Weeks run Monday to Sunday within the selected month.';
+    }
+    slides.push({ html: SEC('weekly', C.bg) + H2(title) + body + (foot ? FOOT(foot) : '') + '</section>', notes });
+  }
+
+  // ---------- 3. month-to-date & program-to-date ----------
+  {
+    const days = groupBy(M, v => v.dIso), dk = [...days.keys()].sort();
+    const shown = dk.slice(-16), max = Math.max(1, ...shown.map(k => days.get(k).length));
+    const bars = shown.map(k => { const n = days.get(k).length, d = parseDate(k), wkend = d.getDay() === 0 || d.getDay() === 6;
+      return '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:end;gap:8px"><p style="' + SANS + 'font-size:24px;color:' + C.body + '">' + n + '</p><div style="width:100%;height:' + Math.max(4, Math.round(n / max * 320)) + 'px;background:' + (wkend ? C.pale : C.light) + ';border-radius:6px 6px 0 0"></div></div>'; }).join('');
+    const lbls = shown.map(k => '<p style="flex:1;text-align:center;' + SANS + 'font-size:24px;color:' + C.foot + '">' + parseDate(k).getDate() + '</p>').join('');
+    const byS = groupBy(PTD, v => v.store);
+    const perIfl = [...groupBy(M, v => v.ifl).values()].map(l => l.length);
+    const perfect = M.filter(v => v.score === 1).length, under = M.filter(v => v.score != null && v.score < 0.7).length;
+    const big = (n, l, s) => '<div ' + widget('performance-' + l, l, {value: n, detail: s}) + ' style="display:flex;flex-direction:column;gap:8px;align-items:center"><p style="' + SANS + 'font-size:96px;font-weight:300;color:' + C.accent + ';line-height:1.1">' + n + '</p><p style="' + SANS + 'font-size:28px;font-weight:500">' + l + '</p><p style="font-size:24px;color:' + C.body + ';text-align:center;line-height:1.4">' + s + '</p></div>';
+    const busiest = dk.slice().sort((a, b) => days.get(b).length - days.get(a).length)[0];
+    const ptdMonths = [...new Set(PTD.map(v => v.month))].sort();
+    slides.push({ html: SEC('ptd', C.bg) + H2('Month-to-Date &amp; Program-to-Date Performance') +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:96px">' +
+      '<div ' + widget('visits-per-day', 'Visits per Day', shown.map(k => ({date: k, visits: days.get(k).length}))) + ' style="display:flex;flex-direction:column;gap:24px">' + H3('Visits per Day · ' + esc(mName)) +
+      '<div style="display:flex;gap:' + (shown.length > 12 ? 8 : 16) + 'px;align-items:end;height:400px;border-bottom:2px solid #D6CCCE">' + bars + '</div>' +
+      '<div style="display:flex;gap:' + (shown.length > 12 ? 8 : 16) + 'px">' + lbls + '</div>' +
+      '<p style="font-size:24px;line-height:1.5;color:' + C.body + '">' + (dk.length > shown.length ? 'Last ' + shown.length + ' days with visits shown. ' : '') + 'Weekend days are the lighter bars. Busiest day: ' + fmtShort(parseDate(busiest)) + ' (' + days.get(busiest).length + ' visits).</p></div>' +
+      '<div style="display:flex;flex-direction:column;gap:32px;justify-content:center">' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:40px 40px">' +
+        big(fmtInt(M.length), 'Visits This Month', fmtInt(stores) + ' stores · ' + (perIfl.length ? (M.length / perIfl.length).toFixed(1) : 0) + ' per IFL') +
+        big(fmtInt(perfect), 'Perfect Visits', pct(perfect / M.length) + ' of visits scored 100%; ' + under + ' under 70%') +
+        '</div><hr style="border-top:2px solid ' + C.pale + '">' +
+        '<p style="' + SANS + 'font-size:24px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:' + C.eyebrow + ';text-align:center">Program to date · ' + esc(monthName(ptdMonths[0])) + (ptdMonths.length > 1 ? ' – ' + esc(mName) : '') + '</p>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:40px">' +
+        big(fmtInt(PTD.length), 'Total Visits', fmtInt(byS.size) + ' stores · ' + [...byS.values()].filter(l => l.length > 1).length + ' visited more than once') +
+        big(pct(score(PTD)), 'Visit Score', fmtInt(qs(PTD, 'new_account').y) + ' new accounts to date') +
+        '</div></div></div></section>',
+      notes: 'Monthly figures cover ' + range + '. Program to date includes every visit (all forms) up to the end of ' + mName + '. ' + perIfl.filter(n => n < 3).length + ' of ' + perIfl.length + ' IFLs logged fewer than 3 visits this month.' });
+  }
+
+  // ---------- 4. scorecard ----------
+  {
+    const rows = (list, color2) => '<div style="display:grid;grid-template-columns:330px 1fr 100px;gap:22px 20px;align-items:center">' + list.map((x, i) =>
+      '<p style="' + SANS + 'font-size:26px">' + esc(x.l) + '</p>' + BAR(x.r, typeof color2 === 'function' ? color2(x, i) : color2) + '<p style="' + SANS + 'font-size:26px;font-weight:600;text-align:right">' + pct(x.r) + '</p>').join('') + '</div>';
+    const gaps = low.slice(0, 6), str = high.filter(x => !gaps.includes(x)).slice(0, 6);
+    const missSell = gaps.filter(x => SELLING.includes(x.k)).map(x => lc(x.l));
+    const leader = qs(M, 'store_leader');
+    slides.push({ html: SEC('scorecard', C.bg2, 'gap:48px') + H2('Visit Scorecard: Strengths and Gaps') +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:96px">' +
+      '<div ' + widget('gaps', 'Biggest Gaps (% Yes)', gaps.map(x => ({question: x.l, yes: pct(x.r)}))) + ' style="display:flex;flex-direction:column;gap:22px">' + H3('Biggest Gaps (% Yes)', C.bad) + rows(gaps, (x, i) => i < 3 ? C.bad : C.badSoft) + '</div>' +
+      '<div ' + widget('str', 'Strengths (% Yes)', str.map(x => ({question: x.l, yes: pct(x.r)}))) + ' style="display:flex;flex-direction:column;gap:22px">' + H3('Strengths (% Yes)', C.good) + rows(str, C.accent) + '</div></div>' +
+      BODY('Strongest: ' + str.slice(0, 3).map(x => esc(lc(x.l)) + ' (' + pct(x.r) + ')').join(', ') + '. ' +
+        (missSell.length ? 'Most often skipped in the sales pitch: ' + esc(missSell.slice(0, 3).join(', ')) + '. ' : '') +
+        (leader.t ? 'The store leader was absent on ' + pct(1 - leader.r) + ' of visits.' : '')) +
+      FOOT('Sales questions are asked only when a live interaction was observed (' + so.y + ' visits); store questions cover all open-store visits. Questions need 5+ answers to rank.') + '</section>',
+      notes: 'All scored questions this month: ' + high.map(x => x.l + ' ' + pct(x.r)).join(', ') + '.' });
+  }
+
+  // ---------- 5. drivers ----------
+  {
+    const SO = M.filter(v => v.a.sales_opportunity === 'Y');
+    const nr = l => qs(l, 'new_account');
+    const lifts = SELLING.concat(['vz_engage', 'store_leader', 'two_sales_employees']).map(k => {
+      const y = nr(SO.filter(v => v.a[k] === 'Y')), n = nr(SO.filter(v => v.a[k] === 'N'));
+      return { k, l: LBL[k], y: y.r, yn: y.t, n: n.r, nn: n.t, d: y.r != null && n.r != null ? y.r - n.r : null };
+    }).filter(x => x.yn >= 5 && x.nn >= 5 && x.d != null).sort((a, b) => b.d - a.d).slice(0, 4);
+    const cnt = v => SELLING.filter(k => v.a[k] === 'Y').length;
+    const full = nr(SO.filter(v => cnt(v) === SELLING.length)), lowEx = nr(SO.filter(v => cnt(v) <= 3));
+    let html;
+    if (SO.length < 15 || !lifts.length){
+      html = SEC('drivers', C.bg) + H2('What Goes With a New Account') + BODY('Only ' + SO.length + ' sales interactions were observed in ' + esc(mName) + ', too few to compare behaviors against new accounts.', 32) + '</section>';
+    } else {
+      const card = x => '<div ' + widget('driver-' + x.k, x.l + ' and new accounts', {yes: pct(x.y), no: pct(x.n), difference: pts(x.d)}) + ' style="display:flex;flex-direction:column;gap:12px">' + H3(esc(x.l)) +
+        '<div style="display:grid;grid-template-columns:110px 1fr 90px;gap:10px 14px;align-items:center">' +
+        '<p style="' + SANS + 'font-size:24px;color:' + C.body + '">Yes</p>' + BAR(x.y, C.accent) + '<p style="' + SANS + 'font-size:24px;font-weight:600;text-align:right">' + pct(x.y) + '</p>' +
+        '<p style="' + SANS + 'font-size:24px;color:' + C.body + '">No</p>' + BAR(x.n, C.pale) + '<p style="' + SANS + 'font-size:24px;font-weight:600;text-align:right">' + pct(x.n) + '</p></div>' +
+        '<p style="font-size:24px;color:' + C.body + ';line-height:1.5">' + (x.d >= 0 ? '+' : '−') + Math.abs(Math.round(x.d * 100)) + ' pts new-account rate</p></div>';
+      html = SEC('drivers', C.bg) + H2('What Goes With a New Account') +
+        '<div style="display:grid;grid-template-columns:560px 1fr;gap:80px">' +
+        '<div ' + widget('execution', 'New-account rate by selling behaviors', {allEight: pct(full.r), allEightInteractions: full.t, threeOrFewer: pct(lowEx.r), threeOrFewerInteractions: lowEx.t}) + ' style="background:linear-gradient(160deg,#ff3b3b 0%,#EE0000 45%,#9a0000 100%);border-radius:24px;padding:56px;box-shadow:0 24px 60px rgba(238,0,0,.28);display:flex;flex-direction:column;gap:24px;justify-content:center">' +
+        '<p style="' + SANS + 'font-size:24px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:#FFD6D6">Full execution</p>' +
+        '<p style="' + SANS + 'font-size:120px;font-weight:300;line-height:1;color:#FFFFFF">' + pct(full.r) + '</p>' +
+        '<p style="font-size:28px;line-height:1.5;color:rgba(255,255,255,.85)">new-account rate when all 8 selling behaviors were completed (' + full.t + ' interactions)</p>' +
+        '<hr style="border-top:2px solid rgba(255,255,255,.35)">' +
+        '<p style="' + SANS + 'font-size:72px;font-weight:300;line-height:1;color:#FFFFFF">' + pct(lowEx.r) + '</p>' +
+        '<p style="font-size:28px;line-height:1.5;color:rgba(255,255,255,.85)">when 3 or fewer were completed (' + lowEx.t + ' interactions)</p></div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:48px 56px;align-content:center">' + lifts.map(card).join('') + '</div></div>' +
+        FOOT('New-account rate across ' + SO.length + ' observed sales interactions. These are associations, not proof of cause; small groups can swing.') + '</section>';
+    }
+    slides.push({ html, notes: 'The 8 selling behaviors: overcame objections, VHI map tool, Perks, home internet pitch, asked for the sale, promo knowledge, Omni tools, pull-through. Behaviors shown are the four with the largest gap in new-account rate (5+ interactions on each side).' });
+  }
+
+  // ---------- 5b. visits & sales (answer from the Verizon Analyst AI agent) ----------
+  slides.push({ html: SEC('visits-sales', C.bg, 'gap:40px') + H2('Visits &amp; Sales: Is There a Relationship?') +
+    '<div id="vsBody" style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column">' + vsLoadingHtml() + '</div>' +
+    FOOT('Source: Verizon Analyst AI agent (visits vs. monthly sales snapshot, phone + VHI gross adds vs. target). Associations, not proof of cause.') + '</section>',
+    notes: 'This slide asks the Verizon Analyst agent (skill verizon_visits_sales) how visits in ' + mName + (SCOPE ? ' for ' + SCOPE : '') +
+      ' relate to store sales results: stores with Standard or VHI Blitz visits vs. stores without, adjusted for region and prior-month performance. The answer is generated live when the report opens and is cached per month and filter.' });
+
+  // ---------- 6. variance ----------
+  {
+    const groups = (fn, min) => [...groupBy(M, fn).entries()].map(([n, l]) => ({ n, l, s: score(l) })).filter(x => x.s != null && x.l.length >= min);
+    const weakest = l => SCORED.map(([k, lb]) => ({ lb, ...qs(l, k) })).filter(x => x.t >= 5).sort((a, b) => a.r - b.r)[0];
+    const regs = groups(v => v.region, 1).sort((a, b) => b.s - a.s);
+    const pick = (fn, mins) => { for (const m of mins){ const g = groups(fn, m); if (g.length >= 6) return { g: g.sort((a, b) => b.s - a.s), m }; } const g = groups(fn, 1); return { g: g.sort((a, b) => b.s - a.s), m: 1 }; };
+    const mk = pick(v => v.market, [10, 5, 3]), cl = pick(v => v.cluster, [6, 4, 2]);
+    const list = (arr) => arr.map(x => esc(titleCase(x.n)) + ' ' + pct(x.s)).join('<br>');
+    const box = (group, head, color, bg, arr) => '<div ' + widget(group + head, head + ' ' + group, arr.map(x => ({name: x.n, score: pct(x.s)}))) + ' style="background:' + bg + ';border-radius:16px;padding:24px;display:flex;flex-direction:column;gap:6px"><p style="' + SANS + 'font-size:24px;font-weight:600;color:' + color + '">' + head + '</p><p style="' + SANS + 'font-size:24px;line-height:1.5">' + (arr.length ? list(arr) : '–') + '</p></div>';
+    const n3 = g => Math.min(3, Math.floor(g.length / 2));
+    const tail = g => { const n = n3(g); return n ? g.slice(-n).reverse() : []; };   // slice(-0) would return everything
+    const areas = [...groupBy(M, v => v.area).entries()].filter(([a]) => a).map(([a, l]) => a + ' ' + pct(score(l)));
+    const worstReg = regs[regs.length - 1];
+    const wr = worstReg ? SCORED.map(([k, lb]) => ({ lb, ...qs(worstReg.l, k) })).filter(x => x.t >= 5).sort((a, b) => a.r - b.r).slice(0, 3) : [];
+    const regRows = regs.slice(0, 6);
+    slides.push({ html: SEC('variance', C.bg, 'gap:48px') + H2('Where Results Differ: Region, Market and Cluster') +
+      '<div style="display:grid;grid-template-columns:1fr 720px;gap:80px">' +
+      '<div ' + widget('region-scores', 'Visit Score by Region') + ' style="display:flex;flex-direction:column;gap:20px">' + H3('By Region') +
+      '<table style="' + SANS + 'font-size:24px;color:' + C.ink + '"><tr><th style="width:30%;text-align:left">Region</th><th style="width:12%;text-align:right">Visits</th><th style="width:12%;text-align:right">Score</th><th style="width:46%;text-align:left">Weakest question</th></tr>' +
+      regRows.map((x, i) => { const w = weakest(x.l); return '<tr' + (i === regRows.length - 1 && regRows.length > 1 ? ' style="background:' + C.badBg + '"' : '') + '><td>' + esc(x.n) + '</td><td style="text-align:right">' + x.l.length + '</td><td style="text-align:right">' + pct(x.s) + '</td><td>' + (w ? esc(w.lb) + ' ' + pct(w.r) : '–') + '</td></tr>'; }).join('') + '</table>' +
+      BODY((areas.length > 1 ? esc(areas.join(' vs ')) + '. ' : '') + (worstReg && regs.length > 1 ? esc(worstReg.n) + ' trails at ' + pct(worstReg.s) + (wr.length ? ', with its lowest marks on ' + wr.map(x => esc(lc(x.lb)) + ' (' + pct(x.r) + ')').join(', ') : '') + '.' : ''), 24) +
+      '</div><div style="display:flex;flex-direction:column;gap:32px">' +
+      '<div style="display:flex;flex-direction:column;gap:14px">' + H3('Markets (' + mk.m + '+ visits)') + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">' +
+        box('markets', 'Highest', C.good, C.bg2, mk.g.slice(0, n3(mk.g))) + box('markets', 'Lowest', C.bad, C.badBg, tail(mk.g)) + '</div></div>' +
+      '<div style="display:flex;flex-direction:column;gap:14px">' + H3('Clusters (' + cl.m + '+ visits)') + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">' +
+        box('clusters', 'Highest', C.good, C.bg2, cl.g.slice(0, n3(cl.g))) + box('clusters', 'Lowest', C.bad, C.badBg, tail(cl.g)) + '</div></div>' +
+      '</div></div>' + FOOT('Visit Score by group. Each cluster has one IFL, so cluster results also read as IFL results; full scorecards are in the Verizon Visits Analysis report.') + '</section>',
+      notes: 'Market = Verizon district. ' + (cl.g.length > 1 ? 'Spread between best and worst cluster: ' + Math.round((cl.g[0].s - cl.g[cl.g.length - 1].s) * 100) + ' points.' : '') });
+    // keep for actions
+    build._var = { worstReg: regs.length > 1 ? worstReg : null, mkLow: tail(mk.g), clLow: tail(cl.g) };
+  }
+
+  // ---------- 7. findings & actions ----------
+  {
+    const V = build._var;
+    const sellGaps = low.filter(x => SELLING.includes(x.k)).slice(0, 3);
+    const below = V.mkLow.filter(x => x.s <= sc - 0.1).map(x => titleCase(x.n));
+    const findings = [
+      pct(sc) + ' Visit Score' + (wsc != null ? ', ' + (wsc >= 0 ? 'up ' : 'down ') + Math.abs(wsc * 100).toFixed(1) + ' pts in the latest week' : '') + '; ' + pct(M.filter(v => v.score === 1).length / M.length) + ' of visits were perfect visits',
+      low[0] ? esc(low[0].l) + ' is the most common miss at ' + pct(low[0].r) + ' Yes' : 'No question fell below the others',
+      sellGaps.length ? 'Selling gaps: ' + sellGaps.map(x => esc(lc(x.l)) + ' ' + pct(x.r)).join(', ') : 'Selling behaviors held up across observed interactions',
+      (V.worstReg ? esc(V.worstReg.n) + ' is the lowest region at ' + pct(V.worstReg.s) : '') + (below.length ? '; ' + esc(below.join(', ')) + ' sit 10+ pts below average' : '')
+    ].filter(Boolean);
+    const seen = new Set(), acts = [];
+    low.forEach(x => { const a = ACTIONS[x.k]; if (a && !seen.has(a[1]) && acts.length < 2){ seen.add(a[1]); acts.push(a); } });
+    const lowNames = [V.worstReg && V.worstReg.n].concat(V.mkLow.slice(0, 2).map(x => titleCase(x.n))).concat(V.clLow.slice(0, 1).map(x => x.n)).filter(Boolean);
+    acts.push(['Search', 'Focus on the low scorers', lowNames.length ? 'Recovery plans for ' + lowNames.join(', ') : 'Recovery plans for stores whose visits scored under 70%']);
+    const lastDay = M[M.length - 1].date, horizon = new Date(lastDay); horizon.setDate(horizon.getDate() + 14);
+    const fu = new Set(M.filter(v => v.follow && v.follow > lastDay && v.follow <= horizon).map(v => v.store)).size;
+    acts.push(['Clock', 'Close the loop on follow-ups', fmtInt(fu) + ' store follow-up' + s_(fu) + ' due by ' + fmtShort(horizon) + '; re-visit to measure progress']);
+    const sq = (t, i) => '<div ' + widget('finding-' + i, 'Finding ' + (i + 1), t) + ' style="display:flex;gap:24px;align-items:start"><div style="width:32px;height:32px;background:' + C.gold + ';border-radius:6px;flex:none"></div><p style="font-size:26px;line-height:1.5;color:' + C.soft + '">' + t + '</p></div>';
+    const act = a => '<div ' + widget('action-' + a[1], a[1], a[2]) + ' style="display:flex;gap:24px;align-items:start"><div style="width:64px;height:64px;background:' + C.bg + ';border-radius:12px;display:flex;align-items:center;justify-content:center;flex:none">' + ICON(a[0], C.accent, 32) + '</div>' +
+      '<div style="display:flex;flex-direction:column;gap:6px"><p style="' + SANS + 'font-size:28px;font-weight:500">' + esc(a[1]) + '</p><p style="font-size:24px;line-height:1.5;color:' + C.body + '">' + esc(a[2]) + '</p></div></div>';
+    slides.push({ html: '<section id="actions" style="background:' + C.bg2 + ';color:' + C.ink + ';' + SERIF + 'padding:128px;display:flex;flex-direction:column;gap:56px">' + H2('Key Findings &amp; Recommended Actions') +
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:96px">' +
+      '<div style="display:flex;flex-direction:column;gap:28px">' + H3('What We Found') + findings.map(sq).join('') + '</div>' +
+      '<div style="display:flex;flex-direction:column;gap:28px">' + H3('Action Plan') + acts.map(act).join('') + '</div></div></section>',
+      notes: 'Actions are picked from the lowest-scoring questions this month. Low scorers: lowest region, the two lowest markets and the lowest cluster.' });
+  }
+  return slides;
+}
+
+// ============================================================
+// AI AGENT: Visits & Sales (AgentTalk REST API v1, verizon_analyst)
+// ============================================================
+const AG = window.__VV_AGENT || {};
+const newReportSession = () => (window.crypto && crypto.randomUUID) ? 'vv-' + crypto.randomUUID() : 'vv-' + Date.now() + '-' + Math.random().toString(36).slice(2);
+let reportSession = newReportSession();
+const VS_CACHE = new Map();   // "month|scope" -> Promise<{blocks} | {text}>
+let vsSeq = 0;
+
+function vsLoadingHtml(){
+  return '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px">' +
+    '<div class="vs-spin"></div><p style="' + SANS + 'font-size:28px;color:' + C.body + '">Asking the Verizon Analyst agent how visits relate to sales…</p>' +
+    '<p style="' + SANS + 'font-size:22px;color:' + C.light + '">This analysis can take up to a minute.</p></div>';
+}
+// Same request as the guide's "Generate an infographic" section (template: executive), aimed at visits vs. sales.
+function vsQuestion(monthKey){
+  const [y, m] = monthKey.split('-');
+  const prev = new Date(+y, +m - 2, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const scope = [FSEL.area && 'area "' + FSEL.area + '"', FSEL.region && 'region "' + FSEL.region + '"', FSEL.cluster && 'cluster "' + FSEL.cluster + '"'].filter(Boolean);
+  const where = scope.length ? ' for ' + scope.join(', ') : ' across the whole program';
+  if ((AG.endpoint || 'chat') === 'chat') return 'In ' + monthName(monthKey) + ', is there a relationship between IFL store visits and store sales results' + where + '? ' +
+    'Compare stores that received Standard or VHI Blitz visits with stores that did not, and relate the number of visits per store to the sales score ' +
+    '(phone and Verizon Home Internet gross adds against targets), adjusting for region and ' + prev + ' performance. ' +
+    'Reply in English, concise, for an executive slide: start with one bold sentence that states the answer (a clear relationship, a weak one, or none). ' +
+    'Then give 3 to 5 bullet points with the key numbers (store counts in each group, average sales score or attainment for each group, the adjusted difference, and the correlation if you computed one). ' +
+    'Then one Markdown table comparing the groups, at most 6 rows. End with one short sentence on how reliable this is (sample size, association not causation). Under 170 words outside the table.';
+  return 'Create an infographic in English about the relationship between Verizon IFL store visits and store sales in ' + monthName(monthKey) +
+    (scope.length ? ', limited to ' + scope.join(', ') : ' for the whole program') + '. ' +
+    'Compare stores that received Standard or VHI Blitz visits with stores that did not, and relate the number of visits per store to the sales score ' +
+    '(phone and Verizon Home Internet (VHI) gross adds against targets), adjusting for region and ' + prev + ' performance. ' +
+    'Include: up to 4 key metrics (stores visited vs. not visited, average sales attainment for each group, the adjusted difference); ' +
+    'a one-paragraph summary that states plainly whether there is a clear relationship, a weak one, or none; ' +
+    'one bar chart of average sales attainment by number of visits per store (0, 1, 2, 3+); one table comparing the groups (at most 6 rows); ' +
+    'a callout on reliability (sample size, association is not causation); and three recommended actions based on the data.';
+}
+
+function vsParse(v){ if (typeof v === 'string'){ const t = v.trim(); if (/^[{[]/.test(t)){ try { return JSON.parse(t); } catch (e) {} } } return v; }
+function vsFindBlocks(d, depth){
+  d = vsParse(d); if (!d || typeof d !== 'object' || (depth || 0) > 4) return null;
+  if (Array.isArray(d.blocks)) return d.blocks.map(vsParse).filter(b => b && typeof b === 'object' && b.type);
+  for (const k of ['infographic', 'output', 'response', 'data', 'result']) { const f = vsFindBlocks(d[k], (depth || 0) + 1); if (f && f.length) return f; }
+  return null;
+}
+function vsPickText(d){
+  d = vsParse(d); if (d == null) return null;
+  if (typeof d === 'string') return d.trim() ? d : null;
+  for (const k of ['response', 'output', 'answer', 'explanation', 'message', 'text', 'result']){ const t = vsPickText(d[k]); if (t) return t; }
+  return null;
+}
+async function askAgent(question){
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { name: 'AbortError' })), AG.timeoutMs || 120000); });
+  let data;
+  try {
+    data = vsParse(await Promise.race([ParrotAuth.agent(question, undefined, { agent: AG.agent || 'verizon_analyst', session_id: reportSession }), timeout]));
+  } catch (err) {
+    throw Object.assign(new Error((err && err.message) || 'agent error'), { name: (err && err.name) || 'Error', code: err && err.code, status: err && err.status, auth: err instanceof ParrotAuth.TrocAuthError });
+  } finally { clearTimeout(timer); }
+  const blocks = vsFindBlocks(data);
+  if (blocks && blocks.length) return { blocks };
+  const text = vsPickText(data);
+  if (!text) throw new Error('No infographic blocks or answer in the agent response');
+  return { text };
+}
+
+// ---------- infographic blocks -> slide HTML (report styling) ----------
+function vsNum(v, f, unit){
+  if (typeof v !== 'number') return esc(v == null ? '–' : v);
+  const u = String(unit || '').toLowerCase();
+  if (f === 'percent' || f === 'percentage' || u === '%' || u === 'percent') return (Math.abs(v) <= 1.5 ? (v * 100).toFixed(1) : v.toFixed(1)) + '%';
+  if (f === 'currency') return '$' + v.toLocaleString('en-US', { maximumFractionDigits: 0 });
+  return Number.isInteger(v) ? fmtInt(v) : v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+function vsChart(b, w, h){
+  const series = (b.series || []).filter(s => s && Array.isArray(s.data)); if (!series.length) return '';
+  const n = Math.max(...series.map(s => s.data.length));
+  const labels = b.labels || b.categories || b.x_labels || (b.x_axis && (b.x_axis.data || b.x_axis.labels)) || series[0].labels || Array.from({ length: n }, (_, i) => String(i + 1));
+  const vals = series.flatMap(s => s.data.map(Number).filter(isFinite)), nice = x => { const e = Math.pow(10, Math.floor(Math.log10(x))); return [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map(m => m * e).find(m => m >= x); };
+  const max = nice(Math.max(1e-9, ...vals) * 1.05), min = Math.min(0, ...vals) < 0 ? -nice(-Math.min(...vals) * 1.05) : 0;
+  const L = 70, R = 20, T = 36, B = 60, cw = w - L - R, ch = h - T - B, y = v => T + ch - (v - min) / (max - min) * ch;
+  const cols = [C.accent, C.light, C.gold, '#2F6DB5'];
+  let g = '';
+  for (let k = 0; k <= 4; k++){ const v = min + (max - min) * k / 4; g += '<line x1="' + L + '" x2="' + (w - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="' + C.track + '"/><text x="' + (L - 12) + '" y="' + (y(v) + 7) + '" text-anchor="end" font-size="20" fill="' + C.body + '">' + esc(vsNum(+v.toPrecision(3))) + '</text>'; }
+  const slot = cw / n, line = /line|area/i.test(b.chart_type || '');
+  series.forEach((s, si) => {
+    if (line){
+      const pts = s.data.map((v, i) => (L + slot * (i + .5)) + ',' + y(+v)).join(' ');
+      g += '<polyline points="' + pts + '" fill="none" stroke="' + cols[si % 4] + '" stroke-width="4"/>' + s.data.map((v, i) => '<circle cx="' + (L + slot * (i + .5)) + '" cy="' + y(+v) + '" r="7" fill="' + cols[si % 4] + '"/>').join('');
+    } else {
+      const bw = Math.min(90, slot * .7 / series.length);
+      s.data.forEach((v, i) => { const x = L + slot * i + (slot - bw * series.length) / 2 + bw * si, top = y(Math.max(0, +v)), bot = y(Math.min(0, +v));
+        g += '<rect x="' + x + '" y="' + top + '" width="' + (bw - 4) + '" height="' + Math.max(2, bot - top) + '" rx="6" fill="' + cols[si % 4] + '"/>' +
+          '<text x="' + (x + bw / 2 - 2) + '" y="' + (top - 8) + '" text-anchor="middle" font-size="20" font-weight="600" fill="' + C.ink + '">' + esc(vsNum(+v)) + '</text>'; });
+    }
+  });
+  labels.slice(0, n).forEach((l, i) => g += '<text x="' + (L + slot * (i + .5)) + '" y="' + (h - 22) + '" text-anchor="middle" font-size="20" fill="' + C.body + '">' + esc(String(l).slice(0, 18)) + '</text>');
+  const legend = series.length > 1 ? '<div style="display:flex;gap:24px;' + SANS + 'font-size:20px;color:' + C.body + '">' + series.map((s, i) => '<span style="display:flex;gap:8px;align-items:center"><span style="width:16px;height:16px;border-radius:4px;background:' + cols[i % 4] + '"></span>' + esc(s.name || '') + '</span>').join('') + '</div>' : '';
+  return '<div ' + widget('sales-chart', b.title || 'Visits and sales chart', {labels, series: series.map(s => ({name: s.name, data: s.data}))}) + ' style="display:flex;flex-direction:column;gap:10px">' + (b.title ? '<p style="' + SANS + 'font-size:26px;font-weight:500;color:' + C.ink + '">' + esc(b.title) + '</p>' : '') + legend +
+    '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;max-width:' + w + 'px;height:auto;' + SANS + '">' + g + '</svg></div>';
+}
+function vsTable(b){
+  const cols = (b.columns || []).map(c => typeof c === 'object' ? c : { header: c }), rows = (b.rows || []).slice(0, 8);
+  if (!cols.length || !rows.length) return '';
+  const cell = (r, i) => { const v = Array.isArray(r) ? r[i] : r[cols[i].key || cols[i].header]; return typeof v === 'number' ? vsNum(v, cols[i].format || cols[i].type) : esc(v == null ? '' : v); };
+  return '<div ' + widget('sales-table', b.title || 'Visits and sales table') + ' style="display:flex;flex-direction:column;gap:10px">' + (b.title ? '<p style="' + SANS + 'font-size:26px;font-weight:500;color:' + C.ink + '">' + esc(b.title) + '</p>' : '') +
+    '<div class="vs-md"><table><tr>' + cols.map(c => '<th>' + esc(c.header || c.label || '') + '</th>').join('') + '</tr>' +
+    rows.map(r => '<tr>' + cols.map((c, i) => '<td>' + cell(r, i) + '</td>').join('') + '</tr>').join('') + '</table></div></div>';
+}
+function vsBlocksHtml(blocks){
+  const by = t => blocks.filter(b => b.type === t);
+  const title = by('title')[0];
+  const heroes = by('hero_card').flatMap(b => b.items || []).slice(0, 4);
+  const hero = heroes.length ? '<div style="display:grid;grid-template-columns:repeat(' + heroes.length + ',minmax(0,1fr));gap:24px">' + heroes.map((it, i) => {
+      const tr = it.trend || {}, tc = tr.direction === 'up' ? C.good : tr.direction === 'down' ? C.bad : C.body;
+      return '<div ' + widget('sales-hero-' + i, it.label || 'Sales KPI ' + (i + 1), {value: vsNum(it.value, it.format, it.unit), trend: tr.value}) + ' style="background:' + C.bg2 + ';border-radius:20px;padding:24px 28px;display:flex;flex-direction:column;gap:6px;min-width:0">' +
+        '<p style="' + SANS + 'font-size:60px;font-weight:300;line-height:1.05;color:' + C.ink + '">' + vsNum(it.value, it.format, it.unit) + '</p>' +
+        '<p style="' + SANS + 'font-size:24px;font-weight:500;color:' + C.ink + '">' + esc(it.label || '') + '</p>' +
+        (tr.value ? '<p style="' + SANS + 'font-size:20px;color:' + tc + '">' + (tr.direction === 'up' ? '▲ ' : tr.direction === 'down' ? '▼ ' : '') + esc(tr.value) + '</p>' : '') + '</div>'; }).join('') + '</div>' : '';
+  const summary = by('summary').map(b => '<div class="vs-md">' + mdRender(b.text || b.content || '').text + '</div>').join('');
+  const callouts = by('callout').map(b => '<div style="background:' + C.goldBg + ';border-left:8px solid ' + C.gold + ';border-radius:14px;padding:20px 26px"><div class="vs-md">' +
+    (b.title ? '<p><strong>' + esc(b.title) + '</strong></p>' : '') + mdRender(b.text || b.content || '').text + '</div></div>').join('');
+  const lists = by('bullet_list').map(b => '<div class="vs-md">' + (b.title ? '<h3>' + esc(b.title) + '</h3>' : '') +
+    '<ul>' + (b.items || []).map(x => '<li>' + mdInline(typeof x === 'object' ? (x.text || x.title || JSON.stringify(x)) : x) + '</li>').join('') + '</ul></div>').join('');
+  const charts = by('chart').slice(0, 1).map(b => vsChart(b, 820, 360)).join('');
+  const tables = by('table').slice(0, 1).map(vsTable).join('');
+  const sub = title && (title.subtitle || title.title) ? '<p style="' + SANS + 'font-size:24px;color:' + C.body + '">' + esc(title.subtitle || title.title) + '</p>' : '';
+  return '<div class="vs-fit" style="display:flex;flex-direction:column;gap:28px;transform-origin:0 0">' + sub + hero +
+    '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:64px;align-items:start">' +
+    '<div style="display:flex;flex-direction:column;gap:20px;min-width:0">' + summary + callouts + lists + '</div>' +
+    '<div style="display:flex;flex-direction:column;gap:28px;min-width:0">' + charts + tables + '</div></div></div>';
+}
+
+// Minimal, safe Markdown -> HTML (headings, bold/italic, lists, tables, paragraphs).
+function mdInline(s){ return esc(s).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>').replace(/`([^`]+)`/g, '$1'); }
+function mdCells(r){ r = r.trim(); if (r.startsWith('|')) r = r.slice(1); if (r.endsWith('|')) r = r.slice(0, -1); return r.split('|').map(c => c.trim()); }
+function mdRender(md, inline){   // inline: keep tables in reading order inside the text
+  const L = String(md).replace(/\r/g, '').split('\n'), text = [], tables = [];
+  let i = 0, para = [];
+  const flush = () => { if (para.length){ text.push('<p>' + para.map(mdInline).join(' ') + '</p>'); para = []; } };
+  while (i < L.length){
+    const ln = L[i], nx = L[i + 1] || '';
+    if (ln.includes('|') && /^[\s|:-]+$/.test(nx) && nx.includes('-')){
+      flush(); const head = mdCells(ln); i += 2; const body = [];
+      while (i < L.length && L[i].includes('|')){ body.push(mdCells(L[i])); i++; }
+      (inline ? text : tables).push('<table><tr>' + head.map(h => '<th>' + mdInline(h) + '</th>').join('') + '</tr>' + body.map(r => '<tr>' + r.map(c => '<td>' + mdInline(c) + '</td>').join('') + '</tr>').join('') + '</table>');
+      continue;
+    }
+    let mm;
+    if ((mm = ln.match(/^\s*#{1,6}\s+(.*)$/))){ flush(); text.push('<h3>' + mdInline(mm[1]) + '</h3>'); i++; continue; }
+    if (/^\s*([-*•]|\d+[.)])\s+/.test(ln)){
+      flush(); const ordered = /^\s*\d/.test(ln), items = [];
+      while (i < L.length && /^\s*([-*•]|\d+[.)])\s+/.test(L[i])){ items.push(L[i].replace(/^\s*([-*•]|\d+[.)])\s+/, '')); i++; }
+      text.push((ordered ? '<ol>' : '<ul>') + items.map(x => '<li>' + mdInline(x) + '</li>').join('') + (ordered ? '</ol>' : '</ul>'));
+      continue;
+    }
+    if (!ln.trim() || /^\s*-{3,}\s*$/.test(ln)){ flush(); i++; continue; }
+    para.push(ln.trim()); i++;
+  }
+  flush();
+  return { text: text.join(''), tables };
+}
+function rowsTable(rows){
+  const cols = Object.keys(rows[0]).slice(0, 7);
+  const fmt = v => v == null ? '' : typeof v === 'number' ? (Number.isInteger(v) ? fmtInt(v) : (Math.abs(v) <= 1.5 ? v.toFixed(3) : v.toFixed(1))) : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  return '<table><tr>' + cols.map(c => '<th>' + esc(titleCase(c.replace(/_/g, ' '))) + '</th>').join('') + '</tr>' +
+    rows.slice(0, 8).map(r => '<tr>' + cols.map(c => '<td>' + esc(fmt(r[c])) + '</td>').join('') + '</tr>').join('') + '</table>';
+}
+function vsAnswerHtml(res){
+  if (res.blocks) return vsBlocksHtml(res.blocks);
+  const { text, tables } = mdRender(res.text);
+  const left = '<div class="vs-md" style="min-width:0">' + text + '</div>';
+  return tables.length
+    ? '<div class="vs-fit" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:72px;align-items:start">' + left +
+      '<div class="vs-md" style="min-width:0;background:' + C.bg2 + ';border-radius:20px;padding:32px 36px">' + tables.slice(0, 2).map((table, i) => '<div ' + widget('sales-table-' + i, 'Visits and sales table ' + (i + 1)) + '>' + table + '</div>').join('') + '</div></div>'
+    : '<div class="vs-fit" style="max-width:1400px">' + left + '</div>';
+}
+function vsErrorHtml(err){
+  const s = err && err.status;
+  const why = err && err.name === 'AbortError' ? 'The agent took longer than ' + Math.round((AG.timeoutMs || 120000) / 1000) + ' seconds to answer.'
+    : err && err.auth ? '[' + err.code + '] ' + err.message
+    : s === 401 || s === 403 ? 'Your account does not have access to this agent (HTTP ' + s + ').'
+    : s === 404 ? 'The server has no agent called "' + (AG.agent || '') + '" (HTTP 404). Check data-api-base / data-agent-api-base and the __VV_AGENT block at the top of this file.'
+    : s ? 'The agent returned HTTP ' + s + '.'
+    : 'The agent could not be reached from this page (network or CORS). Check data-api-base / data-agent-api-base in the parrot-auth.js script tag.';
+  return '<div style="flex:1;display:flex;flex-direction:column;justify-content:center;gap:24px;max-width:1300px">' +
+    '<p style="' + SANS + 'font-size:32px;font-weight:500;color:' + C.bad + '">The Visits &amp; Sales analysis is not available right now.</p>' +
+    '<p style="' + SANS + 'font-size:26px;line-height:1.5;color:' + C.body + '">' + esc(why) + '</p>' +
+    '<div><button class="btn vs-retry" type="button" style="font-size:24px;padding:14px 28px">Try again</button></div></div>';
+}
+// Scale the answer down until it fits inside the slide.
+function vsFit(box){
+  const el = box.querySelector('.vs-fit'); if (!el) return;
+  el.style.transform = ''; el.style.width = '';
+  const avail = box.clientHeight; let k = 1;
+  for (let i = 0; i < 8 && el.scrollHeight * k > avail + 1 && k > 0.5; i++){
+    k = Math.max(0.5, Math.min(k * 0.97, avail / el.scrollHeight));
+    el.style.transform = 'scale(' + k + ')'; el.style.width = (100 / k) + '%';
+  }
+}
+function fillVisitsSales(monthKey, force){
+  const box = deck.querySelector('#vsBody'); if (!box) return;
+  const key = monthKey + '|' + SCOPE;
+  if (force) VS_CACHE.delete(key);
+  if (!VS_CACHE.has(key)) VS_CACHE.set(key, askAgent(vsQuestion(monthKey)));
+  const my = ++vsSeq;
+  box.innerHTML = vsLoadingHtml();
+  selection?.refresh();
+  VS_CACHE.get(key).then(res => {
+    if (my !== vsSeq) return;
+    box.innerHTML = vsAnswerHtml(res); selection?.refresh(); vsFit(box);
+  }, err => {
+    console.error('Visits & Sales agent call failed:', err && err.code, err && err.status, err && err.message);
+    if (my !== vsSeq) return;
+    VS_CACHE.delete(key);
+    box.innerHTML = vsErrorHtml(err);
+    const b = box.querySelector('button.vs-retry'); if (b) b.onclick = e => { e.stopPropagation(); fillVisitsSales(monthKey, true); };
+  });
+}
+
+// ============================================================
+// RENDER + PRESENT
+// ============================================================
+const deck = document.getElementById('deck'), sel = document.getElementById('monthSel'), presBtn = document.getElementById('pres');
+const areaSel = document.getElementById('areaSel'), regionSel = document.getElementById('regionSel'), clusterSel = document.getElementById('clusterSel'), resetBtn = document.getElementById('resetBtn');
+
+// ---------- chained filters: Month → Area → Region → Cluster ----------
+const areaOf = v => v.area || '(No area)';
+const uniq = (list, fn) => [...new Set(list.map(fn))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+function fillSel(s, values, allLbl){
+  const keep = s.value;
+  s.innerHTML = '<option value="">' + allLbl + '</option>' + values.map(x => '<option value="' + esc(x) + '">' + esc(x) + '</option>').join('');
+  s.value = values.includes(keep) ? keep : '';   // drop a selection the upstream filter no longer allows
+}
+// Each list only offers values that exist under the filters above it (within the selected month).
+function syncFilters(){
+  const inMonth = VISITS.filter(v => v.month === sel.value);
+  fillSel(areaSel, uniq(inMonth, areaOf), 'All areas');
+  const byArea = areaSel.value ? inMonth.filter(v => areaOf(v) === areaSel.value) : inMonth;
+  fillSel(regionSel, uniq(byArea, v => v.region), 'All regions');
+  const byRegion = regionSel.value ? byArea.filter(v => v.region === regionSel.value) : byArea;
+  fillSel(clusterSel, uniq(byRegion, v => v.cluster), 'All clusters');
+  resetBtn.disabled = !(areaSel.value || regionSel.value || clusterSel.value);
+}
+const applyFilters = () => VISITS.filter(v =>
+  (!areaSel.value || areaOf(v) === areaSel.value) &&
+  (!regionSel.value || v.region === regionSel.value) &&
+  (!clusterSel.value || v.cluster === clusterSel.value));
+const scopeLabel = () => [areaSel.value, regionSel.value, clusterSel.value].filter(Boolean).join(' · ');
+let frames = [], cur = 0;
+// Present mode fills the whole screen: on screens wider than 16:9 the slide canvas grows
+// sideways (layouts stretch, nothing is distorted); on narrower screens it fits the width.
+function fit(){
+  const present = document.body.classList.contains('present');
+  const vw = innerWidth, vh = innerHeight;
+  const W = present ? Math.max(1920, Math.round(1080 * vw / vh)) : 1920;
+  const s = present ? Math.min(vw / W, vh / 1080) : null;
+  frames.forEach(f => {
+    const sc = f.querySelector('.scaler'), sec = sc.querySelector('section');
+    sc.style.width = W + 'px'; if (sec) sec.style.width = W + 'px';
+    if (present){ f.style.width = Math.round(W * s) + 'px'; f.style.height = Math.round(1080 * s) + 'px'; sc.style.transform = 'scale(' + s + ')'; }
+    else { f.style.width = ''; f.style.height = ''; sc.style.transform = 'scale(' + (f.clientWidth / 1920) + ')'; }
+  });
+}
+function generate(){
+  const k = sel.value;
+  DATA = applyFilters(); SCOPE = scopeLabel();
+  FSEL = { area: areaSel.value, region: regionSel.value, cluster: clusterSel.value };
+  const slides = build(k);
+  deck.innerHTML = slides.map((s, i) => '<div class="frame"><div class="scaler">' + s.html + '</div></div>' +
+    '<details class="notes"><summary>Speaker notes · slide ' + (i + 1) + '</summary><p>' + esc(s.notes) + '</p></details>').join('');
+  selection?.refresh();
+  frames = [...deck.querySelectorAll('.frame')];
+  // Verizon logo on every slide (bottom-right corner, below the footer line), reusing the header logo
+  const logoSrc = document.querySelector('.hdr-left img').src;
+  deck.querySelectorAll('.scaler > section').forEach(sec => {
+    const img = document.createElement('img');
+    img.src = logoSrc; img.alt = 'Verizon';
+    img.style.cssText = 'position:absolute;bottom:26px;right:40px;height:34px;width:auto;margin:0;mix-blend-mode:multiply';
+    sec.appendChild(img);
+  });
+  document.getElementById('subTitle').textContent = monthName(k) + ' · ' + (SCOPE || 'Overall') + ' · ' + DATA.filter(v => v.month === k).length + ' visits (all forms)';
+  document.title = 'Verizon Store Visits — ' + monthName(k) + (SCOPE ? ' — ' + SCOPE : '');
+  presBtn.disabled = pdfBtn.disabled = !frames.length;
+  setStatus('', frames.length ? '' : 'No visits match these filters in ' + esc(monthName(k)) + '.');
+  requestAnimationFrame(fit);
+  if (frames.length) fillVisitsSales(k);
+}
+function show(i){ cur = Math.max(0, Math.min(frames.length - 1, i)); frames.forEach((f, j) => f.classList.toggle('cur', j === cur)); fit(); }
+presBtn.onclick = () => { if (chat) chat.close(); document.body.classList.add('present'); show(0); if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(() => {}); };
+function exitPresent(){ document.body.classList.remove('present'); if (document.fullscreenElement) document.exitFullscreen(); setTimeout(fit, 50); }
+document.addEventListener('keydown', e => {
+  if (e.target && e.target.closest && e.target.closest('[data-parrot-auth]')) return;   // typing in the sign-in panel
+  if (!document.body.classList.contains('present')) return;
+  if (['ArrowRight', 'PageDown', ' '].includes(e.key)){ e.preventDefault(); show(cur + 1); }
+  else if (['ArrowLeft', 'PageUp'].includes(e.key)){ e.preventDefault(); show(cur - 1); }
+  else if (e.key === 'Escape') exitPresent();
+});
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && document.body.classList.contains('present')) exitPresent(); });
+deck.addEventListener('click', e => { if (document.body.classList.contains('present')) show(cur + (e.clientX > innerWidth / 2 ? 1 : -1)); });
+addEventListener('resize', fit);
+if (document.fonts) document.fonts.ready.then(fit);
+// Export PDF: print the deck, one slide per landscape page. The PDF's default file name
+// comes from document.title, which already carries the month and filters.
+const pdfBtn = document.getElementById('pdfBtn');
+pdfBtn.onclick = () => {
+  if (document.body.classList.contains('present')) exitPresent();
+  (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => window.print());
+};
+addEventListener('afterprint', () => setTimeout(fit, 50));
+
+// ============================================================
+// ASK THE AGENT: AgentTalk widget (agenttalk.js), signed in with the ParrotAuth session
+// ============================================================
+const askBtn = document.getElementById('askBtn');
+const VC_SUGGESTIONS = [
+  'How many visits and distinct stores were there this month? Break down the Visit Score by region.',
+  'Which markets had the lowest Audit Scores this month, and which issues kept coming up?',
+  'Which five stores topped the sales leaderboard this month against their phone and VHI targets?',
+  'Which three actions would you prioritize for the team this month, and why?'
+];
+let selection = null;
+let chat = null;   // created after sign-in
+
+// What the report shows now. It goes with every question, so "this month" means the month on screen.
+function vcContext(){
+  if (!DATA.length || sel.disabled) return null;
+  const scope = [FSEL.area && 'area "' + FSEL.area + '"', FSEL.region && 'region "' + FSEL.region + '"', FSEL.cluster && 'cluster "' + FSEL.cluster + '"'].filter(Boolean);
+  return { text: 'The report on screen shows ' + monthName(sel.value) + ', ' + (scope.join(', ') || 'all areas') + '. Use that period and scope unless the question names others.' };
+}
+// One chat request with the current session. A rejected session reopens the sign-in panel; the widget then offers Retry.
+async function vcRequest(url, init){
+  const session = reportSession;
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', 'Bearer ' + await ParrotAuth.getAccessToken());
+  if (session !== reportSession) throw new DOMException('Signed out', 'AbortError');
+  const res = await fetch(url, { ...init, headers });
+  if (session === reportSession && res.status === 401) ParrotAuth.refresh().catch(() => {});
+  return res;
+}
+function startChat(creds){
+  if (!window.ParrotAgentTalk){ askBtn.title = 'agenttalk.js was not loaded from the AI-Parrot server.'; console.error(askBtn.title); return; }
+  selection = ParrotAgentTalk.createWidgetSelection?.(deck);
+  chat = ParrotAgentTalk.create({
+    infographic: selection && { ...selection, getContext: () => ({ text: monthName(sel.value) + ' · ' + (SCOPE || 'Overall') }) },
+    apiBase: creds.agent.api_base, agent: AG.agent, request: vcRequest, getContext: vcContext,
+    title: 'Ask the Verizon Analyst', subtitle: 'Store Visits · Executive Narrative', placeholder: 'Ask about visits or sales',
+    welcome: 'Ask about store visits, audits, sales or targets. The agent answers with the data you have access to.',
+    suggestions: VC_SUGGESTIONS, timeoutMs: AG.timeoutMs || 120000, accentColor: '#B30000',
+    onOpenChange: open => { document.body.classList.toggle('vc-open', open); askBtn.setAttribute('aria-expanded', String(open)); fit(); }
+  });
+  // Cosmetic: keeps the composer above the "Signed in" chip, which sits in the same corner.
+  const root = document.querySelector('[data-agenttalk-host]').shadowRoot;
+  if (creds.source === 'standalone' && root){ const s = document.createElement('style'); s.textContent = '.composer{margin-bottom:72px}'; root.append(s); }
+  askBtn.disabled = false;
+  askBtn.onclick = () => chat.toggle();
+}
+
+// Any filter change re-runs the report with the new parameters.
+const rerun = () => { syncFilters(); generate(); };
+sel.onchange = areaSel.onchange = regionSel.onchange = clusterSel.onchange = rerun;
+resetBtn.onclick = () => { areaSel.value = regionSel.value = clusterSel.value = ''; rerun(); };
+
+// ============================================================
+// LOAD
+// ============================================================
+function setStatus(kind, msg){ const el = document.getElementById('status'); el.className = 'status' + (kind === 'error' ? ' error' : ''); el.innerHTML = msg || ''; el.style.display = msg ? '' : 'none'; }
+function initData(records){
+  VISITS = normalize(records);
+  const months = [...new Set(VISITS.map(v => v.month))].sort().reverse();
+  if (!months.length){ setStatus('error', 'No visits found in the data.'); return; }
+  sel.innerHTML = months.map(m => '<option value="' + m + '">' + monthName(m) + ' (' + VISITS.filter(v => v.month === m).length + ' visits)</option>').join('');
+  sel.value = months[0];   // latest month by default
+  sel.disabled = areaSel.disabled = regionSel.disabled = clusterSel.disabled = false;
+  setStatus('ok', '');
+  rerun();   // opens on the overall report (all areas, regions and clusters)
+}
+window.__vvInitData = initData;
+function showAuthError(err){
+  const canRetry = !!window.ParrotAuth, cancelled = !!err && err.code === 'cancelled';
+  const code = err && err.code ? '[' + err.code + '] ' : '';
+  setStatus(cancelled ? '' : 'error', (cancelled ? 'Sign in to load the report and ask the analyst.' : 'Could not sign in. ' + esc(code + ((err && err.message) || 'Unknown error'))) +
+    ' <br><button class="btn" id="statusSignIn" type="button" style="margin-top:12px">' + (canRetry ? 'Sign in' : 'Retry') + '</button>');
+  document.getElementById('statusSignIn').onclick = () => canRetry ? signIn() : location.reload();
+  signInBtn.hidden = !canRetry;
+}
+// Opens the sign-in panel, or joins the one already open. Closing the panel rejects with "cancelled", so it can be called again.
+const signInBtn = document.getElementById('signInBtn');
+function signedOut(){
+  reportSession = newReportSession();
+  chat?.destroy();
+  chat = null;
+  selection = null;
+  askBtn.onclick = null;
+  askBtn.disabled = true;
+  vsSeq++;
+  VS_CACHE.clear();
+  VISITS = [];
+  DATA = [];
+  frames = [];
+  deck.replaceChildren();
+  sel.replaceChildren();
+  syncFilters();
+  sel.disabled = areaSel.disabled = regionSel.disabled = clusterSel.disabled = true;
+  presBtn.disabled = pdfBtn.disabled = true;
+  document.getElementById('subTitle').textContent = '';
+  document.title = 'Verizon Store Visits — Executive Narrative';
+  if (document.body.classList.contains('present')) exitPresent();
+  setStatus('', 'Sign in to load the report and ask the analyst.');
+}
+let signingIn = false;
+async function signIn(){
+  if (signingIn) return;
+  signingIn = true;
+  const session = reportSession;
+  signInBtn.hidden = false;
+  try {
+    const creds = await ParrotAuth.ready();
+    if (session !== reportSession) return;
+    signInBtn.hidden = true;
+    setStatus('', 'Loading Verizon visits…');
+    if (!chat) startChat(creds);
+  } catch (err) { if (session === reportSession) showAuthError(err); return; }
+  finally { signingIn = false; }
+  return load(session);
+}
+signInBtn.onclick = signIn;
+async function load(session){
+  try {
+    let data, fail;
+    for (let i = 1; i <= 3; i++){
+      if (session !== reportSession) return;
+      try { data = await ParrotAuth.query('verizon_visits_analysis_html'); fail = null; break; } catch (e) { fail = e; }
+      if (session !== reportSession) return;
+      if (fail instanceof ParrotAuth.TrocAuthError) return showAuthError(fail);
+      if (fail && fail.status >= 400 && fail.status < 500) break;   // refused or missing: retrying cannot help
+      if (i < 3){ setStatus('', 'The data server did not respond. Retrying… (attempt ' + (i + 1) + ' of 3)'); await new Promise(r => setTimeout(r, 2000 * i)); }
+    }
+    if (session !== reportSession) return;
+    if (fail) throw fail;
+    const recs = findRecordArray(data);
+    if (!recs || !recs.length) throw new Error('no records in response');
+    initData(recs);
+  } catch (err) {
+    console.error('Data load failed:', err && err.code, err && err.status, err && err.message);   // never the error object: it carries the request headers
+    setStatus('error', 'Could not load data from verizon_visits_analysis_html (' + esc(err.status ? 'HTTP ' + err.status : err.code || err.message) + '). Check your access to this query / network. <br><button class="btn" style="margin-top:12px" onclick="location.reload()">Retry</button>');
+  }
+}
+if (!window.__VV_TEST){
+  if (window.ParrotAuth){
+    window.addEventListener('parrot-auth:signed-out', signedOut);
+    window.addEventListener('parrot-auth:signed-in', () => { if (!chat) signIn(); });
+    signIn();
+  }
+  else showAuthError({ code: 'sdk_missing', message: 'parrot-auth.js was not loaded from the AI-Parrot server. Check that the server is running and that the SDK is built.' });
+}
+})();
+</script>
+</body>
+</html>

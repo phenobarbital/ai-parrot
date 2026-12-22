@@ -17,6 +17,8 @@ export interface StandaloneInfographicOptions {
   getWidgets: () => readonly InfographicWidget[];
   getContext?: () => Context | null;
   onSelectionModeChange?: (active: boolean) => void;
+  /** Report render notifications, subscribed only while the panel is visible. */
+  onWidgetsChanged?: (refresh: () => void) => () => void;
   timeoutMs?: number;
 }
 
@@ -78,6 +80,7 @@ export function attachInfographicPanel(
   let container: HTMLElement | null = null;
   let selectedIds = new Set<string>();
   let knownWidgets = new Map<string, InfographicWidget>();
+  let unsubscribeWidgets: (() => void) | undefined;
   let hostOff: Array<() => void> = [];
   let catalogController: AbortController | null = null;
   let operation: { controller: AbortController; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -102,7 +105,19 @@ export function attachInfographicPanel(
   instructions.placeholder = "Optional instructions";
   const widgetList = element("fieldset", "infographic-widgets");
   const widgetLegend = element("legend", undefined, "Dashboard widgets");
-  widgetList.append(widgetLegend);
+  const all = element("input");
+  all.type = "checkbox";
+  const allLabel = element("label", "infographic-widget-choice");
+  allLabel.append(all, document.createTextNode("Select all widgets"));
+  widgetList.append(widgetLegend, allLabel);
+  all.addEventListener("change", () => {
+    const checked = all.checked;
+    for (const input of widgetList.querySelectorAll<HTMLInputElement>("input")) {
+      if (input === all || input.checked === checked) continue;
+      input.checked = checked;
+      input.dispatchEvent(new Event("change"));
+    }
+  });
   const catalogStatus = element("p", "infographic-note");
   const status = element("p", "infographic-status");
   status.setAttribute("role", "status");
@@ -145,6 +160,16 @@ export function attachInfographicPanel(
     }
   }
 
+  function refreshCurrentWidgets(): void {
+    if (!visible || disposed) return;
+    try {
+      refreshWidgets(false);
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = errorMessage(error, "Could not read dashboard widgets.");
+    }
+  }
+
   function detachHostControls(): void {
     for (const off of hostOff.splice(0)) off();
   }
@@ -172,13 +197,16 @@ export function attachInfographicPanel(
 
   /** Generate is offered only with a selection; an unreadable widget list keeps it enabled so a click reports why. */
   function updateGenerate(): void {
+    all.checked = knownWidgets.size > 0 && selectedIds.size === knownWidgets.size;
+    all.indeterminate = selectedIds.size > 0 && selectedIds.size < knownWidgets.size;
+    all.disabled = knownWidgets.size === 0;
     generate.disabled = operation !== null || selectedIds.size === 0;
   }
 
   function refreshWidgets(selectNew = true): void {
     const widgets = readWidgets();
     detachHostControls();
-    while (widgetList.children.length > 1) widgetList.lastElementChild?.remove();
+    while (widgetList.children.length > 2) widgetList.lastElementChild?.remove();
     const previous = knownWidgets;
     knownWidgets = new Map();
     const nextSelected = new Set<string>();
@@ -428,6 +456,8 @@ export function attachInfographicPanel(
   function deactivate(): void {
     if (!visible) return;
     visible = false;
+    unsubscribeWidgets?.();
+    unsubscribeWidgets = undefined;
     setSelectionMode(false);
     detachHostControls();
     catalogController?.abort();
@@ -481,6 +511,7 @@ export function attachInfographicPanel(
       visible = true;
       setSelectionMode(true);
       try {
+        unsubscribeWidgets = options.onWidgetsChanged?.(refreshCurrentWidgets);
         refreshWidgets();
         status.textContent = "";
       } catch (error) {

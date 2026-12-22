@@ -52,8 +52,10 @@ export type InfographicCatalogs = { templates: CatalogResult; themes: CatalogRes
 const PUBLIC_ROUTE = "/api/v1/artifacts/public/";
 const PROMPT =
   "Create an infographic using the provided widget descriptors, active filters, title, requested " +
-  "template/theme, language and instructions. Analyze the data using your authorized datasets and " +
-  "complete the turn with the infographic render tool.";
+  "template/theme, language and instructions. When widget values are supplied, generate exclusively " +
+  "from those values without retrieving additional data. Otherwise analyze only the selected metrics " +
+  "using your authorized datasets. " +
+  "Complete the turn with the infographic render tool.";
 
 function prefixOf(base: URL): string {
   return base.pathname.replace(/\/+$/, "");
