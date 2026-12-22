@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1077 — Explain selected dashboard KPIs
 **Spec**: `sdd/specs/agenttalk-widget-explain.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6744
@@ -124,4 +124,17 @@ Use the feature worktree and verify dependencies in sdd/tasks/index/agenttalk-wi
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6746
+- Feature: agenttalk-widget-explain
+- Implementation SHA: c9b5073c283dbcb97524889a389392f2cdc95e9d
+- Closed at (UTC): 2026-12-22T14:41:10+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| recovery | Attempts 1-2 held: vitest missing in attempt worktree (not a code defect); adopted a27f7273, discarded 3b88a483. |
+| reuse | R2: mount/answer/hanging/frame and createWidgetSelection. Close: jsdom only, no real browser. |
+| seat_summary | Seat: gpt-5.6-sol x2 then sonnet · Attempts: 3 · Duration: 842s + 119s · Tokens: n/a + 104411 total |
