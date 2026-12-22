@@ -62,6 +62,23 @@ def test_job_success_ignores_skipped(manager):
     assert "s1" not in manager._job_context
 
 
+def test_job_success_skipped_without_context_is_silent(manager, caplog):
+    """A skipped fire never records a context, so its absence is not worth a warning."""
+    manager.scheduler.get_job = MagicMock(return_value=SimpleNamespace(name="n", kwargs={"schedule_id": "s1"}))
+    event = SimpleNamespace(
+        job_id="job-1",
+        code=EVENT_JOB_EXECUTED,
+        scheduled_run_time=None,
+        retval=jobs.SKIPPED,
+    )
+
+    with patch.object(manager, "_process_job_success", new=AsyncMock()) as process_success:
+        assert manager.job_success(event) is True
+
+    process_success.assert_not_called()
+    assert "no execution context" not in caplog.text
+
+
 async def test_success_stamps_next_run(manager):
     """A completed execution stamps the dedicated run-state store."""
     next_run = object()
