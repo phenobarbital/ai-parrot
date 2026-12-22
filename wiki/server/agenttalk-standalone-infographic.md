@@ -143,7 +143,7 @@ Each Generate sends one `POST /api/v1/agents/chat/{agent}` with JSON body fields
 | `stream` | `false` |
 | `use_conversation_history` | `false` |
 | `session_id` | The widget's current session ID. |
-| `message_id` | A new UUID for each Generate. |
+| `message_id` | A new unique ID for each Generate: a UUID, or a random fallback where `crypto.randomUUID` is unavailable (plain HTTP). |
 
 The `widgets` array holds only `id`, `title`, `dataset`, `metrics`, `dimensions` and `context`
 for the widgets selected at submit time. The page sends no DOM nodes, raw HTML, access tokens
@@ -207,10 +207,11 @@ iframe has:
 
 The server's CSP still applies to the document (see [Frame policy](#frame-policy-and-csp)).
 
-If the document has not loaded after 15 seconds, the dialog shows "The preview did not load.
-Check the frame policy, then retry." and a **Retry preview** button. Retry reloads the same
-signed URL. It never regenerates the infographic. Browsers do not expose cross-origin frame
-HTTP or CSP errors to scripts, so the timer is the reliable signal.
+**Retry preview** is always available. It reloads the same signed URL and never regenerates the
+infographic. Browsers do not expose cross-origin frame HTTP or CSP errors to scripts, and a blocked
+frame usually still fires `load`, so the panel cannot detect that failure: if the preview is blank,
+check the frame policy and retry. If nothing loads within 15 seconds, the dialog also says "The
+preview did not load. Check the frame policy, then retry."
 
 The dialog has a title, Close and Save. Focus stays inside it, Escape closes it, and focus returns to
 the element that opened it.
@@ -227,7 +228,7 @@ Save downloads the canonical HTML, not the preview URL:
 - The file name is the artifact ID with `.html`, reduced to safe characters.
 - The download uses a temporary object URL, revoked shortly after the click.
 - Save does not need the preview to load. It is disabled only while a download runs.
-- A failed download keeps the dialog open with "The download failed. Try Save again."
+- A failed download keeps the dialog open, shows a sanitized error message and leaves Save enabled for a manual retry.
 
 The agent already persisted the infographic. Save means a local browser download.
 
@@ -356,8 +357,7 @@ The preview is an iframe. The browser applies two policies to it:
   requests, and `script-src` must allow the origin that serves `agenttalk.js`.
 
 Fix these in the deployment, not by widening auth exclusions or adding broad CSP exceptions.
-The SDK cannot tell a blocked frame from a slow one, so the preview timer and its retry button
-are the user-visible recovery.
+The SDK cannot detect a blocked frame, so **Retry preview** and Save are the user-visible recovery.
 
 ### Signed preview URLs
 
