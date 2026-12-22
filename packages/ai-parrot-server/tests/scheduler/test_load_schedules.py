@@ -225,3 +225,14 @@ async def test_loader_propagates_cancellation_and_timeouts(
 
     with pytest.raises(error_type, match="database operation interrupted"):
         await loader_manager.load_schedules_from_db()
+
+
+async def test_loader_returns_on_ordinary_query_error(loader_manager: SchedulerManager) -> None:
+    """An ordinary failure of the schedules query is logged, not raised into startup."""
+    conn = _FakeConn([], fetch_error=RuntimeError("relation does not exist"))
+    loader_manager._pool = _Pool(conn)
+
+    await loader_manager.load_schedules_from_db()
+
+    assert len(conn.queries) == 1
+    assert conn.executed == []

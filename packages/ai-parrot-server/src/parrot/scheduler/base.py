@@ -582,11 +582,15 @@ class SchedulerManager:
                     await row.update(_connection=conn)
         except Exception as exc:
             if job_added:
-                with contextlib.suppress(Exception):
+                try:
                     self.scheduler.remove_job(schedule_id, jobstore="default")
-            with contextlib.suppress(Exception):
+                except Exception as cleanup_exc:  # noqa: BLE001 - must not hide the cause
+                    self.logger.warning("Could not remove job %s after failure: %s", schedule_id, cleanup_exc)
+            try:
                 async with await pool.acquire() as conn:  # pylint: disable=no-member
                     await row.delete(_connection=conn)
+            except Exception as cleanup_exc:  # noqa: BLE001 - must not hide the cause
+                self.logger.warning("Could not delete schedule row %s after failure: %s", schedule_id, cleanup_exc)
             raise RuntimeError(f"Failed to add schedule to jobstore: {exc}") from exc
         if success_callback is not None:
             self._local_callbacks[schedule_id] = success_callback
@@ -816,7 +820,13 @@ class SchedulerManager:
         next_run_update = "UPDATE navigator.service_scheduler SET next_run = $1, updated_at = $2 WHERE schedule_id = $3"
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
-            rows = await conn.engine().fetch(query)
+            try:
+                rows = await conn.engine().fetch(query)
+            except TimeoutError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - an unreadable table must not abort startup
+                self.logger.warning("Error querying service schedules: %s", exc)
+                return
         foreign_rows = 0
         for record in rows:
             if not is_owned(record.get("owner"), self._owner):
