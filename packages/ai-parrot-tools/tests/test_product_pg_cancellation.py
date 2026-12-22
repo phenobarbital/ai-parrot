@@ -12,7 +12,6 @@ from asyncpg.exceptions import QueryCanceledError
 from parrot_tools import products as products_module
 from parrot_tools.products import ProductInfoTool, ProductListTool
 
-
 _PRODUCT = {
     "name": "Example",
     "model": "X1",
@@ -156,4 +155,3 @@ async def test_product_reads_preserve_success_empty_and_error_contracts(
     _install_database(monkeypatch, error_conn)
     with pytest.raises(RuntimeError, match="Database query failed: Error on Query: unreadable"):
         await list_tool._execute(program_slug="demo")
-

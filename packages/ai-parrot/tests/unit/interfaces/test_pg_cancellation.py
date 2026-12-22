@@ -120,4 +120,3 @@ async def test_execute_keeps_non_postgres_driver_path() -> None:
 
     assert await _interface(conn).execute("SELECT 1", driver="sqlite") == [None, None]
     assert conn.wrapper_called is True
-
