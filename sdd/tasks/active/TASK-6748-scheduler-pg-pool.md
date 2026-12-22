@@ -22,6 +22,7 @@ Use asyncdb.AsyncPool with the selected DSN and await connect() before publishin
 |---|---|---|
 | `packages/ai-parrot-server/src/parrot/scheduler/base.py` | MODIFY | Create an owned PostgreSQL pool for scheduler fallback |
 | `packages/ai-parrot-server/tests/scheduler/test_base_lifecycle.py` | MODIFY | Scheduler behavior regression coverage |
+| `packages/ai-parrot-server/tests/scheduler/test_headless.py` | MODIFY | Patch `AsyncPool` instead of `AsyncDB` (added with user approval) |
 
 ## Codebase Contract
 
@@ -42,6 +43,10 @@ Existing test import: `from parrot.scheduler import SchedulerManager`. Does NOT 
     },
     {
       "path": "packages/ai-parrot-server/tests/scheduler/test_base_lifecycle.py",
+      "action": "MODIFY"
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/scheduler/test_headless.py",
       "action": "MODIFY"
     }
   ],
