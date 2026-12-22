@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from parrot.flows.dev_loop.procs import git_env
-from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
+from parrot.flows.dev_loop.sdd_coder.evidence import ATTEMPT_UID_PATTERN, ExecutionEvidenceStore
 from parrot.flows.dev_loop.sdd_coder.models import (
     RecoveryBlob,
     RecoveryExcluded,
@@ -52,7 +52,7 @@ GIT_CAPTURE_TIMEOUT_S = 120.0
 _LITERAL_PATHSPECS: Dict[str, str] = {"GIT_LITERAL_PATHSPECS": "1"}
 """Only for git calls whose pathspecs a seat or reviewer chose; capture's credential filters need magic."""
 _CHUNK = 1024 * 1024
-_ATTEMPT_UID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_ATTEMPT_UID_RE = re.compile(ATTEMPT_UID_PATTERN)
 _EXECUTION_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _CREDENTIAL_RE = re.compile(
     r"(^|/)(\.env(\..*)?|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|credentials(\..*)?|"

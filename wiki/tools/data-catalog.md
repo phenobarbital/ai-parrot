@@ -110,6 +110,7 @@ adopts them instead of fetching again. The default is `enabled=False`: nothing c
 | `stale_if_error` | `True` | Keep serving the last good frame when a refresh fails. |
 | `max_stale_seconds` | `3600` | Hard limit on that stale window; past it the frame is withdrawn. |
 | `source_revisions` | `{}` | Trusted map of catalog `entry_id` to a revision string. |
+| `exclude_entries` | `frozenset()` | Trusted set of catalog entry names excluded from shared snapshots. |
 
 Extra fields and invalid intervals are rejected at construction. Set the policy on the agent's `DatasetManager`
 (`dataset_cache_policy`) or as the `PandasAgent.dataset_cache_policy` default; an explicit manager policy, including
@@ -124,6 +125,11 @@ catalog descriptor metadata or a session.
 tenant-agnostic `query_slug` entries without `tenant_key` or `connection_env` are ever published. Confidential,
 tenant-bound, file and table entries stay on the per-session lazy path. Adoption is by exact match: a session takes a
 frame only when the binding the server created for that entry recomputes to the published fingerprint.
+
+**On-demand catalog entries.** Set `exclude_entries` on the trusted `DatasetCachePolicy` (for example,
+`DatasetCachePolicy(enabled=True, exclude_entries={"visits"})`) to keep selected entries on the per-session lazy
+path. Each session fetches an excluded entry when it first uses it. Use the catalog entry name as declared in the catalog definition. Excluded entries ignore `source_revisions` and do not count as cache hits or misses.
+The owner and every borrower must declare equal exclusion sets to share the cache.
 
 **Stale limits.** A published frame becomes stale at its due time (`refresh_interval` after it loaded). While
 `stale_if_error` is true it is still served for up to `max_stale_seconds` past that time; without it, or past that

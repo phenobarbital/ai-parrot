@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1072 — Catalog Snapshot Exclusions
 **Spec**: `sdd/specs/catalog-snapshot-exclusions.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6726
@@ -158,9 +158,15 @@ Run the spec-scoped techwiki check and review the edited page for accuracy again
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
-**Deviations from spec**:
+- Task: TASK-6728
+- Feature: catalog-snapshot-exclusions
+- Implementation SHA: e9c97335f2ab92cf85f111b652ff6487e045e25a
+- Closed at (UTC): 2026-12-21T22:20:59+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 169s · Tokens: n/a |

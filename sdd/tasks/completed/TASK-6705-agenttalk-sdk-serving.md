@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1068 — Standalone AgentTalk JavaScript SDK
 **Spec**: `sdd/specs/agenttalk-standalone-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -153,4 +153,15 @@ Follow existing admin serving fixtures; use tmp_path asset, assert configured ad
 
 ## Completion Note
 
-To be completed by implementing agent.
+
+- Task: TASK-6705
+- Feature: agenttalk-standalone-sdk
+- Implementation SHA: c27671646ab9fd951d9af9352816decb24931ad9
+- Closed at (UTC): 2026-12-21T18:43:27+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 359.8s · Tokens: n/a |

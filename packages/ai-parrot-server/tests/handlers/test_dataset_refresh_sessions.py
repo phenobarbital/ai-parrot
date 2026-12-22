@@ -462,6 +462,40 @@ class TestCatalogSessionSnapshotAdoption:
     """Server-built catalog sessions can adopt public snapshots only through trusted registration (FEAT-1034)."""
 
     @pytest.mark.asyncio
+    async def test_catalog_session_excluded_slug_loads_on_demand(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An excluded public slug remains catalog-confined and loads only when requested."""
+        fetches = _count_slug_fetches(monkeypatch)
+        store = await _public_slug_store()
+        policy = DatasetCachePolicy(enabled=True, exclude_entries={"visits"})
+        cache = await _published_public_cache(store, policy)
+        try:
+            assert fetches == ["public_sales"]
+            session = await UserObjectsHandler().configure_dataset_manager({}, _catalog_agent(store, policy))
+            for name in ("sales", "visits"):
+                entry = session._datasets[name]
+                assert not entry.protected
+                assert entry._df is None
+                assert getattr(entry.source, "_inner", entry.source).catalog_confined
+            assert fetches == ["public_sales"]
+            session.dataset_cache_policy = policy
+            accounting: list[tuple[int, int]] = []
+
+            def record(*, hits: int, misses: int) -> None:
+                accounting.append((hits, misses))
+
+            monkeypatch.setattr(session, "_record_catalog_adoption", record)
+            fetches.clear()
+            assert await session.seed_public_snapshot(cache) == ("sales",)
+            assert accounting == [(1, 0)]
+            assert fetches == []
+            assert session._datasets["visits"]._df is None
+            await session.fetch_dataset("visits")
+            assert fetches == ["public_visits"]
+            assert session._datasets["visits"]._df is not None
+        finally:
+            await cache.close()
+
+    @pytest.mark.asyncio
     async def test_catalog_session_slugs_adopt_public_snapshots(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """An enabled policy registers the view's slugs lazily and unprotected, so adoption needs no fetch."""
         fetches = _count_slug_fetches(monkeypatch)
