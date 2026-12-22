@@ -39,10 +39,10 @@ when safe.
 - Never push directly to the `hotfix_base` and never merge into it (`--merge` with that base is refused before any push).
 - `$sdd-done` opens the PR itself in every flow against `base_branch`, the `hotfix_base` included; on `gh` failure keep the worktree/branch, print the manual command and exit non-zero.
 - A brief (`sdd/briefs/<slug>.index.json`, no FEAT id) uses its own lane: resolve by scanning worktrees, verify the per-brief index + Validation Commands, close in place, never check out a branch in the shared checkout; close its `ledger_issue` only after a confirmed merge. For a fix-group brief (FEAT-965) evaluate `parrot sdd closeout resolve-issues --dry-run` over the per-brief index before pushing, unclaim the ids that fail a key, and close each passing id of `ledger_issues` after the confirmed merge with the brief's `claim_actor` (fallback `agent:sdd-brief`). When `sdd/config.json` has a `jira` block, follow each of those closes with `wikitoolkit ledger jira push --close-only --issue <id>` (print it next to the close command on a PR-only finish); a Jira failure never fails the finish.
-- During brief validation, apply the host reconciliation and environment-error rules in the test report step before verifying a required check.
+- During brief validation, apply the host reconciliation and environment-error rules in the test report step before verifying a required check. When `test_command` is set, run it once from the worktree root too; an outstanding or failed required check stops the brief.
 - Use `--sync-down` only after the hotfix PR has merged to the `hotfix_base`.
 - Use `--sync-dev` only as a deprecated alias for `--sync-down`.
-- Merge gate checks apply only to `--merge` flag, not PR flow.
+- Merge gate checks apply only to `--merge` flag, not PR flow. An outstanding or failed required check is a merge blocker: `--merge` is refused.
 - Ledger snapshots use throwaway worktrees and never modify active worktrees.
 - Hotfixes skip ledger snapshots.
 - Bounded retry for rejected pushes (max 3 attempts).
@@ -152,8 +152,8 @@ do not run task closure again on base_branch and do not clean worktrees with unk
      (`--event on_failure`, `abort_reason` set, `|| true`). `--force` does not bypass this
    - the pre_pr hook decision is the exit code; never re-derive it here
 5. Classify:
-   - `VERIFIED`: commit found and files exist
-   - `PARTIAL`: commit found but files are missing
+   - `VERIFIED`: commit found, files exist and no required check is outstanding or failed
+   - `PARTIAL`: commit found but files are missing, or a required check is outstanding or failed
    - `NO EVIDENCE`: neither commits nor files support completion
 6. Present verification report:
    - worktree
@@ -162,8 +162,8 @@ do not run task closure again on base_branch and do not clean worktrees with unk
    - task count by status
    - task-by-task evidence
    - E2E policy/status/gate_satisfied recorded in step 4.6
-   - Run the host checks against the feature worktree, including its import paths. Read sandbox-deferred IDs and prerequisites from the Completion Notes. Verify commands and selectors against project-owned test configuration before running them. Reconcile the normal host run with the deferred list using per-test results: a skip, deselection, cached worker result or zero collection does not establish host execution. Run the outstanding IDs or bounded suite on the host. Record each command, affected tests, exit status when run and outcome. Report a confirmed missing prerequisite as an environment error with a rerun command. An assertion or unexplained import/collection error remains a failure, including when another test lacked configuration. A required check that never ran stays pending and blocks verification. Preserve the nonzero configured-command merge blocker and omit credential values from evidence.
-   - Test report (FEAT-695): the FEAT-699 report below never blocks; a configured `test_command` does. When `test_command` in `sdd/config.json` is set (non-blank), skip `select_tests` and `test_report` and run that command once from the repository root instead: record the command, its exit code and the tail of its output, and treat a non-zero exit as a merge blocker. When it is null, the FEAT-699 steps below run unchanged. If the run executed zero tests (no `pytest` invocation, or 0 collected), report "⚠️ not run — no tests selected", never ✅ — even when `test_report render` prints its ✅ gate line. Otherwise run
+   - Run the host checks against the feature worktree, including its import paths. Read sandbox-deferred IDs and prerequisites from the Completion Notes (the `host_deferred` row `finalize` renders, or the hand-written note). Verify commands and selectors against project-owned test configuration before running them. Reconcile the normal host run with the deferred list using per-test results: a skip, deselection, cached worker result or zero collection does not establish host execution. Run the outstanding IDs or bounded suite on the host. Run every deferred ID explicitly unless per-test output (`-rA` or a junit report) shows it ran and passed. Record each command, affected tests, exit status when run and outcome. Report a confirmed missing prerequisite as an environment error with a rerun command. An assertion or unexplained import/collection error remains a failure, including when another test lacked configuration. A required check that never ran stays pending and blocks verification. Preserve the nonzero configured-command merge blocker and omit credential values from evidence.
+   - Test report (FEAT-695): the FEAT-699 report below never blocks; a configured `test_command` does. When `test_command` in `sdd/config.json` is set (non-blank), skip `select_tests` and `test_report` and run that command once from the feature worktree root instead: record the command, its exit code and the tail of its output, and treat a non-zero exit as a merge blocker. When it is null, the FEAT-699 steps below run unchanged. If the run executed zero tests (no `pytest` invocation, or 0 collected), report "⚠️ not run — no tests selected", never ✅ — even when `test_report render` prints its ✅ gate line. Otherwise run
      `parrot sdd tests report decide-rerun --index sdd/tasks/index/<feature-slug>.json`;
      when it says `rerun`, run in the background
      `timeout -k 10 1800 parrot sdd tests select --tier feature --base origin/<base_branch> --worktree <wt> --index <idx> $(printf -- '--task-file %s ' <every task file of the index>) --feature FEAT-<ID> --report-task _rerun --no-ledger --timeout 300 --run`;
@@ -171,6 +171,7 @@ do not run task closure again on base_branch and do not clean worktrees with unk
      (always writes the file and exits 0; an unusable index renders a visible `## Tests — no data`
      section rather than failing — issue:326c8c0da36c) (a path under the report root). Report `Tests: <passed>/<tests> (<failed> failed) - re-run: done`. The feature tier always re-runs fresh at the final HEAD, driven by the index's `test_contract`; the table has New red / Baseline red / Unknown columns and a `cached` line, and the PR is blocked only by new reds or unknowns; baseline reds are reported, not blocking; rows are labeled `<runner>:<distribution>` with `n/a` for cache/baseline for non-pytest runners
    - lint residuals and any missing review evidence
+   **Outstanding or failed required checks.** A task closed `partial` for a deferred check stays so until the host run of that check passes; then stamp it `verified`. While one is outstanding or failed, stop before closing anything. `--force` overrides the stop but stamps those tasks `forced`, never `verified`, lists the checks in the PR body and is refused together with `--merge`.
 7. Respect flags:
    - `--dry-run`: stop after the report
    - `--force`: allow forced closeout with partial/no evidence noted

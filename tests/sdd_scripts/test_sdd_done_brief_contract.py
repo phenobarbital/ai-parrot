@@ -169,7 +169,6 @@ def test_host_reconciles_deferred_checks(rel: str) -> None:
         "When it is null, the FEAT-699 steps below run unchanged",
     ):
         assert token in text, token
-    assert "brief" in text.lower()
     assert re.search(r"apply the host reconciliation and environment-error rules", text, re.I)
 
 
@@ -189,3 +188,58 @@ def test_guides_explain_local_config_and_host_prerequisites(path: Path) -> None:
     text = " ".join(path.read_text(encoding="utf-8").split())
     assert "does not automatically inherit ignored local config" in text
     assert "host prerequisites" in text
+
+
+_ORCHESTRATOR_WORKERS = (".agents/agents/sdd-worker/agent.md",)
+_PENDING_WORKERS = (
+    ".agent/agents/sdd-worker/agent.md",
+    ".agents/agents/sdd-worker/agent.md",
+    ".codex/agents/sdd-worker.toml",
+)
+_CODERS = (".agents/agents/sdd-coder/agent.md",)
+_STARTS = (".agent/workflows/sdd-start.md", ".agents/skills/sdd-start/SKILL.md")
+_GATED_DONE = (".agents/skills/sdd-done/SKILL.md",)
+
+
+def _read(rel: str) -> str:
+    return (_ROOT / rel).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("rel", _ORCHESTRATOR_WORKERS)
+def test_orchestrator_loop_handles_deferred_checks(rel: str) -> None:
+    """FEAT-1076: the rule is in the engine lane, not only in the fallback loop."""
+    text = _read(rel)
+    section = text[text.index("## Orchestrator Loop") : text.index("\n## Fallback: Sequential Loop")]
+    for token in ('completion_facts["host_deferred"]', "stamped `partial`", "engine `validation_failed`"):
+        assert token in section, token
+
+
+@pytest.mark.parametrize("rel", _PENDING_WORKERS)
+def test_worker_closes_pending_checks_as_partial(rel: str) -> None:
+    assert "close the task with `partial`, not `verified`" in _read(rel)
+
+
+@pytest.mark.parametrize("rel", _CODERS)
+def test_coder_reports_deferred_checks(rel: str) -> None:
+    text = _read(rel)
+    assert "is deferred, not fixed" in text
+    assert "pending host verification" in text
+
+
+@pytest.mark.parametrize("rel", _STARTS)
+def test_direct_start_records_deferred_checks(rel: str) -> None:
+    assert "closed with `partial`, not `verified`" in _read(rel)
+
+
+@pytest.mark.parametrize("rel", _GATED_DONE)
+def test_outstanding_check_blocks_closeout(rel: str) -> None:
+    text = _read(rel)
+    for token in (
+        "**Outstanding or failed required checks.**",
+        "stop before closing",
+        "`host_deferred` row",
+        "from the feature worktree root instead",
+        "`--merge` is refused",
+    ):
+        assert token in text, token
+    assert "This step never blocks closeout and never changes an exit code" not in text
