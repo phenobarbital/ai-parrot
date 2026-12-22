@@ -1,7 +1,7 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig, type InternalAxiosRequestConfig } from "axios";
 
 import type { AuthCore } from "./core";
-import { ApiError } from "./errors";
+import { ApiError, isPolicyDenial } from "./errors";
 
 const SENT = Symbol("auth-sent-token");
 const RETRIED = "__parrotAuthRetried";
@@ -102,15 +102,8 @@ export function createAuthHttp(core: AuthCore): AxiosInstance {
 			const config = (error as { config?: RequestWithRetry; response?: { status?: number } }).config;
 			const response = (error as { response?: { status?: number; data?: unknown } }).response;
 			const status = response?.status;
-			const responseCode =
-				response?.data && typeof response.data === "object" && !Array.isArray(response.data)
-					? safeCode((response.data as Record<string, unknown>).code)
-					: undefined;
-			const policyDenied =
-				response?.data &&
-				typeof response.data === "object" &&
-				!Array.isArray(response.data) &&
-				(!!(response.data as Record<string, unknown>).policy || !!responseCode?.startsWith("policy_"));
+			const data = response?.data as Record<string, unknown> | undefined;
+			const policyDenied = isPolicyDenial(data, typeof data?.message === "string" ? data.message : "");
 			if (config && status === 401 && !policyDenied) {
 				const sent = config[SENT];
 				// A late reply for a replaced credential must not discard the newer session.

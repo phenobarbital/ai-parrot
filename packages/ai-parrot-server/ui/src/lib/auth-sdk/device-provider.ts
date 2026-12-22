@@ -46,20 +46,34 @@ function wait(delay: number, signal: AbortSignal): Promise<void> {
 export function createDeviceController(config: ResolvedAuthConfig, profile: DeviceProfile): DeviceController {
 	let tokens: DeviceTokens | null = null;
 	let controller: AbortController | null = null;
-	let refreshController: AbortController | null = null;
 	let refreshFlight: Promise<DeviceTokens> | null = null;
 	let generation = 0;
+	/** Grants replaced by a new pairing, revoked once it succeeds or on sign-out. */
+	let retired: DeviceTokens[] = [];
 
 	function clear(): void {
 		tokens = null;
 	}
 
+	function revoke(grant: DeviceTokens): Promise<unknown> {
+		const revocations: Promise<boolean>[] = [];
+		if (grant.refreshToken) revocations.push(revokeDeviceToken(config, profile, grant.refreshToken, "refresh_token"));
+		revocations.push(revokeDeviceToken(config, profile, grant.accessToken, "access_token"));
+		return Promise.allSettled(revocations);
+	}
+
+	function revokeRetired(): Promise<unknown> {
+		const grants = retired;
+		retired = [];
+		return Promise.allSettled(grants.map(revoke));
+	}
+
 	function cancel(): void {
 		generation += 1;
 		controller?.abort();
-		refreshController?.abort();
 		controller = null;
-		refreshController = null;
+		// An in-flight refresh runs on, so that the grant it rotates can still be revoked.
+		refreshFlight = null;
 	}
 
 	async function start(
@@ -68,6 +82,7 @@ export function createDeviceController(config: ResolvedAuthConfig, profile: Devi
 		signal: AbortSignal,
 	): Promise<DeviceTokens> {
 		cancel();
+		if (tokens) retired.push(tokens);
 		clear();
 		const local = new AbortController();
 		const stop = (): void => local.abort();
@@ -90,6 +105,7 @@ export function createDeviceController(config: ResolvedAuthConfig, profile: Devi
 				if (attempt !== generation || local.signal.aborted) throw new Error("cancelled");
 				if (result.kind === "tokens") {
 					tokens = result.tokens;
+					void revokeRetired();
 					return result.tokens;
 				}
 				if (result.kind === "denied") throw new Error("denied");
@@ -110,23 +126,24 @@ export function createDeviceController(config: ResolvedAuthConfig, profile: Devi
 		const current = tokens;
 		if (!current?.refreshToken) return Promise.reject(new Error("reauthenticate"));
 		const requestGeneration = generation;
-		const local = new AbortController();
-		refreshController = local;
-		refreshFlight = refreshDeviceToken(config, profile, current.refreshToken, local.signal)
+		const flight: Promise<DeviceTokens> = refreshDeviceToken(config, profile, current.refreshToken, new AbortController().signal)
 			.then((next) => {
-				if (generation !== requestGeneration) throw new Error("cancelled");
+				if (generation !== requestGeneration) {
+					void revoke(next);
+					throw new Error("cancelled");
+				}
 				tokens = next;
 				return next;
 			})
 			.catch((error: unknown) => {
-				if (error instanceof Error && error.message === "invalid_grant") clear();
+				if (generation === requestGeneration && error instanceof Error && error.message === "invalid_grant") clear();
 				throw error;
 			})
 			.finally(() => {
-				refreshFlight = null;
-				if (refreshController === local) refreshController = null;
+				if (refreshFlight === flight) refreshFlight = null;
 			});
-		return refreshFlight;
+		refreshFlight = flight;
+		return flight;
 	}
 
 	return {
@@ -136,13 +153,9 @@ export function createDeviceController(config: ResolvedAuthConfig, profile: Devi
 		cancel,
 		async signOut(): Promise<void> {
 			cancel();
-			const current = tokens;
+			if (tokens) retired.push(tokens);
 			clear();
-			if (!current) return;
-			const revocations: Promise<boolean>[] = [];
-			if (current.refreshToken) revocations.push(revokeDeviceToken(config, profile, current.refreshToken, "refresh_token"));
-			revocations.push(revokeDeviceToken(config, profile, current.accessToken, "access_token"));
-			await Promise.allSettled(revocations);
+			await revokeRetired();
 		},
 	};
 }

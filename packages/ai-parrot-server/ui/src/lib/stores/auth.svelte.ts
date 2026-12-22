@@ -155,11 +155,13 @@ async function revokeStoredDevice(marker: DeviceMarker, token: string): Promise<
 function nativeLoginTransport(): {
   base: string;
   credentials: "omit" | "include";
+  allowInsecure: boolean;
 } {
   const base = new URL(config.apiBaseUrl || "/", window.location.origin);
   const sameOrigin = base.origin === window.location.origin;
   return {
     base: base.href,
+    allowInsecure: sameOrigin,
     credentials: sameOrigin || config.apiWithCredentials ? "include" : "omit",
   };
 }
@@ -556,6 +558,8 @@ class AuthStore {
 
   /** Clear the session and route to login, preserving the intended path. */
   handle401(): void {
+    // Revoke the refresh grant only this tab holds before forgetting it.
+    void this.device?.controller.signOut().catch(() => {});
     this._clearSession();
     const current = router.path;
     const next = isInAppPath(current) ? current : config.homePath;

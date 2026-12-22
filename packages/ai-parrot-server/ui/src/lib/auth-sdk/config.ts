@@ -18,9 +18,10 @@ const KNOWN_METHODS: readonly AuthMethod[] = ["basic", "device", "azure", "adfs"
 /** Methods that need the device (C2) profile to work. */
 const C2_METHODS: readonly AuthMethod[] = ["device", "azure", "adfs"];
 const LOOPBACK_HOSTS: readonly string[] = ["localhost", "127.0.0.1", "[::1]"];
+const DISCOVERY_TIMEOUT_MS = 5_000;
 const DEFAULT_DEVICE_SCOPE = "read";
 const DISALLOWED_SCOPE_TOKENS: readonly string[] = ["offline_access"];
-const CLIENT_ID_PATTERN = /^[A-Za-z0-9._~-]{1,200}$/;
+const CLIENT_ID_PATTERN = /^[A-Za-z0-9._~:-]{1,200}$/;
 /** RFC 6749 scope-token characters, separated by single spaces. */
 const SCOPE_PATTERN = /^[\x21\x23-\x5B\x5D-\x7E]+( [\x21\x23-\x5B\x5D-\x7E]+)*$/;
 
@@ -30,7 +31,7 @@ const SCOPE_PATTERN = /^[\x21\x23-\x5B\x5D-\x7E]+( [\x21\x23-\x5B\x5D-\x7E]+)*$/
  *
  * @throws {Error} with message `insecure_base`, `base_userinfo`, `base_query_or_fragment` or `invalid_base`.
  */
-export function normalizeBase(value: string): string {
+export function normalizeBase(value: string, options: { allowInsecure?: boolean } = {}): string {
 	let url: URL;
 	try {
 		url = new URL(value);
@@ -38,7 +39,8 @@ export function normalizeBase(value: string): string {
 		throw new Error("invalid_base");
 	}
 	const secure =
-		url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.includes(url.hostname));
+		url.protocol === "https:" ||
+		(url.protocol === "http:" && (options.allowInsecure === true || LOOPBACK_HOSTS.includes(url.hostname)));
 	if (!secure) throw new Error("insecure_base");
 	if (url.username || url.password) throw new Error("base_userinfo");
 	if (url.search || url.hash || value.includes("?") || value.includes("#")) {
@@ -180,13 +182,19 @@ export async function fetchPublicAuthConfig(
 	} catch {
 		return null;
 	}
+	// Always bounded, so that a hung server falls back to native BasicAuth.
+	const bounded = new AbortController();
+	const abort = (): void => bounded.abort();
+	if (signal?.aborted) abort();
+	signal?.addEventListener("abort", abort, { once: true });
+	const timer = setTimeout(abort, DISCOVERY_TIMEOUT_MS);
 	try {
 		const response = await fetch(`${base}/sdk/auth/v1/config.json`, {
 			method: "GET",
 			credentials: "omit",
 			redirect: "error",
 			headers: { Accept: "application/json" },
-			signal,
+			signal: bounded.signal,
 		});
 		if (!response.ok) return null;
 		const body: unknown = await response.json();
@@ -210,5 +218,8 @@ export async function fetchPublicAuthConfig(
 		};
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", abort);
 	}
 }

@@ -30,7 +30,7 @@
 		type HostConfig,
 	} from './linked';
 	import { querySourceBaseUrl, querySourceHeaders } from '$lib/api/querysource';
-	import { getAuthHeaders } from '$lib/api/auth-headers';
+	import { freshAuthHeaders, getAuthHeaders } from '$lib/api/auth-headers';
 	import { config } from '$lib/config';
 
 	let {
@@ -202,7 +202,7 @@
 		try {
 			res = await fetch(`${config.apiBaseUrl}/api/v1/ui/surfaces/${persistedSurfaceId}/refresh`, {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+				headers: { 'Content-Type': 'application/json', ...(await freshAuthHeaders()) },
 				// Always re-send the live overrides: /refresh params are not persisted (spec §7 gotcha).
 				body: JSON.stringify({ params: currentParams(laneProxy) }),
 			});

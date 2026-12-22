@@ -8,6 +8,7 @@
  * publishes a token: it renders the state it is given and reports user actions through onAction.
  * Every server- or user-supplied string is written with textContent; the markup is static.
  */
+import { preferredFactor } from "./password-client";
 import css from "./panel.css?inline";
 import type { AuthMethod, AuthPanel, AuthPanelAction, AuthPanelState, MfaChallenge } from "./types";
 
@@ -98,12 +99,6 @@ const isKnownMethod = (value: string): value is AuthMethod =>
 	Object.prototype.hasOwnProperty.call(COPY.methods, value);
 
 /** The app's rule: e-mail when preferred or the only primary factor, else TOTP; backup is the fallback. */
-function firstProvider(preferred: string | null, offered: MfaProvider[]): MfaProvider {
-	const primary: MfaProvider =
-		preferred === "email" || (!offered.includes("totp") && offered.includes("email")) ? "email" : "totp";
-	return offered.includes(primary) ? primary : offered[0];
-}
-
 /** The verification page must be HTTPS (HTTP only on loopback, for development) and carry no userinfo. */
 function safeLink(value: string): string | null {
 	try {
@@ -403,9 +398,9 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 		if (offered.length === 0) return false;
 		if (challengeId !== challenge.challenge) {
 			challengeId = challenge.challenge;
-			provider = firstProvider(challenge.preferred, offered);
+			provider = preferredFactor(challenge.preferred, offered) ?? "totp";
 		} else if (!offered.includes(provider)) {
-			provider = firstProvider(challenge.preferred, offered);
+			provider = preferredFactor(challenge.preferred, offered) ?? "totp";
 		}
 		refreshCodeForm();
 		return true;

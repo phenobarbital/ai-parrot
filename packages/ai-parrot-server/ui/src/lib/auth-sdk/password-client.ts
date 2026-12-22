@@ -37,7 +37,7 @@ const refused = (reason: RefusalReason, attemptsRemaining?: number): LoginOutcom
  * redirects map to `redirect` (never followed). The body is parsed only to a JSON object and never logged.
  */
 async function send(transport: LoginTransport, path: string, init: RequestInit): Promise<Sent> {
-	const base = normalizeBase(transport.base);
+	const base = normalizeBase(transport.base, { allowInsecure: transport.allowInsecure });
 	const signal = transport.signal;
 	if (signal?.aborted) return { refused: "cancelled" };
 	const fetchImpl = transport.fetchImpl ?? fetch;
@@ -152,7 +152,7 @@ export async function loginWithPassword(
 		const preferred = typeof body.preferred === "string" && providers.includes(body.preferred) ? body.preferred : null;
 		return {
 			kind: "mfa",
-			challenge: { challenge, providers, preferred, expiresAt: Date.now() + expiresIn * 1000 },
+			challenge: { challenge, providers, preferred, username, expiresAt: Date.now() + expiresIn * 1000 },
 		};
 	}
 	if (reply.status === 429) return refused("rate_limited");
@@ -161,6 +161,12 @@ export async function loginWithPassword(
 	if (error === "mfa_unavailable" || reply.status === 503) return refused("mfa_unavailable");
 	if (reply.status === 401 || reply.status === 403) return refused("bad_credentials");
 	return refused("unknown");
+}
+
+/** The factor to show first: the server's preference, then authenticator app, then e-mail. */
+export function preferredFactor<T extends string>(preferred: string | null, offered: readonly T[]): T | undefined {
+	const order = [preferred, "totp", "email"];
+	return (order.find((item) => offered.includes(item as T)) as T | undefined) ?? offered[0];
 }
 
 /** True when the challenge has no remaining lifetime on the device clock. */
@@ -193,7 +199,7 @@ export async function verifyMfa(
 		json({ challenge: challenge.challenge, provider, code }),
 	);
 	if ("refused" in sent) return refused(sent.refused);
-	if (sent.reply.ok) return sessionFrom(sent.reply.body, "") ?? refused("unknown");
+	if (sent.reply.ok) return sessionFrom(sent.reply.body, challenge.username ?? "") ?? refused("unknown");
 	return mfaRefusal(sent.reply);
 }
 
@@ -223,7 +229,7 @@ export async function resendMfaCode(transport: LoginTransport, challenge: MfaCha
 export async function logoutPassword(transport: LoginTransport, token: string): Promise<boolean> {
 	let base: string;
 	try {
-		base = normalizeBase(transport.base);
+		base = normalizeBase(transport.base, { allowInsecure: transport.allowInsecure });
 	} catch {
 		return false;
 	}

@@ -515,6 +515,9 @@ class _AuthFixture:
             return _json(403, {"code": "agent_forbidden"})
         if agent != _AGENT:
             return _json(404, {"code": "agent_not_found"})
+        if body.get("stream"):
+            # Buffered on purpose: the test's request proxy delivers a response in one piece.
+            return web.Response(body=f"echo:\n{query}\n".encode(), content_type="application/x-ndjson")
         return _json(200, {"output": f"echo:{query}", "agent": agent})
 
     # -- OAuth2 device grant and simulated upstream identity ----------------
@@ -793,6 +796,25 @@ async def test_auth_sdk_local_and_embedded() -> None:
                 catch (error) { return [error.code, error.status]; }
             }""")
             assert denied == ["agent_forbidden", 403], denied
+
+            # AgentTalk as a stream through the SDK client: same bearer, same policy.
+            streamed = await page.evaluate("""async () => {
+                const auth = window.ParrotAuth;
+                const base = (await auth.ready()).agent.api_base;
+                const call = (agent) => auth.http.post("/api/v1/agents/chat/" + agent,
+                    { query: "Stream it", stream: true },
+                    { baseURL: base, adapter: "fetch", responseType: "stream" });
+                const reader = (await call("e2e-agent")).data.getReader();
+                const decoder = new TextDecoder();
+                let text = "";
+                for (let part = await reader.read(); !part.done; part = await reader.read()) {
+                    text += decoder.decode(part.value, { stream: true });
+                }
+                const refused = await call("restricted-agent").then(() => 200, (error) => error.status);
+                return [text, refused];
+            }""")
+            assert streamed == ["echo:\nStream it\n", 403], streamed
+            assert fixture.agent_calls[-2]["authorized"] is True
 
             # Sign out revokes the session on the server.
             await page.click("#signout")

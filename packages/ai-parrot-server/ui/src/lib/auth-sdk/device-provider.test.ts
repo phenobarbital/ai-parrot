@@ -128,3 +128,54 @@ describe("Device provider", () => {
 		expect(mocks.requestDeviceCode).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("Device grant disposal", () => {
+	const grant = (name: string, refreshToken: string | null = `${name}-refresh`) => ({
+		accessToken: name,
+		refreshToken,
+		expiresAt: Date.now() + 60_000,
+	});
+	const revoked = (): string[] => mocks.revokeDeviceToken.mock.calls.map((call) => call[2] as string);
+
+	async function pair(controller: ReturnType<typeof createDeviceController>, tokens: ReturnType<typeof grant>) {
+		mocks.createPkce.mockResolvedValue({ verifier: "v", challenge: "c" });
+		mocks.requestDeviceCode.mockResolvedValue({ ...pairing, expiresAt: Date.now() + 60_000, intervalMs: 1 });
+		mocks.pollDeviceToken.mockResolvedValue({ kind: "tokens", tokens });
+		await controller.start("device", vi.fn(), new AbortController().signal);
+	}
+
+	it("revokes a replaced grant once the new pairing succeeds", async () => {
+		mocks.revokeDeviceToken.mockReset().mockResolvedValue(true);
+		const controller = createDeviceController(config, profile);
+		await pair(controller, grant("first"));
+		expect(revoked()).toEqual([]);
+		await pair(controller, grant("second"));
+		expect(revoked()).toEqual(["first-refresh", "first"]);
+	});
+
+	it("revokes a grant rotated after cancel and frees the refresh slot", async () => {
+		mocks.revokeDeviceToken.mockReset().mockResolvedValue(true);
+		const controller = createDeviceController(config, profile);
+		await pair(controller, grant("old"));
+		const late = deferred<ReturnType<typeof grant>>();
+		mocks.refreshDeviceToken.mockReset().mockReturnValueOnce(late.promise).mockResolvedValueOnce(grant("next"));
+		const stale = controller.refresh();
+		controller.cancel();
+		await expect(controller.refresh()).resolves.toMatchObject({ accessToken: "next" });
+		late.resolve(grant("orphan"));
+		await expect(stale).rejects.toThrow("cancelled");
+		expect(revoked()).toEqual(["orphan-refresh", "orphan"]);
+		expect(controller.current()?.accessToken).toBe("next");
+	});
+
+	it("is renewable only while it holds a refresh grant", async () => {
+		mocks.createPkce.mockResolvedValue({ verifier: "v", challenge: "c" });
+		mocks.requestDeviceCode.mockResolvedValue({ ...pairing, expiresAt: Date.now() + 60_000, intervalMs: 1 });
+		for (const [refreshToken, expected] of [[null, false], ["r", true]] as const) {
+			mocks.pollDeviceToken.mockResolvedValue({ kind: "tokens", tokens: grant("a", refreshToken) });
+			const provider = createDeviceProvider(config, profile);
+			await provider.start({ method: "device", signal: new AbortController().signal, render: vi.fn(), publish: vi.fn() } as never);
+			expect(provider.renewable?.()).toBe(expected);
+		}
+	});
+});

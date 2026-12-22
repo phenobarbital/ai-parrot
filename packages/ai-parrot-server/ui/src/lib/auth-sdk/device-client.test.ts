@@ -68,7 +68,7 @@ describe("Device client", () => {
 		for (const method of ["device", "azure", "adfs"] as const) {
 			const url = new URL(deviceVerificationUrl(config, pairing, method));
 			expect(url.origin).toBe("https://login.example.test");
-			expect(url.pathname).toBe("/login");
+			expect(url.pathname).toBe("/base/login");
 			expect(url.toString()).not.toContain(pairing.deviceCode);
 			expect(url.searchParams.get("user_code")).toBe("PUBLIC-CODE");
 		}

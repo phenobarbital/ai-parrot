@@ -6,7 +6,8 @@ import type { MfaChallenge } from "$lib/auth-sdk/types";
 import { router } from "$lib/router.svelte";
 import { authStore } from "$lib/stores/auth.svelte";
 
-import Login, { approvalUrl, parseDeviceApproval } from "./Login.svelte";
+import Login from "./Login.svelte";
+import { approvalUrl, parseDeviceApproval } from "$lib/auth-sdk/device-approval";
 
 describe("Login", () => {
   beforeEach(() => {

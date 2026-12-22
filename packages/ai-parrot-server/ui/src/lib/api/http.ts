@@ -21,6 +21,7 @@
  */
 import axios, { type AxiosInstance } from "axios";
 
+import { isPolicyDenial } from "$lib/auth-sdk/errors";
 import { config } from "$lib/config";
 import { authStore } from "$lib/stores/auth.svelte";
 
@@ -146,7 +147,7 @@ function registerInterceptors(instance: AxiosInstance): void {
             // Policy denials come back as 401 but are authorization failures,
             // not session failures — surface the message instead of forcing
             // a re-login.
-            if (/policy/i.test(bodyMsg) || /policy/i.test(statusText)) {
+            if (isPolicyDenial(error.response.data, bodyMsg, statusText)) {
               const msg = bodyMsg !== "HTTP 401" ? bodyMsg : statusText || "Access denied";
               throw new ApiError(msg, "auth", 401, safeRaw(error));
             }

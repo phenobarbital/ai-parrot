@@ -379,8 +379,10 @@ _NAV_UPSTREAM_BACKENDS: dict[str, str] = {"azure": "AzureAuth", "adfs": "ADFSAut
 
 _AUTH_SDK_DEFAULT_SCOPE = "read"
 _AUTH_SDK_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9_.:\-]{1,256}")
+_CLIENT_ID_RE = re.compile(r"[A-Za-z0-9._~:\-]{1,200}")
 _SCOPE_TOKEN_RE = re.compile(r"[A-Za-z0-9_:.\-]{1,128}")
+
+_insecure_request_warned = False
 
 _T = TypeVar("_T")
 
@@ -481,12 +483,28 @@ def _auth_sdk_login_base(request: web.Request) -> tuple[str | None, bool]:
     """
     raw = (config.get("PARROT_AUTH_LOGIN_BASE", fallback="") or "").strip()
     if not raw:
-        return None, _request_is_secure(request)
+        secure = _request_is_secure(request)
+        if not secure:
+            _warn_insecure_request(request)
+        return None, secure
     try:
         return _normalize_login_base(raw), True
     except ValueError as exc:
         logger.warning("Ignoring PARROT_AUTH_LOGIN_BASE: %s; standalone device sign-in disabled.", exc)
         return None, False
+
+
+def _warn_insecure_request(request: web.Request) -> None:
+    """Say once why device sign-in is missing, typically behind a TLS-terminating proxy."""
+    global _insecure_request_warned  # noqa: PLW0603 - one warning per process
+    if _insecure_request_warned:
+        return
+    _insecure_request_warned = True
+    logger.warning(
+        "Auth SDK config: request for %s is not HTTPS, so device sign-in is disabled. "
+        "Behind a TLS-terminating proxy set PARROT_AUTH_LOGIN_BASE.",
+        request.url.host,
+    )
 
 
 def _normalize_client_id(raw: str) -> str | None:
@@ -500,14 +518,14 @@ def _normalize_client_id(raw: str) -> str | None:
     return value
 
 
-def _normalize_scope(raw: str, *, forbid_offline_access: bool) -> str | None:
+def _normalize_scope(raw: str) -> str | None:
     """Return a space-separated, de-duplicated scope string, or ``None`` when invalid."""
     tokens = (raw or "").split()
     if not tokens or not all(_SCOPE_TOKEN_RE.fullmatch(token) for token in tokens):
         logger.warning("Auth SDK config: device scope is empty or malformed; device profile disabled.")
         return None
-    if forbid_offline_access and "offline_access" in tokens:
-        logger.warning("Auth SDK config: offline_access is not allowed for the standalone device profile.")
+    if "offline_access" in tokens:
+        logger.warning("Auth SDK config: offline_access is not allowed for a public device profile.")
         return None
     return " ".join(dict.fromkeys(tokens))
 
@@ -517,10 +535,7 @@ def _standalone_device_profile(app: web.Application, secure_base: bool) -> dict[
     client_id = _normalize_client_id(config.get("PARROT_AUTH_DEVICE_CLIENT_ID", fallback=""))
     if client_id is None or not secure_base or not _device_route_registered(app):
         return None
-    scope = _normalize_scope(
-        config.get("PARROT_AUTH_DEVICE_SCOPE", fallback="") or _AUTH_SDK_DEFAULT_SCOPE,
-        forbid_offline_access=True,
-    )
+    scope = _normalize_scope(config.get("PARROT_AUTH_DEVICE_SCOPE", fallback="") or _AUTH_SDK_DEFAULT_SCOPE)
     if scope is None:
         return None
     return {"clientId": client_id, "scope": scope}
@@ -531,10 +546,7 @@ def _native_device_profile(app: web.Application, secure_base: bool) -> dict[str,
     client_id = _normalize_client_id(config.get("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", fallback=""))
     if client_id is None or not secure_base or not _device_route_registered(app):
         return None
-    scope = _normalize_scope(
-        config.get("PARROT_AUTH_NATIVE_DEVICE_SCOPE", fallback="") or _AUTH_SDK_DEFAULT_SCOPE,
-        forbid_offline_access=False,
-    )
+    scope = _normalize_scope(config.get("PARROT_AUTH_NATIVE_DEVICE_SCOPE", fallback="") or _AUTH_SDK_DEFAULT_SCOPE)
     if scope is None:
         return None
     return {"clientId": client_id, "scope": scope}

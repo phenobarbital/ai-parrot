@@ -98,8 +98,12 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 		if (!building) {
 			// An invalid configuration throws here and stays open to configure().
 			const explicit = resolveAuthConfig(options);
+			if (!needsDiscovery(options)) {
+				const core = build(explicit);
+				started = true;
+				return use(core);
+			}
 			started = true;
-			if (!needsDiscovery(options)) return use(build(explicit));
 			building = discoverConfig(options, explicit)
 				.then(build)
 				.catch((error: unknown) => {

@@ -49,3 +49,10 @@ export class ApiError extends Error {
 		this.raw = safeRaw(raw);
 	}
 }
+
+/** A 401 that is an authorization refusal by policy, not an expired session. */
+export function isPolicyDenial(data: unknown, ...messages: string[]): boolean {
+	const body = data && typeof data === "object" && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
+	const code = typeof body.code === "string" ? body.code : "";
+	return !!body.policy || code.startsWith("policy_") || messages.some((message) => /policy/i.test(message));
+}

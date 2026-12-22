@@ -8,51 +8,13 @@
   instead of the source's DaisyUI classes, since DaisyUI was not vendored
   by TASK-2525.
 -->
-<script module lang="ts">
-  import type { AuthMethod, ResolvedAuthConfig } from "$lib/auth-sdk/types";
-
-  /** The verification context of the approval tab: a public user code and, optionally, a provider. */
-  export interface DeviceApproval {
-    userCode: string;
-    provider: "azure" | "adfs" | null;
-  }
-
-  const USER_CODE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,30}[A-Za-z0-9])?$/;
-
-  /**
-   * Parse a single public user code and optional enabled provider. Duplicates and invalid values are
-   * refused; every other parameter is ignored, so the query can never choose a destination.
-   */
-  export function parseDeviceApproval(search: string, methods: AuthMethod[]): DeviceApproval | null {
-    const params = new URLSearchParams(search);
-    const codes = params.getAll("user_code");
-    const providers = params.getAll("provider");
-    if (codes.length !== 1 || providers.length > 1 || !USER_CODE.test(codes[0])) return null;
-    if (providers.length === 0) return { userCode: codes[0], provider: null };
-    const provider = providers[0];
-    if ((provider !== "azure" && provider !== "adfs") || !methods.includes(provider)) return null;
-    return { userCode: codes[0], provider };
-  }
-
-  /** Fixed auth-origin continuation; upstream session and consent remain authoritative. */
-  export function approvalUrl(config: ResolvedAuthConfig, approval: DeviceApproval): URL {
-    if (approval.provider) {
-      const url = new URL(`${config.authBase}/oauth2/login`);
-      url.searchParams.set("provider", approval.provider);
-      url.searchParams.set("device_user_code", approval.userCode);
-      return url;
-    }
-    const url = new URL(`${config.authBase}/oauth2/device`);
-    url.searchParams.set("user_code", approval.userCode);
-    return url;
-  }
-</script>
-
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import axios from "axios";
 
   import { config } from "$lib/config";
+  import type { ResolvedAuthConfig } from "$lib/auth-sdk/types";
+  import { approvalUrl, parseDeviceApproval } from "$lib/auth-sdk/device-approval";
   import { fetchPublicAuthConfig, resolveAuthConfig } from "$lib/auth-sdk/config";
   import type { DeviceTokens } from "$lib/auth-sdk/device-client";
   import type { DeviceController } from "$lib/auth-sdk/device-provider";

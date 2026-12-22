@@ -91,6 +91,7 @@ describe("Password client", () => {
 				challenge: CHALLENGE,
 				providers: ["totp", "backup"],
 				preferred: "totp",
+				username: "jdoe",
 				expiresAt: NOW + CHALLENGE_TTL_S * 1000,
 			},
 		});
@@ -289,5 +290,22 @@ describe("Password client", () => {
 		const pendingLogout = logoutPassword(transportFor(hang), SESSION_TOKEN);
 		await vi.advanceTimersByTimeAsync(5_000);
 		expect(await pendingLogout).toBe(false);
+	});
+});
+
+describe("Password client account name and transport", () => {
+	it("keeps the password step's username on the session MFA produces", async () => {
+		const fetchMock = fakeFetch(() => json(200, { token: SESSION_TOKEN, expires_in: 60 }));
+		const outcome = await verifyMfa(transportFor(fetchMock), offeredChallenge({ username: "jdoe" }), "totp", "123456");
+		expect(outcome).toMatchObject({ kind: "session", envelope: { username: "jdoe" } });
+	});
+
+	it("refuses plain HTTP unless the caller marks its own origin", async () => {
+		const fetchMock = fakeFetch(() => json(200, { token: SESSION_TOKEN }));
+		const transport = transportFor(fetchMock, { base: "http://parrot.lan:8080" });
+		await expect(loginWithPassword(transport, "jdoe", "pa55")).rejects.toThrow("insecure_base");
+		expect(fetchMock).not.toHaveBeenCalled();
+		const outcome = await loginWithPassword({ ...transport, allowInsecure: true }, "jdoe", "pa55");
+		expect(outcome.kind).toBe("session");
 	});
 });

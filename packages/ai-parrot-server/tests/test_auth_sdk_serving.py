@@ -255,6 +255,24 @@ class TestConfigDocument:
         body = await _get_config(aiohttp_client, app)
         assert body["standaloneDevice"] is None
 
+    async def test_offline_access_rejected_for_native_scope(self, fake_dist, aiohttp_client, monkeypatch):
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_SCOPE", "read offline_access")
+        app = _make_app(device_route=True)
+        serving.setup_auth_sdk(app)
+        body = await _get_config(aiohttp_client, app)
+        assert body["nativeDevice"] is None
+
+    @pytest.mark.parametrize(("client_id", "published"), [("tenant:client~1", True), ("c" * 201, False)])
+    async def test_client_id_rule_matches_the_sdk(
+        self, fake_dist, aiohttp_client, monkeypatch, client_id, published
+    ):
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", client_id)
+        app = _make_app(device_route=True)
+        serving.setup_auth_sdk(app)
+        body = await _get_config(aiohttp_client, app)
+        assert (body["nativeDevice"] is not None) is published
+
     async def test_scope_is_normalised_and_defaulted(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
         monkeypatch.setenv("PARROT_AUTH_DEVICE_SCOPE", "  read   profile read ")

@@ -98,7 +98,7 @@ create clients, widen grants, or mutate production data at startup.
 | Setting | Purpose |
 |---|---|
 | `PARROT_AUTH_LOGIN_BASE` | Optional trusted origin for device verification links. It must be an HTTPS origin (or loopback HTTP) with no path, credentials, query, or fragment. |
-| `PARROT_AUTH_DEVICE_CLIENT_ID` / `PARROT_AUTH_DEVICE_SCOPE` | Public standalone C2 client and scope. An empty or invalid client/profile disables standalone C2; `offline_access` is not accepted for this profile. |
+| `PARROT_AUTH_DEVICE_CLIENT_ID` / `PARROT_AUTH_DEVICE_SCOPE` | Public standalone C2 client and scope. An empty or invalid client/profile disables standalone C2; `offline_access` is not accepted by either device profile; client IDs are up to 200 of `A-Za-z0-9._~:-`. |
 | `PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID` / `PARROT_AUTH_NATIVE_DEVICE_SCOPE` | Separate public client/profile that enables native Admin UI device initiation. |
 | `OAUTH_UPSTREAM_IDP_BACKENDS` | Existing navigator-auth upstream service names. `azure` and `adfs` are advertised only when configured here, installed as corresponding backends, and at least one device profile (standalone or native) is available. |
 

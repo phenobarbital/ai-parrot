@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { preferredFactor } from "$lib/auth-sdk/password-client";
   import { tick, untrack } from "svelte";
 
   import type { MfaChallenge } from "$lib/auth-sdk/types";
@@ -42,12 +43,7 @@
   );
 
   function chooseInitialProvider(): MfaProvider {
-    if (challenge.preferred && offered.includes(challenge.preferred as MfaProvider)) {
-      return challenge.preferred as MfaProvider;
-    }
-    if (offered.includes("totp")) return "totp";
-    if (offered.includes("email")) return "email";
-    return offered[0] ?? "totp";
+    return preferredFactor(challenge.preferred, offered) ?? "totp";
   }
 
   function focusCode(): void {

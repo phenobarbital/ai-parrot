@@ -1015,6 +1015,8 @@ class ValidationSupervisor:
                         log_path,
                         f"# $ {shlex.join(invocation.argv)} (distribution={invocation.distribution})\n",
                     )
+                    # The header is ours: the adapter must only see what the runner printed.
+                    log_offset = await asyncio.to_thread(lambda: log_path.stat().st_size)
                     owned_process = await asyncio.create_subprocess_exec(
                         *sandboxed_argv,
                         cwd=worktree / invocation.cwd,

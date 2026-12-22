@@ -143,6 +143,7 @@ describe("AuthStore", () => {
         challenge: "challenge-1",
         providers: ["totp", "email"],
         preferred: "totp",
+        username: "alice",
         expiresAt: NOW + 300_000,
       },
     });

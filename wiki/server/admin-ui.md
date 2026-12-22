@@ -549,3 +549,9 @@ needed them unconditionally — see the FEAT-476 task history
 (`sdd/tasks/completed/TASK-2594-*.md` through `TASK-2597-*.md`) for the
 full list and rationale if a diff shows an unexpected file already
 present.
+
+## Password sign-in over plain HTTP
+
+The admin UI accepts password and MFA sign-in over plain HTTP only against its **own origin**, as it did
+before the shared auth client. A configured API on another origin, and every use of the standalone SDK,
+still require HTTPS (or HTTP on loopback). Serve the UI over HTTPS wherever it is reachable from a network.

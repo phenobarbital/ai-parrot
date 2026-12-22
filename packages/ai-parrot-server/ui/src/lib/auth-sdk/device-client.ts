@@ -217,6 +217,14 @@ export async function revokeDeviceToken(
 	}
 }
 
+/** navigator-auth's federated entry for a pending device transaction. */
+export function federatedLoginUrl(authBase: string, provider: "azure" | "adfs", userCode: string): URL {
+	const url = new URL(`${authBase}/oauth2/login`);
+	url.searchParams.set("provider", provider);
+	url.searchParams.set("device_user_code", userCode);
+	return url;
+}
+
 /** Build the fixed trusted verification route without placing the private device code in a URL. */
 export function deviceVerificationUrl(
 	config: ResolvedAuthConfig,
@@ -244,12 +252,10 @@ export function deviceVerificationUrl(
 	// A shared origin reaches navigator-auth's federated entry directly; a separate
 	// verification host only serves its own /login, which carries the provider on.
 	if (method !== "device" && login.origin === new URL(config.authBase).origin) {
-		const direct = new URL(`${config.authBase}/oauth2/login`);
-		direct.searchParams.set("provider", method);
-		direct.searchParams.set("device_user_code", pairing.userCode);
-		return direct.toString();
+		return federatedLoginUrl(config.authBase, method, pairing.userCode).toString();
 	}
-	const url = new URL("/login", login.origin);
+	// Appended, not resolved: the base may carry a deployment path prefix.
+	const url = new URL(`${login.href.replace(/\/+$/, "")}/login`);
 	url.searchParams.set("user_code", pairing.userCode);
 	if (method !== "device") url.searchParams.set("provider", method);
 	return url.toString();

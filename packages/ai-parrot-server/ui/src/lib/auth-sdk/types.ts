@@ -64,6 +64,8 @@ export interface MfaChallenge {
 	challenge: string;
 	providers: string[];
 	preferred: string | null;
+	/** Account name of the password step, kept for the session that MFA produces. */
+	username?: string;
 	/** Epoch milliseconds on the device clock; fixed when the challenge is issued and never extended. */
 	expiresAt: number;
 }
@@ -96,6 +98,8 @@ export interface LoginTransport {
 	credentials: "omit" | "include";
 	fetchImpl?: typeof fetch;
 	signal?: AbortSignal;
+	/** Accept plain HTTP: only for an application calling its own origin. */
+	allowInsecure?: boolean;
 }
 
 export type AuthPanelAction =
