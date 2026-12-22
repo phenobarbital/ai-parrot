@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1070 - Standalone AgentTalk Infographic Panel
 **Spec**: `sdd/specs/agenttalk-standalone-infographic.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-6739
@@ -129,3 +129,19 @@ describe("standalone infographic dashboard", () => {
 ## Test Specification
 
 Run the example’s own callbacks in the deterministic dashboard test. Record browser smoke results for keyboard and narrow viewport, interactive chart, isolated host DOM and actual HTML download. Live-provider verification requires a configured deployment.
+
+## Completion Note
+
+- Task: TASK-6740
+- Feature: agenttalk-standalone-infographic
+- Implementation SHA: 633dd97206c1551b5139d527b20372c44c24afdd
+- Closed at (UTC): 2026-12-22T03:52:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| browser_smoke | Headless Chromium with faked endpoints reported by the first coder attempt; live agent not tested |
+| contract_corrections | ?raw import replaced by node:fs readFileSync; vitest -t filter removed from Validation Commands (issue:b8b642198c0c) |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 4 over two executions (recovery adopt) · Duration: n/a · Tokens: n/a |
