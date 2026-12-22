@@ -79,7 +79,7 @@ Quedan para otras propuestas la eliminación de asociaciones, la publicación gl
 
 ## 5. Decisión de alcance
 
-**Resuelta.** Ante la pregunta sobre fuentes del namespace público, el usuario respondió «aceptar namespace publico». Aplican la autorización explícita por fuente y el alcance del agente y tenant de destino. El tratamiento de homónimos mediante selector es una decisión de diseño propuesta para revisión.
+**Resuelta.** Ante la pregunta sobre fuentes del namespace público, el usuario respondió «aceptar namespace publico». Aplican la autorización explícita por fuente y el alcance del agente y tenant de destino. El usuario aprobó la regla para homónimos: si el slug sin namespace tiene dos candidatos autorizados, el PATCH devuelve `409 Conflict` sin modificar el catálogo. El cliente puede reintentar indicando `public` o `tenant`.
 
 ## 6. Siguiente paso
 

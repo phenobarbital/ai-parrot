@@ -167,7 +167,12 @@
     "deferred": [
       "Borrado, publicación global, SQL libre e interfaz de administración."
     ],
-    "namespace_resolution": "Admitir public con permiso explícito, resolver identidades visibles sin ejecutar la query y exigir selector ante dos homónimos autorizados. La asociación queda limitada al tenant y agente de destino."
+    "namespace_resolution": "Admitir public con permiso explícito, resolver identidades visibles sin ejecutar la query y exigir selector ante dos homónimos autorizados. La asociación queda limitada al tenant y agente de destino.",
+    "namespace_disambiguation_decision": {
+      "status": "accepted",
+      "user_answer": "correcto en la decisión de diseño",
+      "behavior": "Ante dos candidatos autorizados para un slug sin namespace, devolver 409 Conflict sin escribir. Aceptar el reintento con public o tenant explícito."
+    }
   },
   "confidence_map": [
     {
