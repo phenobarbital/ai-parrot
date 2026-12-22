@@ -36,14 +36,14 @@
       "feature": "fixgroup-cff9057403a4",
       "feature_id": "FEAT-1080",
       "spec": "sdd/specs/fixgroup-cff9057403a4.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Owns the Vitest adapter and its temporary-worktree tests.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-22T17:20:00+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6753-partial-vitest-install.md"
     }
