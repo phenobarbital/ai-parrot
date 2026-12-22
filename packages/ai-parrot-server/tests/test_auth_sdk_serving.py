@@ -28,9 +28,14 @@ BUNDLE_BODY = "/* parrot-auth fixture */ window.ParrotAuth = {};"
 
 @pytest.fixture(autouse=True)
 def clean_sdk_env(monkeypatch):
-    """Start every test from unset SDK settings (navconfig reads the environment)."""
+    """Start every test from unset SDK settings, whatever the developer's ``env/.env`` holds.
+
+    navconfig answers from its in-memory copy of ``.env`` before the environment, so the keys
+    leave both; monkeypatch restores them.
+    """
     for key in SDK_ENV_KEYS:
         monkeypatch.delenv(key, raising=False)
+        monkeypatch.delitem(serving.config._mapping_, key, raising=False)
 
 
 @pytest.fixture
