@@ -98,6 +98,7 @@ CASES = [
     ),
 ]
 
+
 class _RecordingConnection:
     """Record the statements asyncdb's pg driver sends."""
 
