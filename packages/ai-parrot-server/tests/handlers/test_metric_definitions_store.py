@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
 import pytest
+from asyncpg.exceptions import QueryCanceledError
 from parrot.conf import default_dsn
 from parrot.handlers.models import metric_definitions as m
 from parrot.handlers.scope import RequestScope
@@ -89,6 +91,54 @@ class _FakeAsyncDB:
         return _FakeConnCtx(self._conn)
 
 
+class _SignalNativeConnection:
+    """Native execute operation used to exercise wrapper signal suppression."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.started = asyncio.Event()
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+        return "OK"
+
+
+class _SignalConnection:
+    def __init__(self, native: _SignalNativeConnection) -> None:
+        self.native = native
+        self.released = False
+
+    def get_connection(self) -> _SignalNativeConnection:
+        return self.native
+
+    async def output(self, result: Any, error: Any) -> list[Any]:
+        return [result, error]
+
+    async def execute(self, sql: str, *args: Any) -> list[Any]:
+        try:
+            return [await self.native.execute(sql, *args), None]
+        finally:
+            return [None, None]
+
+    async def __aenter__(self) -> _SignalConnection:
+        return self
+
+    async def __aexit__(self, *exc_info: Any) -> bool:
+        self.released = True
+        return False
+
+
+class _SignalAsyncDB:
+    def __init__(self, conn: _SignalConnection) -> None:
+        self.conn = conn
+
+    async def connection(self) -> _SignalConnection:
+        return self.conn
+
+
 def _store(conn: _FakeConn) -> m.PgMetricDefinitionStore:
     store = m.PgMetricDefinitionStore(dsn="postgres://fake")
     store._get_db = lambda: _FakeAsyncDB(conn)  # type: ignore[method-assign]
@@ -169,6 +219,42 @@ async def test_list_visible_predicate_per_scope() -> None:
     assert ids == {"g_public", "t_tenant", "t_private_own", "t_private_other"}
     ids = {d.id for d in await store.list_visible(_scope(tenant=None))}
     assert ids == {"g_public"}
+
+
+async def test_ensure_schema_propagates_cancellation_and_releases_connection() -> None:
+    native = _SignalNativeConnection()
+    conn = _SignalConnection(native)
+    store = m.PgMetricDefinitionStore(dsn="postgres://fake")
+    store._get_db = lambda: _SignalAsyncDB(conn)  # type: ignore[method-assign]
+    task = asyncio.create_task(store.ensure_schema())
+
+    await native.started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert conn.released is True
+    assert store._schema_ensured is False
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (QueryCanceledError("statement timeout"), QueryCanceledError),
+        (ValueError("ordinary failure"), RuntimeError),
+    ],
+)
+async def test_ensure_schema_preserves_timeout_and_ordinary_error_contracts(
+    error: BaseException, expected: type[BaseException]
+) -> None:
+    conn = _SignalConnection(_SignalNativeConnection(error))
+    store = m.PgMetricDefinitionStore(dsn="postgres://fake")
+    store._get_db = lambda: _SignalAsyncDB(conn)  # type: ignore[method-assign]
+
+    with pytest.raises(expected):
+        await store.ensure_schema()
+    assert conn.released is True
+    assert store._schema_ensured is False
 
 
 @pytest.mark.skipif(not DSN, reason="parrot.conf.default_dsn is not configured")

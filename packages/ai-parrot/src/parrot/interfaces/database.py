@@ -10,11 +10,86 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 from asyncdb import AsyncDB  # asyncdb[default] is in core deps
+from asyncpg.exceptions import (
+    DuplicateTableError,
+    InvalidSQLStatementNameError,
+    PostgresError,
+    PostgresSyntaxError,
+    QueryCanceledError,
+    UndefinedColumnError,
+    UndefinedTableError,
+)
 from navconfig.logging import logging
 from parrot._imports import lazy_import  # noqa: F401 — available for lazy querysource/bigquery imports
 
 
 logger = logging.getLogger("DBInterface")
+
+
+def _postgres_native_connection(conn: Any) -> Any | None:
+    """Return the native connection owned by an acquired asyncdb pg wrapper."""
+    get_connection = getattr(conn, "get_connection", None)
+    return get_connection() if callable(get_connection) else None
+
+
+async def _postgres_output(conn: Any, result: Any, error: Any) -> Any:
+    """Serialize a native result with the acquired wrapper's configured format."""
+    output = getattr(conn, "output", None)
+    if callable(output):
+        return await output(result, error)
+    return [result, error]
+
+
+async def postgres_execute(conn: Any, sentence: str, *args: Any, **kwargs: Any) -> Any:
+    """Execute on an acquired pg connection without suppressing cancellation signals.
+
+    The installed asyncdb pg wrapper returns from ``finally`` and can therefore
+    suppress both task cancellation and PostgreSQL ``QueryCanceledError``.  Its
+    native asyncpg connection does not.  Running on that same connection keeps
+    the active transaction and registered codecs, while routing the result back
+    through ``conn.output`` preserves the wrapper's configured result shape.
+
+    Fakes and non-pg-compatible wrappers without ``get_connection`` retain the
+    existing ``conn.execute`` path.
+    """
+    native = _postgres_native_connection(conn)
+    if native is None:
+        return await conn.execute(sentence, *args, **kwargs)
+
+    try:
+        result = await native.execute(sentence, *args, **kwargs)
+    except QueryCanceledError:
+        raise
+    except (InvalidSQLStatementNameError, PostgresSyntaxError, UndefinedColumnError, UndefinedTableError) as exc:
+        return await _postgres_output(conn, None, exc)
+    except DuplicateTableError as exc:
+        return await _postgres_output(conn, None, f"Duplicated table: {exc}")
+    except PostgresError as exc:
+        return await _postgres_output(conn, None, f"Postgres Error: {exc}")
+    except Exception as exc:
+        return await _postgres_output(conn, None, f"Error on Execute: {exc}")
+    return await _postgres_output(conn, result, None)
+
+
+async def postgres_query(conn: Any, sentence: str, *args: Any, **kwargs: Any) -> Any:
+    """Query on an acquired pg connection without suppressing cancellation signals."""
+    native = _postgres_native_connection(conn)
+    if native is None:
+        return await conn.query(sentence, *args, **kwargs)
+
+    try:
+        result = await native.fetch(sentence, *args, **kwargs)
+    except QueryCanceledError:
+        raise
+    except RuntimeError as exc:
+        return await _postgres_output(conn, None, f"Query Error: {exc}")
+    except (InvalidSQLStatementNameError, PostgresSyntaxError, UndefinedColumnError, UndefinedTableError) as exc:
+        return await _postgres_output(conn, None, f"Sentence Error: {exc}")
+    except PostgresError as exc:
+        return await _postgres_output(conn, None, f"Postgres Error: {exc}")
+    except Exception as exc:
+        return await _postgres_output(conn, None, f"Error on Query: {exc}")
+    return await _postgres_output(conn, result, None)
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +246,10 @@ class DBInterface:
         """
         db = self.get_driver(driver, dsn=dsn)
         async with await db.connection() as conn:  # pylint: disable=E1101
-            result = await conn.execute(sentence, *args, **kwargs)
+            if driver == "pg":
+                result = await postgres_execute(conn, sentence, *args, **kwargs)
+            else:
+                result = await conn.execute(sentence, *args, **kwargs)
             return result
 
     # -----------------------------------------------------------------

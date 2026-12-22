@@ -9,6 +9,7 @@ carrying ``app`` (dict), ``match_info``, ``path``, and an async ``json()``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from asyncpg.exceptions import QueryCanceledError
 
 from parrot.auth.permission import PermissionContext
 from parrot.handlers.infographic_recipes import (
@@ -23,6 +25,7 @@ from parrot.handlers.infographic_recipes import (
     RunInfographicRecipeCallback,
     configure_recipe_runner,
 )
+from parrot.handlers.models import recipes as recipes_module
 from parrot.outputs.a2ui.recipes.models import (
     InfographicRecipe,
     LayoutSpec,
@@ -33,6 +36,59 @@ from parrot.outputs.a2ui.recipes.store import RecipeNotFoundError
 from parrot.tools.infographic_recipes.runner import RecipeRunException
 
 pytestmark = pytest.mark.asyncio
+
+
+class _SignalNativeConnection:
+    def __init__(self, *, error=None, result="OK"):
+        self.error = error
+        self.result = result
+        self.started = asyncio.Event()
+        self.calls = []
+
+    async def execute(self, sql, *args):
+        self.calls.append((sql, args))
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        if self.result is _BLOCK:
+            await asyncio.Event().wait()
+        return self.result
+
+
+_BLOCK = object()
+
+
+class _SignalConnection:
+    def __init__(self, native):
+        self.native = native
+        self.released = False
+
+    def get_connection(self):
+        return self.native
+
+    async def output(self, result, error):
+        return [result, error]
+
+    async def execute(self, sql, *args):
+        try:
+            return [await self.native.execute(sql, *args), None]
+        finally:
+            return [None, None]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        self.released = True
+        return False
+
+
+class _SignalAsyncDB:
+    def __init__(self, conn):
+        self.conn = conn
+
+    async def connection(self):
+        return self.conn
 
 
 class _FakeRequest:
@@ -95,6 +151,49 @@ def _sample_recipe(**overrides) -> InfographicRecipe:
     )
     defaults.update(overrides)
     return InfographicRecipe(**defaults)
+
+
+async def test_pg_recipe_store_propagates_ddl_timeout_and_leaves_not_ready(monkeypatch):
+    native = _SignalNativeConnection(error=QueryCanceledError("statement timeout"))
+    conn = _SignalConnection(native)
+    store = recipes_module.PgRecipeStore(dsn="postgres://fake")
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(conn))
+
+    with pytest.raises(QueryCanceledError, match="statement timeout"):
+        await store.ensure_schema()
+    assert store._schema_ensured is False
+    assert conn.released is True
+
+
+async def test_pg_recipe_store_save_propagates_cancellation_and_releases_connection(monkeypatch):
+    native = _SignalNativeConnection(result=_BLOCK)
+    conn = _SignalConnection(native)
+    store = recipes_module.PgRecipeStore(dsn="postgres://fake")
+    store._schema_ensured = True
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(conn))
+    task = asyncio.create_task(store.save(_sample_recipe()))
+
+    await native.started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert conn.released is True
+
+
+async def test_pg_recipe_store_preserves_success_and_ordinary_error_contracts(monkeypatch):
+    success_native = _SignalNativeConnection()
+    success_conn = _SignalConnection(success_native)
+    store = recipes_module.PgRecipeStore(dsn="postgres://fake")
+    store._schema_ensured = True
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(success_conn))
+    assert await store.save(_sample_recipe()) is None
+    assert success_native.calls[0][1][0] == "test-recipe"
+
+    error_conn = _SignalConnection(_SignalNativeConnection(error=ValueError("ordinary failure")))
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(error_conn))
+    assert await store.save(_sample_recipe()) is None
+    assert error_conn.released is True
 
 
 @pytest.fixture

@@ -14,6 +14,7 @@ from typing import Any
 from asyncdb import AsyncDB
 from parrot.conf import default_dsn
 from parrot.handlers.scope import RequestScope, scope_grants
+from parrot.interfaces.database import postgres_execute
 from parrot.metrics import MetricDefinition
 
 logger = logging.getLogger("Parrot.MetricDefinitions.Store")
@@ -108,7 +109,7 @@ _LIST_VISIBLE_GLOBAL_SQL = (
 
 async def _exec(conn: Any, sql: str, *args: Any) -> None:
     """``conn.execute`` that raises on error instead of returning it (ui_surfaces.py:438 idiom)."""
-    result = await conn.execute(sql, *args)
+    result = await postgres_execute(conn, sql, *args)
     if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
         error = result[1]
         raise error if isinstance(error, Exception) else RuntimeError(str(error))
