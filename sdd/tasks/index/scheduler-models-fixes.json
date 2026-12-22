@@ -1,0 +1,77 @@
+{
+  "feature": "scheduler-models-fixes",
+  "feature_id": "FEAT-1079",
+  "spec": "sdd/specs/scheduler-models-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-22T15:40:25.550144+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/scheduler/test_models.py",
+          "packages/ai-parrot-server/tests/handlers/test_asyncdb_row_identity.py",
+          "packages/ai-parrot/tests/unit/interfaces/test_pg_cancellation.py",
+          "packages/ai-parrot-server/tests/handlers/test_metric_definitions_store.py",
+          "packages/ai-parrot-server/tests/handlers/test_infographic_recipes.py",
+          "packages/ai-parrot-server/tests/handlers/test_ui_surfaces_store.py",
+          "packages/ai-parrot-tools/tests/test_product_pg_cancellation.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:757c597abfdd07b1f31388e567b18fa4b9564a2bffe28cdfd24d0f4f5b67d6d1"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6751",
+      "slug": "asyncdb-row-identity",
+      "title": "Give each asyncdb row its own persisted values",
+      "feature_id": "FEAT-1079",
+      "feature": "scheduler-models-fixes",
+      "spec": "sdd/specs/scheduler-models-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns instance-state regression coverage and the initial model edit to the product module.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6751-asyncdb-row-identity.md"
+    },
+    {
+      "id": "TASK-6752",
+      "slug": "postgres-cancellation",
+      "title": "Preserve PostgreSQL cancellation and timeout signals",
+      "feature_id": "FEAT-1079",
+      "feature": "scheduler-models-fixes",
+      "spec": "sdd/specs/scheduler-models-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6751"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Needs TASK-6751 to finish its edit to packages/ai-parrot-tools/src/parrot_tools/products/__init__.py before changing the two tool methods in that file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6752-postgres-cancellation.md"
+    }
+  ]
+}
