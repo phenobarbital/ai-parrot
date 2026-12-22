@@ -56,16 +56,99 @@ def manager() -> SchedulerManager:
     return instance
 
 
+def spy_failure_path(manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, ...]:
+    """Spy on every step that counts, disables or reports a failed schedule."""
+    stamp = AsyncMock(wraps=manager._memory_state.stamp_failure)
+    disable = AsyncMock(wraps=manager._disable_after_threshold)
+    alert = AsyncMock()
+    monkeypatch.setattr(manager._memory_state, "stamp_failure", stamp)
+    monkeypatch.setattr(manager, "_disable_after_threshold", disable)
+    monkeypatch.setattr(manager, "_alert_disabled", alert)
+    return stamp, disable, alert
+
+
 @pytest.mark.asyncio
-async def test_target_missing_raises_not_skipped(manager: SchedulerManager) -> None:
-    """A missing resolver target is a stamped target-missing failure."""
+async def test_db_target_missing_is_skipped_and_not_counted(
+    manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A db row whose target lives elsewhere is left untouched, however often it fires."""
+    manager._max_failures = 3
+    manager.register_target("other", Target())
+    spies = spy_failure_path(manager, monkeypatch)
     job_id = str(uuid.uuid4())
     job = definition(job_id, backend="db")
-    manager.register_target("other", Target())
+    fire = FireContext.for_fire(job_id, datetime.now(timezone.utc))
+    for _ in range(manager._max_failures + 2):
+        caplog.clear()
+        assert await manager._execute_with_failure(job, fire) is jobs.SKIPPED
+    skipped = [record.getMessage() for record in caplog.records if "not counted" in record.getMessage()]
+    assert len(skipped) == 1
+    assert job_id in skipped[0] and "service/target" in skipped[0]
+    for spy in spies:
+        spy.assert_not_awaited()
+    assert await manager._memory_state.read(job_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target_kind", ["broken", "unregistered"])
+async def test_db_resolver_failure_is_skipped_and_not_counted(
+    manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch, target_kind: str
+) -> None:
+    """A raising resolver and an unknown target kind are both skipped for db rows."""
+    manager.register_resolver(SimpleNamespace(kind="broken", resolve=AsyncMock(side_effect=RuntimeError("down"))))
+    spies = spy_failure_path(manager, monkeypatch)
+    job_id = str(uuid.uuid4())
+    job = definition(job_id, backend="db").model_copy(update={"target_kind": target_kind})
+    fire = FireContext.for_fire(job_id, datetime.now(timezone.utc))
+    assert await manager._execute_with_failure(job, fire) is jobs.SKIPPED
+    for spy in spies:
+        spy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_db_run_now_target_missing_raises_uncounted(
+    manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A person asking for a run is told the target is missing, but nothing is stamped."""
+    spies = spy_failure_path(manager, monkeypatch)
+    job_id = str(uuid.uuid4())
+    job = definition(job_id, backend="db")
+    fire = FireContext.for_fire(job_id, datetime.now(timezone.utc), run_now=True)
+    with pytest.raises(TargetMissingError):
+        await manager._execute_with_failure(job, fire)
+    assert sum("not counted" in record.getMessage() for record in caplog.records) == 1
+    for spy in spies:
+        spy.assert_not_awaited()
+    assert await manager._memory_state.read(job_id) is None
+
+
+@pytest.mark.asyncio
+async def test_redis_target_missing_still_counts(manager: SchedulerManager) -> None:
+    """Redis definitions keep stamping and counting a missing target."""
+    job_id = str(uuid.uuid4())
+    job = definition(job_id, backend="redis")
     with pytest.raises(TargetMissingError):
         await manager._execute_with_failure(job, FireContext.for_fire(job_id, datetime.now(timezone.utc)))
     state = await manager._memory_state.read(job_id)
-    assert state is not None and state.last_status == "target_missing"
+    assert state is not None
+    assert state.last_status == "target_missing"
+    assert state.consecutive_failures == 1
+
+
+@pytest.mark.asyncio
+async def test_db_execution_error_still_counts(manager: SchedulerManager) -> None:
+    """A db target that exists and raises is still a counted error."""
+    target = Target()
+    target.run = AsyncMock(side_effect=RuntimeError("boom"))  # type: ignore[method-assign]
+    manager.register_target("target", target)
+    job_id = str(uuid.uuid4())
+    job = definition(job_id, backend="db")
+    with pytest.raises(RuntimeError):
+        await manager._execute_with_failure(job, FireContext.for_fire(job_id, datetime.now(timezone.utc)))
+    state = await manager._memory_state.read(job_id)
+    assert state is not None
+    assert state.last_status == "error"
+    assert state.consecutive_failures == 1
 
 
 @pytest.mark.asyncio

@@ -946,12 +946,12 @@ class SchedulerManager:
             kwargs = getattr(job, "kwargs", {}) or {}
             schedule_id = str(kwargs.get("schedule_id", job_id))
             context = self._job_context.pop(schedule_id, None)
-        if context is None:
-            self.logger.warning("job_success: no execution context for %s", job_id)
-            return False
         result = getattr(event, "retval", None)
         if result is jobs.SKIPPED:
             return True
+        if context is None:
+            self.logger.warning("job_success: no execution context for %s", job_id)
+            return False
         definition = context["definition"]
         fire = context["fire"]
         task = asyncio.create_task(self._process_job_success(definition, fire, result, context.get("success_callback")))
@@ -1012,11 +1012,28 @@ class SchedulerManager:
     async def _execute_with_failure(
         self, definition: JobDefinition, fire: FireContext, *, success_callback: Callable[..., Any] | None = None
     ) -> Any:
-        """Execute one definition and stamp failures before propagating them."""
+        """Execute one definition and stamp failures before propagating them.
+
+        A missing target on a ``db`` schedule is not a failure: the row may belong to another
+        application, so it is neither stamped nor counted. A scheduled fire returns
+        ``jobs.SKIPPED``; a run-now fire re-raises ``TargetMissingError``. ``redis`` and ``code``
+        definitions stamp ``target_missing`` and count it toward the failure threshold.
+        """
         failure: BaseException | None = None
         try:
             return await self._execute_job(definition, fire, success_callback=success_callback)
         except TargetMissingError as exc:
+            if definition.backend == "db":
+                self.logger.warning(
+                    "Skipped schedule %s: target %s/%s is unavailable, not counted as a failure: %s",
+                    definition.schedule_id,
+                    definition.target_kind,
+                    definition.target_name,
+                    exc,
+                )
+                if fire.run_now:
+                    raise
+                return jobs.SKIPPED
             status = "target_missing"
             failure = exc
             self.logger.warning("Target missing for schedule %s: %s", definition.schedule_id, exc)
