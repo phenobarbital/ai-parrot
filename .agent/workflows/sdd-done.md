@@ -319,7 +319,7 @@ parrot sdd tests report render --index "$IDX" --worktree "$WT" --out "$TEST_REPO
 
 ### 4.8. Closeout Hooks — pre_pr (FEAT-764)
 
-Repository-defined hooks from `.parrot/sdd_hooks.toml` (absent file ⇒ no-op). The dispatcher is
+Repository-defined hooks from `.parrot/sdd_hooks.toml` (absent file ⇒ only the built-in `secret-leaks` check). The dispatcher is
 code; **its exit code is the contract** — do not re-derive it here. A blocking `pre_pr` failure is
 never bypassed by `--force`. `pre_pr` runs under `--dry-run` too. The dispatcher prints one JSON
 object on stdout (`event`, `results[]`, `pending_agents[]`, `blocking_failed`, `evidence_md`).

@@ -75,7 +75,7 @@ def build_verdict(
     notes: Sequence[str] = (),
     evidence: Sequence[str] = (),
 ) -> ValidationVerdict:
-    """Build a verdict with status precedence timed_out > failed > unavailable > passed.
+    """Build a verdict with status precedence timed_out > blocked > failed > unavailable > passed.
 
     Pytest failures classified entirely as baseline-red are allowed to pass.
     Other runner failures are always unknown because no baseline applies.
@@ -152,6 +152,8 @@ def build_verdict(
 
     if any(report.status == "timed_out" for report in reports):
         status = "timed_out"
+    elif any(report.status == "environment_error" for report in reports):
+        status = "blocked"
     elif has_unclassified_failure or any(failure.verdict != "baseline_red" for failure in failures):
         status = "failed"
     elif reports and all(report.status == "no_tests" for report in reports):

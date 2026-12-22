@@ -1,0 +1,97 @@
+{
+  "feature": "catalog-snapshot-exclusions",
+  "feature_id": "FEAT-1072",
+  "spec": "sdd/specs/catalog-snapshot-exclusions.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-21T21:54:59.518541+00:00",
+  "completed_at": "2026-12-21T22:21:00+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/datacatalog/test_catalog.py",
+          "packages/ai-parrot/tests/datacatalog/test_dataset_manager_catalog.py",
+          "packages/ai-parrot-server/tests/handlers/test_dataset_refresh_sessions.py",
+          "packages/ai-parrot-server/tests/manager/test_scoped_bot_lifecycle.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:6d271e657765fe3b02919ace1dcee825da2b9f025a91628daba840f97087e417"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6726",
+      "slug": "catalog-snapshot-exclusion-policy",
+      "title": "Catalog exclusion policy and publisher skip",
+      "feature_id": "FEAT-1072",
+      "feature": "catalog-snapshot-exclusions",
+      "spec": "sdd/specs/catalog-snapshot-exclusions.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns policy and publisher code plus publisher tests; independent of downstream tasks.",
+      "assigned_to": null,
+      "started_at": "2026-12-21T22:03:03+00:00",
+      "completed_at": "2026-12-21T22:12:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6726-catalog-snapshot-exclusion-policy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6727",
+      "slug": "catalog-snapshot-exclusion-adoption",
+      "title": "Fail-closed exclusion during session adoption",
+      "feature_id": "FEAT-1072",
+      "feature": "catalog-snapshot-exclusions",
+      "spec": "sdd/specs/catalog-snapshot-exclusions.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6726"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes DatasetCachePolicy.exclude_entries created by TASK-6726 (packages/ai-parrot/src/parrot/tools/dataset_manager/catalog_snapshots.py); independent files.",
+      "assigned_to": null,
+      "started_at": "2026-12-21T22:03:03+00:00",
+      "completed_at": "2026-12-21T22:20:51+00:00",
+      "file": "sdd/tasks/completed/TASK-6727-catalog-snapshot-exclusion-adoption.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6728",
+      "slug": "catalog-snapshot-exclusion-docs",
+      "title": "Documentation — Data Catalog",
+      "feature_id": "FEAT-1072",
+      "feature": "catalog-snapshot-exclusions",
+      "spec": "sdd/specs/catalog-snapshot-exclusions.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6726"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents DatasetCachePolicy.exclude_entries created by TASK-6726 (packages/ai-parrot/src/parrot/tools/dataset_manager/catalog_snapshots.py); owns only the wiki page.",
+      "assigned_to": null,
+      "started_at": "2026-12-21T22:03:03+00:00",
+      "completed_at": "2026-12-21T22:21:00+00:00",
+      "file": "sdd/tasks/completed/TASK-6728-catalog-snapshot-exclusion-docs.md",
+      "verification": "verified"
+    }
+  ]
+}

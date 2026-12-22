@@ -687,9 +687,39 @@ def _git(worktree: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return _run(["git", *args], cwd=worktree)
 
 
+_UPSTREAM_RETRY_DELAYS = (0.2, 0.4, 0.8, 1.6)
+
+
 def _set_upstream(worktree: Path, branch: str) -> None:
-    """Set the feature branch tracking ref, surfacing Git failures."""
-    _require(_git(worktree, "branch", "--set-upstream-to", f"origin/{branch}", branch))
+    """Make ``branch`` track ``origin/<branch>``, tolerating short-lived ``.git/config`` locks.
+
+    Nothing is written when the upstream is already correct. Sandboxed workers of the same repository leave
+    an empty read-only ``config.lock`` stub behind for moments at a time, so a failed config write is retried
+    briefly; only that stub is ever removed, a real lock is waited for and then reported.
+
+    Args:
+        worktree: The feature worktree.
+        branch: Its branch, already present on origin.
+
+    Raises:
+        LaunchError: Git still fails after the retries, or failed for another reason.
+    """
+    upstream = f"origin/{branch}"
+    current = _git(worktree, "rev-parse", "--abbrev-ref", f"{branch}@{{upstream}}")
+    if current.returncode == 0 and current.stdout.strip() == upstream:
+        return
+    for delay in _UPSTREAM_RETRY_DELAYS:
+        result = _git(worktree, "branch", "--set-upstream-to", upstream, branch)
+        # Git's messages are localized; the path of the file it could not lock is not.
+        if result.returncode == 0 or ".git/config" not in result.stderr:
+            _require(result)
+            return
+        # Host-only; imported here because the tmux child runs under python -S.
+        from parrot.sdd.scripts.ensure_worktree import _clear_sandbox_config_lock
+
+        if not _clear_sandbox_config_lock(worktree):
+            time.sleep(delay)
+    _require(_git(worktree, "branch", "--set-upstream-to", upstream, branch))
 
 
 def _is_ancestor(worktree: Path, older: str, newer: str) -> bool:
@@ -706,7 +736,9 @@ def prepare_upstream(worktree: Path) -> str:
     branch = _require(_git(worktree, "rev-parse", "--abbrev-ref", "HEAD")).stdout.strip()
     remote = _require(_git(worktree, "ls-remote", "--heads", "origin", branch)).stdout.strip()
     if not remote:
-        _require(_git(worktree, "push", "-u", "origin", branch))
+        # Not ``push -u``: it writes .git/config after pushing, so a lock would fail a push that landed.
+        _require(_git(worktree, "push", "origin", branch))
+        _set_upstream(worktree, branch)
         return f"launch-worker: pushed and tracking origin/{branch}"
 
     _require(_git(worktree, "fetch", "origin", branch))

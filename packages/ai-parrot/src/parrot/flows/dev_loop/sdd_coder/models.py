@@ -27,6 +27,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityBlock,
     ComplexityPolicy,
 )
+from parrot.flows.dev_loop.sdd_coder.evidence import ATTEMPT_UID_PATTERN
 from parrot.flows.dev_loop.sdd_coder.optimization_models import EvidenceRef
 
 SeatKind = Literal["mcp", "native"]
@@ -106,6 +107,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "background_status_unavailable",
         "validation_request_conflict",
         "validation_scope_invalid",
+        # No pytest launcher starts on this host: refused before any seat is launched (issue:67ce408b3a5f).
+        "validation_runner_unavailable",
         # FEAT-1039: an invalid task contract is refused before any seat is reserved; a rejected attempt
         # whose private snapshot could not be stored keeps its original work (never deleted).
         "invalid_task_contract",
@@ -791,6 +794,8 @@ class ExecutionSnapshot(BaseModel):
     feature_id: str = Field(..., min_length=1)
     worktree_path: str = Field(..., min_length=1)
     roster_fingerprint: str = Field(..., min_length=1)
+    rotation_anchors: List[str] = Field(default_factory=list)
+    """Seat preceding the next turn in each nonempty reservation ring."""
     admitted_attempts: Dict[str, str] = Field(default_factory=dict)
     """attempt_uid -> task_id."""
     native_reservations: Dict[str, str] = Field(default_factory=dict)
@@ -935,14 +940,14 @@ class CoderDeliveryReportArgs(CoderPrepareNativeArgs):
 class CoderRecoveryReportArgs(CoderPrepareNativeArgs):
     """`coder_recovery_report`: one page of the authorized snapshot of ``attempt_uid`` (read-only)."""
 
-    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    attempt_uid: str = Field(..., pattern=ATTEMPT_UID_PATTERN)
     cursor: Optional[str] = Field(default=None, max_length=256)
 
 
 class CoderResolveRecoveryArgs(CoderPrepareNativeArgs):
     """`coder_resolve_recovery`: record a reviewed decision for ``attempt_uid``."""
 
-    attempt_uid: str = Field(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    attempt_uid: str = Field(..., pattern=ATTEMPT_UID_PATTERN)
     resolution: RecoveryResolution
 
 

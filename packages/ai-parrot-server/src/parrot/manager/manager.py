@@ -162,7 +162,7 @@ from ..handlers.thales import setup_thales_routes
 
 # Embedded Admin UI (FEAT-468): serves the compiled Svelte 5 SPA when present
 from ..server.ui import setup_admin_ui
-from ..server.ui.serving import setup_auth_sdk
+from ..server.ui.serving import setup_agenttalk_sdk, setup_auth_sdk
 
 # FEAT-146: Web HITL response endpoint + bootstrap
 from ..handlers.web_hitl import HITLResponseHandler, setup_web_hitl
@@ -3193,6 +3193,7 @@ class BotManager:
         # gracefully absent otherwise (install-from-git without Node build).
         setup_auth_sdk(self.app)
         setup_admin_ui(self.app)
+        setup_agenttalk_sdk(self.app)
         # CommCenter bulk notification sender routes (FEAT-417)
         CommCenterHandler().setup(self.app)
         if self.enable_swagger_api:

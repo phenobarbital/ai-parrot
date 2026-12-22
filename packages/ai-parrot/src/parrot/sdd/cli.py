@@ -384,6 +384,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
     "closeout": {
         "run": ("run_closeout_hooks", (), "Dispatch /sdd-done closeout hooks."),
         "context": ("hook_context", (), "Write the /sdd-done closeout hook context JSON."),
+        "check-secrets": ("check_secret_leaks", (), "Block a push that would publish a value from env/."),
         "resolve-issues": ("close_resolved_issues", (), "Close the ledger issues a finished feature fixed."),
     },
     "techwiki": {

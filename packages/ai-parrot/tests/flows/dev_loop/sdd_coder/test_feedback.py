@@ -11,8 +11,10 @@ import pytest
 from pydantic import ValidationError
 
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
+from parrot.flows.dev_loop.sdd_coder.evidence import EvidenceConflictError
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
 from parrot.flows.dev_loop.sdd_coder.optimization_models import ReviewArtifact
+from parrot.flows.dev_loop.sdd_coder.telemetry import AttemptUsageRow, feature_file_name, read_attempt_usage
 from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback, CoderFeedbackStore
 from parrot.knowledge.wiki.ledger.events import LedgerEvent
 from parrot.knowledge.wiki.ledger.coder_reviews import CoderReview, CoderReviewMeasurement, CoderReviewStore
@@ -334,6 +336,393 @@ async def test_record_review_publishes_review_artifact(git_sandbox_feature: tupl
     assert artifact.execution_id == execution_id
     assert artifact.head_sha == head_sha.strip()
     assert artifact.feature_slug == "demo"
+
+
+async def test_restart_authenticates_native_review_and_feedback(git_sandbox_feature: tuple, noop_probe: object) -> None:
+    """Durable attribution survives restart and does not bind review to the delivery execution."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    delivery = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    delivery_execution = "550e0000-0000-4000-8000-000000000076"
+    await delivery.begin_execution("demo", str(worktree), delivery_execution)
+    prep = await delivery.prepare_native("demo", str(worktree), "TASK-0001", delivery_execution)
+
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    reviewing_execution = "550e0000-0000-4000-8000-000000000077"
+    await restarted.begin_execution("demo", str(worktree), reviewing_execution)
+    review = CoderReview(
+        task_id=prep.task_id,
+        attempt_uid=prep.attempt_uid,
+        backend="native",
+        model=prep.model,
+        fix_commits=[],
+        review_evidence="Fresh-engine review passed without redispatch.",
+    )
+    review_receipt = await restarted.record_review("demo", str(worktree), review, reviewing_execution)
+    assert review_receipt.review_ref is not None
+
+    correction = feedback(attempt_uid=prep.attempt_uid, backend="native", model=prep.model)
+    feedback_receipt = await restarted.record_feedback(
+        "demo", str(worktree), correction, execution_id=reviewing_execution
+    )
+    assert feedback_receipt.feedback_id.startswith("coder-feedback:")
+
+
+async def test_restart_authenticates_mcp_actual_model_review(git_sandbox_feature: tuple, noop_probe: object) -> None:
+    """Settled MCP identity uses the actual model and survives a new engine instance."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="q", backend="nova", model="qwen")], feedback={"enabled": False})
+    delivery = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_builder_factory({}),
+    )
+    delivery_execution = "550e0000-0000-4000-8000-000000000078"
+    await delivery.begin_execution("demo", str(worktree), delivery_execution)
+    job = await delivery.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=delivery_execution)
+    result = await delivery.wait(job.job_id, 10)
+    record = result.tasks[0].attempts[-1]
+
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    reviewing_execution = "550e0000-0000-4000-8000-000000000079"
+    await restarted.begin_execution("demo", str(worktree), reviewing_execution)
+    review = CoderReview(
+        task_id="TASK-0001",
+        attempt_uid=record.attempt_uid,
+        backend=record.backend,
+        model=record.resolved_model or record.model,
+        fix_commits=[],
+        review_evidence="Fresh-engine MCP review passed without redispatch.",
+    )
+    receipt = await restarted.record_review("demo", str(worktree), review, reviewing_execution)
+    assert receipt.review_ref is not None
+
+
+async def test_mcp_attempt_is_registered_before_identity_persistence(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel during the durable write must still find the attempt record (FEAT-1050 M5)."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="q", backend="nova", model="qwen")], feedback={"enabled": False})
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_builder_factory({}),
+    )
+    registered: list[bool] = []
+    persist = engine._persist_attempt_identity
+
+    async def _spy(*args: object, **kwargs: object) -> None:
+        latest = engine._latest_attempt.get(kwargs["task_id"])
+        registered.append(latest is not None and latest.attempt_uid == kwargs["attempt_uid"])
+        await persist(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "_persist_attempt_identity", _spy)
+    execution_id = "550e0000-0000-4000-8000-000000000080"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
+    await engine.wait(job.job_id, 10)
+
+    assert registered == [True]
+
+
+async def test_cached_attribution_rejects_another_feature(git_sandbox_feature: tuple, noop_probe: object) -> None:
+    """The in-memory fast path must not authorize a second feature indexed in the same worktree."""
+    worktree, _branch, base_path, index = git_sandbox_feature
+    other = json.loads(index.read_text(encoding="utf-8"))
+    other.update(feature="other", feature_id="FEAT-999")
+    (index.parent / "other.json").write_text(json.dumps(other), encoding="utf-8")
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+    review = CoderReview(
+        task_id=prep.task_id,
+        attempt_uid=prep.attempt_uid,
+        backend="native",
+        model=prep.model,
+        fix_commits=[],
+        review_evidence="Belongs to demo, not to other.",
+    )
+
+    with pytest.raises(CoderFailure, match="review must match"):
+        await engine.record_review("other", str(worktree), review)
+
+
+async def test_failed_identity_write_leaves_native_prepare_retryable(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write failure allocates nothing, so the same task can be prepared again."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-4000-8000-000000000081"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    assert engine._evidence_store is not None
+
+    async def _fail(**_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine._evidence_store, "record_attempt_identity", _fail)
+        with pytest.raises(CoderFailure, match="disk full"):
+            await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+    assert prep.attempt_uid
+
+
+async def test_native_prepare_works_without_durable_store(git_sandbox_feature: tuple, noop_probe: object) -> None:
+    """Degraded mode keeps dispatching; attribution is then in-process only."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    engine._evidence_store = None
+
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+
+    assert prep.attempt_uid in engine._feedback_sources
+
+
+async def test_durable_identity_conflicts_and_corruption_fail_closed(
+    git_sandbox_feature: tuple, noop_probe: object
+) -> None:
+    """Immutable identities reject conflicts and corrupted records never authorize callers."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001")
+    assert engine._evidence_store is not None
+    with pytest.raises(EvidenceConflictError):
+        await engine._evidence_store.record_attempt_identity(
+            attempt_uid=prep.attempt_uid,
+            feature_id="FEAT-549",
+            worktree=str(worktree),
+            task_id="TASK-0002",
+            backend="native",
+            model=prep.model,
+            execution_id="",
+        )
+
+    identity_path = engine._evidence_store.root / "attempt-identities" / f"{prep.attempt_uid}.json"
+    identity_path.write_text("{broken", encoding="utf-8")
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    review = CoderReview(
+        task_id=prep.task_id,
+        attempt_uid=prep.attempt_uid,
+        backend="native",
+        model=prep.model,
+        fix_commits=[],
+        review_evidence="Must not be accepted from corrupt attribution.",
+    )
+    with pytest.raises(CoderFailure, match="review must match"):
+        await restarted.record_review("demo", str(worktree), review)
+
+
+async def test_historical_telemetry_authenticates_only_exact_unambiguous_identity(
+    git_sandbox_feature: tuple, noop_probe: object
+) -> None:
+    """Pre-attribution telemetry is a typed fallback and resolved model has precedence."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    assert engine._evidence_store is not None
+    attempt_uid = "historical-attempt-1"
+    row = AttemptUsageRow(
+        ts="2026-12-21T00:00:00+00:00",
+        attempt_uid=attempt_uid,
+        feature_id="FEAT-549",
+        task_id="TASK-0001",
+        attempt=1,
+        backend="nova",
+        configured_model="configured-model",
+        resolved_model="actual-model",
+    )
+    telemetry_path = engine._evidence_store.root / feature_file_name("FEAT-549")
+    telemetry_path.parent.mkdir(parents=True, exist_ok=True)
+    telemetry_path.write_text(row.model_dump_json() + "\n", encoding="utf-8")
+    review = CoderReview(
+        task_id="TASK-0001",
+        attempt_uid=attempt_uid,
+        backend="nova",
+        model="actual-model",
+        fix_commits=[],
+        review_evidence="Historical telemetry identity verified.",
+    )
+    receipt = await engine.record_review("demo", str(worktree), review)
+    assert receipt.feedback_id.startswith("coder-review:")
+
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    with pytest.raises(CoderFailure, match="review must match"):
+        await restarted.record_review("demo", str(worktree), review.model_copy(update={"model": "configured-model"}))
+
+
+def _telemetry_row(attempt_uid: str, **overrides: object) -> str:
+    """One serialized `attempt` telemetry line."""
+    data = dict(
+        ts="2026-12-21T00:00:00+00:00",
+        attempt_uid=attempt_uid,
+        feature_id="FEAT-549",
+        task_id="TASK-0001",
+        attempt=1,
+        backend="nova",
+        configured_model="qwen",
+    )
+    data.update(overrides)
+    return AttemptUsageRow(**data).model_dump_json() + "\n"
+
+
+def test_telemetry_lookup_ignores_damage_to_unrelated_rows(tmp_path: Path) -> None:
+    """A torn, oversized or invalid row of another attempt does not disable the fallback."""
+    damage = (
+        '{"kind": "attempt", "attempt_uid": "other-att\n'
+        + "x" * 9000
+        + '\n{"kind": "attempt", "attempt_uid": "other-attempt"}\n'
+        + _telemetry_row("foreign-attempt", feature_id="FEAT-1")
+    )
+    (tmp_path / feature_file_name("FEAT-549")).write_text(damage + _telemetry_row("wanted-attempt"), encoding="utf-8")
+
+    row = read_attempt_usage(tmp_path, "FEAT-549", "wanted-attempt")
+
+    assert row is not None and row.attempt_uid == "wanted-attempt"
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        '{"kind": "attempt", "attempt_uid": "wanted-attempt", "ts"\n',
+        '{"kind": "attempt", "attempt_uid": "wanted-attempt"}\n',
+        _telemetry_row("wanted-attempt", task_id="TASK-0002"),
+        _telemetry_row("wanted-attempt", feature_id="FEAT-1"),
+    ],
+    ids=["torn", "invalid", "conflicting", "foreign-feature"],
+)
+def test_telemetry_lookup_fails_closed_on_damage_to_the_requested_uid(tmp_path: Path, bad_row: str) -> None:
+    """A bad row concerning the requested attempt still rejects the lookup."""
+    content = _telemetry_row("wanted-attempt") + bad_row
+    (tmp_path / feature_file_name("FEAT-549")).write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        read_attempt_usage(tmp_path, "FEAT-549", "wanted-attempt")
+
+
+async def test_restart_rejects_unknown_uid_and_wrong_durable_scope(
+    git_sandbox_feature: tuple, noop_probe: object, tmp_path: Path
+) -> None:
+    """Every durable scope field is compared; an unknown UID has no evidence at all."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    delivery = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    prep = await delivery.prepare_native("demo", str(worktree), "TASK-0001")
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    good = CoderReview(
+        task_id=prep.task_id,
+        attempt_uid=prep.attempt_uid,
+        backend="native",
+        model=prep.model,
+        fix_commits=[],
+        review_evidence="Scope check.",
+    )
+
+    for wrong in ({"attempt_uid": "f" * 32}, {"task_id": "TASK-0002"}, {"backend": "nova"}, {"model": "other"}):
+        with pytest.raises(CoderFailure, match="review must match"):
+            await restarted.record_review("demo", str(worktree), good.model_copy(update=wrong))
+
+    # Same identity presented from another worktree path.
+    assert restarted._evidence_store is not None
+    identity = await restarted._evidence_store.read_attempt_identity(prep.attempt_uid)
+    assert identity is not None
+    other_uid = "a" * 32
+    await restarted._evidence_store.record_attempt_identity(
+        **{**identity, "attempt_uid": other_uid, "worktree": str(tmp_path.resolve())}
+    )
+    with pytest.raises(CoderFailure, match="review must match"):
+        await restarted.record_review("demo", str(worktree), good.model_copy(update={"attempt_uid": other_uid}))
+
+
+async def test_recovery_cause_still_refuses_feedback_after_restart(
+    git_sandbox_feature: tuple, noop_probe: object
+) -> None:
+    """Restart authentication does not bypass the recovery-cause restriction."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    delivery = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-4000-8000-000000000082"
+    await delivery.begin_execution("demo", str(worktree), execution_id)
+    prep = await delivery.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+    await delivery._recovery.annotate(prep.attempt_uid, cause="infrastructure")
+
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    with pytest.raises(CoderFailure) as raised:
+        await restarted.record_feedback(
+            "demo", str(worktree), feedback(attempt_uid=prep.attempt_uid, backend="native", model=prep.model)
+        )
+
+    assert raised.value.code == "feedback_ineligible"
+
+
+async def test_mcp_identity_write_failure_keeps_delivery_reviewable_in_process(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delivery still merges and is reviewable here; a restarted engine rejects it."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="q", backend="nova", model="qwen")], feedback={"enabled": False})
+    engine = SddCoderEngine(
+        roster=roster,
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+        dispatcher_builder=fake_builder_factory({}),
+    )
+
+    async def _fail(**_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    assert engine._evidence_store is not None
+    monkeypatch.setattr(engine._evidence_store, "record_attempt_identity", _fail)
+    execution_id = "550e0000-0000-4000-8000-000000000083"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    job = await engine.run_chunk("demo", str(worktree), ["TASK-0001"], execution_id=execution_id)
+    result = await engine.wait(job.job_id, 30)
+    record = result.tasks[0].attempts[-1]
+    review = CoderReview(
+        task_id="TASK-0001",
+        attempt_uid=record.attempt_uid,
+        backend=record.backend,
+        model=record.resolved_model or record.model,
+        fix_commits=[],
+        review_evidence="Reviewed despite the lost durable record.",
+    )
+
+    assert result.tasks[0].outcome == "merged"
+    assert (await engine.record_review("demo", str(worktree), review, execution_id)).review_ref is not None
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    with pytest.raises(CoderFailure, match="review must match"):
+        await restarted.record_review("demo", str(worktree), review)
+
+
+async def test_duplicate_prepare_with_another_model_fails_and_keeps_the_reservation(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reused reservation cannot be re-attributed; the first identity stays usable."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = "550e0000-0000-4000-8000-000000000084"
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    first = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    async def _other_seat(*_args: object) -> RosterSeat:
+        return RosterSeat(label="h", kind="native", model="sonnet")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_reviewed_seat", _other_seat)
+        with pytest.raises(CoderFailure) as raised:
+            await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+
+    assert raised.value.code == "evidence_persistence_failed"
+    again = await engine.prepare_native("demo", str(worktree), "TASK-0001", execution_id)
+    assert (again.attempt_uid, again.model) == (first.attempt_uid, first.model)
 
 
 @pytest.mark.parametrize(

@@ -233,6 +233,27 @@ def _make_assets_cache_header(assets_prefix: str):
     return _on_prepare
 
 
+def setup_agenttalk_sdk(app: web.Application) -> bool:
+    """Register the exact public SDK asset if packaged; report whether mounted."""
+    asset = _dist_dir() / "agenttalk.js"
+    route = "/sdk/agenttalk/v1/agenttalk.js"
+    if not asset.is_file():
+        logger.info("AgentTalk SDK asset not found at %s; skipping mount", asset)
+        return False
+
+    async def serve_sdk(request: web.Request) -> web.FileResponse:
+        """Serve the versioned classic JavaScript bundle."""
+        response = web.FileResponse(asset)
+        response.content_type = "application/javascript"
+        response.headers["Cache-Control"] = "no-cache"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    app.router.add_get(route, serve_sdk)
+    app.on_startup.append(lambda app: _register_auth_exclusions_on_startup(app, [route]))
+    return True
+
+
 def setup_admin_ui(
     app: web.Application,
     *,

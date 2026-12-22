@@ -1,0 +1,168 @@
+{
+  "feature": "sdd-coder-engine-fixes-8",
+  "feature_id": "FEAT-1074",
+  "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-21T22:05:10.053080+00:00",
+  "completed_at": "2026-12-21T23:57:28+00:00",
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_delivery_recovery.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_retry_native.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_plan_merge.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_dispatch.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool_encapsulation.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_validation.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_contract.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_task_tier.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_mcp.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_models.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_task_tier_end_to_end.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:a14c852367c2510ad0cd4cd123daf70d5bc34887abe037e2014dbbcec4479077"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6729",
+      "slug": "capture-adopted-native-holds",
+      "title": "Make uncaptured adopted native holds reviewable after restart",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "First writer of engine.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": "2026-12-21T22:09:05+00:00",
+      "completed_at": "2026-12-21T22:57:01+00:00",
+      "file": "sdd/tasks/completed/TASK-6729-capture-adopted-native-holds.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6730",
+      "slug": "return-drifted-adopt-salvage-to-review",
+      "title": "Return contract-drifted adopt and salvage handoffs to review",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6729"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6729 also modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py; serialize shared file updates.",
+      "assigned_to": null,
+      "started_at": "2026-12-21T22:09:05+00:00",
+      "completed_at": "2026-12-21T23:14:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6730-return-drifted-adopt-salvage-to-review.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6731",
+      "slug": "bind-reviewed-routing-policy",
+      "title": "Use the execution-bound reviewed routing policy",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "done",
+      "priority": "low",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6730"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6730 also modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py; serialize shared file updates.",
+      "assigned_to": null,
+      "started_at": "2026-12-21T22:09:05+00:00",
+      "completed_at": "2026-12-21T23:39:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6731-bind-reviewed-routing-policy.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6732",
+      "slug": "launch-validation-with-working-pytest",
+      "title": "Launch validation through a pytest that starts",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Only task that modifies sdd_coder/background.py; no predecessor.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-21T22:57:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6732-launch-validation-with-working-pytest.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6733",
+      "slug": "runner-failure-is-infrastructure",
+      "title": "Treat an unstartable test runner as infrastructure, not a red delivery",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6731",
+        "TASK-6732"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6731 also modifies packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py; calls resolve_pytest_launcher and declares_pytest from TASK-6732 (packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/background.py).",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-21T23:57:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6733-runner-failure-is-infrastructure.md",
+      "verification": "verified"
+    },
+    {
+      "id": "TASK-6734",
+      "slug": "void-receipts-of-a-retaken-hold",
+      "title": "Void the old decision when an attempt is held again",
+      "feature_id": "FEAT-1074",
+      "feature": "sdd-coder-engine-fixes-8",
+      "spec": "sdd/specs/sdd-coder-engine-fixes-8.spec.md",
+      "status": "done",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6730"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6730 also modifies recovery.py and test_delivery_recovery.py; does not touch engine.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": "2026-12-21T23:39:10+00:00",
+      "file": "sdd/tasks/completed/TASK-6734-void-receipts-of-a-retaken-hold.md",
+      "verification": "verified"
+    }
+  ]
+}

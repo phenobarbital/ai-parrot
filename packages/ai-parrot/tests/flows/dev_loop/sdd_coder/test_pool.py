@@ -9,7 +9,9 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     RosterConfig,
     RosterSeat,
 )
+from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy
 from parrot.flows.dev_loop.sdd_coder.pool import ExecutionPool, SeatBusyError
+from parrot.flows.dev_loop.task_scheduler import TaskRef
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     ModelKey,
@@ -363,6 +365,19 @@ def test_public_state_accessors(mock_suspension_store: Mock, sample_roster: Rost
     assert key in pool.snapshot().local_exclusions
 
 
+def test_complexity_accessor_snapshots_mutable_roster_policy(
+    mock_suspension_store: Mock, sample_roster: RosterConfig, sample_seats: list
+) -> None:
+    """The execution policy remains stable when the source roster policy changes in place."""
+    sample_roster.complexity = ComplexityPolicy(version="bound")
+    pool = make_pool(EXEC_A, sample_roster, sample_seats, mock_suspension_store)
+
+    sample_roster.complexity.version = "changed"
+
+    assert pool.complexity.version == "bound"
+    assert pool.complexity is not sample_roster.complexity
+
+
 async def test_resolve_admission_and_mark_exhausted(
     mock_suspension_store: Mock, sample_roster: RosterConfig, sample_seats: list
 ) -> None:
@@ -572,3 +587,55 @@ async def test_is_dispatchable_counts_busy_but_not_suspended_seats(
 
     nomodel = RosterSeat(label="nomodel", kind="mcp", backend="nova", model="")
     assert pool.is_dispatchable(nomodel) is False, "a seat with no model identity can never be admitted"
+
+
+async def test_strong_rotation_advances_on_admission(mock_suspension_store: Mock) -> None:
+    """Repeated planning, standard admissions and gaps in the roster do not skew strong turns."""
+    seats = [
+        RosterSeat(
+            label=name,
+            kind="native" if name in {"sonnet", "haiku"} else "mcp",
+            backend=None if name in {"sonnet", "haiku"} else "codex",
+            model=name,
+        )
+        for name in ("sonnet", "haiku", "terra", "luna", "sol")
+    ]
+    roster = RosterConfig(
+        seats=seats,
+        complexity={
+            "strong_models": [
+                {"canonical_model": name, "backend": backend, "model": name}
+                for name, backend in (("sonnet", "native"), ("sol", "codex"))
+            ]
+        },
+    )
+    pool = make_pool(EXEC_A, roster, seats, mock_suspension_store)
+    wave = [TaskRef(id=f"TASK-{i}", status="pending") for i in range(6)]
+    allowed = {task.id: {"sonnet", "sol"} for task in wave}
+
+    def projection(tasks: list[TaskRef]) -> list[str]:
+        assigner = pool.assigner()
+        assert assigner is not None
+        chunks = assigner.assign(tasks, {}, eligible_labels=allowed)
+        return [task.seat_label for chunk in chunks for task in chunk.tasks]
+
+    expected = ["sonnet", "sol"] * 3
+    assert projection(wave) == expected
+    for task, winner in zip(wave, expected, strict=True):
+        for _ in range(2):
+            assert projection([task]) == [winner]
+        key = ModelKey(backend="native" if winner == "sonnet" else "codex", model=winner)
+        reservation = await pool.admit(task.id, key)
+        assert projection([task]) == ["sol" if winner == "sonnet" else "sonnet"]
+        await pool.release(reservation)
+        await pool.release(await pool.admit("standard", ModelKey(backend="native", model="haiku")))
+        pool = ExecutionPool(
+            execution_id=EXEC_A,
+            feature_id="FEAT-559",
+            worktree_path="/test/path",
+            roster=roster,
+            seats=seats,
+            suspension_store=mock_suspension_store,
+            initial_exclusions=[],
+            rotation_anchors=pool.snapshot().rotation_anchors,
+        )

@@ -664,7 +664,8 @@ def test_prepare_upstream_pushes_when_remote_branch_is_absent(tmp_path: Path, mo
     calls: list[list[str]] = []
     monkeypatch.setattr(launcher, "_run", _upstream_runner(calls, remote=""))
     assert "pushed" in launcher.prepare_upstream(tmp_path)
-    assert ["git", "push", "-u", "origin", "feature"] in calls
+    assert ["git", "push", "origin", "feature"] in calls
+    assert ["git", "branch", "--set-upstream-to", "origin/feature", "feature"] in calls
     assert "fetch" not in _git_verbs(calls) and "merge" not in _git_verbs(calls)
 
 
@@ -703,6 +704,95 @@ def test_prepare_upstream_git_failure_is_exit_one(tmp_path: Path, monkeypatch: p
     with pytest.raises(launcher.LaunchError) as exc:
         launcher.prepare_upstream(tmp_path)
     assert exc.value.exit_code == 1 and "could not resolve host" in str(exc.value)
+
+
+def _real_git(*args: str, cwd: Path) -> str:
+    """Run real Git and return its stripped stdout."""
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def feature_clone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A real clone on ``feature``, pushed to origin without tracking; retries do not sleep."""
+    monkeypatch.setattr(launcher.time, "sleep", lambda seconds: None)
+    origin, clone = tmp_path / "origin.git", tmp_path / "clone"
+    _real_git("init", "--bare", str(origin), cwd=tmp_path)
+    _real_git("clone", str(origin), str(clone), cwd=tmp_path)
+    _real_git("checkout", "-b", "feature", cwd=clone)
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false")
+    _real_git(*identity, "commit", "--allow-empty", "-m", "init", cwd=clone)
+    _real_git("push", "origin", "feature", cwd=clone)
+    return clone
+
+
+def _lock(clone: Path, mode: int) -> Path:
+    """Create an empty ``.git/config.lock``; 0o444 is the sandbox stub, 0o644 a lock Git may own."""
+    lock = clone / ".git" / "config.lock"
+    lock.touch()
+    lock.chmod(mode)
+    return lock
+
+
+def test_prepare_upstream_clears_sandbox_config_lock_stub(feature_clone: Path) -> None:
+    """The read-only stub no longer aborts the launch."""
+    lock = _lock(feature_clone, 0o444)
+    assert "up to date" in launcher.prepare_upstream(feature_clone)
+    assert _real_git("rev-parse", "--abbrev-ref", "feature@{upstream}", cwd=feature_clone) == "origin/feature"
+    assert not lock.exists()
+
+
+def test_prepare_upstream_first_push_survives_sandbox_config_lock_stub(feature_clone: Path) -> None:
+    """A branch absent from origin is pushed and tracked despite the stub."""
+    _real_git("push", "origin", "--delete", "feature", cwd=feature_clone)
+    _lock(feature_clone, 0o444)
+    assert "pushed" in launcher.prepare_upstream(feature_clone)
+    assert _real_git("rev-parse", "--abbrev-ref", "feature@{upstream}", cwd=feature_clone) == "origin/feature"
+
+
+def test_prepare_upstream_waits_for_a_real_lock_released_meanwhile(
+    feature_clone: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock another Git process holds is waited for, not removed."""
+    lock = _lock(feature_clone, 0o644)
+    waits: list[float] = []
+
+    def release_on_second_wait(seconds: float) -> None:
+        assert lock.exists()
+        waits.append(seconds)
+        if len(waits) == 2:
+            lock.unlink()
+
+    monkeypatch.setattr(launcher.time, "sleep", release_on_second_wait)
+    assert "up to date" in launcher.prepare_upstream(feature_clone)
+    assert len(waits) == 2
+
+
+def test_prepare_upstream_reports_a_held_real_lock(feature_clone: Path) -> None:
+    """A real lock that is never released is reported and left in place."""
+    lock = _lock(feature_clone, 0o644)
+    with pytest.raises(launcher.LaunchError) as exc:
+        launcher.prepare_upstream(feature_clone)
+    assert exc.value.exit_code == 1 and ".git/config" in str(exc.value)
+    assert lock.exists()
+
+
+def test_prepare_upstream_skips_the_write_when_already_tracking(feature_clone: Path) -> None:
+    """A correct upstream needs no config write, so even a held lock is irrelevant."""
+    _real_git("branch", "--set-upstream-to", "origin/feature", "feature", cwd=feature_clone)
+    lock = _lock(feature_clone, 0o644)
+    assert "up to date" in launcher.prepare_upstream(feature_clone)
+    assert lock.exists()
+
+
+def test_set_upstream_does_not_retry_other_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a config write failure is retried."""
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        launcher, "_run", lambda argv, *, cwd: calls.append(argv) or _result(argv, 128, stderr="no such branch")
+    )
+    with pytest.raises(launcher.LaunchError):
+        launcher._set_upstream(tmp_path, "feature")
+    assert _git_verbs(calls) == ["rev-parse", "branch"]
 
 
 def test_ensure_feature_worktree_uses_json_runner_and_surfaces_failure(
