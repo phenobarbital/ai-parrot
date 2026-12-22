@@ -336,11 +336,37 @@ class RecoveryStore:
             "held_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         async with self.lock_for(attempt_uid):
+            receipt: Optional[Dict[str, Any]] = None
             if self.root is not None:
+                directory = self._attempt_dir(attempt_uid)
+                previous = await asyncio.to_thread(self._read_json, directory / "hold.json") or {}
+                owner = str(previous.get("execution_id") or "")
+                if owner and owner != execution_id:
+                    raise RecoveryCaptureError(f"attempt {attempt_uid} is held by another execution")
+                # A re-hold from a path that does not know the seat must not erase it: repair routes by seat.
+                seat_label = str((previous.get("meta") or {}).get("seat_label") or "")
+                if seat_label and not record["meta"].get("seat_label"):
+                    record["meta"]["seat_label"] = seat_label
+                receipt = await asyncio.to_thread(self._read_json, directory / "decision.json")
+                if receipt:
+                    record["revision"] = max(
+                        int(previous.get("revision", 0)),
+                        int(receipt.get("revision", 0)),
+                    )
+                    record["returned_digest"] = str(receipt.get("payload_digest", ""))
                 try:
                     await asyncio.to_thread(self._write_hold_sync, attempt_uid, record)
                 except OSError as exc:
                     raise RecoveryCaptureError(f"cannot persist hold for {attempt_uid}: {exc}") from exc
+                if receipt:
+                    await asyncio.to_thread(
+                        self._void_after_commit_sync,
+                        attempt_uid,
+                        directory,
+                        receipt,
+                        "recovery_reheld",
+                        "attempt was held again after its decision",
+                    )
             self._held[attempt_uid] = record
 
     def _write_hold_sync(self, attempt_uid: str, record: Dict[str, Any]) -> None:
@@ -993,10 +1019,11 @@ class RecoveryStore:
         if returned:
             stored = self._read_json(attempt_dir / "decision.json") or {}
             if stored.get("payload_digest") == returned:
-                # FEAT-1055: finish a return that stopped after re-holding. decision.json only -- review.json now
-                # holds the reviewer's fresh report at the new revision.
-                with contextlib.suppress(OSError):
-                    os.unlink(attempt_dir / "decision.json")
+                # FEAT-1055: finish a return that stopped after re-holding. review.json is kept -- it now holds
+                # the reviewer's fresh report at the new revision.
+                self._void_receipt_sync(
+                    attempt_dir, stored, "recovery_reheld", "finished an interrupted return", ("decision.json",)
+                )
 
         prior = _existing()
         if prior is not None:
@@ -1124,6 +1151,9 @@ class RecoveryStore:
                 self._transfer_precheck_sync, attempt_uid, execution_id, resolution
             )
             if prior is not None:
+                # The candidate is verified, so a hold that is still held (interrupted release, or taken again over
+                # the same snapshot by an older engine) has nothing left to protect.
+                await self._release_locked(attempt_uid)
                 return prior  # replay of a completed transfer
             try:
                 record = await self._transfer_locked(
@@ -1158,7 +1188,10 @@ class RecoveryStore:
                 os.unlink(attempt_dir / stale)
 
     async def return_to_review(self, attempt_uid: str, execution_id: str, *, code: str, cause: str) -> Dict[str, Any]:
-        """Re-hold a released, unspent repair/redispatch handoff and void its receipt so it is reviewed again (FEAT-1055).
+        """Re-hold a released, unspent handoff and void its receipt so it is reviewed again (FEAT-1055/1074).
+
+        Repair/redispatch may return when their route becomes unavailable. Adopt/salvage may return only after the
+        engine has verified task-contract drift and reports ``recovery_scope_mismatch``.
 
         Args:
             attempt_uid: The reviewed attempt whose handoff can no longer dispatch.
@@ -1171,7 +1204,7 @@ class RecoveryStore:
 
         Raises:
             RecoveryReviewError: ``recovery_scope_mismatch`` (unknown or foreign attempt), ``recovery_conflict`` (not an
-                unspent repair/redispatch handoff), ``recovery_stale`` (its snapshot is gone). Nothing changes on a refusal.
+                eligible unspent handoff), ``recovery_stale`` (its snapshot is gone). Nothing changes on a refusal.
         """
         async with self.lock_for(attempt_uid):
             record = await asyncio.to_thread(self._return_to_review_sync, attempt_uid, execution_id, code, cause)
@@ -1194,17 +1227,30 @@ class RecoveryStore:
             if receipt.get("payload_digest") == hold["returned_digest"]:
                 self._void_after_commit_sync(attempt_uid, directory, receipt, code, cause)
             return hold
+        allowed_decisions = {"repair", "redispatch"}
+        if code == "recovery_scope_mismatch":
+            allowed_decisions.update(("adopt", "salvage"))
         if (
             hold.get("state") != "released"
-            or receipt.get("decision") not in ("repair", "redispatch")
+            or receipt.get("decision") not in allowed_decisions
             or (directory / "seeded.json").exists()
         ):
             raise RecoveryReviewError(
-                "recovery_conflict", "only an unspent repair or redispatch handoff can return to review"
+                "recovery_conflict", "this decision and cause do not identify an eligible unspent handoff"
             )
         digest = str(hold.get("snapshot_digest") or "")
-        if not digest or not (self.snapshot_dir(attempt_uid, digest) / "manifest.json").is_file():
-            raise RecoveryReviewError("recovery_stale", f"the reviewed snapshot of attempt {attempt_uid} is gone")
+        try:
+            if not digest:
+                raise RecoveryCaptureError("no snapshot digest")
+            snapshot_path = self.snapshot_dir(attempt_uid, digest)
+            snapshot = RecoverySnapshot.model_validate_json((snapshot_path / "manifest.json").read_bytes())
+            if snapshot.digest != digest or _snapshot_digest(snapshot) != digest:
+                raise RecoveryCaptureError("manifest digest mismatch")
+            self._verify_sync(snapshot_path, snapshot)
+        except (OSError, ValueError, RecoveryCaptureError) as exc:
+            raise RecoveryReviewError(
+                "recovery_stale", f"the reviewed snapshot of attempt {attempt_uid} is gone or damaged: {exc}"
+            ) from exc
         payload_digest = str(receipt.get("payload_digest", ""))
         record = dict(hold, state="held", revision=int(hold.get("revision", 1)) + 1, returned_digest=payload_digest)
         self._write_hold_sync(attempt_uid, record)  # (1) commit point: reviewable from here on
@@ -1225,7 +1271,13 @@ class RecoveryStore:
             self.logger.warning("attempt %s returned to review; voiding its receipt failed", attempt_uid, exc_info=True)
 
     @staticmethod
-    def _void_receipt_sync(directory: Path, receipt: Dict[str, Any], code: str, cause: str) -> None:
+    def _void_receipt_sync(
+        directory: Path,
+        receipt: Dict[str, Any],
+        code: str,
+        cause: str,
+        stale_names: Sequence[str] = ("decision.json", "review.json"),
+    ) -> None:
         """Steps 2 and 3 of a return to review: record the voided receipt, then unlink decision/review receipts.
 
         The candidate directory and ``review-<digest>.json`` stay, exactly as after a refused transfer.
@@ -1237,7 +1289,8 @@ class RecoveryStore:
             "cause": cause[:1000],
             "returned_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
-        _atomic_write(directory / f"returned-{payload_digest}.json", _canonical(returned))
+        if not (directory / f"returned-{payload_digest}.json").exists():  # keep the first recorded cause
+            _atomic_write(directory / f"returned-{payload_digest}.json", _canonical(returned))
         transfer = {
             "state": "returned",
             "code": code,
@@ -1245,7 +1298,10 @@ class RecoveryStore:
             "request_id": receipt.get("request_id", ""),
         }
         _atomic_write(directory / "transfer.json", _canonical(transfer))
-        for stale in ("decision.json", "review.json"):
+        # A later decision of this attempt must not look spent because an earlier one was seeded.
+        with contextlib.suppress(FileNotFoundError):
+            os.replace(directory / "seeded.json", directory / f"seeded-{payload_digest}.json")
+        for stale in stale_names:
             with contextlib.suppress(OSError):
                 os.unlink(directory / stale)
 

@@ -55,7 +55,7 @@ class AttemptUsageRow(BaseModel):
     backend: str = Field("", max_length=32)
     configured_model: str = Field("", max_length=200)
     resolved_model: str = Field("", max_length=200)
-    duration_s: float = 0.0
+    duration_s: Optional[float] = None  # None: no observed span
     turns: int = 0
     terminal: str = Field("completed", max_length=16)
     error_class: str = Field("", max_length=120)
@@ -305,7 +305,8 @@ def build_attempt_row(
         backend=record.backend,
         configured_model=record.model,  # configured_model maps to record.model
         resolved_model=getattr(record, "resolved_model", record.model),
-        duration_s=record.duration_s,
+        # An empty `ended_at` means the span was never observed: unknown, not zero.
+        duration_s=record.duration_s or (None if getattr(record, "ended_at", None) == "" else 0.0),
         turns=getattr(record, "turns", 0),
         terminal=getattr(record, "terminal", "completed"),
         error_class=getattr(record, "error_class", ""),

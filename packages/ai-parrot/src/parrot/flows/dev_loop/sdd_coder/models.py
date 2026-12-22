@@ -107,6 +107,8 @@ ERROR_CODES: frozenset[str] = frozenset(
         "background_status_unavailable",
         "validation_request_conflict",
         "validation_scope_invalid",
+        # No pytest launcher starts on this host: refused before any seat is launched (issue:67ce408b3a5f).
+        "validation_runner_unavailable",
         # FEAT-1039: an invalid task contract is refused before any seat is reserved; a rejected attempt
         # whose private snapshot could not be stored keeps its original work (never deleted).
         "invalid_task_contract",

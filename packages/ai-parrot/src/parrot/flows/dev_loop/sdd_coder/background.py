@@ -34,6 +34,8 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -48,6 +50,7 @@ from parrot.flows.dev_loop.test_scope import baseline, green_cache
 from parrot.flows.dev_loop.test_scope import report as test_report
 from parrot.flows.dev_loop.test_scope.contract import (
     contract_from_index_header,
+    is_pytest_invocation,
     load_index_header,
     parse_validation_commands,
 )
@@ -97,6 +100,41 @@ _DRAIN_CHUNK_BYTES = 65536
 #: Grace window between an owned tree's SIGTERM and an escalation to SIGKILL
 #: once a deadline is imposed (spec R8: "terminar árbol propio, esperar reap").
 _TERMINATE_GRACE_SECONDS = 5.0
+#: Bound on one `pytest --version` launcher probe.
+_PYTEST_PROBE_TIMEOUT_S = 20
+
+
+def _probe_pytest_launchers() -> Tuple[Optional[Tuple[str, ...]], str]:
+    """Return the first pytest launcher that starts, or ``None`` plus why each one failed.
+
+    The ``PATH`` pytest comes first (a foreign repository's own venv), then the engine's interpreter, which
+    ``baseline.classify_failures`` already uses. Probed in a fresh private directory: outside the worktree, so that
+    a delivered ``conftest.py`` can never look like a broken runner, and never a shared temp directory, because the
+    probe runs unsandboxed and ``-m`` imports from its working directory.
+    """
+    problems: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="pytest-probe-") as probe_dir:
+        for launcher in (("pytest",), (sys.executable, "-m", "pytest")):
+            try:
+                done = subprocess.run(
+                    [*launcher, "--version"],
+                    cwd=probe_dir,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=_PYTEST_PROBE_TIMEOUT_S,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                problems.append(f"{shlex.join(launcher)}: {exc}")
+                continue
+            if done.returncode == 0:
+                return launcher, ""
+            output = (*done.stderr.splitlines(), *done.stdout.splitlines())
+            output_lines = [line.strip() for line in output if line.strip()]
+            last_line = output_lines[-1] if output_lines else "no output"
+            problems.append(f"{shlex.join(launcher)}: exit {done.returncode}: {last_line}")
+    return None, "; ".join(problems)
 
 
 def _utcnow() -> datetime:
@@ -254,6 +292,19 @@ class BackgroundRegistry:
             record = _BackgroundRecord(registration=registration, revision_changed_at=_utcnow())
             await asyncio.to_thread(self._write_record, path, record)
             return registration.handle
+
+    async def discard_unspawned(self, execution_id: str, handle: str) -> None:
+        """Forget a still-pending registration of this instance whose selection was rejected."""
+        lock = await self._lock_for(execution_id, handle)
+        async with lock:
+            path = self._record_path(execution_id, handle)
+            record = await asyncio.to_thread(self._read_record, path)
+            if (
+                record is not None
+                and record.state == "pending"
+                and record.registration.owner_instance_id == self.owner_instance_id
+            ):
+                await asyncio.to_thread(path.unlink, True)
 
     async def status(
         self,
@@ -501,6 +552,15 @@ class ValidationSupervisor:
         self._background_tasks: Dict[Tuple[str, str], "asyncio.Task[None]"] = {}
         self._verdict_refs: Dict[Tuple[str, str], EvidenceRef] = {}
 
+    async def resolve_pytest_launcher(self) -> Tuple[Optional[Tuple[str, ...]], str]:
+        """Probe the pytest launchers; the healthy one, or ``None`` plus a diagnostic when none starts."""
+        return await asyncio.to_thread(_probe_pytest_launchers)
+
+    def declares_pytest(self, index_path: Path, worktree: Path, task_ids: Sequence[str]) -> bool:
+        """Return whether any of the tasks' declared validation commands is a pytest command."""
+        commands = self._load_declared_commands(index_path, worktree, task_ids)
+        return any(is_pytest_invocation(command) for command in commands)
+
     async def start(
         self,
         *,
@@ -606,6 +666,8 @@ class ValidationSupervisor:
             # request in this process -- idempotent no-op, never a second spawn.
             return registration
 
+        plan = None
+        launcher: Tuple[str, ...] = ("pytest",)
         try:
             feature_id = await asyncio.to_thread(self._resolve_feature_id, worktree, feature)
             # Task tier runs in a seat-writable attempt worktree: read the runner TOML from the
@@ -660,10 +722,53 @@ class ValidationSupervisor:
                 )
                 return registration
 
+            pytest_invocations = [item for item in plan.invocations if item.argv[:1] == ("pytest",)]
+            if pytest_invocations:
+                resolved, diagnostic = await self.resolve_pytest_launcher()
+                if resolved is None:
+                    await asyncio.to_thread(
+                        self._append_log,
+                        log_path,
+                        self._selection_header(plan) + f"# pytest launcher unavailable: {diagnostic}\n",
+                    )
+                    reports = tuple(
+                        RunReport(
+                            runner="pytest",
+                            suite=test_report.suite_name(invocation),
+                            tests=0,
+                            passed=0,
+                            failed=0,
+                            errors=0,
+                            skipped=0,
+                            duration_s=0.0,
+                            exit_code=127,
+                            status="environment_error",
+                            diagnostic=diagnostic,
+                        )
+                        for invocation in pytest_invocations
+                    )
+                    await self._persist_verdict_and_settle(
+                        execution_id=execution_id,
+                        handle=handle,
+                        log_path=log_path,
+                        verdict=build_verdict(
+                            tier=tier,
+                            reports=reports,
+                            cached=plan.cached,
+                            notes=plan.notes,
+                        ),
+                        outcome="failed",
+                        exit_code=127,
+                    )
+                    return registration
+                launcher = resolved
+                if launcher != ("pytest",):
+                    self.logger.warning("PATH pytest does not start; validating with %s", shlex.join(launcher))
+
             launched_keys = await asyncio.to_thread(green_cache.target_keys, worktree, plan)
             first, *rest = plan.invocations
             await asyncio.to_thread(self._append_log, log_path, self._selection_header(plan))
-            first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0)
+            first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0, launcher)
             # bwrap's --chdir comes from this path and overrides the subprocess cwd below, so it must be
             # the invocation's own cwd (a vitest invocation runs from its UI package, not the worktree root).
             sandboxed_argv = protected_argv(worktree / first.cwd, first_argv)
@@ -680,10 +785,12 @@ class ValidationSupervisor:
             )
             await self.registry._record_transition(execution_id, handle, state="running", log_path=log_path)
         except Exception:
-            # A spawn/admission failure must never look like a settled
-            # validation: the registry's own record stays `pending` (still
-            # blocking checkpoint/cleanup), and the claim is released so a
-            # later retry under the SAME request_id is not locked out forever.
+            # A request the selection itself rejected can never run: forget it, or
+            # it stays `pending` forever and blocks every checkpoint and cleanup.
+            # A failure past that point (spawn, sandbox) stays registered. The claim
+            # is released either way so the SAME request_id can be retried.
+            if plan is None:
+                await self.registry.discard_unspawned(execution_id, handle)
             await self._release_claim(execution_id, handle)
             self.logger.exception(
                 "validation supervisor failed to admit handle=%s execution_id=%s", handle, execution_id
@@ -703,6 +810,7 @@ class ValidationSupervisor:
                 remaining_invocations=list(rest),
                 launched_keys=launched_keys,
                 first_invocation=first,
+                launcher=launcher,
                 plan=plan,
                 worktree=worktree,
                 feature_id=feature_id,
@@ -977,6 +1085,7 @@ class ValidationSupervisor:
         first_report_path: Optional[Path] = None,
         launched_keys: Optional[dict[str, str]] = None,
         runner_registry: RunnerRegistry,
+        launcher: Tuple[str, ...] = ("pytest",),
     ) -> None:
         """Run every invocation with its own deadline under the overall cap, then settle."""
         reports: list[RunReport] = []
@@ -993,7 +1102,7 @@ class ValidationSupervisor:
             log_offset = await asyncio.to_thread(lambda: log_path.stat().st_size if log_path.exists() else 0)
             if owned_process is None:
                 invocation, argv, report_path = self._prepare_invocation(
-                    feature_id, (task_ids or ["TASK-0"])[0], invocation, ordinal
+                    feature_id, (task_ids or ["TASK-0"])[0], invocation, ordinal, launcher
                 )
                 if time.monotonic() >= deadline:
                     report = await self._parse_invocation_report(
@@ -1108,7 +1217,12 @@ class ValidationSupervisor:
         )
 
     def _prepare_invocation(
-        self, feature_id: str, task_id: str, invocation: "Invocation", ordinal: int
+        self,
+        feature_id: str,
+        task_id: str,
+        invocation: "Invocation",
+        ordinal: int,
+        launcher: Tuple[str, ...] = ("pytest",),
     ) -> tuple["Invocation", list[str], Optional[Path]]:
         """Attach a fresh adapter report path and return the executable argv."""
         report_path: Optional[Path] = None
@@ -1139,6 +1253,8 @@ class ValidationSupervisor:
                 f"--outputFile={report_path}" if argument.startswith("--outputFile=") else argument for argument in argv
             ]
             prepared = replace(prepared, argv=tuple(argv))
+        if argv[:1] == ["pytest"]:
+            argv = [*launcher, *argv[1:]]
         return prepared, argv, report_path
 
     @staticmethod

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1074 — Restart-safe native recovery and reviewed handoff routing
 **Spec**: `sdd/specs/sdd-coder-engine-fixes-8.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -184,3 +184,20 @@ Insert before `async def test_exit_signal_and_deadline_receipts` (occurrences: 1
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_contract.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_task_tier.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_background_mcp.py -q`
+
+## Completion Note
+
+- Task: TASK-6732
+- Feature: sdd-coder-engine-fixes-8
+- Implementation SHA: ba1c355ac30e6659e72d7600a5aaaaac19435ba7
+- Closed at (UTC): 2026-12-21T22:57:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 350s · Tokens: n/a |
+
+### Review fixes (feature review)
+- aa30d007b4: private probe directory (critical) and prefixed pytest commands. Feedback coder-feedback:cfdb319396856e3dfc44b6e7.
