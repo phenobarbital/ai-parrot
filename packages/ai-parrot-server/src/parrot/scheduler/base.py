@@ -562,6 +562,7 @@ class SchedulerManager:
                 with contextlib.suppress(Exception):  # a dead connection must not hide the cause
                     await conn.rollback()
                 raise
+        job_added = False
         try:
             job = self.scheduler.add_job(
                 jobs.run_db_schedule,
@@ -573,14 +574,19 @@ class SchedulerManager:
                 replace_existing=True,
                 misfire_grace_time=definition.misfire_grace_time,
             )
+            job_added = True
             if job.next_run_time:
                 row.next_run = job.next_run_time
                 row.updated_at = utcnow()
                 async with await pool.acquire() as conn:  # pylint: disable=no-member
                     await row.update(_connection=conn)
         except Exception as exc:
-            async with await pool.acquire() as conn:  # pylint: disable=no-member
-                await row.delete(_connection=conn)
+            if job_added:
+                with contextlib.suppress(Exception):
+                    self.scheduler.remove_job(schedule_id, jobstore="default")
+            with contextlib.suppress(Exception):
+                async with await pool.acquire() as conn:  # pylint: disable=no-member
+                    await row.delete(_connection=conn)
             raise RuntimeError(f"Failed to add schedule to jobstore: {exc}") from exc
         if success_callback is not None:
             self._local_callbacks[schedule_id] = success_callback
@@ -810,10 +816,7 @@ class SchedulerManager:
         next_run_update = "UPDATE navigator.service_scheduler SET next_run = $1, updated_at = $2 WHERE schedule_id = $3"
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
-            rows, error = await conn.query(query)
-        if error:
-            self.logger.warning("Error querying service schedules: %s", error)
-            return
+            rows = await conn.engine().fetch(query)
         foreign_rows = 0
         for record in rows:
             if not is_owned(record.get("owner"), self._owner):
@@ -843,9 +846,9 @@ class SchedulerManager:
                     row.next_run = job.next_run_time
                     row.updated_at = utcnow()
                     async with await pool.acquire() as conn:  # pylint: disable=no-member
-                        _, error = await conn.execute(next_run_update, row.next_run, row.updated_at, row.schedule_id)
-                    if error:
-                        raise RuntimeError(error)
+                        await conn.engine().execute(next_run_update, row.next_run, row.updated_at, row.schedule_id)
+            except (asyncio.CancelledError, TimeoutError):
+                raise
             except Exception as exc:  # noqa: BLE001
                 self.logger.error("Failed to load schedule %s: %s", record.get("schedule_id"), exc)
         if foreign_rows:

@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from apscheduler.jobstores.memory import MemoryJobStore
 
 from parrot.scheduler import jobs
+from parrot.scheduler import base as base_module
 from parrot.scheduler.base import NotEditableError, SchedulerManager
+from parrot.scheduler.models import JobDefinition, utcnow
 from parrot.scheduler.runstate import MemoryRunState
 from parrot.scheduler.sanitize import SchedulerConfigError
 
@@ -19,6 +24,80 @@ class Service:
     async def run(self, prompt: str | None = None) -> str:
         """Return the provided prompt."""
         return prompt or "ok"
+
+
+class _Connection:
+    """Minimal asyncdb connection used by database creation tests."""
+
+    async def transaction(self) -> None:
+        """Begin the fake transaction."""
+
+    async def commit(self) -> None:
+        """Commit the fake transaction."""
+
+    async def rollback(self) -> None:
+        """Roll back the fake transaction."""
+
+
+class _Acquire:
+    """Yield the configured fake connection."""
+
+    def __init__(self, conn: _Connection) -> None:
+        self.conn = conn
+
+    async def __aenter__(self) -> _Connection:
+        """Return the fake connection."""
+        return self.conn
+
+    async def __aexit__(self, *_args: object) -> bool:
+        """Propagate managed-operation failures."""
+        return False
+
+
+class _Pool:
+    """Return one connection for every acquisition."""
+
+    def __init__(self) -> None:
+        self.conn = _Connection()
+
+    async def acquire(self) -> _Acquire:
+        """Acquire the fake connection."""
+        return _Acquire(self.conn)
+
+
+class _ServiceSchedule:
+    """Database model double with observable compensation calls."""
+
+    Meta = SimpleNamespace(connection=None)
+    last: "_ServiceSchedule | None" = None
+    update_error: Exception | None = None
+    delete_error: Exception | None = None
+
+    def __init__(self, definition: JobDefinition) -> None:
+        self.schedule_id = uuid.UUID(definition.schedule_id)
+        self.next_run = None
+        self.updated_at = None
+        self.deleted = False
+
+    @classmethod
+    def from_definition(cls, definition: JobDefinition) -> "_ServiceSchedule":
+        """Create and retain a row double for assertions."""
+        cls.last = cls(definition)
+        return cls.last
+
+    async def save(self, *, _connection: Any = None) -> None:
+        """Represent successful initial persistence."""
+
+    async def update(self, *, _connection: Any = None) -> None:
+        """Raise the configured next-run persistence failure."""
+        if self.update_error is not None:
+            raise self.update_error
+
+    async def delete(self, *, _connection: Any = None) -> None:
+        """Record compensation before raising any cleanup failure."""
+        self.deleted = True
+        if self.delete_error is not None:
+            raise self.delete_error
 
 
 @pytest.fixture
@@ -69,6 +148,63 @@ async def test_add_redis_without_jobstore_fails_closed(scheduler_namespace: str)
             await manager.add_schedule("service", "service", "interval", {"minutes": 5}, backend="redis")
     finally:
         await manager.stop_headless(wait=False)
+
+
+@pytest.fixture
+def database_manager(monkeypatch: pytest.MonkeyPatch, scheduler_namespace: str) -> SchedulerManager:
+    """Create a manager whose database model and owner stamp are isolated doubles."""
+    _ServiceSchedule.last = None
+    _ServiceSchedule.update_error = None
+    _ServiceSchedule.delete_error = None
+    monkeypatch.setattr(base_module, "ServiceSchedule", _ServiceSchedule)
+    monkeypatch.setattr(base_module, "stamp_owner", AsyncMock())
+    manager = SchedulerManager(registered_name=scheduler_namespace)
+    manager._pool = _Pool()
+    manager.register_target("service", Service(), methods=["run"])
+    return manager
+
+
+async def test_failed_next_run_write_removes_job_and_row(
+    database_manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both cleanup steps run without masking the next-run write failure."""
+    _ServiceSchedule.update_error = ConnectionError("next-run write failed")
+    _ServiceSchedule.delete_error = RuntimeError("row cleanup failed")
+    monkeypatch.setattr(
+        database_manager.scheduler,
+        "add_job",
+        MagicMock(return_value=SimpleNamespace(next_run_time=utcnow())),
+    )
+    remove_job = MagicMock(side_effect=RuntimeError("job cleanup failed"))
+    monkeypatch.setattr(database_manager.scheduler, "remove_job", remove_job)
+
+    with pytest.raises(RuntimeError, match="next-run write failed") as failure:
+        await database_manager.add_schedule(
+            "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
+        )
+
+    assert isinstance(failure.value.__cause__, ConnectionError)
+    assert _ServiceSchedule.last is not None
+    remove_job.assert_called_once_with(str(_ServiceSchedule.last.schedule_id), jobstore="default")
+    assert _ServiceSchedule.last.deleted is True
+
+
+async def test_add_job_failure_does_not_remove_preexisting_job(
+    database_manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compensation cannot remove an existing job when add_job itself failed."""
+    monkeypatch.setattr(database_manager.scheduler, "add_job", MagicMock(side_effect=ValueError("duplicate")))
+    remove_job = MagicMock()
+    monkeypatch.setattr(database_manager.scheduler, "remove_job", remove_job)
+
+    with pytest.raises(RuntimeError, match="duplicate"):
+        await database_manager.add_schedule(
+            "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
+        )
+
+    remove_job.assert_not_called()
+    assert _ServiceSchedule.last is not None
+    assert _ServiceSchedule.last.deleted is True
 
 
 async def test_crud_matrix_for_redis_and_code(memory_manager: SchedulerManager) -> None:
