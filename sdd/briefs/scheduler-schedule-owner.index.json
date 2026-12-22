@@ -1,0 +1,74 @@
+{
+  "feature": "scheduler-schedule-owner",
+  "feature_id": "BRIEF-scheduler-schedule-owner",
+  "spec": "sdd/briefs/scheduler-schedule-owner.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-22",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "full",
+  "ledger_issues": [],
+  "claim_actor": null,
+  "tasks": [
+    {
+      "id": "HOTFIX-scheduler-schedule-owner-1",
+      "slug": "skip-missing-db-target",
+      "title": "Skip a missing target on db schedules without counting it",
+      "feature_id": "BRIEF-scheduler-schedule-owner",
+      "feature": "scheduler-schedule-owner",
+      "spec": "sdd/briefs/scheduler-schedule-owner.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "base.py is shared with task 2",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/scheduler-schedule-owner/tasks/HOTFIX-scheduler-schedule-owner-1-skip-missing-db-target.md"
+    },
+    {
+      "id": "HOTFIX-scheduler-schedule-owner-2",
+      "slug": "load-owned-schedules",
+      "title": "Load only the schedules this server owns",
+      "feature_id": "BRIEF-scheduler-schedule-owner",
+      "feature": "scheduler-schedule-owner",
+      "spec": "sdd/briefs/scheduler-schedule-owner.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "HOTFIX-scheduler-schedule-owner-1"
+      ],
+      "parallel": false,
+      "parallelism_notes": "base.py after task 1",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/scheduler-schedule-owner/tasks/HOTFIX-scheduler-schedule-owner-2-load-owned-schedules.md"
+    },
+    {
+      "id": "HOTFIX-scheduler-schedule-owner-3",
+      "slug": "owner-migration-docs",
+      "title": "Ship the owner migration and document the rollout",
+      "feature_id": "BRIEF-scheduler-schedule-owner",
+      "feature": "scheduler-schedule-owner",
+      "spec": "sdd/briefs/scheduler-schedule-owner.brief.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "HOTFIX-scheduler-schedule-owner-2"
+      ],
+      "parallel": false,
+      "parallelism_notes": "documents and migrates what task 2 reads",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/briefs/scheduler-schedule-owner/tasks/HOTFIX-scheduler-schedule-owner-3-owner-migration-docs.md"
+    }
+  ]
+}
