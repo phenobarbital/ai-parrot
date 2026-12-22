@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from "vitest";
 import DOMPurify from "dompurify";
+import { readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { create, markdownToHtml, type AgentTalkWidget, type WidgetOptions } from "./agenttalk-widget";
 import { AgentTalkError, type AgentTalkRequest } from "./agenttalk-transport";
 
@@ -72,6 +74,7 @@ afterEach(() => {
   for (const widget of widgets.splice(0)) widget.destroy();
   for (const host of hosts.splice(0)) host.remove();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("markdownToHtml", () => {
@@ -479,6 +482,127 @@ describe("turns", () => {
     await widget.send("Question");
     expect(request).toHaveBeenCalledTimes(1);
     expect(statusText(root)).toBe("The agent needs an extra authorization that this chat cannot collect.");
+  });
+});
+
+describe("standalone infographic dashboard", () => {
+  const SAVED_HTML = "<!doctype html><title>saved infographic</title>";
+  // Read verbatim from disk: Vite refuses a `?raw` import of a file outside the UI root.
+  const dashboardHtml = readFileSync(
+    resolvePath(__dirname, "../../../../../../examples/agenttalk_infographic_dashboard.html"),
+    "utf8",
+  );
+
+  function json(body: unknown): Response {
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }
+
+  /** Render the example's own markup and run its inline wiring against a deterministic host adapter. */
+  function loadDashboard() {
+    const page = new DOMParser().parseFromString(dashboardHtml, "text/html");
+    const scripts = Array.from(page.querySelectorAll("script"));
+    expect(scripts.map((script) => script.getAttribute("src"))).toEqual(["/sdk/agenttalk/v1/agenttalk.js", null]);
+    for (const script of scripts) script.remove();
+    const markup = document.createElement("div");
+    markup.innerHTML = page.body.innerHTML;
+    document.body.append(markup);
+    hosts.push(markup);
+
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      const catalog = /\/infographic\/(templates|themes)/.exec(url)?.[1];
+      if (catalog !== undefined) return json({ [catalog]: [] });
+      if (url.includes("/api/v1/threads/")) {
+        return new Response(SAVED_HTML, { headers: { "content-type": "text/html" } });
+      }
+      const body = JSON.parse(String(init.body)) as { output_mode?: string; session_id: string };
+      if (body.output_mode !== "infographic") return answer("Hello");
+      return json({
+        output_mode: "infographic",
+        artifact_id: "a1",
+        metadata: { session_id: body.session_id, html_url: "/api/v1/artifacts/public/1.sig/a1.html" },
+      });
+    });
+    vi.stubGlobal("agentTalkHostAuth", { request });
+    vi.stubGlobal("ParrotAgentTalk", {
+      create: (options: WidgetOptions) => {
+        const widget = create(options);
+        widgets.push(widget);
+        hosts.push(Array.from(document.querySelectorAll<HTMLElement>("[data-agenttalk-host]")).at(-1) as HTMLElement);
+        return widget;
+      },
+    });
+    new Function(scripts[1].textContent ?? "")();
+
+    const root = hosts.at(-1)?.shadowRoot as ShadowRoot;
+    const control = (id: string) => document.getElementById(id) as HTMLInputElement;
+    return { widget: widgets.at(-1) as AgentTalkWidget, root, request, control };
+  }
+
+  it("uses the current region, selected widgets and owner download", async () => {
+    const { widget, root, request, control } = loadDashboard();
+    const selectionLabel = control("visits").closest("label") as HTMLLabelElement;
+    expect(request).not.toHaveBeenCalled();
+    await widget.send("How many visits?");
+    expect(selectionLabel.hidden).toBe(true);
+
+    (root.querySelector('button[aria-label="Create Infographic"]') as HTMLButtonElement).click();
+    expect(selectionLabel.hidden).toBe(false);
+    control("visits").click();
+    control("satisfaction").click();
+    control("region").value = "North";
+    control("period").value = "Current year";
+    buttonByText(root, "Generate Infographic").click();
+
+    const dialog = root.querySelector("dialog") as HTMLDialogElement;
+    await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+    const posts = () => request.mock.calls.filter(([, init]) => init.method === "POST");
+    const [url, init] = posts()[1];
+    expect(url).toBe(`${window.location.origin}/api/v1/agents/chat/analyst`);
+    const query = (JSON.parse(String(init.body)) as { query: string }).query;
+    const sent = JSON.parse(query.slice(query.indexOf("\n") + 1)) as { filters: string; widgets: { id: string }[] };
+    expect(sent.widgets.map((item) => item.id)).toEqual(["visits", "satisfaction"]);
+    expect(sent.filters).toBe("Region: North; Period: Current year");
+    expect(query).not.toContain("selectionControl");
+
+    const iframe = dialog.querySelector("iframe") as HTMLIFrameElement;
+    expect(iframe.getAttribute("src")).toBe(`${window.location.origin}/api/v1/artifacts/public/1.sig/a1.html`);
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(iframe.referrerPolicy).toBe("no-referrer");
+
+    const saved: Blob[] = [];
+    const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = (blob) => {
+      saved.push(blob as Blob);
+      return "blob:saved";
+    };
+    URL.revokeObjectURL = () => undefined;
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    try {
+      buttonByText(root, "Save").click();
+      await vi.waitFor(() => expect(downloads).toEqual(["a1.html"]));
+    } finally {
+      URL.createObjectURL = original.create;
+      URL.revokeObjectURL = original.revoke;
+    }
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(saved[0]);
+    });
+    expect(text).toBe(SAVED_HTML);
+    expect(request.mock.calls.at(-1)?.[0]).toContain("/artifacts/a1?agent_id=analyst&download=1");
+
+    buttonByText(root, "Close").click();
+    chatButton(root).click();
+    expect(selectionLabel.hidden).toBe(true);
+    await widget.send("And revenue?");
+    expect(Array.from(root.querySelectorAll(".msg.user"), (item) => item.textContent)).toEqual([
+      "How many visits?",
+      "And revenue?",
+    ]);
   });
 });
 
