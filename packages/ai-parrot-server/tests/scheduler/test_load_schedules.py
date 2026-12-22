@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 
 import pytest
+from asyncdb.exceptions import ConnectionTimeout
 
 pytest.importorskip("asyncdb")
 
@@ -236,3 +237,21 @@ async def test_loader_returns_on_ordinary_query_error(loader_manager: SchedulerM
 
     assert len(conn.queries) == 1
     assert conn.executed == []
+
+
+async def test_loader_propagates_acquire_timeout_on_next_run_write(loader_manager: SchedulerManager) -> None:
+    """A pool acquire timeout, wrapped by asyncdb, is not swallowed as a bad record."""
+
+    class _ExhaustedPool(_Pool):
+        calls = 0
+
+        async def acquire(self) -> Any:
+            self.calls += 1
+            if self.calls > 1:
+                raise ConnectionTimeout("pool exhausted")
+            return await super().acquire()
+
+    loader_manager._pool = _ExhaustedPool(_FakeConn([_record(uuid.uuid4())]))
+
+    with pytest.raises(ConnectionTimeout, match="pool exhausted"):
+        await loader_manager.load_schedules_from_db()

@@ -294,3 +294,26 @@ async def test_on_startup_replaces_owned_pool_without_owning_the_injected_one(
     assert await manager._get_connection_pool() is injected
     await manager.stop_headless()
     injected.close.assert_not_awaited()
+
+
+async def test_failed_schedule_load_unwinds_startup(
+    manager: SchedulerManager, scheduler_namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A load timeout closes the owned pool, stops the scheduler and allows a retry."""
+    pool = AsyncMock()
+    monkeypatch.setattr("parrot.scheduler.base.AsyncPool", MagicMock(return_value=pool))
+    load = AsyncMock(side_effect=[TimeoutError("load timed out"), None])
+    monkeypatch.setattr(manager, "load_schedules_from_db", load)
+
+    with pytest.raises(TimeoutError, match="load timed out"):
+        await manager.start_headless(dsn="postgres://fake", register_listeners=False)
+    await asyncio.sleep(0)
+
+    pool.close.assert_awaited_once()
+    assert manager._pool is None
+    assert not manager.scheduler.running
+    assert jobs.get_manager(scheduler_namespace) is manager
+
+    await manager.start_headless(dsn="postgres://fake", register_listeners=False)
+    assert manager.scheduler.running
+    assert load.await_count == 2

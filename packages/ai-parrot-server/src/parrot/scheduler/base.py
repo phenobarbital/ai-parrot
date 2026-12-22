@@ -33,7 +33,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from asyncdb import AsyncDB, AsyncPool
-from asyncdb.exceptions import NoDataFound
+from asyncdb.exceptions import ConnectionTimeout, NoDataFound
 from navigator.connections import PostgresPool
 from navconfig import config as nav_config
 from parrot.conf import CACHE_HOST, CACHE_PORT, default_dsn
@@ -580,7 +580,7 @@ class SchedulerManager:
                 row.updated_at = utcnow()
                 async with await pool.acquire() as conn:  # pylint: disable=no-member
                     await row.update(_connection=conn)
-        except Exception as exc:
+        except BaseException as exc:  # a cancellation must not orphan the job or the row
             if job_added:
                 try:
                     self.scheduler.remove_job(schedule_id, jobstore="default")
@@ -591,6 +591,8 @@ class SchedulerManager:
                     await row.delete(_connection=conn)
             except Exception as cleanup_exc:  # noqa: BLE001 - must not hide the cause
                 self.logger.warning("Could not delete schedule row %s after failure: %s", schedule_id, cleanup_exc)
+            if not isinstance(exc, Exception):
+                raise
             raise RuntimeError(f"Failed to add schedule to jobstore: {exc}") from exc
         if success_callback is not None:
             self._local_callbacks[schedule_id] = success_callback
@@ -857,7 +859,7 @@ class SchedulerManager:
                     row.updated_at = utcnow()
                     async with await pool.acquire() as conn:  # pylint: disable=no-member
                         await conn.engine().execute(next_run_update, row.next_run, row.updated_at, row.schedule_id)
-            except (asyncio.CancelledError, TimeoutError):
+            except (TimeoutError, ConnectionTimeout):  # asyncdb wraps an acquire timeout
                 raise
             except Exception as exc:  # noqa: BLE001
                 self.logger.error("Failed to load schedule %s: %s", record.get("schedule_id"), exc)
@@ -1473,7 +1475,14 @@ class SchedulerManager:
             self.scheduler.start()
 
         if self._pool is not None:
-            await self.load_schedules_from_db()
+            try:
+                await self.load_schedules_from_db()
+            except BaseException:
+                # Do not leave a half-started scheduler behind; the manager stays registered for a retry.
+                with contextlib.suppress(Exception):
+                    await self.stop_headless(wait=False)
+                jobs.register_manager(self)
+                raise
 
         self.logger.info("Scheduler started (headless)")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -70,7 +71,7 @@ class _ServiceSchedule:
 
     Meta = SimpleNamespace(connection=None)
     last: "_ServiceSchedule | None" = None
-    update_error: Exception | None = None
+    update_error: BaseException | None = None
     delete_error: Exception | None = None
 
     def __init__(self, definition: JobDefinition) -> None:
@@ -187,6 +188,29 @@ async def test_failed_next_run_write_removes_job_and_row(
     assert _ServiceSchedule.last is not None
     remove_job.assert_called_once_with(str(_ServiceSchedule.last.schedule_id), jobstore="default")
     assert _ServiceSchedule.last.deleted is True
+
+
+@pytest.mark.parametrize(
+    ("error", "raised"),
+    [(ConnectionError("write failed"), RuntimeError), (asyncio.CancelledError(), asyncio.CancelledError)],
+)
+async def test_failed_next_run_write_leaves_no_job_and_no_row(
+    database_manager: SchedulerManager, error: BaseException, raised: type[BaseException]
+) -> None:
+    """With a real jobstore, a failure or cancellation removes the created job and row."""
+    _ServiceSchedule.update_error = error
+    database_manager.scheduler.start(paused=True)
+    try:
+        with pytest.raises(raised):
+            await database_manager.add_schedule(
+                "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
+            )
+
+        assert _ServiceSchedule.last is not None
+        assert _ServiceSchedule.last.deleted is True
+        assert database_manager.scheduler.get_jobs() == []
+    finally:
+        database_manager.scheduler.shutdown(wait=False)
 
 
 async def test_add_job_failure_does_not_remove_preexisting_job(
