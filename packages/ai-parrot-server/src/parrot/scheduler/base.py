@@ -1035,19 +1035,25 @@ class SchedulerManager:
                 call_args, call_kwargs = apply_prompt_signature(method, call_args, call_kwargs, definition.prompt)
             call_kwargs = inject_fire_context(method, call_kwargs, fire)
         else:
+            # Database target misses are reported once by _execute_with_failure as a WARNING;
+            # the resolver details stay at DEBUG for db rows so the skip is not logged twice.
+            detail_level = logging.DEBUG if definition.backend == "db" else logging.WARNING
             resolver = self._resolvers.get(definition.target_kind)
             if resolver is None:
-                self.logger.warning(
-                    "Target resolver is unavailable for %s/%s", definition.target_kind, definition.target_name
+                self.logger.log(
+                    detail_level,
+                    "Target resolver is unavailable for %s/%s",
+                    definition.target_kind,
+                    definition.target_name,
                 )
                 raise TargetMissingError(f"Unknown target kind: {definition.target_kind!r}")
             try:
                 target = await resolver.resolve(definition.target_name, target_id=definition.target_id)
             except Exception as exc:  # noqa: BLE001 - resolver outages are target misses
-                self.logger.warning("Could not resolve target %s: %s", definition.target_name, exc)
+                self.logger.log(detail_level, "Could not resolve target %s: %s", definition.target_name, exc)
                 raise TargetMissingError(f"Could not resolve target {definition.target_name!r}") from exc
             if target is None:
-                self.logger.warning("Target %s/%s is missing", definition.target_kind, definition.target_name)
+                self.logger.log(detail_level, "Target %s/%s is missing", definition.target_kind, definition.target_name)
                 raise TargetMissingError(f"Target {definition.target_name!r} is unavailable")
             call_args, call_kwargs = resolver.build_call(target, definition, fire)
             method_name = definition.method_name
