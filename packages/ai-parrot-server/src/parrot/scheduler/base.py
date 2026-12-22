@@ -526,7 +526,7 @@ class SchedulerManager:
             # One transaction: an unowned row must never be visible to, or survive for, another server.
             await conn.transaction()
             try:
-                await row.save()
+                await row.save(_connection=conn)
                 await stamp_owner(conn, uuid.UUID(schedule_id), self._owner)
                 await conn.commit()
             except BaseException:  # includes cancellation
@@ -548,10 +548,10 @@ class SchedulerManager:
                 row.next_run = job.next_run_time
                 row.updated_at = utcnow()
                 async with await pool.acquire() as conn:  # pylint: disable=no-member
-                    ServiceSchedule.Meta.connection = conn
-                    await row.update()
+                    await row.update(_connection=conn)
         except Exception as exc:
-            await row.delete()
+            async with await pool.acquire() as conn:  # pylint: disable=no-member
+                await row.delete(_connection=conn)
             raise RuntimeError(f"Failed to add schedule to jobstore: {exc}") from exc
         if success_callback is not None:
             self._local_callbacks[schedule_id] = success_callback
@@ -729,9 +729,8 @@ class SchedulerManager:
         stored.updated_at = utcnow()
         pool = await self._get_connection_pool()
         async with await pool.acquire() as conn:  # pylint: disable=no-member
-            ServiceSchedule.Meta.connection = conn
             row_owner = await read_owner(conn, uuid.UUID(schedule_id))
-            await stored.update()
+            await stored.update(_connection=conn)
         with contextlib.suppress(JobLookupError):
             self.scheduler.remove_job(schedule_id, jobstore="default")
         if enabled and is_owned(row_owner, self._owner):
@@ -747,8 +746,7 @@ class SchedulerManager:
             )
             stored.next_run = job.next_run_time
             async with await pool.acquire() as conn:  # pylint: disable=no-member
-                ServiceSchedule.Meta.connection = conn
-                await stored.update()
+                await stored.update(_connection=conn)
         await self._run_state_for("db").set_enabled(schedule_id, enabled)
         return updated
 
@@ -769,8 +767,7 @@ class SchedulerManager:
             self.scheduler.remove_job(schedule_id, jobstore="default")
         pool = await self._get_connection_pool()
         async with await pool.acquire() as conn:  # pylint: disable=no-member
-            ServiceSchedule.Meta.connection = conn
-            await stored.delete()
+            await stored.delete(_connection=conn)
         self._local_callbacks.pop(schedule_id, None)
 
     async def remove_schedule(self, schedule_id: str) -> None:

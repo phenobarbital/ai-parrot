@@ -42,22 +42,19 @@ class _Connection:
         """Record a rollback."""
         self.transactions.append("rollback")
 
-    async def query(self, sentence: str, *args: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
-        """Return column metadata or the selected row owner."""
-        self.queries.append((sentence, args))
+    async def fetch_one(self, sentence: str, *args: Any) -> dict[str, Any] | None:
+        """Answer the column check, owner read and owner stamp like asyncdb's fetch_one."""
         if "information_schema.columns" in sentence:
-            if self.has_column:
-                return [{"column_name": "owner"}], None
-            return None, "Data was not found"
-        return [{"owner": self.owner}], None
-
-    async def execute(self, sentence: str, *args: Any) -> tuple[str | None, str | None]:
-        """Record an owner update and optionally fail it."""
+            self.queries.append((sentence, args))
+            return {"column_name": "owner"} if self.has_column else None
+        if sentence.startswith("SELECT"):
+            self.queries.append((sentence, args))
+            return {"owner": self.owner}
         self.executed.append((sentence, args))
         if self.execute_error:
-            return None, self.execute_error
+            raise ConnectionError(self.execute_error)
         self.owner = args[0]
-        return "UPDATE 1", None
+        return {"schedule_id": args[1]}
 
 
 class _Acquire:
@@ -113,14 +110,14 @@ class _ServiceSchedule:
         cls.last = cls(definition)
         return cls.last
 
-    async def save(self) -> None:
+    async def save(self, *, _connection: Any = None) -> None:
         """Represent successful persistence."""
 
-    async def update(self) -> None:
+    async def update(self, *, _connection: Any = None) -> None:
         """Record a persisted update."""
         self.update_calls += 1
 
-    async def delete(self) -> None:
+    async def delete(self, *, _connection: Any = None) -> None:
         """Record rollback deletion."""
         self.deleted = True
 
@@ -232,7 +229,7 @@ async def test_add_schedule_rolls_back_when_the_stamp_raises(
     """A driver error or a cancellation rolls back too, even when the rollback itself fails."""
     monkeypatch.setattr(base_module, "ServiceSchedule", _ServiceSchedule)
     conn = _Connection()
-    conn.execute = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+    conn.fetch_one = AsyncMock(side_effect=[{"column_name": "owner"}, error])  # type: ignore[method-assign]
     rollback = AsyncMock(side_effect=RuntimeError("connection is closed"))
     conn.rollback = rollback  # type: ignore[method-assign]
     manager = SchedulerManager(registered_name=scheduler_namespace)
@@ -241,7 +238,8 @@ async def test_add_schedule_rolls_back_when_the_stamp_raises(
     manager._pool = _Pool(conn)
     manager.register_target("service", _Service(), methods=["run"])
     try:
-        with pytest.raises(type(error)):
+        expected = RuntimeError if isinstance(error, Exception) else type(error)
+        with pytest.raises(expected):
             await manager.add_schedule(
                 "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
             )
@@ -287,5 +285,52 @@ async def test_update_foreign_schedule_persists_without_local_job(
         assert updated.prompt == "changed"
         assert stored.update_calls == 1
         assert manager.scheduler.get_job(definition.schedule_id, jobstore="default") is None
+    finally:
+        await manager.stop_headless(wait=False)
+
+
+async def test_stamp_owner_raises_when_no_row_was_updated() -> None:
+    """An update that touches nothing is not a stamp."""
+    conn = _Connection()
+    conn.fetch_one = AsyncMock(side_effect=[{"column_name": "owner"}, None])  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError, match="no row"):
+        await stamp_owner(conn, uuid.uuid4(), "ai-parrot")
+
+
+async def test_concurrent_adds_each_save_on_their_own_connection(
+    monkeypatch: pytest.MonkeyPatch, scheduler_namespace: str
+) -> None:
+    """Another request acquiring during BEGIN must not move this insert out of its transaction."""
+    saved: dict[str, Any] = {}
+
+    class _Recording(_ServiceSchedule):
+        async def save(self, *, _connection: Any = None) -> None:
+            saved[self.schedule_id] = _connection or _ServiceSchedule.Meta.connection
+
+    class _Slow(_Connection):
+        async def transaction(self) -> "_Connection":
+            await asyncio.sleep(0)
+            return await super().transaction()
+
+    first, second = _Slow(), _Slow()
+    unused = [first, second]
+
+    class _Each:
+        async def acquire(self) -> _Acquire:
+            return _Acquire(unused.pop(0) if unused else _Connection())
+
+    monkeypatch.setattr(base_module, "ServiceSchedule", _Recording)
+    manager = SchedulerManager(registered_name=scheduler_namespace)
+    manager._owner = "ai-parrot"
+    await manager.start_headless(register_listeners=False)
+    manager._pool = _Each()
+    manager.register_target("service", _Service(), methods=["run"])
+
+    def _add() -> Any:
+        return manager.add_schedule("service", "service", "interval", {"minutes": 5}, backend="db", method_name="run")
+
+    try:
+        one, two = await asyncio.gather(_add(), _add())
+        assert saved == {one.schedule_id: first, two.schedule_id: second}
     finally:
         await manager.stop_headless(wait=False)
