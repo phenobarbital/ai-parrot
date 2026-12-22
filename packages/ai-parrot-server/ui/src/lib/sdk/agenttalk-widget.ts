@@ -623,7 +623,7 @@ class MountedWidget implements AgentTalkWidget {
       if (turn.timer !== null) clearTimeout(turn.timer);
       turn.controller.abort();
     }
-    if (this.activeId !== null && this.activeId !== RESERVED_PANEL_ID) this.activate(RESERVED_PANEL_ID, null);
+    if (this.activeId === "explain") this.activate(RESERVED_PANEL_ID, null);
     this.serverSessionId = null;
     this.conversationId = randomId();
     this.retryQuestion = null;
