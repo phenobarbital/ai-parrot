@@ -70,6 +70,8 @@
 }
 
 .infographic-preview {
+  /* The viewport limits include padding and border, so the dialog never overflows a narrow screen. */
+  box-sizing: border-box;
   inline-size: min(96vw, 72rem);
   max-inline-size: min(96vw, 72rem);
   block-size: min(94dvh, 52rem);
