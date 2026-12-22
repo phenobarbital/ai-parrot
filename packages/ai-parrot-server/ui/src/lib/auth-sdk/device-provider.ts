@@ -193,6 +193,7 @@ export function createDeviceProvider(config: ResolvedAuthConfig, profile: Device
 
 	return {
 		start: begin,
+		renewable: () => !!lifecycle.current()?.refreshToken,
 		async handle(action: AuthPanelAction): Promise<void> {
 			if (action.kind === "newCode") {
 				const current = live();

@@ -71,6 +71,29 @@ describe("Auth HTTP", () => {
 		expect(unsafeCalls).toBe(1);
 	});
 
+	it("retries a late 401 with the newer session and drops a rejected POST credential", async () => {
+		const refresh = vi.fn(async () => credentials);
+		const invalidate = vi.fn();
+		let token = "t1";
+		const current = () => ({ ...credentials, token });
+		const http = createAuthHttp(coreStub({ refresh, invalidate, current }));
+		let calls = 0;
+		http.defaults.adapter = async (config) => {
+			calls += 1;
+			if (calls === 1) {
+				token = "t2";
+				return response(config, 401, { code: "expired" });
+			}
+			return { config, status: 200, statusText: "OK", headers: {}, data: {} };
+		};
+		await http.get("/read");
+		expect(refresh).not.toHaveBeenCalled();
+
+		http.defaults.adapter = async (config) => response(config, 401, { code: "expired" });
+		await expect(http.post("/write")).rejects.toMatchObject({ status: 401 });
+		expect(invalidate).toHaveBeenCalledWith("t2");
+	});
+
 	it("fetch streaming and policy deny retain status", async () => {
 		const refresh = vi.fn(async () => credentials);
 		const core = coreStub({ refresh });

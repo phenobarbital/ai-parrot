@@ -18,6 +18,8 @@ export interface AuthCore {
 	signOut(): Promise<void>;
 	current(): AuthCredentials | null;
 	allowedOrigins(): readonly string[];
+	/** Drops `token` if it is still the published credential. */
+	invalidate?(token: string): void;
 }
 
 type Deferred = { promise: Promise<AuthCredentials>; resolve(value: AuthCredentials): void; reject(reason: unknown): void };
@@ -102,7 +104,9 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 		const left = millisecondsLeft(value);
 		if (left <= 0) return true;
 		// A password session has nothing to renew with, so it is only replaced once expired.
-		const early = value.source === "parent" || sessionMethod !== "basic";
+		// A password session or a grant without a refresh token has nothing to renew with: replace it on expiry.
+		const early =
+			value.source === "parent" || (sessionMethod !== "basic" && deviceProvider?.renewable?.() !== false);
 		return early && left <= RENEW_MARGIN_MS && Date.now() >= retryRenewalAt;
 	}
 
@@ -376,5 +380,8 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 		// Credentials due for renewal are withheld, so that callers go through ready().
 		current: () => (credentials && !needsRenewal(credentials) ? credentials : null),
 		allowedOrigins: () => resourceOrigins,
+		invalidate: (token) => {
+			if (credentials?.token === token) clearCredentials();
+		},
 	};
 }

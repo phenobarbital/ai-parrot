@@ -216,6 +216,13 @@ class AuthStore {
     });
   }
 
+  private mfaAttempt = 0;
+
+  /** Abandon the pending MFA step, so that a late verification cannot sign the user in. */
+  cancelMfa(): void {
+    this.mfaAttempt += 1;
+  }
+
   /** Shared tail of every login: a new session always replaces any device renewal. */
   private _storeLoginEnvelope(data: Record<string, unknown>): void {
     this._persist(data);
@@ -446,8 +453,10 @@ class AuthStore {
     code: string,
   ): Promise<NativeLoginResult> {
     this.loading = true;
+    const attempt = this.mfaAttempt;
     try {
       const outcome = await verifyMfa(nativeLoginTransport(), challenge, provider, code);
+      if (attempt !== this.mfaAttempt) return { success: false, error: "cancelled" };
       if (outcome.kind === "session") {
         this._storeLoginEnvelope(outcome.envelope);
         return { success: true };
@@ -468,8 +477,10 @@ class AuthStore {
   /** Resend an MFA challenge without changing its original deadline or stored session. */
   async resendMfa(challenge: MfaChallenge): Promise<NativeLoginResult> {
     this.loading = true;
+    const attempt = this.mfaAttempt;
     try {
       const outcome = await resendMfaCode(nativeLoginTransport(), challenge);
+      if (attempt !== this.mfaAttempt) return { success: false, error: "cancelled" };
       if (outcome.kind === "mfa") {
         return { success: false, mfa: outcome.challenge };
       }

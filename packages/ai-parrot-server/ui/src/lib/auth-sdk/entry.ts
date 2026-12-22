@@ -24,7 +24,9 @@ export interface ParrotAuthApi {
 const VERSION = "1.0.0";
 const API_PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const DISCOVERY_TIMEOUT_MS = 5_000;
-const installed = new WeakMap<object, ParrotAuthApi>();
+/** Shared on the window, so that a second copy of the script reuses the first instance. */
+const INSTALLED = Symbol.for("parrot.auth.v1");
+type Installable = Window & { [INSTALLED]?: ParrotAuthApi };
 
 function scriptOptions(root: Window, script: HTMLScriptElement | null): AuthOptions {
 	const origin = script?.src ? new URL(script.src, root.location.href).origin : root.location.origin;
@@ -73,7 +75,7 @@ async function discoverConfig(options: AuthOptions, explicit: ResolvedAuthConfig
 
 /** Install the single ParrotAuth object and its backwards-compatible TrocAuth alias. */
 export function installParrotAuth(root: Window, script: HTMLScriptElement | null): ParrotAuthApi {
-	const existing = installed.get(root);
+	const existing = (root as Installable)[INSTALLED];
 	if (existing) return existing;
 
 	let options = scriptOptions(root, script);
@@ -119,6 +121,7 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 		},
 		current: () => current?.current() ?? null,
 		// The origins come from the explicit bases, which discovery never changes.
+		invalidate: (token) => current?.invalidate?.(token),
 		allowedOrigins: () => {
 			if (current) return current.allowedOrigins();
 			const config = resolveAuthConfig(options);
@@ -173,7 +176,7 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 		ApiError,
 	};
 
-	installed.set(root, api);
+	(root as Installable)[INSTALLED] = api;
 	(root as Window & { ParrotAuth?: ParrotAuthApi; TrocAuth?: ParrotAuthApi }).ParrotAuth = api;
 	(root as Window & { ParrotAuth?: ParrotAuthApi; TrocAuth?: ParrotAuthApi }).TrocAuth = api;
 	return api;

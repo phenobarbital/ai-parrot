@@ -131,6 +131,8 @@ export interface AuthProvider {
 	reauthenticate(context: ProviderContext): Promise<void>;
 	cancel(): void;
 	signOut(): Promise<void>;
+	/** False when the session cannot be renewed without pairing again. */
+	renewable?(): boolean;
 }
 
 /** Stable error codes thrown by config and transport validation (messages are these codes only). */

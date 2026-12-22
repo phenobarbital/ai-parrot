@@ -201,6 +201,7 @@
   }
 
   function clearMfa(): void {
+    authStore.cancelMfa();
     const expired = challenge !== null && Date.now() >= challenge.expiresAt;
     challenge = null;
     error = expired ? refusalText("challenge_expired") : "";
@@ -215,6 +216,7 @@
     const result = await authStore.completeMfa(active, provider, code);
 
     if (challenge?.challenge !== active.challenge) return;
+    if (challenge !== active) return;
     loading = false;
     if (result.success) {
       challenge = null;
@@ -237,6 +239,7 @@
     const result = await authStore.resendMfa(active);
 
     if (challenge?.challenge !== active.challenge) return;
+    if (challenge !== active) return;
     loading = false;
     if (result.success) {
       challenge = null;

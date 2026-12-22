@@ -153,6 +153,24 @@ describe("AuthStore", () => {
     expect(handle401).not.toHaveBeenCalled();
   });
 
+  it("completeMfa() stores nothing when the step was cancelled while verifying", async () => {
+    const store = new AuthStore();
+    mockJsonResponse(200, { token: "late-token" });
+    const challenge = {
+      challenge: "c1",
+      providers: ["totp" as const],
+      preferred: "totp",
+      expiresAt: Date.now() + 60_000,
+    };
+
+    const pending = store.completeMfa(challenge, "totp", "123456");
+    store.cancelMfa();
+
+    expect((await pending).success).toBe(false);
+    expect(store.token).toBeNull();
+    expect(localStorage.getItem("ai_parrot_token")).toBeNull();
+  });
+
   it("completeMfa() verifies through the public transport and stores the final envelope", async () => {
     const challenge: MfaChallenge = {
       challenge: "challenge-1",

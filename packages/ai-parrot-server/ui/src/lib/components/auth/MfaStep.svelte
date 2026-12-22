@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
 
   import type { MfaChallenge } from "$lib/auth-sdk/types";
   import { Button } from "$lib/ui/internal/shadcn/ui/button/index.js";
@@ -98,10 +98,15 @@
     onResend();
   }
 
+  // A resend replaces the object but keeps the challenge: the chosen factor must survive it.
+  const challengeId = $derived(challenge.challenge);
+
   $effect(() => {
-    challenge.challenge;
-    challenge.providers;
-    challenge.preferred;
+    challengeId;
+    untrack(resetStep);
+  });
+
+  function resetStep(): void {
     provider = chooseInitialProvider();
     code = "";
     validation = "";
@@ -111,7 +116,7 @@
     } else {
       focusCode();
     }
-  });
+  }
 
   $effect(() => {
     const remaining = challenge.expiresAt - Date.now();

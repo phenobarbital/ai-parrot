@@ -3,9 +3,10 @@ import axios, { type AxiosInstance, type AxiosRequestConfig, type InternalAxiosR
 import type { AuthCore } from "./core";
 import { ApiError } from "./errors";
 
+const SENT = Symbol("auth-sent-token");
 const RETRIED = "__parrotAuthRetried";
 
-type RequestWithRetry = InternalAxiosRequestConfig & { [RETRIED]?: boolean };
+type RequestWithRetry = InternalAxiosRequestConfig & { [RETRIED]?: boolean; [SENT]?: string };
 
 function safeCode(value: unknown): string | undefined {
 	if (typeof value !== "string") return undefined;
@@ -88,6 +89,7 @@ export function createAuthHttp(core: AuthCore): AxiosInstance {
 				code: "origin_not_allowed",
 			});
 		}
+		(requestConfig as RequestWithRetry)[SENT] = credentials?.token;
 		if (credentials?.token) {
 			requestConfig.headers.set("Authorization", `${credentials.token_type} ${credentials.token}`);
 		}
@@ -109,19 +111,22 @@ export function createAuthHttp(core: AuthCore): AxiosInstance {
 				typeof response.data === "object" &&
 				!Array.isArray(response.data) &&
 				(!!(response.data as Record<string, unknown>).policy || !!responseCode?.startsWith("policy_"));
-			if (
-				config &&
-				status === 401 &&
-				!config[RETRIED] &&
-				isSafeRetry(config) &&
-				!policyDenied
-			) {
-				config[RETRIED] = true;
-				try {
-					await core.refresh();
-					return instance.request(config);
-				} catch {
-					// Preserve the original HTTP status and safe metadata when refresh fails.
+			if (config && status === 401 && !policyDenied) {
+				const sent = config[SENT];
+				// A late reply for a replaced credential must not discard the newer session.
+				const current = core.current()?.token;
+				const replaced = !!sent && !!current && current !== sent;
+				if (!config[RETRIED] && isSafeRetry(config)) {
+					config[RETRIED] = true;
+					try {
+						if (!replaced) await core.refresh();
+						return instance.request(config);
+					} catch {
+						// Preserve the original HTTP status and safe metadata when refresh fails.
+					}
+				} else if (sent) {
+					// Never replayed, but the rejected credential is dropped so that the next call signs in again.
+					core.invalidate?.(sent);
 				}
 			}
 			throw toApiError(error);
