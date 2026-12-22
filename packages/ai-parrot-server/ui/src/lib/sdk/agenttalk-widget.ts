@@ -15,6 +15,7 @@ import {
   attachInfographicPanel,
   type StandaloneInfographicOptions,
 } from "./agenttalk-infographic-panel";
+import { attachExplainPanel } from "./agenttalk-explain-panel";
 import {
   AgentTalkError,
   authenticatedRequest,
@@ -69,6 +70,10 @@ export type WidgetOptions = {
   zIndex?: number;
   onOpenChange?: (open: boolean) => void;
   infographic?: StandaloneInfographicOptions;
+  explain?: Pick<
+    StandaloneInfographicOptions,
+    "getWidgets" | "getContext" | "onSelectionModeChange" | "onWidgetsChanged"
+  >;
 };
 
 /** One mounted, isolated AgentTalk instance. */
@@ -195,6 +200,9 @@ type ResolvedConfig = {
   zIndex: number;
   onOpenChange: ((open: boolean) => void) | undefined;
   infographic: StandaloneInfographicOptions | undefined;
+  explain:
+    | Pick<StandaloneInfographicOptions, "getWidgets" | "getContext" | "onSelectionModeChange" | "onWidgetsChanged">
+    | undefined;
 };
 
 type TurnState = {
@@ -261,7 +269,7 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
   if (typeof options !== "object" || options === null) throw invalidConfig();
   assertAgent(options.agent);
   assertApiBase(options.apiBase);
-  const { request, getAccessToken, getContext, onOpenChange, accentColor, infographic } = options;
+  const { request, getAccessToken, getContext, onOpenChange, accentColor, infographic, explain } = options;
   if (request !== undefined && typeof request !== "function") throw invalidConfig();
   if (getAccessToken !== undefined && typeof getAccessToken !== "function") throw invalidConfig();
   if (request !== undefined && getAccessToken !== undefined) throw invalidConfig();
@@ -279,6 +287,16 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
           !Number.isFinite(infographic.timeoutMs) ||
           infographic.timeoutMs <= 0 ||
           infographic.timeoutMs > MAX_TIMEOUT_MS)))
+  ) {
+    throw invalidConfig();
+  }
+  if (explain !== undefined && (typeof explain !== "object" || explain === null)) throw invalidConfig();
+  if (
+    explain !== undefined &&
+    (typeof explain.getWidgets !== "function" ||
+      (explain.getContext !== undefined && typeof explain.getContext !== "function") ||
+      (explain.onWidgetsChanged !== undefined && typeof explain.onWidgetsChanged !== "function") ||
+      (explain.onSelectionModeChange !== undefined && typeof explain.onSelectionModeChange !== "function"))
   ) {
     throw invalidConfig();
   }
@@ -319,6 +337,7 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
     zIndex,
     onOpenChange,
     infographic,
+    explain,
   };
 }
 
@@ -412,11 +431,13 @@ class MountedWidget implements AgentTalkWidget {
   private generation = 0;
   private turn: TurnState | null = null;
   private retryQuestion: string | null = null;
+  private retryPreparedQuery: string | null = null;
   private serverSessionId: string | null = null;
   private conversationId: string = randomId();
   private destroyed = false;
   private infographicBusy = false;
   private infographicVisible = false;
+  private explainVisible = false;
   private infographicLifecycle:
     | { onVisible: (visible: boolean) => void; onReset: () => void }
     | null = null;
@@ -547,6 +568,17 @@ class MountedWidget implements AgentTalkWidget {
       });
       this.teardown.push(disposeInfographic);
     }
+    if (config.explain !== undefined) {
+      const options = { ...config.explain, getContext: config.explain.getContext ?? config.getContext };
+      this.teardown.push(
+        attachExplainPanel(this, options, async (query, label) => {
+          this.assertLive();
+          if (this.turn !== null || this.infographicBusy) throw new Error("AgentTalk: a turn is already in progress.");
+          this.open();
+          await this.runTurn(label, false, query);
+        }),
+      );
+    }
   }
 
   open(): void {
@@ -591,9 +623,11 @@ class MountedWidget implements AgentTalkWidget {
       if (turn.timer !== null) clearTimeout(turn.timer);
       turn.controller.abort();
     }
+    if (this.activeId !== null && this.activeId !== RESERVED_PANEL_ID) this.activate(RESERVED_PANEL_ID, null);
     this.serverSessionId = null;
     this.conversationId = randomId();
     this.retryQuestion = null;
+    this.retryPreparedQuery = null;
     this.resetLog();
     this.setStatus("");
     this.updateControls();
@@ -616,7 +650,10 @@ class MountedWidget implements AgentTalkWidget {
       if (turn.timer !== null) clearTimeout(turn.timer);
       turn.controller.abort();
     }
+    this.retryQuestion = null;
+    this.retryPreparedQuery = null;
     this.activeId = null;
+    this.syncSurface();
     for (const entry of this.entries.values()) {
       try {
         entry.cleanup?.();
@@ -769,6 +806,13 @@ class MountedWidget implements AgentTalkWidget {
   }
 
   private syncSurface(): void {
+    const infographicVisible = this.activeId === "infographic";
+    const explainVisible = this.activeId === "explain";
+    if (this.infographicVisible && !infographicVisible) {
+      this.infographicVisible = false;
+      this.infographicLifecycle?.onVisible(false);
+    }
+    if (this.explainVisible && !explainVisible) this.setExplainVisible(false);
     this.surface.hidden = this.activeId === null;
     this.toolbar.classList.toggle("is-open", this.activeId !== null);
     for (const entry of this.entries.values()) {
@@ -780,11 +824,19 @@ class MountedWidget implements AgentTalkWidget {
       entry.button.setAttribute("aria-expanded", String(selected));
       entry.button.classList.toggle("is-selected", selected);
     }
-    const infographicVisible = this.activeId === "infographic";
-    if (infographicVisible !== this.infographicVisible) {
-      this.infographicVisible = infographicVisible;
-      this.infographicLifecycle?.onVisible(infographicVisible);
+    if (!this.infographicVisible && infographicVisible) {
+      this.infographicVisible = true;
+      this.infographicLifecycle?.onVisible(true);
     }
+    if (!this.explainVisible && explainVisible) this.setExplainVisible(true);
+  }
+
+  private setExplainVisible(visible: boolean): void {
+    if (visible === this.explainVisible) return;
+    this.explainVisible = visible;
+    this.entries.get("explain")?.container?.dispatchEvent(
+      new CustomEvent<boolean>("agenttalk-panel-visible", { detail: visible }),
+    );
   }
 
   private toolbarButtons(): HTMLButtonElement[] {
@@ -931,7 +983,8 @@ class MountedWidget implements AgentTalkWidget {
   private retry(): void {
     const question = this.retryQuestion;
     if (question === null || this.turn !== null || this.infographicBusy || this.destroyed) return;
-    void this.runTurn(question, true);
+    const preparedQuery = this.retryPreparedQuery;
+    void this.runTurn(question, true, preparedQuery ?? undefined);
   }
 
   private buildQuery(question: string): string {
@@ -964,7 +1017,7 @@ class MountedWidget implements AgentTalkWidget {
     }
   }
 
-  private async runTurn(question: string, retrying: boolean): Promise<void> {
+  private async runTurn(question: string, retrying: boolean, preparedQuery?: string): Promise<void> {
     const turn: TurnState = {
       generation: this.generation,
       controller: new AbortController(),
@@ -973,6 +1026,7 @@ class MountedWidget implements AgentTalkWidget {
     };
     this.turn = turn;
     this.retryQuestion = null;
+    this.retryPreparedQuery = null;
     clearNode(this.chips);
     this.chat.classList.remove("is-empty");
     if (retrying) this.appendNotice(RETRY_NOTICE);
@@ -986,7 +1040,7 @@ class MountedWidget implements AgentTalkWidget {
     let result: AgentTalkResult | null = null;
     let failure: AgentTalkError | null = null;
     try {
-      const query = this.buildQuery(question);
+      const query = preparedQuery ?? this.buildQuery(question);
       result = await sendAgentTalkTurn(
         this.transport,
         { query, session_id: this.serverSessionId ?? this.conversationId, message_id: randomId() },
@@ -1014,8 +1068,16 @@ class MountedWidget implements AgentTalkWidget {
       if (failure.partialText !== "") renderMarkdown(bubble, failure.partialText);
       else bubble.remove();
       // The server says when re-sending an authorization-interrupted turn could repeat its effects.
-      this.retryQuestion = failure.category === "auth-required" && !failure.retrySafe ? null : question;
-      this.setStatus(failure.message);
+      const retryAllowed =
+        !(failure.category === "auth-required" && !failure.retrySafe) &&
+        !(preparedQuery !== undefined && failure.status === 413);
+      this.retryQuestion = retryAllowed ? question : null;
+      this.retryPreparedQuery = retryAllowed ? preparedQuery ?? null : null;
+      this.setStatus(
+        preparedQuery !== undefined && failure.status === 413
+          ? "Select fewer widgets and try again."
+          : failure.message,
+      );
     }
     this.updateControls();
   }
