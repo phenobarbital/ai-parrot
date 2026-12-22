@@ -983,8 +983,10 @@ async function vcRequest(url, init){
 function startChat(creds){
   if (!window.ParrotAgentTalk){ askBtn.title = 'agenttalk.js was not loaded from the AI-Parrot server.'; console.error(askBtn.title); return; }
   selection = ParrotAgentTalk.createWidgetSelection?.(deck);
+  const dashboardWidgets = selection && { ...selection, getContext: () => ({ text: monthName(sel.value) + ' · ' + (SCOPE || 'Overall') }) };
   chat = ParrotAgentTalk.create({
-    infographic: selection && { ...selection, getContext: () => ({ text: monthName(sel.value) + ' · ' + (SCOPE || 'Overall') }) },
+    infographic: dashboardWidgets,
+    explain: dashboardWidgets,
     apiBase: creds.agent.api_base, agent: AG.agent, request: vcRequest, getContext: vcContext,
     title: 'Ask ' + AG.agent, subtitle: 'Store Visits · Executive Narrative', placeholder: 'Ask about visits or sales',
     welcome: 'Ask about store visits, audits, sales or targets. The agent answers with the data you have access to.',
