@@ -569,7 +569,14 @@ class MountedWidget implements AgentTalkWidget {
       this.teardown.push(disposeInfographic);
     }
     if (config.explain !== undefined) {
-      const options = { ...config.explain, getContext: config.explain.getContext ?? config.getContext };
+      // Bound one by one: a spread would drop the methods of a class-based adapter.
+      const source = config.explain;
+      const options = {
+        getWidgets: source.getWidgets.bind(source),
+        getContext: source.getContext?.bind(source) ?? config.getContext,
+        onSelectionModeChange: source.onSelectionModeChange?.bind(source),
+        onWidgetsChanged: source.onWidgetsChanged?.bind(source),
+      };
       this.teardown.push(
         attachExplainPanel(this, options, async (query, label) => {
           this.assertLive();

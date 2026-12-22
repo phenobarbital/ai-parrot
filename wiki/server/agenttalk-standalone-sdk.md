@@ -257,8 +257,8 @@ filters, looks like this:
 > 111 IFLs; it doesn't define that term.
 
 **The card does not define IFL.** Explain sends only the instruction, the filters and the
-selected values, and the instruction says not to invent definitions. So the answer says the
-card does not define the term. To have the agent explain IFL, put the definition in the
+selected values, and the instruction says not to invent definitions. So the answer may note that the
+card does not define the term, though the SDK does not ask for that explicitly. To have the agent explain IFL, put the definition in the
 configuration of the agent named by `agent`, not in `getContext()` or the `.widget` markup. The
 agent uses the report language from the `lang` attribute, as described above.
 

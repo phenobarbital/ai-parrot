@@ -508,6 +508,35 @@ describe("turns", () => {
 });
 
 describe("Explain chat turns", () => {
+  it("accepts a class-based selection adapter", async () => {
+    class Adapter {
+      private readonly title = "Store visits";
+      readonly modes: boolean[] = [];
+      getWidgets() {
+        return [{ id: "visits", title: this.title, context: "4,910" }];
+      }
+      getContext() {
+        return { text: `Scope of ${this.title}` };
+      }
+      onSelectionModeChange(active: boolean) {
+        this.modes.push(active);
+      }
+    }
+    const adapter = new Adapter();
+    const { root, request } = mount({ explain: adapter });
+    root.querySelector<HTMLButtonElement>('button[aria-label="Explain"]')?.click();
+    root.querySelector<HTMLInputElement>('#explain-panel .infographic-widgets input[type="checkbox"]')?.click();
+    buttonByText(root, "Explain selected").click();
+
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const { query } = JSON.parse(String(request.mock.calls[0][1].body)) as { query: string };
+    expect(JSON.parse(query.slice(query.indexOf("\n") + 1))).toEqual({
+      filters: "Scope of Store visits",
+      widgets: [{ id: "visits", title: "Store visits", context: "4,910" }],
+    });
+    expect(adapter.modes).toEqual([true, false]);
+  });
+
   const explainWidgets = () => [
     {
       id: "visits-table",
