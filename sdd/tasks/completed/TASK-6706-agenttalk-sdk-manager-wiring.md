@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1068 — Standalone AgentTalk JavaScript SDK
 **Spec**: `sdd/specs/agenttalk-standalone-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6705
@@ -111,4 +111,15 @@ Regression-only task. Verify call through BotManager setup, with synthetic asset
 
 ## Completion Note
 
-To be completed by implementing agent.
+
+- Task: TASK-6706
+- Feature: agenttalk-standalone-sdk
+- Implementation SHA: d57713d300caf8deebca65b3e72a04f2cc681f34
+- Closed at (UTC): 2026-12-21T18:49:21+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 227.1s · Tokens: n/a |

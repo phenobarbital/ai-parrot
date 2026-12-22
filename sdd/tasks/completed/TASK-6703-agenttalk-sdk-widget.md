@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1068 — Standalone AgentTalk JavaScript SDK
 **Spec**: `sdd/specs/agenttalk-standalone-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: TASK-6702
@@ -184,4 +184,17 @@ Use jsdom and deterministic streams. Exercise open/close/toggle, add/remove pane
 
 ## Completion Note
 
-To be completed by implementing agent.
+
+- Task: TASK-6703
+- Feature: agenttalk-standalone-sdk
+- Implementation SHA: f21b782f037af166a0a0dc5a30d210a1f7a9ad74
+- Closed at (UTC): 2026-12-21T22:56:07+00:00
+- Fix commits: f21b782f037af166a0a0dc5a30d210a1f7a9ad74
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:e04e8a7455f923d3d2681f07 (destroy() isolates host cleanup errors; 20/20 pass) |
+| notes | send() resolves on a failed turn (status shown, Retry offered); spec does not require rejection. |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |

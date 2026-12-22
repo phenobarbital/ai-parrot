@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1068 — Standalone AgentTalk JavaScript SDK
 **Spec**: `sdd/specs/agenttalk-standalone-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -147,4 +147,16 @@ Byte-by-byte UTF-8 and CRLF, multiple data lines, heartbeat activity, tool event
 
 ## Completion Note
 
-To be completed by implementing agent.
+
+- Task: TASK-6702
+- Feature: agenttalk-standalone-sdk
+- Implementation SHA: 26c555ef971456d4bbebfb7a1e87a1757ba249a5
+- Closed at (UTC): 2026-12-21T22:45:47+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| notes | Content originates from attempt 1, carried by reviewed adopt handoffs; no code corrections. Earlier attempts failed on engine gate bugs (vitest cwd, issue:858c9dfd610c). a3 hold left unresolved (issue:ff530fb146a7). |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 5 · Duration: n/a · Tokens: n/a |

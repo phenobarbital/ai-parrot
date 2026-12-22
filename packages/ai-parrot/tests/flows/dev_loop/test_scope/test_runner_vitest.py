@@ -158,6 +158,32 @@ def test_vitest_junit_fixture_parses_nodes_and_failure_text() -> None:
     assert "expected true to be false" in report.failure_text[nodeid]
 
 
+def test_vitest_report_without_file_attribute_maps_from_classname(tmp_path: Path) -> None:
+    """Vitest's default junit output has only ``classname`` (the relative test path) and ``name``."""
+    path = tmp_path / "vitest.xml"
+    path.write_text(
+        '<testsuites><testsuite name="src/a.test.ts" tests="4" failures="0" errors="0" skipped="0">'
+        '<testcase classname="src/a.test.ts" name="Panel &gt; renders" time="0.1"/>'
+        '<testcase classname="../other/a.test.ts" name="outside" time="0.1"/>'
+        '<testcase classname="/abs/a.test.ts" name="absolute" time="0.1"/>'
+        '<testcase classname="Panel" name="not a path" time="0.1"/>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    report = ADAPTER.parse_report(
+        report_path=path,
+        exit_code=0,
+        stdout="",
+        stderr="",
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.nodes == (("src/a.test.ts::Panel > renders", "passed"),)
+    assert report.unmapped == 3
+
+
 def test_vitest_missing_report_is_red() -> None:
     """A missing report path cannot produce a green result."""
     report = ADAPTER.parse_report(
