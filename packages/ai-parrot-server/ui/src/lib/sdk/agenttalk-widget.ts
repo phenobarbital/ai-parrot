@@ -9,8 +9,14 @@
 import DOMPurify from "dompurify";
 import { markdownToHtml as sharedMarkdownToHtml } from "$lib/utils/markdown";
 import styles from "./agenttalk-widget.css?inline";
+import infographicStyles from "./agenttalk-infographic.css?inline";
+import {
+  attachInfographicPanel,
+  type StandaloneInfographicOptions,
+} from "./agenttalk-infographic-panel";
 import {
   AgentTalkError,
+  authenticatedRequest,
   sendAgentTalkTurn,
   type AgentTalkRequest,
   type AgentTalkResult,
@@ -59,6 +65,7 @@ export type WidgetOptions = {
   panelWidth?: number;
   zIndex?: number;
   onOpenChange?: (open: boolean) => void;
+  infographic?: StandaloneInfographicOptions;
 };
 
 /** One mounted, isolated AgentTalk instance. */
@@ -184,6 +191,7 @@ type ResolvedConfig = {
   panelWidth: number;
   zIndex: number;
   onOpenChange: ((open: boolean) => void) | undefined;
+  infographic: StandaloneInfographicOptions | undefined;
 };
 
 type TurnState = {
@@ -250,12 +258,26 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
   if (typeof options !== "object" || options === null) throw invalidConfig();
   assertAgent(options.agent);
   assertApiBase(options.apiBase);
-  const { request, getAccessToken, getContext, onOpenChange, accentColor } = options;
+  const { request, getAccessToken, getContext, onOpenChange, accentColor, infographic } = options;
   if (request !== undefined && typeof request !== "function") throw invalidConfig();
   if (getAccessToken !== undefined && typeof getAccessToken !== "function") throw invalidConfig();
   if (request !== undefined && getAccessToken !== undefined) throw invalidConfig();
   if (getContext !== undefined && typeof getContext !== "function") throw invalidConfig();
   if (onOpenChange !== undefined && typeof onOpenChange !== "function") throw invalidConfig();
+  if (infographic !== undefined && (typeof infographic !== "object" || infographic === null)) throw invalidConfig();
+  if (
+    infographic !== undefined &&
+    (typeof infographic.getWidgets !== "function" ||
+      (infographic.getContext !== undefined && typeof infographic.getContext !== "function") ||
+      (infographic.onSelectionModeChange !== undefined && typeof infographic.onSelectionModeChange !== "function") ||
+      (infographic.timeoutMs !== undefined &&
+        (typeof infographic.timeoutMs !== "number" ||
+          !Number.isFinite(infographic.timeoutMs) ||
+          infographic.timeoutMs <= 0 ||
+          infographic.timeoutMs > MAX_TIMEOUT_MS)))
+  ) {
+    throw invalidConfig();
+  }
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
     throw invalidConfig();
@@ -292,6 +314,7 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
     panelWidth,
     zIndex,
     onOpenChange,
+    infographic,
   };
 }
 
@@ -407,6 +430,11 @@ class MountedWidget implements AgentTalkWidget {
   private serverSessionId: string | null = null;
   private conversationId: string = randomId();
   private destroyed = false;
+  private infographicBusy = false;
+  private infographicVisible = false;
+  private infographicLifecycle:
+    | { onVisible: (visible: boolean) => void; onReset: () => void }
+    | null = null;
 
   constructor(config: ResolvedConfig) {
     this.config = config;
@@ -424,7 +452,7 @@ class MountedWidget implements AgentTalkWidget {
     this.root = this.host.attachShadow({ mode: "open" });
 
     const style = element("style");
-    style.textContent = styles;
+    style.textContent = `${styles}\n${infographicStyles}`;
     const nonce = findNonce();
     if (nonce !== undefined) style.nonce = nonce;
 
@@ -507,6 +535,36 @@ class MountedWidget implements AgentTalkWidget {
     });
     this.resetLog();
     this.updateControls();
+    if (config.infographic !== undefined) {
+      const disposeInfographic = attachInfographicPanel(this, config.infographic, {
+        agent: config.agent,
+        request: authenticatedRequest(this.transport),
+        root: this.root,
+        getContext: () => config.getContext?.() ?? null,
+        getSession: () => this.serverSessionId ?? this.conversationId,
+        acquire: () => {
+          if (this.destroyed || this.turn !== null || this.infographicBusy) return false;
+          this.infographicBusy = true;
+          this.updateControls();
+          return true;
+        },
+        release: () => {
+          if (!this.infographicBusy) return;
+          this.infographicBusy = false;
+          this.updateControls();
+        },
+        adoptSession: (sessionId) => {
+          if (!this.destroyed && this.infographicBusy) this.serverSessionId = sessionId;
+        },
+        subscribe: (onVisible, onReset) => {
+          this.infographicLifecycle = { onVisible, onReset };
+          return () => {
+            if (this.infographicLifecycle?.onVisible === onVisible) this.infographicLifecycle = null;
+          };
+        },
+      });
+      this.teardown.push(disposeInfographic);
+    }
   }
 
   open(): void {
@@ -536,13 +594,15 @@ class MountedWidget implements AgentTalkWidget {
     if (typeof question !== "string") throw new TypeError("AgentTalk: question must be a string.");
     const text = question.trim();
     if (text === "") throw invalidConfig();
-    if (this.turn !== null) throw new Error("AgentTalk: a turn is already in progress.");
+    if (this.turn !== null || this.infographicBusy) throw new Error("AgentTalk: a turn is already in progress.");
     await this.runTurn(text, false);
   }
 
   newConversation(): void {
     if (this.destroyed) return;
     this.generation += 1;
+    this.infographicLifecycle?.onReset();
+    this.infographicBusy = false;
     const turn = this.turn;
     this.turn = null;
     if (turn !== null) {
@@ -566,6 +626,8 @@ class MountedWidget implements AgentTalkWidget {
     const wasOpen = this.activeId !== null;
     this.destroyed = true;
     this.generation += 1;
+    this.infographicLifecycle?.onReset();
+    this.infographicBusy = false;
     const turn = this.turn;
     this.turn = null;
     if (turn !== null) {
@@ -736,6 +798,11 @@ class MountedWidget implements AgentTalkWidget {
       entry.button.setAttribute("aria-expanded", String(selected));
       entry.button.classList.toggle("is-selected", selected);
     }
+    const infographicVisible = this.activeId === "infographic";
+    if (infographicVisible !== this.infographicVisible) {
+      this.infographicVisible = infographicVisible;
+      this.infographicLifecycle?.onVisible(infographicVisible);
+    }
   }
 
   private toolbarButtons(): HTMLButtonElement[] {
@@ -800,7 +867,7 @@ class MountedWidget implements AgentTalkWidget {
   private submitComposer(): void {
     const question = this.input.value;
     if (question.trim() === "") return;
-    if (this.turn !== null) {
+    if (this.turn !== null || this.infographicBusy) {
       this.setStatus(WAIT_MESSAGE);
       return;
     }
@@ -864,9 +931,9 @@ class MountedWidget implements AgentTalkWidget {
   }
 
   private updateControls(): void {
-    const busy = this.turn !== null;
+    const busy = this.turn !== null || this.infographicBusy;
     this.sendButton.disabled = busy;
-    this.stopButton.hidden = !busy;
+    this.stopButton.hidden = this.turn === null;
     this.retryButton.hidden = busy || this.retryQuestion === null;
   }
 
@@ -881,7 +948,7 @@ class MountedWidget implements AgentTalkWidget {
 
   private retry(): void {
     const question = this.retryQuestion;
-    if (question === null || this.turn !== null || this.destroyed) return;
+    if (question === null || this.turn !== null || this.infographicBusy || this.destroyed) return;
     void this.runTurn(question, true);
   }
 

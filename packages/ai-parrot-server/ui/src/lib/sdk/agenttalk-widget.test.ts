@@ -139,6 +139,84 @@ describe("create and panel lifecycle", () => {
     ).toThrow(AgentTalkError);
   });
 
+  it("registers the infographic panel only when enabled", () => {
+    const disabled = mount();
+    expect(disabled.root.querySelector('button[aria-label="Create Infographic"]')).toBeNull();
+
+    const selectionMode = vi.fn();
+    const enabled = mount({
+      infographic: {
+        getWidgets: () => [{ id: "sales", title: "Sales" }],
+        onSelectionModeChange: selectionMode,
+      },
+    });
+    const infographicButton = enabled.root.querySelector<HTMLButtonElement>(
+      'button[aria-label="Create Infographic"]',
+    );
+    expect(infographicButton).not.toBeNull();
+    expect(() =>
+      enabled.widget.addPanel({ id: "infographic", label: "Duplicate", render: () => undefined }),
+    ).toThrow(/duplicate/);
+    infographicButton?.click();
+    expect(selectionMode).toHaveBeenLastCalledWith(true);
+    chatButton(enabled.root).click();
+    expect(selectionMode).toHaveBeenLastCalledWith(false);
+    enabled.widget.destroy();
+    expect(enabled.root.querySelector("dialog")).toBeNull();
+  });
+
+  it("serializes chat and infographic turns across reset", async () => {
+    let resolveGeneration!: (response: Response) => void;
+    const generation = new Promise<Response>((resolve) => {
+      resolveGeneration = resolve;
+    });
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes("/infographic/templates")) {
+        return new Response(JSON.stringify({ templates: [] }), { headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/infographic/themes")) {
+        return new Response(JSON.stringify({ themes: [] }), { headers: { "content-type": "application/json" } });
+      }
+      const body = JSON.parse(String(init.body)) as { output_mode?: string; session_id?: string };
+      if (body.output_mode === "infographic") return generation;
+      return answer("Fresh answer");
+    });
+    const { widget, root } = mount({
+      request: request as unknown as AgentTalkRequest,
+      infographic: { getWidgets: () => [{ id: "sales", title: "Sales" }] },
+    });
+    widget.openPanel("infographic");
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() =>
+      expect(request.mock.calls.some(([, init]) => JSON.parse(String(init.body || "{}"))?.output_mode === "infographic")).toBe(true),
+    );
+    await expect(widget.send("blocked")).rejects.toThrow(/in progress/);
+
+    widget.newConversation();
+    resolveGeneration(
+      new Response(
+        JSON.stringify({
+          output_mode: "infographic",
+          artifact_id: "late",
+          metadata: {
+            artifact_id: "late",
+            session_id: "late-session",
+            html_url: "/api/v1/artifacts/public/sig/late.html",
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+    );
+    await widget.send("fresh");
+    const chatCalls = request.mock.calls.filter(([, init]) => {
+      const body = JSON.parse(String(init.body || "{}")) as { output_mode?: string };
+      return body.output_mode !== "infographic" && init.method === "POST";
+    });
+    expect(JSON.parse(String(chatCalls.at(-1)?.[1].body)).session_id).not.toBe("late-session");
+    expect(root.querySelectorAll(".msg.user")).toHaveLength(1);
+    expect(root.querySelector(".msg.user")?.textContent).toBe("fresh");
+  });
+
   it("keeps the toolbar button and open() on one panel with synchronised aria-expanded", () => {
     const onOpenChange = vi.fn();
     const { widget, root } = mount({ onOpenChange });
