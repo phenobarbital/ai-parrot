@@ -39,7 +39,7 @@
       "feature_id": "FEAT-1078",
       "feature": "scheduler-base-fixes",
       "spec": "sdd/specs/scheduler-base-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -47,8 +47,9 @@
       "parallelism_notes": "First edit to packages/ai-parrot-server/src/parrot/scheduler/base.py, with isolated scheduler lifecycle tests.",
       "assigned_to": null,
       "started_at": "2026-12-22T15:38:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6748-scheduler-pg-pool.md"
+      "completed_at": "2026-12-22T16:10:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6748-scheduler-pg-pool.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6749",
