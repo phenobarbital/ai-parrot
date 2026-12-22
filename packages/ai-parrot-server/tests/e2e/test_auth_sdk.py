@@ -81,9 +81,9 @@ _SDK_ENV = {
     "OAUTH_UPSTREAM_IDP_BACKENDS": "azure,adfs",
 }
 _HOST_PAGE = (
-    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Embedding host</title></head><body>"
+    '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Embedding host</title></head><body>'
     "<h1>Embedding host</h1>"
-    "<iframe id=\"assistant\" title=\"AI-Parrot assistant\" src=\"/examples/standalone_auth.html\"></iframe>"
+    '<iframe id="assistant" title="AI-Parrot assistant" src="/examples/standalone_auth.html"></iframe>'
     "<script>window.__parentMessages = [];"
     "window.addEventListener('message', function (event) {"
     "window.__parentMessages.push(typeof event.data === 'string' ? event.data : JSON.stringify(event.data));"
@@ -135,9 +135,13 @@ def _require_build() -> None:
         E2EPrerequisiteError: When either build output is missing.
     """
     if not _BUNDLE.is_file():
-        raise E2EPrerequisiteError(f"auth SDK bundle missing at {_BUNDLE}; {_BUILD_HINT}", reason_code="sdk_bundle_missing")
+        raise E2EPrerequisiteError(
+            f"auth SDK bundle missing at {_BUNDLE}; {_BUILD_HINT}", reason_code="sdk_bundle_missing"
+        )
     if not _SPA_INDEX.is_file():
-        raise E2EPrerequisiteError(f"admin SPA shell missing at {_SPA_INDEX}; {_BUILD_HINT}", reason_code="spa_build_missing")
+        raise E2EPrerequisiteError(
+            f"admin SPA shell missing at {_SPA_INDEX}; {_BUILD_HINT}", reason_code="spa_build_missing"
+        )
 
 
 def _require_playwright() -> Any:
@@ -220,7 +224,7 @@ def _page(title: str, body: str) -> web.Response:
         The response.
     """
     document = (
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         f"<title>{html.escape(title)}</title></head><body>{body}</body></html>"
     )
     return web.Response(text=document, content_type="text/html", headers={"Cache-Control": "no-store"})
@@ -314,13 +318,17 @@ class _AuthFixture:
         return app
 
     @web.middleware
-    async def _record(self, request: web.Request, handler: Callable[..., Awaitable[web.StreamResponse]]) -> web.StreamResponse:
+    async def _record(
+        self, request: web.Request, handler: Callable[..., Awaitable[web.StreamResponse]]
+    ) -> web.StreamResponse:
         """Record the path and query of each request; bodies are never recorded."""
         self.paths.append(request.path_qs)
         return await handler(request)
 
     @web.middleware
-    async def _cors(self, request: web.Request, handler: Callable[..., Awaitable[web.StreamResponse]]) -> web.StreamResponse:
+    async def _cors(
+        self, request: web.Request, handler: Callable[..., Awaitable[web.StreamResponse]]
+    ) -> web.StreamResponse:
         """Allow only the example's file origin and the public origin, without cookies.
 
         Args:
@@ -429,7 +437,13 @@ class _AuthFixture:
             self.challenges[challenge] = {"user": username, "attempts": 3, "expires_at": time.time() + 300}
             return _json(
                 401,
-                {"mfa_required": True, "challenge": challenge, "expires_in": 300, "providers": ["totp"], "preferred": "totp"},
+                {
+                    "mfa_required": True,
+                    "challenge": challenge,
+                    "expires_in": 300,
+                    "providers": ["totp"],
+                    "preferred": "totp",
+                },
             )
         if username == _APPROVER and password == _APPROVER_PASSWORD:
             return _json(200, self._session(username))
@@ -490,7 +504,9 @@ class _AuthFixture:
         principal = self._principal(request)
         body = await request.json()
         query = body.get("query")
-        self.agent_calls.append({"agent": agent, "authorized": principal is not None, "client": principal and principal["client_id"]})
+        self.agent_calls.append(
+            {"agent": agent, "authorized": principal is not None, "client": principal and principal["client_id"]}
+        )
         if principal is None:
             return _json(401, {"code": "unauthorized"})
         if not isinstance(query, str) or not query.strip():
@@ -536,11 +552,11 @@ class _AuthFixture:
         return _page(
             "Approve device sign-in",
             "<h1>Approve device sign-in</h1>"
-            f"<p>Code: <span id=\"device-code\">{html.escape(code)}</span></p>"
-            "<form method=\"post\" action=\"/oauth2/device/approve\">"
-            f"<input type=\"hidden\" name=\"user_code\" value=\"{html.escape(code)}\">"
-            "<button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button>"
-            "<button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></form>",
+            f'<p>Code: <span id="device-code">{html.escape(code)}</span></p>'
+            '<form method="post" action="/oauth2/device/approve">'
+            f'<input type="hidden" name="user_code" value="{html.escape(code)}">'
+            '<button type="submit" name="decision" value="approve">Approve</button>'
+            '<button type="submit" name="decision" value="deny">Deny</button></form>',
         )
 
     async def _upstream_page(self, request: web.Request) -> web.Response:
@@ -548,17 +564,19 @@ class _AuthFixture:
         provider = request.query.get("provider", "")
         code = request.query.get("device_user_code", "")
         if provider not in {"azure", "adfs"} or self._pending_device(code) is None:
-            return _page("Sign-in unavailable", "<h1>Sign-in unavailable</h1><p>This code is not waiting for approval.</p>")
+            return _page(
+                "Sign-in unavailable", "<h1>Sign-in unavailable</h1><p>This code is not waiting for approval.</p>"
+            )
         label = "Microsoft Azure" if provider == "azure" else "AD FS"
         return _page(
             f"Simulated {label} sign-in",
             f"<h1>Simulated {html.escape(label)} sign-in</h1>"
-            f"<p>Code: <span id=\"device-code\">{html.escape(code)}</span></p>"
-            "<form method=\"post\" action=\"/oauth2/device/approve\">"
-            f"<input type=\"hidden\" name=\"user_code\" value=\"{html.escape(code)}\">"
-            f"<input type=\"hidden\" name=\"provider\" value=\"{html.escape(provider)}\">"
-            "<button type=\"submit\" name=\"decision\" value=\"approve\">Approve</button>"
-            "<button type=\"submit\" name=\"decision\" value=\"deny\">Deny</button></form>",
+            f'<p>Code: <span id="device-code">{html.escape(code)}</span></p>'
+            '<form method="post" action="/oauth2/device/approve">'
+            f'<input type="hidden" name="user_code" value="{html.escape(code)}">'
+            f'<input type="hidden" name="provider" value="{html.escape(provider)}">'
+            '<button type="submit" name="decision" value="approve">Approve</button>'
+            '<button type="submit" name="decision" value="deny">Deny</button></form>',
         )
 
     async def _approve(self, request: web.Request) -> web.Response:
@@ -801,12 +819,16 @@ async def test_auth_sdk_local_and_embedded() -> None:
             async with context.expect_page() as verification:
                 await page.keyboard.press("Enter")  # focus is on the pairing's verification link
             approval = await verification.value
-            await approval.wait_for_url(f"{_PUBLIC_ORIGIN}/login?user_code={device.user_code}", timeout=_NAVIGATION_TIMEOUT_MS)
+            await approval.wait_for_url(
+                f"{_PUBLIC_ORIGIN}/login?user_code={device.user_code}", timeout=_NAVIGATION_TIMEOUT_MS
+            )
             await expect(approval.get_by_test_id("approval-code")).to_have_text(device.user_code)  # code comparison
             await approval.fill("#username", _APPROVER)
             await approval.fill("#password", _APPROVER_PASSWORD)
             await approval.get_by_role("button", name="Sign In", exact=True).click()
-            await approval.wait_for_url(f"{_PUBLIC_ORIGIN}/oauth2/device?user_code={device.user_code}", timeout=_NAVIGATION_TIMEOUT_MS)
+            await approval.wait_for_url(
+                f"{_PUBLIC_ORIGIN}/oauth2/device?user_code={device.user_code}", timeout=_NAVIGATION_TIMEOUT_MS
+            )
             await approval.get_by_role("button", name="Approve").click()
             await expect(approval.get_by_text("Device approved")).to_be_visible()
             await expect(page.locator("#status")).to_have_text("Answer received.", timeout=_ACTION_TIMEOUT_MS)
@@ -826,7 +848,10 @@ async def test_auth_sdk_local_and_embedded() -> None:
             async with context.expect_page() as azure_tab:
                 await page.keyboard.press("Enter")
             azure_page = await azure_tab.value
-            await azure_page.wait_for_url(f"{_PUBLIC_ORIGIN}/oauth2/login?provider=azure&device_user_code={azure.user_code}", timeout=_NAVIGATION_TIMEOUT_MS)
+            await azure_page.wait_for_url(
+                f"{_PUBLIC_ORIGIN}/oauth2/login?provider=azure&device_user_code={azure.user_code}",
+                timeout=_NAVIGATION_TIMEOUT_MS,
+            )
             await expect(azure_page.locator("#device-code")).to_have_text(azure.user_code)  # code comparison
             await azure_page.get_by_role("button", name="Deny").click()
             await expect(page.locator("#status")).to_contain_text("unauthorized", timeout=_ACTION_TIMEOUT_MS)
@@ -868,7 +893,9 @@ async def test_auth_sdk_local_and_embedded() -> None:
             # Cookie-less CORS allow-list of the fixture: the file origin and the public origin are allowed, others are not.
             async with ClientSession() as client:
                 for origin, allowed in (("null", True), (_PUBLIC_ORIGIN, True), ("http://evil.example", False)):
-                    async with client.get(f"{fixture.base_url}/sdk/auth/v1/config.json", headers={"Origin": origin}) as reply:
+                    async with client.get(
+                        f"{fixture.base_url}/sdk/auth/v1/config.json", headers={"Origin": origin}
+                    ) as reply:
                         assert (reply.headers.get("Access-Control-Allow-Origin") == origin) is allowed, origin
         finally:
             await context.close()
@@ -924,7 +951,11 @@ async def test_auth_sdk_native_login() -> None:
             # Safe redirects: an external or protocol-relative next never leaves the SPA.
             for unsafe in ("https://evil.example/steal", "//evil.example/steal"):
                 await _fresh_storage(page)
-                await page.goto(f"{_PUBLIC_ORIGIN}/login?next={quote(unsafe, safe='')}", wait_until="load", timeout=_NAVIGATION_TIMEOUT_MS)
+                await page.goto(
+                    f"{_PUBLIC_ORIGIN}/login?next={quote(unsafe, safe='')}",
+                    wait_until="load",
+                    timeout=_NAVIGATION_TIMEOUT_MS,
+                )
                 await page.fill("#username", _APPROVER)
                 await page.fill("#password", _APPROVER_PASSWORD)
                 await page.get_by_role("button", name="Sign In", exact=True).click()
@@ -941,12 +972,16 @@ async def test_auth_sdk_native_login() -> None:
             user_code = ((await code_node.text_content()) or "").strip()
             device = fixture.devices_by_user_code[user_code]
             approval = await context.new_page()
-            await approval.goto(f"{_PUBLIC_ORIGIN}/login?user_code={user_code}", wait_until="load", timeout=_NAVIGATION_TIMEOUT_MS)
+            await approval.goto(
+                f"{_PUBLIC_ORIGIN}/login?user_code={user_code}", wait_until="load", timeout=_NAVIGATION_TIMEOUT_MS
+            )
             await expect(approval.get_by_test_id("approval-code")).to_have_text(user_code)  # code comparison
             await approval.fill("#username", _APPROVER)
             await approval.fill("#password", _APPROVER_PASSWORD)
             await approval.get_by_role("button", name="Sign In", exact=True).click()
-            await approval.wait_for_url(f"{_PUBLIC_ORIGIN}/oauth2/device?user_code={user_code}", timeout=_NAVIGATION_TIMEOUT_MS)
+            await approval.wait_for_url(
+                f"{_PUBLIC_ORIGIN}/oauth2/device?user_code={user_code}", timeout=_NAVIGATION_TIMEOUT_MS
+            )
             await approval.get_by_role("button", name="Approve").click()
             await expect(approval.get_by_text("Device approved")).to_be_visible()
             await page.wait_for_url(f"{_PUBLIC_ORIGIN}/agents", timeout=_NAVIGATION_TIMEOUT_MS)
