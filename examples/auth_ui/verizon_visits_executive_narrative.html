@@ -17,7 +17,7 @@
 // ---- AI agent (AgentTalk REST API v1): "Visits & Sales" slide and "Ask the analyst" chat ----
 // The host and the signed-in user's session come from ParrotAuth (data-* attributes above).
 // Open the page with ?agent=<name> to talk to another agent of the same server.
-window.__VV_AGENT = { agent: new URLSearchParams(location.search).get('agent') || "verizon_analyst", timeoutMs: 120000 };
+window.__VV_AGENT = { agent: new URLSearchParams(location.search).get('agent') || "echo_agent", timeoutMs: 120000 };
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Libre+Baskerville:wght@400;700&display=swap">
@@ -572,11 +572,11 @@ function build(monthKey){
     slides.push({ html, notes: 'The 8 selling behaviors: overcame objections, VHI map tool, Perks, home internet pitch, asked for the sale, promo knowledge, Omni tools, pull-through. Behaviors shown are the four with the largest gap in new-account rate (5+ interactions on each side).' });
   }
 
-  // ---------- 5b. visits & sales (answer from the Verizon Analyst AI agent) ----------
+  // ---------- 5b. visits & sales (answer from the configured agent) ----------
   slides.push({ html: SEC('visits-sales', C.bg, 'gap:40px') + H2('Visits &amp; Sales: Is There a Relationship?') +
     '<div id="vsBody" style="flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column">' + vsLoadingHtml() + '</div>' +
-    FOOT('Source: Verizon Analyst AI agent (visits vs. monthly sales snapshot, phone + VHI gross adds vs. target). Associations, not proof of cause.') + '</section>',
-    notes: 'This slide asks the Verizon Analyst agent (skill verizon_visits_sales) how visits in ' + mName + (SCOPE ? ' for ' + SCOPE : '') +
+    FOOT('Source: ' + esc(AG.agent) + ' (visits vs. monthly sales snapshot, phone + VHI gross adds vs. target). Associations, not proof of cause.') + '</section>',
+    notes: 'This slide asks the configured agent how visits in ' + mName + (SCOPE ? ' for ' + SCOPE : '') +
       ' relate to store sales results: stores with Standard or VHI Blitz visits vs. stores without, adjusted for region and prior-month performance. The answer is generated live when the report opens and is cached per month and filter.' });
 
   // ---------- 6. variance ----------
@@ -642,7 +642,7 @@ function build(monthKey){
 }
 
 // ============================================================
-// AI AGENT: Visits & Sales (AgentTalk REST API v1, verizon_analyst)
+// AI AGENT: Visits & Sales (AgentTalk REST API v1)
 // ============================================================
 const AG = window.__VV_AGENT || {};
 const newReportSession = () => (window.crypto && crypto.randomUUID) ? 'vv-' + crypto.randomUUID() : 'vv-' + Date.now() + '-' + Math.random().toString(36).slice(2);
@@ -652,7 +652,7 @@ let vsSeq = 0;
 
 function vsLoadingHtml(){
   return '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px">' +
-    '<div class="vs-spin"></div><p style="' + SANS + 'font-size:28px;color:' + C.body + '">Asking the Verizon Analyst agent how visits relate to sales…</p>' +
+    '<div class="vs-spin"></div><p style="' + SANS + 'font-size:28px;color:' + C.body + '">Asking ' + esc(AG.agent) + ' how visits relate to sales…</p>' +
     '<p style="' + SANS + 'font-size:22px;color:' + C.light + '">This analysis can take up to a minute.</p></div>';
 }
 // Same request as the guide's "Generate an infographic" section (template: executive), aimed at visits vs. sales.
@@ -695,7 +695,7 @@ async function askAgent(question){
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('timeout'), { name: 'AbortError' })), AG.timeoutMs || 120000); });
   let data;
   try {
-    data = vsParse(await Promise.race([ParrotAuth.agent(question, undefined, { agent: AG.agent || 'verizon_analyst', session_id: reportSession }), timeout]));
+    data = vsParse(await Promise.race([ParrotAuth.agent(question, undefined, { agent: AG.agent, session_id: reportSession }), timeout]));
   } catch (err) {
     throw Object.assign(new Error((err && err.message) || 'agent error'), { name: (err && err.name) || 'Error', code: err && err.code, status: err && err.status, auth: err instanceof ParrotAuth.TrocAuthError });
   } finally { clearTimeout(timer); }
@@ -986,7 +986,7 @@ function startChat(creds){
   chat = ParrotAgentTalk.create({
     infographic: selection && { ...selection, getContext: () => ({ text: monthName(sel.value) + ' · ' + (SCOPE || 'Overall') }) },
     apiBase: creds.agent.api_base, agent: AG.agent, request: vcRequest, getContext: vcContext,
-    title: 'Ask the Verizon Analyst', subtitle: 'Store Visits · Executive Narrative', placeholder: 'Ask about visits or sales',
+    title: 'Ask ' + AG.agent, subtitle: 'Store Visits · Executive Narrative', placeholder: 'Ask about visits or sales',
     welcome: 'Ask about store visits, audits, sales or targets. The agent answers with the data you have access to.',
     suggestions: VC_SUGGESTIONS, timeoutMs: AG.timeoutMs || 120000, accentColor: '#B30000',
     onOpenChange: open => { document.body.classList.toggle('vc-open', open); askBtn.setAttribute('aria-expanded', String(open)); fit(); }

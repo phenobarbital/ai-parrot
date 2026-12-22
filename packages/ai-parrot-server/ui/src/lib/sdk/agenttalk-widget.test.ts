@@ -545,7 +545,8 @@ describe("Verizon report infographic", () => {
     document.body.append(report);
     hosts.push(report);
     vi.stubGlobal("ParrotAgentTalk", { createWidgetSelection, create: (options: WidgetOptions) => mount(options).widget });
-    vi.stubGlobal("__VV_AGENT", { agent: "analyst" });
+    vi.stubGlobal("__VV_AGENT", undefined);
+    new Function(page.head.querySelector("script:not([src])")!.textContent ?? "")();
     vi.stubGlobal("ParrotAuth", {
       ready: async () => ({ agent: { api_base: location.origin } }),
       getAccessToken: async () => "fixture-token",
@@ -578,7 +579,8 @@ describe("Verizon report infographic", () => {
     expect(selectAll.indeterminate).toBe(true);
     generate.click();
     await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init.method === "POST")).toBe(true));
-    const post = fetch.mock.calls.find(([, init]) => init.method === "POST")![1];
+    const [url, post] = fetch.mock.calls.find(([, init]) => init.method === "POST")!;
+    expect(url).toBe(location.origin + "/api/v1/agents/chat/echo_agent");
     const query = JSON.parse(String(post.body)).query as string;
     const payload = JSON.parse(query.slice(query.indexOf("\n") + 1));
     expect(payload.widgets.map((item: { id: string }) => item.id)).toEqual(["visits-by-Region", "visits-per-day"]);
