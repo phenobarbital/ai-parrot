@@ -145,7 +145,10 @@ def test_is_owned(row_owner: str | None, owner: str | None, expected: bool) -> N
     assert is_owned(row_owner, owner) is expected
 
 
-@pytest.mark.parametrize(("configured", "expected"), [(None, None), ("  ", None), ("null", None), ("None", None), (" ai-parrot ", "ai-parrot")])
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [(None, None), ("  ", None), ("null", None), ("None", None), (" ai-parrot ", "ai-parrot")],
+)
 def test_scheduler_owner(monkeypatch: pytest.MonkeyPatch, configured: str | None, expected: str | None) -> None:
     """Configuration values are stripped and blanks are disabled."""
     monkeypatch.setattr("parrot.scheduler.ownership.nav_config.get", lambda _key: configured)
