@@ -38,14 +38,14 @@
       "feature_id": "FEAT-1076",
       "feature": "fixgroup-764bb104c9e3",
       "spec": "sdd/specs/fixgroup-764bb104c9e3.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The worker and closeout agent configuration is host-applied in the feature worktree before dispatch. The implementation task owns CLI help, environment guides and regressions, and verifies the host edits.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-22T01:19:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6737-host-deferred-tests.md"
     }
