@@ -107,6 +107,30 @@ def test_service_schedule_drops_owner_without_declaring_it() -> None:
     assert second.target_name == "second"
 
 
+def test_service_schedule_rows_keep_their_own_original_values() -> None:
+    """The unknown-column filter and the per-row original values work on the same constructor."""
+    first_id, second_id = uuid.uuid4(), uuid.uuid4()
+    first, second = (
+        ServiceSchedule(
+            schedule_id=schedule_id,
+            target_kind="service",
+            target_name=name,
+            schedule_type="interval",
+            schedule_config={"minutes": 5},
+            owner="ai-parrot",
+        )
+        for schedule_id, name in ((first_id, "first"), (second_id, "second"))
+    )
+
+    second.target_name = "renamed-second"
+    first.target_name = "renamed-first"
+
+    assert first.old_value("schedule_id") == first_id
+    assert second.old_value("schedule_id") == second_id
+    assert first.old_value("target_name") == "first"
+    assert second.old_value("target_name") == "second"
+
+
 def test_service_schedule_warns_once_for_other_undeclared_keys(caplog: pytest.LogCaptureFixture) -> None:
     """Unexpected caller typos remain visible without flooding the logs."""
     values = {

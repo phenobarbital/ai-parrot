@@ -15,6 +15,7 @@ from enum import Enum
 from datamodel import Field
 from asyncdb.models import Model
 from parrot.conf import PARROT_BOTS_TABLE, PARROT_SCHEMA
+from parrot.models.asyncdb import isolate_row_state
 
 
 def created_at(*args, **kwargs) -> int:
@@ -96,6 +97,7 @@ def _tolerate_legacy_columns(model_cls: type) -> type:
 
 
 # Chatbot Model:
+@isolate_row_state
 @_tolerate_legacy_columns
 class BotModel(Model):
     """
@@ -475,6 +477,7 @@ class BotModel(Model):
         frozen = False
 
 
+@isolate_row_state
 class ChatbotUsage(Model):
     """ChatbotUsage.
 
@@ -555,6 +558,7 @@ class FeedbackType(Enum):
         return [feedback for feedback in cls if feedback.name.startswith(prefix)]
 
 
+@isolate_row_state
 class ChatbotFeedback(Model):
     """ChatbotFeedback.
 
@@ -631,6 +635,7 @@ class PromptCategory(Enum):
     OTHER = "other"
 
 
+@isolate_row_state
 class PromptLibrary(Model):
     """PromptLibrary.
 

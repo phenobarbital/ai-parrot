@@ -17,8 +17,10 @@ from typing import Optional
 from asyncdb.models import Model
 from datamodel import Field
 from parrot.conf import PARROT_SCHEMA
+from parrot.models.asyncdb import isolate_row_state
 
 
+@isolate_row_state
 class NotificationTemplate(Model):
     """A stored Jinja2 template used by the CommCenter bulk sender.
 
