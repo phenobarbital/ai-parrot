@@ -13,7 +13,7 @@ docs:
 
 **Feature ID**: FEAT-1077  
 **Date**: 2026-12-22  
-**Status**: draft  
+**Status**: approved 
 **Target version**: next standalone AgentTalk SDK release
 
 ## 1. Motivation & Business Requirements
