@@ -27,10 +27,8 @@ Use the existing task Completion Note as the handoff and the existing worker and
 - MODIFY `sdd/CONVENTIONS.md`
 - MODIFY `tests/sdd_scripts/test_sdd_done_brief_contract.py`
 - MODIFY `tests/sdd_scripts/test_ensure_worktree.py`
-- MODIFY `.claude/commands/sdd-done.md`
 - MODIFY `.agent/workflows/sdd-done.md`
 - MODIFY `.agents/skills/sdd-done/SKILL.md`
-- MODIFY `.claude/agents/sdd-worker.md`
 - MODIFY `.agent/agents/sdd-worker/agent.md`
 - MODIFY `.agents/agents/sdd-worker/agent.md`
 - MODIFY `packages/ai-parrot/src/parrot/sdd/_assets/sdd/WORKFLOW.md`
@@ -76,19 +74,11 @@ The host procedures run commands directly. `ensure_worktree.main(argv: Sequence[
       "action": "MODIFY"
     },
     {
-      "path": ".claude/commands/sdd-done.md",
-      "action": "MODIFY"
-    },
-    {
       "path": ".agent/workflows/sdd-done.md",
       "action": "MODIFY"
     },
     {
       "path": ".agents/skills/sdd-done/SKILL.md",
-      "action": "MODIFY"
-    },
-    {
-      "path": ".claude/agents/sdd-worker.md",
       "action": "MODIFY"
     },
     {
@@ -151,10 +141,10 @@ The worker and closeout agent configuration is host-applied in the feature workt
 - `sdd/CONVENTIONS.md` — anchor `## Format, lint and test commands` (one occurrence).
 - `tests/sdd_scripts/test_sdd_done_brief_contract.py` — anchor `def test_brief_lane_present_and_never_checks_out_main(` (one occurrence).
 - `tests/sdd_scripts/test_ensure_worktree.py` — anchor `def test_ensure_creates_worktree_when_absent(` (one occurrence).
-- `.claude/commands/sdd-done.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
+- `.claude/commands/sdd-done.md` — host-applied in `297de3bd37`, verify only. Anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agent/workflows/sdd-done.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agents/skills/sdd-done/SKILL.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
-- `.claude/agents/sdd-worker.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
+- `.claude/agents/sdd-worker.md` — host-applied in `297de3bd37`, verify only. Anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agent/agents/sdd-worker/agent.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agents/agents/sdd-worker/agent.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `packages/ai-parrot/src/parrot/sdd/_assets/sdd/WORKFLOW.md` — anchor `### Phase 4 — Validation` (one occurrence).
