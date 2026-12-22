@@ -8,12 +8,14 @@ mirroring the ``_FakeAsyncDB``/``_FakeConnCtx`` idiom used by
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from asyncpg.exceptions import QueryCanceledError
 from parrot.handlers.models import ui_surfaces as m
 
 pytestmark = pytest.mark.asyncio
@@ -262,6 +264,52 @@ class _FakeAsyncDB:
         return _FakeConnCtx(_FakeConn(self.state))
 
 
+class _SignalNativeConnection:
+    def __init__(self, error=None):
+        self.error = error
+        self.started = asyncio.Event()
+
+    async def execute(self, sql, *args):
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+        return "OK"
+
+
+class _SignalConnection:
+    def __init__(self, native):
+        self.native = native
+        self.released = False
+
+    def get_connection(self):
+        return self.native
+
+    async def output(self, result, error):
+        return [result, error]
+
+    async def execute(self, sql, *args):
+        try:
+            return [await self.native.execute(sql, *args), None]
+        finally:
+            return [None, None]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        self.released = True
+        return False
+
+
+class _SignalAsyncDB:
+    def __init__(self, conn):
+        self.conn = conn
+
+    async def connection(self):
+        return self.conn
+
+
 @pytest.fixture
 def fake_state():
     return SimpleNamespace(surfaces={}, shares={}, ddl_calls=[])
@@ -314,6 +362,40 @@ async def test_ensure_schema_idempotent(pg_store, fake_state):
     await pg_store.ensure_schema()
     assert pg_store._schema_ensured is True
     assert len(fake_state.ddl_calls) == 2 * len(m._DDL_STATEMENTS)
+
+
+async def test_ensure_schema_propagates_cancellation_and_releases_connection(monkeypatch):
+    native = _SignalNativeConnection()
+    conn = _SignalConnection(native)
+    store = m.PgUISurfaceStore(dsn="postgres://fake/test")
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(conn))
+    task = asyncio.create_task(store.ensure_schema())
+
+    await native.started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert conn.released is True
+    assert store._schema_ensured is False
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (QueryCanceledError("statement timeout"), QueryCanceledError),
+        (ValueError("ordinary failure"), RuntimeError),
+    ],
+)
+async def test_ensure_schema_preserves_timeout_and_ordinary_error_contracts(monkeypatch, error, expected):
+    conn = _SignalConnection(_SignalNativeConnection(error))
+    store = m.PgUISurfaceStore(dsn="postgres://fake/test")
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(conn))
+
+    with pytest.raises(expected):
+        await store.ensure_schema()
+    assert conn.released is True
+    assert store._schema_ensured is False
 
 
 async def test_save_get_roundtrip_envelope_intact(pg_store):
