@@ -29,6 +29,7 @@ import {
 } from "./agenttalk-transport";
 
 export { createWidgetSelection } from "./agenttalk-widget-selection";
+export { listQuerySlugs } from "./agenttalk-query-slugs";
 export type { AgentTalkRequest };
 
 /** Explicit host context appended to each question when supplied. */

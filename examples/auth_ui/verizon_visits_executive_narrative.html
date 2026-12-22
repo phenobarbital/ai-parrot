@@ -7,17 +7,17 @@
 <!-- AI-Parrot SDKs, both served by the AI-Parrot server:
        parrot-auth.js  sign-in panel and authenticated requests (FEAT-1069) -> window.ParrotAuth
        agenttalk.js    chat widget (FEAT-1068)                              -> window.ParrotAgentTalk
-     LOCAL: sign-in, data and agent all use http://localhost:5000. For another server, change the origin in the two src
+     Sign-in, data and agent all use https://verizon-analyst.agents.trocdigital.io. For another server, change the origin in the two src
      attributes and in data-api-base. If the agent runs on a different host, add data-agent-api-base="https://...";
      that host must accept the sessions that data-api-base issues.
      The server only serves both files after "pnpm build:auth" and "pnpm build:agenttalk" (packages/ai-parrot-server/ui) and a restart. -->
-<script src="http://localhost:5000/sdk/auth/v1/parrot-auth.js" data-api-base="http://localhost:5000"></script>
-<script src="http://localhost:5000/sdk/agenttalk/v1/agenttalk.js"></script>
+<script src="https://verizon-analyst.agents.trocdigital.io/sdk/auth/v1/parrot-auth.js" data-api-base="https://verizon-analyst.agents.trocdigital.io"></script>
+<script src="https://verizon-analyst.agents.trocdigital.io/sdk/agenttalk/v1/agenttalk.js"></script>
 <script>
 // ---- AI agent (AgentTalk REST API v1): "Visits & Sales" slide and "Ask the analyst" chat ----
 // The host and the signed-in user's session come from ParrotAuth (data-* attributes above).
 // Open the page with ?agent=<name> to talk to another agent of the same server.
-window.__VV_AGENT = { agent: new URLSearchParams(location.search).get('agent') || "echo_agent", timeoutMs: 120000 };
+window.__VV_AGENT = { agent: new URLSearchParams(location.search).get('agent') || "verizon_analyst", timeoutMs: 120000 };
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Libre+Baskerville:wght@400;700&display=swap">
