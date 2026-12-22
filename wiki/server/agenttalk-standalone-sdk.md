@@ -35,13 +35,14 @@ feature. The widget accepts any host credential source through `getAccessToken` 
 
 ## Public API
 
-Loading the script defines one global, `window.ParrotAgentTalk`, with three members.
+Loading the script defines one global, `window.ParrotAgentTalk`, with four members.
 
 | Member | Signature | Behavior |
 |---|---|---|
 | `create` | `create(options: WidgetOptions): AgentTalkWidget` | Validates `options` synchronously, mounts an isolated (Shadow DOM) widget and returns it. Makes no request. |
 | `markdownToHtml` | `markdownToHtml(markdown: string \| null \| undefined): string` | Returns a sanitized HTML fragment. Synchronous. Creates no DOM and no widget. |
 | `version` | `string` (`"1.0.0"`) | Version of the bundle. |
+| `createWidgetSelection` | `createWidgetSelection(root: HTMLElement)` | Returns selection callbacks for the `.widget` elements under `root`. See Explain selected KPIs. |
 
 ### `markdownToHtml(markdown)`
 
@@ -158,7 +159,8 @@ The report marks each KPI with a `.widget` element. `ParrotAgentTalk.createWidge
 - `data-widget-id` and `data-widget-title`, both required. A missing value makes the whole
   list unreadable, so the panel shows "Could not read dashboard widgets."
 - `data-widget-value`, plain text or serialized JSON. Without it, a `table` inside the
-  `.widget` is serialized row by row and cell by cell. A `.widget` with neither has no data.
+  `.widget` is serialized row by row and cell by cell. A `.widget` with neither makes the whole
+  list unreadable in the same way.
 
 The adapter prepends a checkbox to each `.widget`. Call `refresh()` after replacing the report
 content. The same adapter object is used for both actions, so one checkbox per KPI drives the
