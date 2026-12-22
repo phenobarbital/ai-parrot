@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard infographic</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 1rem 4.5rem 1rem 1rem; }
+    .row { display: flex; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem; }
+    .row label { display: flex; flex-direction: column; gap: 0.25rem; }
+    .widgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem; }
+    .widgets section { border: 1px solid #ccc; border-radius: 0.5rem; padding: 0 1rem 1rem; }
+    .value { font-size: 2rem; margin: 0 0 0.5rem; }
+    body.selecting .widgets section { border-style: dashed; border-color: #555; }
+    body.selecting .widgets section:has(input:checked) { border-style: solid; outline: 3px solid #2563eb; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Dashboard</h1>
+  <p>Open "Create Infographic" on the edge toolbar, select widgets, then generate. "Ask the Data" keeps its
+    conversation.</p>
+
+  <div class="row">
+    <label>API base <input id="base" autocomplete="url"></label>
+    <label>Agent <input id="agent" value="analyst" autocomplete="off"></label>
+    <button id="connect" type="button">Connect</button>
+  </div>
+  <p id="host-status" role="status" aria-live="polite"></p>
+
+  <h2>Filters</h2>
+  <div class="row">
+    <label>Region <input id="region" value="All regions" autocomplete="off"></label>
+    <label>Period
+      <select id="period">
+        <option>Current month</option>
+        <option>Current quarter</option>
+        <option>Current year</option>
+      </select>
+    </label>
+  </div>
+
+  <!-- The figures are synthetic. Real data comes from the datasets the agent is authorized to read. -->
+  <div class="widgets">
+    <section>
+      <h2>Visits</h2>
+      <p class="value">1,284</p>
+      <label hidden><input type="checkbox" id="visits"> Select visits</label>
+    </section>
+    <section>
+      <h2>Revenue</h2>
+      <p class="value">$48,900</p>
+      <label hidden><input type="checkbox" id="revenue"> Select revenue</label>
+    </section>
+    <section>
+      <h2>Satisfaction</h2>
+      <p class="value">4.6 / 5</p>
+      <label hidden><input type="checkbox" id="satisfaction"> Select satisfaction</label>
+    </section>
+  </div>
+</main>
+
+<script src="/sdk/agenttalk/v1/agenttalk.js"></script>
+<script>
+  const baseInput = document.getElementById("base");
+  const agentInput = document.getElementById("agent");
+  const hostStatus = document.getElementById("host-status");
+  let widget = null;
+
+  // An empty API base means the page origin (same-origin cookie sessions).
+  baseInput.placeholder = window.location.origin;
+
+  // Semantic descriptors: what each widget means, not its markup. `selectionControl` stays in the page.
+  function getWidgets() {
+    return [
+      { id: "visits", title: "Visits", dataset: "visits", metrics: ["count"], dimensions: ["region"],
+        selectionControl: document.getElementById("visits") },
+      { id: "revenue", title: "Revenue", dataset: "sales", metrics: ["revenue"], dimensions: ["region", "month"],
+        selectionControl: document.getElementById("revenue") },
+      { id: "satisfaction", title: "Satisfaction", dataset: "surveys", metrics: ["average_score"],
+        context: "Scores range from 1 to 5.", selectionControl: document.getElementById("satisfaction") }
+    ];
+  }
+
+  // Read on every request, so the current filters are sent.
+  function getContext() {
+    return { text: "Region: " + document.getElementById("region").value +
+      "; Period: " + document.getElementById("period").value };
+  }
+
+  function onSelectionModeChange(active) {
+    document.body.classList.toggle("selecting", active);
+    for (const item of getWidgets()) item.selectionControl.closest("label").hidden = !active;
+  }
+
+  function connect() {
+    if (widget !== null) widget.destroy();
+    widget = null;
+
+    const options = {
+      apiBase: baseInput.value.trim() || window.location.origin,
+      agent: agentInput.value.trim() || "analyst",
+      title: "Ask the Data",
+      toolbar: true,
+      getContext,
+      infographic: { getWidgets, getContext, onSelectionModeChange }
+    };
+
+    // Same-origin cookie sessions need nothing more. Otherwise a trusted host script, loaded before this one,
+    // defines window.agentTalkHostAuth with ONE of request(url, init) or getAccessToken().
+    // Never write credentials into this page.
+    const auth = window.agentTalkHostAuth;
+    if (auth && auth.request) options.request = (url, init) => auth.request(url, init);
+    else if (auth && auth.getAccessToken) options.getAccessToken = () => auth.getAccessToken();
+
+    try {
+      widget = ParrotAgentTalk.create(options);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "invalid configuration";
+      hostStatus.textContent = "AgentTalk is not started: " + reason;
+      return;
+    }
+    hostStatus.textContent = 'AgentTalk ready for agent "' + options.agent + '".';
+  }
+
+  document.getElementById("connect").addEventListener("click", connect);
+
+  connect();
+</script>
+</body>
+</html>
