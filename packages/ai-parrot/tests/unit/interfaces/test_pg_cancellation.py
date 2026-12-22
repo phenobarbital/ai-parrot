@@ -6,7 +6,12 @@ import asyncio
 from typing import Any
 
 import pytest
-from asyncpg.exceptions import QueryCanceledError
+from asyncpg.exceptions import (
+    ForeignKeyViolationError,
+    NotNullViolationError,
+    QueryCanceledError,
+    UniqueViolationError,
+)
 
 from parrot.interfaces.database import DBInterface
 
@@ -112,6 +117,16 @@ async def test_execute_preserves_success_and_ordinary_error_shapes() -> None:
     assert await _interface(failure).execute("BROKEN", driver="pg") == [None, "Error on Execute: bad value"]
     assert success.released is True
     assert failure.released is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [UniqueViolationError, ForeignKeyViolationError, NotNullViolationError])
+async def test_execute_keeps_integrity_violations_out_of_the_result(error: type[Exception]) -> None:
+    """asyncdb's ``finally: return`` drops these, so the adapter must not start reporting them."""
+    conn = _WrapperConnection(_NativeConnection(error=error("duplicate key value violates unique constraint")))
+
+    assert await _interface(conn).execute("CREATE TABLE IF NOT EXISTS t ()", driver="pg") == [None, None]
+    assert conn.released is True
 
 
 @pytest.mark.asyncio

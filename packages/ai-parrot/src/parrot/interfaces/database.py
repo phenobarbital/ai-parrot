@@ -12,12 +12,15 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 from asyncdb import AsyncDB  # asyncdb[default] is in core deps
 from asyncpg.exceptions import (
     DuplicateTableError,
+    ForeignKeyViolationError,
     InvalidSQLStatementNameError,
+    NotNullViolationError,
     PostgresError,
     PostgresSyntaxError,
     QueryCanceledError,
     UndefinedColumnError,
     UndefinedTableError,
+    UniqueViolationError,
 )
 from navconfig.logging import logging
 from parrot._imports import lazy_import  # noqa: F401 — available for lazy querysource/bigquery imports
@@ -60,6 +63,11 @@ async def postgres_execute(conn: Any, sentence: str, *args: Any, **kwargs: Any) 
         result = await native.execute(sentence, *args, **kwargs)
     except QueryCanceledError:
         raise
+    except (UniqueViolationError, ForeignKeyViolationError, NotNullViolationError) as exc:
+        # asyncdb re-raises these but its ``finally: return`` drops them; callers (including the
+        # concurrent ``CREATE ... IF NOT EXISTS`` race in the stores) depend on that empty result.
+        logger.warning("AsyncPg: %s", exc)
+        return await _postgres_output(conn, None, None)
     except (InvalidSQLStatementNameError, PostgresSyntaxError, UndefinedColumnError, UndefinedTableError) as exc:
         return await _postgres_output(conn, None, exc)
     except DuplicateTableError as exc:
