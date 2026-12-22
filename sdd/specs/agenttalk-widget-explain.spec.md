@@ -129,6 +129,8 @@ runners:
   - src/lib/sdk/agenttalk-widget.test.ts
   - src/lib/sdk/agenttalk-infographic-panel.test.ts
 
+### Bundle build and optional live smoke
+
 Build the distributed IIFE via `pnpm build:agenttalk`. Optional live smoke: open the Verizon dashboard with ENV=prod and the configured demo agent, select Store visits and repeat with a table. Record endpoint, selected IDs and rendered answer; keep credentials and full production responses out of fixtures.
 
 ## 5. Acceptance Criteria
