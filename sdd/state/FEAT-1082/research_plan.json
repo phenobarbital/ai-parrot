@@ -1,0 +1,73 @@
+{
+  "schema_version": "1.0",
+  "mode_hint": "enrichment",
+  "rationale": "New authorized catalog mutation for report queries.",
+  "queries": [
+    {
+      "id": "Q001",
+      "type": "wiki_query",
+      "intent": "Locate AgentTalk catalog and authorization contracts",
+      "params": {
+        "question": "AgentTalk PATCH QuerySource catalog ABAC"
+      },
+      "priority": 0
+    },
+    {
+      "id": "Q002",
+      "type": "wiki_page",
+      "intent": "Identify existing dataset endpoint scope",
+      "params": {
+        "page_id": "file:sdd/specs/dataset-support-agenttalk.spec.md"
+      },
+      "priority": 0
+    },
+    {
+      "id": "Q003",
+      "type": "grep",
+      "intent": "Find handlers, route registrations and tests",
+      "params": {
+        "path": "packages",
+        "pattern": "agent:configure|class AgentTalk|services/queries"
+      },
+      "priority": 1
+    },
+    {
+      "id": "Q004",
+      "type": "grep",
+      "intent": "Trace storage, tenant ownership and effective catalog",
+      "params": {
+        "path": "packages",
+        "pattern": "DataCatalog|attach_dm|register_query"
+      },
+      "priority": 1
+    },
+    {
+      "id": "Q005",
+      "type": "read",
+      "intent": "Check the frontend discovery contract",
+      "params": {
+        "path": "packages/ai-parrot-server/ui/src/lib/sdk/agenttalk-query-slugs.ts"
+      },
+      "priority": 2
+    },
+    {
+      "id": "Q006",
+      "type": "git_log",
+      "intent": "Check recent API and catalog changes",
+      "params": {
+        "path": "packages/ai-parrot/src/parrot/handlers",
+        "limit": 12
+      },
+      "priority": 2
+    }
+  ],
+  "expected_findings": [
+    "Route choice",
+    "Permission checks per agent and slug",
+    "Durability, visibility and idempotence",
+    "SDK contract and regression coverage"
+  ],
+  "meta": {
+    "wiki_available": true
+  }
+}
