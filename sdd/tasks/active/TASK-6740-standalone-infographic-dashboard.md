@@ -124,7 +124,7 @@ describe("standalone infographic dashboard", () => {
 
 ## Validation Commands
 
-- `vitest run src/lib/sdk/agenttalk-widget.test.ts -t 'standalone infographic dashboard'`
+- `vitest run src/lib/sdk/agenttalk-widget.test.ts`
 
 ## Test Specification
 
