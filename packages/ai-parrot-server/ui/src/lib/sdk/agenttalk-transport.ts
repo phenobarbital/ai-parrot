@@ -131,7 +131,7 @@ function categoryForStatus(status: number): AgentTalkErrorCategory {
 }
 
 /** Map an in-stream `error` payload to a category using its status or code only. */
-function categoryForErrorPayload(payload: Record<string, unknown>): AgentTalkErrorCategory {
+export function categoryForErrorPayload(payload: Record<string, unknown>): AgentTalkErrorCategory {
   if (typeof payload.status === "number" && [401, 403, 404, 429].includes(payload.status)) {
     return categoryForStatus(payload.status);
   }
@@ -145,7 +145,7 @@ function categoryForErrorPayload(payload: Record<string, unknown>): AgentTalkErr
 }
 
 /** Settle with the host callback, or reject as soon as the turn is aborted (stop or silence timeout). */
-function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+export function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => reject(abortFailure(signal, "", null));
     if (signal.aborted) onAbort();
@@ -155,7 +155,7 @@ function untilAborted<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /** Build the abort failure for a signal, honouring a typed reason set by the caller (for example a timeout). */
-function abortFailure(signal: AbortSignal, partialText: string, turnId: string | null): AgentTalkError {
+export function abortFailure(signal: AbortSignal, partialText: string, turnId: string | null): AgentTalkError {
   const reason: unknown = signal.reason;
   if (reason instanceof AgentTalkError) {
     return new AgentTalkError(reason.category, {
@@ -531,11 +531,11 @@ function emitLegacyText(raw: string, state: ResponseState, final: boolean): void
   if (visible.length > state.text.length) state.appendText(visible.slice(state.text.length));
 }
 
-/** Resolve the validated endpoint. HTTP is allowed only for localhost or the same origin. */
-function resolveEndpoint(options: TransportOptions): string {
+/** Parse and validate the API base. HTTP is allowed only for localhost or the same origin. */
+function resolveBase(apiBase: string): URL {
   let base: URL;
   try {
-    base = new URL(options.apiBase);
+    base = new URL(apiBase);
   } catch {
     throw new AgentTalkError("config");
   }
@@ -548,7 +548,11 @@ function resolveEndpoint(options: TransportOptions): string {
     base.protocol === "https:" ||
     (base.protocol === "http:" && (localHosts.includes(base.hostname) || base.origin === pageOrigin));
   if (!allowed) throw new AgentTalkError("config");
-  const agent = options.agent;
+  return base;
+}
+
+/** Validate the configured agent and encode it as one URL path segment. */
+export function agentSegment(agent: string): string {
   if (
     !isNonBlankString(agent) ||
     agent !== agent.trim() ||
@@ -557,8 +561,88 @@ function resolveEndpoint(options: TransportOptions): string {
   ) {
     throw new AgentTalkError("config");
   }
+  return encodeURIComponent(agent);
+}
+
+/** Resolve the validated chat endpoint. */
+function resolveEndpoint(options: TransportOptions): string {
+  const base = resolveBase(options.apiBase);
   const prefix = base.pathname.replace(/\/+$/, "");
-  return `${base.origin}${prefix}/api/v1/agents/chat/${encodeURIComponent(agent)}`;
+  return `${base.origin}${prefix}/api/v1/agents/chat/${agentSegment(options.agent)}`;
+}
+
+/** SDK-internal request bound to the configured origin, credentials and error policy. */
+export interface AuthenticatedRequest {
+  readonly apiBase: URL;
+  send(url: URL, init: RequestInit, signal: AbortSignal): Promise<Response>;
+}
+
+/** Bind the parent's validated origin, credentials and error policy. `init.headers` must be a plain object. */
+export function authenticatedRequest(options: TransportOptions): AuthenticatedRequest {
+  const base = resolveBase(options.apiBase);
+  const { request, getAccessToken } = options;
+  if (request !== undefined && getAccessToken !== undefined) {
+    throw new AgentTalkError("config");
+  }
+  return {
+    apiBase: new URL(base.href),
+    async send(url: URL, init: RequestInit, signal: AbortSignal): Promise<Response> {
+      // The target is validated before any host code runs or any credential is obtained.
+      if (url.origin !== base.origin || url.username !== "" || url.password !== "") {
+        throw new AgentTalkError("config");
+      }
+      if (signal.aborted) throw abortFailure(signal, "", null);
+
+      const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+      if (getAccessToken !== undefined) {
+        let token: string | null;
+        try {
+          token = await untilAborted(Promise.resolve(getAccessToken()), signal);
+        } catch {
+          if (signal.aborted) throw abortFailure(signal, "", null);
+          throw new AgentTalkError("unauthorized");
+        }
+        if (token !== null) {
+          if (!/^[\x21-\x7e]+$/.test(token)) throw new AgentTalkError("config");
+          headers.Authorization = `Bearer ${token}`;
+        }
+      }
+      if (signal.aborted) throw abortFailure(signal, "", null);
+
+      const finalInit: RequestInit = { ...init, headers, credentials: "same-origin", redirect: "error", signal };
+      const transmit: AgentTalkRequest = request ?? ((target, requestInit) => fetch(target, requestInit));
+
+      let response: Response;
+      try {
+        response = await untilAborted(Promise.resolve(transmit(url.toString(), finalInit)), signal);
+      } catch (error) {
+        if (signal.aborted) throw abortFailure(signal, "", null);
+        if (error instanceof AgentTalkError) throw error;
+        throw new AgentTalkError("network");
+      }
+
+      const discardBody = (): void => {
+        try {
+          response.body?.cancel().catch(() => undefined);
+        } catch {
+          // Body already used or locked by the host adapter.
+        }
+      };
+      if (
+        response.redirected ||
+        response.type === "opaqueredirect" ||
+        (response.status >= 300 && response.status < 400)
+      ) {
+        discardBody();
+        throw new AgentTalkError("redirect", { status: response.status });
+      }
+      if (!response.ok) {
+        discardBody();
+        throw new AgentTalkError(categoryForStatus(response.status), { status: response.status });
+      }
+      return response;
+    },
+  };
 }
 
 function validateTurn(turn: ChatTurn): void {
@@ -577,33 +661,13 @@ export async function sendAgentTalkTurn(
 ): Promise<AgentTalkResult> {
   const url = resolveEndpoint(options);
   validateTurn(turn);
-  if (options.request !== undefined && options.getAccessToken !== undefined) {
-    throw new AgentTalkError("config");
-  }
-  if (signal.aborted) throw abortFailure(signal, "", null);
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-  };
-  if (options.getAccessToken !== undefined) {
-    let token: string | null;
-    try {
-      token = await untilAborted(Promise.resolve(options.getAccessToken()), signal);
-    } catch {
-      if (signal.aborted) throw abortFailure(signal, "", null);
-      throw new AgentTalkError("unauthorized");
-    }
-    if (token !== null) {
-      if (!/^[\x21-\x7e]+$/.test(token)) throw new AgentTalkError("config");
-      headers.Authorization = `Bearer ${token}`;
-    }
-  }
-  if (signal.aborted) throw abortFailure(signal, "", null);
-
+  const request = authenticatedRequest(options);
   const init: RequestInit = {
     method: "POST",
-    headers,
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
     body: JSON.stringify({
       query: turn.query,
       output_format: "json",
@@ -612,35 +676,7 @@ export async function sendAgentTalkTurn(
       stream_format: "sse",
       message_id: turn.message_id,
     }),
-    credentials: "same-origin",
-    redirect: "error",
-    signal,
   };
-  const send: AgentTalkRequest = options.request ?? ((target, requestInit) => fetch(target, requestInit));
-
-  let response: Response;
-  try {
-    response = await untilAborted(Promise.resolve(send(url, init)), signal);
-  } catch (error) {
-    if (signal.aborted) throw abortFailure(signal, "", null);
-    if (error instanceof AgentTalkError) throw error;
-    throw new AgentTalkError("network");
-  }
-
-  const discardBody = (): void => {
-    try {
-      response.body?.cancel().catch(() => undefined);
-    } catch {
-      // Body already used or locked by the host adapter.
-    }
-  };
-  if (response.redirected || response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
-    discardBody();
-    throw new AgentTalkError("redirect", { status: response.status });
-  }
-  if (!response.ok) {
-    discardBody();
-    throw new AgentTalkError(categoryForStatus(response.status), { status: response.status });
-  }
+  const response = await request.send(new URL(url), init, signal);
   return consumeAgentTalkResponse(response, signal, onEvent, onActivity);
 }
