@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1077 — Explain selected dashboard KPIs
 **Spec**: `sdd/specs/agenttalk-widget-explain.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6744
@@ -104,4 +104,16 @@ Use the feature worktree and verify dependencies in sdd/tasks/index/agenttalk-wi
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6747
+- Feature: agenttalk-widget-explain
+- Implementation SHA: 78aad3bc7ee28c50c91f6f7bae4c8333bb698c7e
+- Closed at (UTC): 2026-12-22T14:25:59+00:00
+- Fix commits: 78aad3bc7ee28c50c91f6f7bae4c8333bb698c7e
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fix | Corrected missing-data behaviour and member count (feedback coder-feedback:e7ea625bfe466eba60be2e52). |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 169s · Tokens: 119883 total |
