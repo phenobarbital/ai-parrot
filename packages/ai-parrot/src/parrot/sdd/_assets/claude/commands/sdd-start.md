@@ -228,6 +228,7 @@ Follow the **Agent Instructions** section in the task file:
    Use ONLY the imports and signatures from the verified Codebase Contract.
 4. Run linting and fix any issues.
 5. Run the acceptance-criteria tests from the task.
+   A check the sandbox deferred is recorded in the Completion Note (test ID or bounded suite, validation command, missing prerequisite name; pending host verification) and the task is closed with `partial`, not `verified`. Other failures stay failures.
 6. Verify **all** acceptance criteria are met.
 6. **Commit code in the worktree:**
    ```bash

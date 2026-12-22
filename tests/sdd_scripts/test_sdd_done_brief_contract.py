@@ -190,15 +190,15 @@ def test_guides_explain_local_config_and_host_prerequisites(path: Path) -> None:
     assert "host prerequisites" in text
 
 
-_ORCHESTRATOR_WORKERS = (".agents/agents/sdd-worker/agent.md",)
-_PENDING_WORKERS = (
+_ORCHESTRATOR_WORKERS = (".claude/agents/sdd-worker.md", ".agents/agents/sdd-worker/agent.md",)
+_PENDING_WORKERS = (".claude/agents/sdd-worker.md", 
     ".agent/agents/sdd-worker/agent.md",
     ".agents/agents/sdd-worker/agent.md",
     ".codex/agents/sdd-worker.toml",
 )
-_CODERS = (".agents/agents/sdd-coder/agent.md",)
-_STARTS = (".agent/workflows/sdd-start.md", ".agents/skills/sdd-start/SKILL.md")
-_GATED_DONE = (".agents/skills/sdd-done/SKILL.md",)
+_CODERS = (".claude/agents/sdd-coder.md", ".agents/agents/sdd-coder/agent.md",)
+_STARTS = (".claude/commands/sdd-start.md", ".agent/workflows/sdd-start.md", ".agents/skills/sdd-start/SKILL.md")
+_GATED_DONE = (".claude/commands/sdd-done.md", ".agent/workflows/sdd-done.md", ".agents/skills/sdd-done/SKILL.md",)
 
 
 def _read(rel: str) -> str:
