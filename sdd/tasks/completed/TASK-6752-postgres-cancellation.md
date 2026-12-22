@@ -149,3 +149,9 @@ Extend the following regression modules through the normal entry points.
 | review_fix | Unique, foreign-key and not-null violations keep asyncdb's effective [None, None] result (pre-existing silent success, issue:4c56fef563a3). Feedback coder-feedback:00b9b8cd893fac01aceb23e2. |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 557s · Tokens: n/a |
 | unprotected_callers | scheduler/base.py (FEAT-1078 scope), storage/security_reports/store.py, handlers/crew/postgres_persistence.py, datacatalog/pg.py, bots/flows/core/storage/backends/postgres.py (issue:d77898ca0a3f). |
+
+### Final review additions
+
+- Fix commit 4f257decdd1c340a6fdc41bf0f820e8f851cfa73: a failed recipe DDL now leaves the store not ready (feedback coder-feedback:3a4c357ffd25ac92669f8788).
+- More unprotected callers (issue:8107b7fa6636). pg: `handlers/studio/storage/repositories.py` `_exec` (execute), `planogram/migration_runner.py` (execute), `networkninja.py` (queryrow). Configurable driver (query): `dataset_manager/sources/sql.py`, `sources/table.py`, `spatial/compiler.py`, `databasequery/tool.py`, `parrot_tools/db.py`, `querytoolkit.py`.
+- Still open: issue:6b02dc96ef9e, issue:3b716eb23068, issue:2a739a9701df.
