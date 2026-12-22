@@ -10,7 +10,7 @@
     "summary_oneline": "Incorporar query-slugs de QuerySource al catálogo de un agente mediante un PATCH autorizado."
   },
   "mode": "enrichment",
-  "phase": "proposal_drafted",
+  "phase": "committed",
   "phases": {
     "plan": {
       "queries_total": 6,
@@ -46,7 +46,9 @@
     },
     "output": {
       "proposal_path": "sdd/proposals/agenttalk-catalog-query-slugs.proposal.md",
-      "next_command_recommended": "sdd-spec"
+      "next_command_recommended": "sdd-spec",
+      "status": "completed",
+      "commit_sha": "c1bfedea4942e246a1fa5c917a1d99a65dde9b7e"
     }
   },
   "budget": {
