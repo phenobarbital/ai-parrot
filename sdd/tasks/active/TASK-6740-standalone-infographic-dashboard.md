@@ -29,7 +29,7 @@ Uses WidgetOptions.infographic and the mount fixture in agenttalk-widget.test.ts
 
 ### Verified Imports
 
-Plain browser HTML loads `/sdk/agenttalk/v1/agenttalk.js` as in `examples/agenttalk_standalone.html`. Use window.ParrotAgentTalk.create, native DOM and an optional host-owned auth callback. Tests reuse vitest, create and the existing jsdom fixture. Load the example verbatim via Vite `?raw`.
+Plain browser HTML loads `/sdk/agenttalk/v1/agenttalk.js` as in `examples/agenttalk_standalone.html`. Use window.ParrotAgentTalk.create, native DOM and an optional host-owned auth callback. Tests reuse vitest, create and the existing jsdom fixture. Load the example verbatim with `node:fs` `readFileSync`, as other UI tests do (Vite 6 denies `?raw` outside the UI root).
 
 ### Existing Signatures to Use
 
@@ -100,7 +100,7 @@ function onSelectionModeChange(active) {
 Anchor `describe("create and panel lifecycle", () => {` at `packages/ai-parrot-server/ui/src/lib/sdk/agenttalk-widget.test.ts:121`, occurrences: 1 (exact-line match).
 
 ```ts
-// Import the tracked dashboard HTML via a relative Vite ?raw import.
+// Read the tracked dashboard HTML with node:fs readFileSync (?raw is denied outside the UI root).
 // Add a sibling suite using the actual example markup and inline host callbacks.
 describe("standalone infographic dashboard", () => {
   it("uses the current region, selected widgets and owner download", async () => {
