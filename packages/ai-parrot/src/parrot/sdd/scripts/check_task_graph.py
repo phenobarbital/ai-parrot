@@ -33,6 +33,8 @@ Errors (exit 1):
     not exist and no task in the index declares it (FEAT-699).
   * ``test-contract-real-llm`` — a ``test_contract`` test operand is under a
     ``real_llm`` directory (FEAT-699).
+  * ``host-protected-target`` — a task declares host-applied agent configuration
+    as a write target. Reference host edits in the implementation blueprint.
 
 Warnings (exit 0):
   * ``unjustified-edge`` — B depends on A, but they share no file, B's task
@@ -52,10 +54,6 @@ Warnings (exit 0):
     ``## Files to Create / Modify`` (FEAT-563).
   * ``test-contract-task-tests-uncovered`` — a task validation test file is
     absent from the ``test_contract`` operands (FEAT-699).
-  * ``host-protected-target`` — a task declares host-applied agent configuration
-    (``.claude/agents|commands|hooks|skills|workflows/``, ``.claude/settings*.json``) that no
-    coder seat may write and finalize refuses, and its ``parallelism_notes`` do not say
-    ``host-applied`` (issue:2dbafd651d08).
 
 Usage:
     python -m scripts.sdd.check_task_graph sdd/tasks/index/<feature>.json [--root .] [--json]
@@ -685,16 +683,16 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
                 )
     for tid, task in tasks.items():
         protected = [path for path in task.files if is_protected_agent_config(path)]
-        if protected and re.search(r"\bhost-applied\b", task.notes, re.I) is None:
+        if protected:
             add(
                 Finding(
-                    level="warning",
+                    level="error",
                     code="host-protected-target",
                     tasks=[tid],
                     message=(
-                        f"{tid} declares host-applied agent configuration ({', '.join(protected)}): no coder seat may "
-                        "write it and finalize refuses a commit that changes it; apply that edit from the host, or say "
-                        "host-applied in parallelism_notes and close the task from the host with parrot sdd task close"
+                        f"{tid} declares host-protected write targets ({', '.join(protected)}). "
+                        "Apply those edits from the host, remove the paths from Files to Create / Modify "
+                        "and Complexity Contract targets, and record verification in the implementation blueprint."
                     ),
                 )
             )
