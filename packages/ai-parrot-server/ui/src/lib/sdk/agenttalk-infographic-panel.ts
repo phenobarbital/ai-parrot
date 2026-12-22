@@ -8,8 +8,8 @@ import {
   type InfographicCatalogs,
   type InfographicConfig,
   type InfographicWidget,
-  describeWidget,
 } from "./agenttalk-infographic-api";
+import { createWidgetChooser, PanelError } from "./agenttalk-widget-selection";
 
 export interface StandaloneInfographicOptions {
   getWidgets: () => readonly InfographicWidget[];
@@ -36,9 +36,6 @@ const DEFAULT_TIMEOUT_MS = 300_000;
 const PREVIEW_TIMEOUT_MS = 15_000;
 const NO_INFOGRAPHIC_MESSAGE =
   "The agent did not return an infographic. Adjust the instructions or selected widgets and try again.";
-
-/** A failure whose message the panel wrote itself, so it is safe to show. */
-class PanelError extends Error {}
 
 function field(label: string, control: HTMLElement): HTMLLabelElement {
   const wrapper = element("label", "infographic-field");
@@ -75,10 +72,7 @@ export function attachInfographicPanel(
   let disposed = false;
   let visible = false;
   let container: HTMLElement | null = null;
-  let selectedIds = new Set<string>();
-  let knownWidgets = new Map<string, InfographicWidget>();
   let unsubscribeWidgets: (() => void) | undefined;
-  let hostOff: Array<() => void> = [];
   let catalogController: AbortController | null = null;
   let operation: { controller: AbortController; timer: ReturnType<typeof setTimeout> } | null = null;
   let artifact: InfographicArtifact | null = null;
@@ -101,19 +95,8 @@ export function attachInfographicPanel(
   instructions.placeholder = "Optional instructions";
   const widgetList = element("fieldset", "infographic-widgets");
   const widgetLegend = element("legend", undefined, "Dashboard widgets");
-  const all = element("input");
-  all.type = "checkbox";
-  const allLabel = element("label", "infographic-widget-choice");
-  allLabel.append(all, document.createTextNode("Select all widgets"));
-  widgetList.append(widgetLegend, allLabel);
-  all.addEventListener("change", () => {
-    const checked = all.checked;
-    for (const input of widgetList.querySelectorAll<HTMLInputElement>("input")) {
-      if (input === all || input.checked === checked) continue;
-      input.checked = checked;
-      input.dispatchEvent(new Event("change"));
-    }
-  });
+  widgetList.append(widgetLegend);
+  const chooser = createWidgetChooser(widgetList, () => options.getWidgets(), () => updateGenerate());
   const catalogStatus = element("p", "infographic-note");
   const status = element("p", "infographic-status");
   status.setAttribute("role", "status");
@@ -159,85 +142,16 @@ export function attachInfographicPanel(
   function refreshCurrentWidgets(): void {
     if (!visible || disposed) return;
     try {
-      refreshWidgets(false);
+      chooser.refresh(false);
       status.textContent = "";
     } catch (error) {
       status.textContent = errorMessage(error, "Could not read dashboard widgets.");
     }
   }
 
-  function detachHostControls(): void {
-    for (const off of hostOff.splice(0)) off();
-  }
-
-  function readWidgets(): readonly InfographicWidget[] {
-    const value: unknown = options.getWidgets();
-    if (!Array.isArray(value)) throw new PanelError("The dashboard widget list is invalid.");
-    const seen = new Set<string>();
-    for (const item of value) {
-      let id: string;
-      try {
-        id = describeWidget(item).id;
-      } catch {
-        throw new PanelError("The dashboard widget list is invalid.");
-      }
-      if (seen.has(id)) throw new PanelError("The dashboard widget list is invalid.");
-      seen.add(id);
-      const { selectionControl: control, title } = item as InfographicWidget;
-      if (control !== undefined && (!(control instanceof HTMLInputElement) || control.type !== "checkbox")) {
-        throw new PanelError(`The selection control for ${title} is not a checkbox.`);
-      }
-    }
-    return value as readonly InfographicWidget[];
-  }
-
   /** Generate is offered only with a selection; an unreadable widget list keeps it enabled so a click reports why. */
   function updateGenerate(): void {
-    all.checked = knownWidgets.size > 0 && selectedIds.size === knownWidgets.size;
-    all.indeterminate = selectedIds.size > 0 && selectedIds.size < knownWidgets.size;
-    all.disabled = knownWidgets.size === 0;
-    generate.disabled = operation !== null || selectedIds.size === 0;
-  }
-
-  function refreshWidgets(selectNew = true): void {
-    const widgets = readWidgets();
-    detachHostControls();
-    while (widgetList.children.length > 2) widgetList.lastElementChild?.remove();
-    const previous = knownWidgets;
-    knownWidgets = new Map();
-    const nextSelected = new Set<string>();
-    for (const descriptor of widgets) {
-      knownWidgets.set(descriptor.id, descriptor);
-      const hadWidget = previous.has(descriptor.id);
-      const checked = descriptor.selectionControl?.checked ?? (hadWidget ? selectedIds.has(descriptor.id) : selectNew);
-      if (checked) nextSelected.add(descriptor.id);
-      const checkbox = element("input");
-      checkbox.type = "checkbox";
-      checkbox.checked = checked;
-      const label = element("label", "infographic-widget-choice");
-      label.append(checkbox, element("span", undefined, descriptor.title));
-      widgetList.append(label);
-      const update = (selected: boolean): void => {
-        checkbox.checked = selected;
-        if (descriptor.selectionControl !== undefined) descriptor.selectionControl.checked = selected;
-        if (selected) selectedIds.add(descriptor.id);
-        else selectedIds.delete(descriptor.id);
-        updateGenerate();
-      };
-      const onPanelChange = (): void => update(checkbox.checked);
-      checkbox.addEventListener("change", onPanelChange);
-      hostOff.push(() => checkbox.removeEventListener("change", onPanelChange));
-      if (descriptor.selectionControl !== undefined) {
-        descriptor.selectionControl.checked = checked;
-        const host = descriptor.selectionControl;
-        const onHostChange = (): void => update(host.checked);
-        host.addEventListener("change", onHostChange);
-        hostOff.push(() => host.removeEventListener("change", onHostChange));
-      }
-    }
-    selectedIds = nextSelected;
-    updateGenerate();
-    if (widgets.length === 0) widgetList.append(element("p", "infographic-note", "No dashboard widgets are available."));
+    generate.disabled = operation !== null || chooser.selectedIds().size === 0;
   }
 
   function populateCatalog(select: HTMLSelectElement, choices: readonly { name: string; description?: string }[]): void {
@@ -335,19 +249,19 @@ export function attachInfographicPanel(
 
   async function submit(): Promise<void> {
     if (operation !== null) return;
-    const chosen = Array.from(selectedIds);
+    const chosen = Array.from(chooser.selectedIds());
     try {
       // A widget the user has not seen is never selected on their behalf.
-      refreshWidgets(false);
+      chooser.refresh(false);
     } catch (error) {
       status.textContent = errorMessage(error, "Could not read dashboard widgets.");
       return;
     }
-    if (chosen.some((id) => !knownWidgets.has(id))) {
+    if (chosen.some((id) => !chooser.has(id))) {
       status.textContent = "The dashboard widgets changed. Review the selection and generate again.";
       return;
     }
-    const widgets = Array.from(knownWidgets.values()).filter((item) => selectedIds.has(item.id));
+    const widgets = chooser.selected();
     if (widgets.length === 0) {
       status.textContent = "Select at least one current dashboard widget.";
       return;
@@ -437,7 +351,7 @@ export function attachInfographicPanel(
     unsubscribeWidgets?.();
     unsubscribeWidgets = undefined;
     setSelectionMode(false);
-    detachHostControls();
+    chooser.release();
     catalogController?.abort();
     catalogController = null;
     cancelOperation();
@@ -490,7 +404,7 @@ export function attachInfographicPanel(
       setSelectionMode(true);
       try {
         unsubscribeWidgets = options.onWidgetsChanged?.(refreshCurrentWidgets);
-        refreshWidgets();
+        chooser.refresh();
         status.textContent = "";
       } catch (error) {
         status.textContent = errorMessage(error, "Could not read dashboard widgets.");
