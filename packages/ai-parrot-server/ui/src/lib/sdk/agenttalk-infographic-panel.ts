@@ -141,8 +141,8 @@ export function attachInfographicPanel(
   iframe.referrerPolicy = "no-referrer";
   const dialogActions = node("div", "infographic-actions");
   const retryPreview = node("button", "btn", "Retry preview");
+  // Always offered: a frame blocked by CSP usually still fires `load`, so failure cannot be detected.
   retryPreview.type = "button";
-  retryPreview.hidden = true;
   const save = node("button", "btn primary", "Save");
   save.type = "button";
   const close = node("button", "btn", "Close");
@@ -285,13 +285,11 @@ export function attachInfographicPanel(
   function startPreview(): void {
     if (artifact === null) return;
     clearPreviewTimer();
-    retryPreview.hidden = true;
     previewStatus.textContent = "Loading preview…";
     iframe.src = artifact.htmlUrl.href;
     previewTimer = setTimeout(() => {
       previewTimer = null;
       previewStatus.textContent = "The preview did not load. Check the frame policy, then retry.";
-      retryPreview.hidden = false;
     }, PREVIEW_TIMEOUT_MS);
   }
 
@@ -507,13 +505,11 @@ export function attachInfographicPanel(
 
   const onIframeLoad = (): void => {
     clearPreviewTimer();
-    previewStatus.textContent = "Preview loaded.";
-    retryPreview.hidden = true;
+    previewStatus.textContent = "Preview loaded. If it looks blank, check the frame policy, then retry.";
   };
   const onIframeError = (): void => {
     clearPreviewTimer();
     previewStatus.textContent = "The preview could not load. Check the frame policy, then retry.";
-    retryPreview.hidden = false;
   };
   const onDialogKeydown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {

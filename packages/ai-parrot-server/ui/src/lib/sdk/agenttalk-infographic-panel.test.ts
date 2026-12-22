@@ -175,6 +175,9 @@ describe("infographic panel", () => {
     const frame = mounted.root.querySelector("iframe") as HTMLIFrameElement;
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
     expect(frame.referrerPolicy).toBe("no-referrer");
+    // A blocked frame still fires `load`; recovery must remain available.
+    frame.dispatchEvent(new Event("load"));
+    expect(button(mounted.root, "Retry preview").hidden).toBe(false);
     button(mounted.root, "Save").click();
     await vi.waitFor(() => expect(mounted.root.querySelector(".infographic-preview-status")?.textContent).toContain("Download unavailable"));
     expect(mounted.root.querySelector("dialog")?.hasAttribute("open")).toBe(true);
