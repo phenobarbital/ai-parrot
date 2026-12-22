@@ -228,13 +228,17 @@ describe("Login", () => {
 
   const AUTH_BASE = window.location.origin;
 
-  function publicConfig(methods: string[], nativeClient: string | null = "native"): void {
+  function publicConfig(
+    methods: string[],
+    nativeClient: string | null = "native",
+    standaloneClient: string | null = "html",
+  ): void {
     vi.mocked(globalThis.fetch).mockImplementation(async () =>
       new Response(
         JSON.stringify({
           methods,
           loginBase: null,
-          standaloneDevice: { clientId: "html", scope: "read" },
+          standaloneDevice: standaloneClient ? { clientId: standaloneClient, scope: "read" } : null,
           nativeDevice: nativeClient ? { clientId: nativeClient, scope: "read" } : null,
         }),
         { status: 200, headers: { "Content-Type": "application/json" } },
@@ -373,6 +377,25 @@ describe("Login", () => {
     expect(view.getByRole("button", { name: "Device sign-in with Microsoft Azure" })).toBeTruthy();
     expect(view.queryByRole("button", { name: "Device sign-in with ADFS" })).toBeNull();
     expect(view.getByLabelText("Password")).toBeTruthy();
+  });
+
+  it("offers federated device sign-in when only the native client is configured", async () => {
+    publicConfig(["basic", "azure"], "native", null);
+    const view = render(Login);
+
+    expect(await view.findByRole("button", { name: "Sign in with another device" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Device sign-in with Microsoft Azure" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Device sign-in with ADFS" })).toBeNull();
+  });
+
+  it("accepts a federated approval link when only the native client is configured", async () => {
+    publicConfig(["basic", "azure"], "native", null);
+    visit("?user_code=BCDF&provider=azure");
+
+    const view = render(Login);
+    const link = await view.findByRole("link", { name: "Continue with Microsoft Azure" });
+
+    expect(link.getAttribute("href")).toBe(`${AUTH_BASE}/oauth2/login?provider=azure&device_user_code=BCDF`);
   });
 
   it("hides native device initiation without a dedicated client", async () => {

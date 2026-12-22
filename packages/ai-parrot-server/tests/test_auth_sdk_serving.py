@@ -265,6 +265,23 @@ class TestConfigDocument:
         assert body["nativeDevice"] == {"clientId": "native-client", "scope": "read"}
         assert body["standaloneDevice"] is None
 
+    async def test_native_only_advertises_enabled_upstream_providers(self, fake_dist, aiohttp_client, monkeypatch):
+        """Federated sign-in needs no standalone client; generic ``device`` stays standalone-only."""
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
+        monkeypatch.setenv("OAUTH_UPSTREAM_IDP_BACKENDS", "azure,adfs")
+        app = _make_app(backends=("BasicAuth", "AzureAuth"), device_route=True)
+        serving.setup_auth_sdk(app)
+        body = await _get_config(aiohttp_client, app)
+        assert body["standaloneDevice"] is None
+        assert body["methods"] == ["basic", "azure"]
+
+    async def test_native_only_without_upstream_advertises_basic_only(self, fake_dist, aiohttp_client, monkeypatch):
+        monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
+        app = _make_app(backends=("BasicAuth", "AzureAuth"), device_route=True)
+        serving.setup_auth_sdk(app)
+        body = await _get_config(aiohttp_client, app)
+        assert body["methods"] == ["basic"]
+
     async def test_native_profile_disabled_on_insecure_base(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID", "native-client")
         monkeypatch.setenv("PARROT_AUTH_LOGIN_BASE", "http://ui.example.test")

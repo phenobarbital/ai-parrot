@@ -7,7 +7,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
 
-  import type { ResolvedAuthConfig, DeviceProfile } from "$lib/auth-sdk/types";
+  import type { AuthMethod, ResolvedAuthConfig, DeviceProfile } from "$lib/auth-sdk/types";
   import type { DeviceTokens } from "$lib/auth-sdk/device-client";
   import { createDeviceController, type DeviceController } from "$lib/auth-sdk/device-provider";
   import { Button } from "$lib/ui/internal/shadcn/ui/button/index.js";
@@ -15,11 +15,13 @@
   interface Props {
     config: ResolvedAuthConfig;
     profile: DeviceProfile;
+    /** Methods the server advertises; `config.methods` drops federated ones without a standalone client. */
+    offered: readonly AuthMethod[];
     onSuccess: (tokens: DeviceTokens, controller: DeviceController) => Promise<void>;
     onCancel: () => void;
   }
 
-  let { config, profile, onSuccess, onCancel }: Props = $props();
+  let { config, profile, offered, onSuccess, onCancel }: Props = $props();
 
   type Method = "device" | "azure" | "adfs";
   type Phase = "choose" | "requesting" | "pairing" | "completing" | "error";
@@ -36,7 +38,7 @@
   };
 
   // The dedicated native client enables generic pairing; federated choices need the server to offer them.
-  const methods = $derived(ALL_METHODS.filter((m) => m === "device" || config.methods.includes(m)));
+  const methods = $derived(ALL_METHODS.filter((m) => m === "device" || offered.includes(m)));
 
   let phase = $state<Phase>("choose");
   let selected = $state<Method>("device");

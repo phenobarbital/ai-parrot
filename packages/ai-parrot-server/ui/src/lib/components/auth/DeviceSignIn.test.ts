@@ -54,8 +54,9 @@ function fakeController(): DeviceController {
 
 function setup(methods: AuthMethod[] = ["basic", "device", "azure", "adfs"], onSuccess = vi.fn(async () => {})) {
   const onCancel = vi.fn();
-  const config = { methods } as ResolvedAuthConfig;
-  const view = render(DeviceSignIn, { props: { config, profile: PROFILE, onSuccess, onCancel } });
+  // Native-only deployment: the resolved methods cover the standalone client and stay at BasicAuth.
+  const config = { methods: ["basic"] } as unknown as ResolvedAuthConfig;
+  const view = render(DeviceSignIn, { props: { config, profile: PROFILE, offered: methods, onSuccess, onCancel } });
   return { view, onSuccess, onCancel };
 }
 

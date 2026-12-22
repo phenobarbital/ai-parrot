@@ -540,14 +540,29 @@ def _native_device_profile(app: web.Application, secure_base: bool) -> dict[str,
     return {"clientId": client_id, "scope": scope}
 
 
-def _auth_sdk_methods(app: web.Application, standalone: dict[str, str] | None) -> list[str]:
-    """Effective standalone methods, limited to what the server can actually serve."""
+def _auth_sdk_methods(
+    app: web.Application,
+    standalone: dict[str, str] | None,
+    native: dict[str, str] | None,
+) -> list[str]:
+    """Effective methods, limited to what the server can actually serve.
+
+    Args:
+        app: The aiohttp application holding navigator-auth's backends.
+        standalone: Public standalone device profile, or ``None``.
+        native: Public native device profile, or ``None``.
+
+    Returns:
+        ``basic`` when installed, ``device`` only for the standalone profile, and
+        each enabled upstream provider when either device profile is available.
+    """
     methods: list[str] = []
     if _probe("BasicAuth", lambda: _NAV_BASIC_BACKEND in _auth_backends(app), False):
         methods.append("basic")
-    if standalone is None:
+    if standalone is None and native is None:
         return methods
-    methods.append("device")
+    if standalone is not None:
+        methods.append("device")
     for provider in _NAV_UPSTREAM_BACKENDS:
         if _probe(provider, lambda p=provider: _upstream_enabled(app, p), False):
             methods.append(provider)
@@ -573,7 +588,7 @@ def _auth_sdk_config_payload(request: web.Request) -> dict[str, object]:
     )
     native = _probe("native device", lambda: _native_device_profile(app, secure_base), None)
     return {
-        "methods": _auth_sdk_methods(app, standalone),
+        "methods": _auth_sdk_methods(app, standalone, native),
         "loginBase": login_base,
         "standaloneDevice": standalone,
         "nativeDevice": native,

@@ -94,9 +94,11 @@
 
   const localConfig = resolveLocal();
   let deviceConfig = $state<ResolvedAuthConfig | null>(null);
+  /** Advertised by the server; `deviceConfig.methods` only covers the standalone client. */
+  let offered = $state<AuthMethod[]>([]);
   let configSettled = $state(false);
   const approval = $derived(
-    verifying && localConfig ? parseDeviceApproval(search, deviceConfig?.methods ?? []) : null,
+    verifying && localConfig ? parseDeviceApproval(search, offered) : null,
   );
   const checkingLink = $derived(verifying && awaitsProvider && !configSettled);
   const invalidLink = $derived(verifying && !checkingLink && !approval);
@@ -108,6 +110,7 @@
       if (defaults) {
         try {
           deviceConfig = resolveAuthConfig({ apiBase }, defaults);
+          offered = defaults.methods;
         } catch {
           deviceConfig = null;
         }
@@ -351,6 +354,7 @@
         <DeviceSignIn
           config={deviceConfig}
           profile={deviceConfig.nativeDevice}
+          {offered}
           onSuccess={handleDeviceSuccess}
           onCancel={() => (error = "")}
         />
