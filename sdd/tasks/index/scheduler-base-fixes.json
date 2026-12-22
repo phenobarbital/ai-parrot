@@ -58,7 +58,7 @@
       "feature_id": "FEAT-1078",
       "feature": "scheduler-base-fixes",
       "spec": "sdd/specs/scheduler-base-fixes.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -68,8 +68,9 @@
       "parallelism_notes": "Serialize edits to packages/ai-parrot-server/src/parrot/scheduler/base.py after TASK-6748.",
       "assigned_to": null,
       "started_at": "2026-12-22T15:38:48+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6749-scheduler-db-failure-handling.md"
+      "completed_at": "2026-12-22T16:20:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6749-scheduler-db-failure-handling.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6750",
