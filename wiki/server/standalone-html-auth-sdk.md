@@ -70,8 +70,8 @@ The public object also provides:
 Supported script data attributes map to `configure()` options: `data-api-base`,
 `data-auth-base`, `data-login-base`, `data-agent-api-base`, `data-agent`, `data-methods`,
 `data-method`, `data-device-client-id`, `data-device-scope`, and `data-parent-origin`.
-Bases must be absolute HTTPS origins; HTTP is allowed only for `localhost`, `127.0.0.1`, or
-`[::1]`. Do not include credentials, query strings, or fragments in a base. Explicit methods are
+Bases must be absolute HTTPS URLs and may carry a path prefix; HTTP is allowed only for
+`localhost`, `127.0.0.1`, or `[::1]`. Do not include credentials, query strings, or fragments in a base. Explicit methods are
 restricted to the methods advertised by the deployment when both are supplied.
 
 For a local saved page, use the maintained [reference HTML](../../examples/standalone_auth.html)
@@ -100,7 +100,7 @@ create clients, widen grants, or mutate production data at startup.
 | `PARROT_AUTH_LOGIN_BASE` | Optional trusted origin for device verification links. It must be an HTTPS origin (or loopback HTTP) with no path, credentials, query, or fragment. |
 | `PARROT_AUTH_DEVICE_CLIENT_ID` / `PARROT_AUTH_DEVICE_SCOPE` | Public standalone C2 client and scope. An empty or invalid client/profile disables standalone C2; `offline_access` is not accepted for this profile. |
 | `PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID` / `PARROT_AUTH_NATIVE_DEVICE_SCOPE` | Separate public client/profile that enables native Admin UI device initiation. |
-| `OAUTH_UPSTREAM_IDP_BACKENDS` | Existing navigator-auth upstream service names. `azure` and `adfs` are advertised only when both configured here and installed as corresponding backends. |
+| `OAUTH_UPSTREAM_IDP_BACKENDS` | Existing navigator-auth upstream service names. `azure` and `adfs` are advertised only when configured here, installed as corresponding backends, and at least one device profile (standalone or native) is available. |
 
 For every device client, configure only the grant types and API scopes the server policy permits,
 including PKCE S256 and refresh only where the client is allowed to use it. Device authorization
@@ -126,6 +126,9 @@ denial, expiry, or cancellation. The pairing lifetime begins when the code is re
 panel shows the user code and fixed trusted verification link; Azure and ADFS selection uses the
 same pending device transaction and navigator-auth's existing callback and consent flow. Compare
 the displayed code before approving. Cancel an obsolete pairing or use **new code** after expiry.
+
+The generic device link opens the Admin UI `/login` page (or `PARROT_AUTH_LOGIN_BASE`). When the
+deployment has neither, it opens navigator-auth's own `/oauth2/device` page instead.
 
 Refresh and revocation are local lifecycle operations: refresh tokens and pairing state stay in
 memory, and sign-out attempts to revoke available grants before clearing local state. A failed
