@@ -294,3 +294,32 @@ def test_vitest_rejects_symlinked_cwd_outside_worktree(tmp_path: Path) -> None:
     (worktree / "ui").symlink_to(tmp_path / "outside")
     with pytest.raises(ValueError, match="must stay inside the worktree"):
         ADAPTER.mirror_targets(["ui/src/a.ts"], worktree=worktree, settings={"cwd": "ui"})
+
+
+@pytest.mark.parametrize("option", [["-t", "some name"], ["-t=some name"], ["--reporter=junit"]])
+def test_vitest_option_values_are_not_file_operands(option: list[str]) -> None:
+    """A name filter must not be mistaken for a test file and reordered into the file list."""
+    assert ADAPTER.operands(["vitest", "run", "src/a.test.ts", *option]) == ["src/a.test.ts"]
+
+
+def test_vitest_installs_from_the_local_store_when_node_modules_is_missing(tmp_path: Path, monkeypatch) -> None:
+    """A fresh worktree with a lockfile installs offline, then runs the worktree binary."""
+    worktree = tmp_path / "worktree"
+    cwd = worktree / "packages/ui"
+    cwd.mkdir(parents=True)
+    (cwd / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    calls = tmp_path / "calls"
+    pnpm = tmp_path / "bin/pnpm"
+    pnpm.parent.mkdir()
+    pnpm.write_text(
+        f'#!/bin/sh\necho "$*" >> "{calls}"\nmkdir -p node_modules/.bin\n'
+        f"printf '#!/bin/sh\\necho ran >> \"{calls}\"\\n' > node_modules/.bin/vitest\n"
+        "chmod +x node_modules/.bin/vitest\n"
+    )
+    pnpm.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{pnpm.parent}:/usr/bin:/bin")
+
+    result = subprocess.run(_scoped_invocation(worktree).argv, cwd=cwd, capture_output=True, text=True, check=False)
+
+    assert result.returncode == 0, result.stderr
+    assert calls.read_text().splitlines() == ["install --offline --frozen-lockfile --ignore-scripts", "ran"]

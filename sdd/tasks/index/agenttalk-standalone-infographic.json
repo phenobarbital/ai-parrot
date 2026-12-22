@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-22T03:00:45Z",
-  "completed_at": null,
+  "completed_at": "2026-12-22T03:59:16+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -55,16 +55,17 @@
       "feature_id": "FEAT-1070",
       "feature": "agenttalk-standalone-infographic",
       "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent. Uses the merged AgentTalk transport and existing server routes.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6738-standalone-infographic-requests.md"
+      "started_at": "2026-12-22T03:11:16+00:00",
+      "completed_at": "2026-12-22T03:17:30+00:00",
+      "file": "sdd/tasks/completed/TASK-6738-standalone-infographic-requests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6739",
@@ -73,7 +74,7 @@
       "feature_id": "FEAT-1070",
       "feature": "agenttalk-standalone-infographic",
       "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -82,9 +83,10 @@
       "parallel": true,
       "parallelism_notes": "Consumes loadInfographicCatalogs, generateStandaloneInfographic and downloadInfographicHtml from TASK-6738.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6739-standalone-infographic-panel.md"
+      "started_at": "2026-12-22T03:11:16+00:00",
+      "completed_at": "2026-12-22T03:32:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6739-standalone-infographic-panel.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6740",
@@ -93,7 +95,7 @@
       "feature_id": "FEAT-1070",
       "feature": "agenttalk-standalone-infographic",
       "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -102,9 +104,10 @@
       "parallel": true,
       "parallelism_notes": "Uses WidgetOptions.infographic and the mount fixture in agenttalk-widget.test.ts from TASK-6739; serializes edits to that test file.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6740-standalone-infographic-dashboard.md"
+      "started_at": "2026-12-22T03:11:16+00:00",
+      "completed_at": "2026-12-22T03:52:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6740-standalone-infographic-dashboard.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6741",
@@ -113,7 +116,7 @@
       "feature_id": "FEAT-1070",
       "feature": "agenttalk-standalone-infographic",
       "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -124,9 +127,10 @@
       "parallel": true,
       "parallelism_notes": "Documents the catalog and download functions from TASK-6738, WidgetOptions.infographic from TASK-6739, and getWidgets/getContext/onSelectionModeChange in examples/agenttalk_infographic_dashboard.html from TASK-6740.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6741-standalone-infographic-guide.md"
+      "started_at": "2026-12-22T03:11:16+00:00",
+      "completed_at": "2026-12-22T03:59:16+00:00",
+      "file": "sdd/tasks/completed/TASK-6741-standalone-infographic-guide.md",
+      "verification": "verified"
     }
   ]
 }

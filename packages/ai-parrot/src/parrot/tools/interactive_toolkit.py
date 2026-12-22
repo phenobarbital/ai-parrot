@@ -28,6 +28,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
+from parrot.observability.context import current_session_id, current_user_id
 from parrot.tools.toolkit import AbstractToolkit
 from parrot.models.infographic import JSBundle
 from parrot.models.interactive import (
@@ -496,6 +497,7 @@ class InteractiveToolkit(AbstractToolkit):
             return "_anon", "_anon", "_anon"
         user_id = (
             getattr(bot, "_current_user_id", None)
+            or current_user_id.get()
             or getattr(bot, "user_id", None) or "_anon"
         )
         agent_id = (
@@ -504,6 +506,7 @@ class InteractiveToolkit(AbstractToolkit):
         )
         session_id = (
             getattr(bot, "_current_session_id", None)
+            or current_session_id.get()
             or getattr(bot, "session_id", None) or "_anon"
         )
         return str(user_id), str(agent_id), str(session_id)

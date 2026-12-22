@@ -16,6 +16,15 @@ _DIAGNOSTIC_MAX_CHARS = 4_000
 # Stands in for a refused binary. Every executor runs the argv, so the refusal travels in it: exit 127 plus the
 # reason on stderr is what `parse_report` already reports as `environment_error`.
 _REFUSAL_SCRIPT = 'printf "%s\\n" "$1" >&2; exit 127'
+# Provisions a fresh worktree (a same-seat repair starts without `node_modules`) from the local pnpm store only:
+# no network and no lifecycle scripts. A failed install exits 127, which reports as `environment_error`.
+# Corepack is pointed at the cache in HOME, because a sandbox may move XDG_CACHE_HOME, and kept off the network.
+_INSTALL_SCRIPT = (
+    'COREPACK_ENABLE_NETWORK=0 COREPACK_HOME="${COREPACK_HOME:-$HOME/.cache/node/corepack}" '
+    'pnpm install --offline --frozen-lockfile --ignore-scripts >&2 || exit 127; exec "$0" "$@"'
+)
+# Options that take their value as the next argument, so that value is not a file operand.
+_VALUE_OPTIONS = frozenset({"-t", "-c", "-r"})
 
 
 def _bounded_diagnostic(text: str) -> str:
@@ -56,7 +65,16 @@ class VitestAdapter:
         arguments = list(argv[1:])
         if arguments and arguments[0] == "run":
             arguments = arguments[1:]
-        return [argument for argument in arguments if not argument.startswith("--")]
+        operands: list[str] = []
+        skip_value = False
+        for argument in arguments:
+            if skip_value:
+                skip_value = False
+            elif argument.startswith("-"):
+                skip_value = argument in _VALUE_OPTIONS
+            else:
+                operands.append(argument)
+        return operands
 
     def is_broad(self, argv: Sequence[str], *, worktree: Path | None) -> bool:
         """Return whether a Vitest command has no file operand."""
@@ -112,6 +130,8 @@ class VitestAdapter:
                 "Install dependencies inside the worktree instead of linking them."
             )
             argv = ("/bin/sh", "-c", _REFUSAL_SCRIPT, "vitest-refused", reason)
+        elif (cwd / "pnpm-lock.yaml").is_file() and not (cwd / "node_modules").exists():
+            argv = ("/bin/sh", "-c", _INSTALL_SCRIPT, *argv)
         return Invocation(
             distribution=distribution,
             argv=argv,
