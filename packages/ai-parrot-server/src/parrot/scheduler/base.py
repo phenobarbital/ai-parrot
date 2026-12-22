@@ -726,8 +726,10 @@ class SchedulerManager:
         pool = await self._get_connection_pool()
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
-            row_owner = await read_owner(conn, uuid.UUID(schedule_id))
+            # Write first: every await between _locate and update() lets another model load
+            # change the primary key asyncdb puts in the WHERE clause (see NAV-10363 below).
             await stored.update()
+            row_owner = await read_owner(conn, uuid.UUID(schedule_id))
         with contextlib.suppress(JobLookupError):
             self.scheduler.remove_job(schedule_id, jobstore="default")
         if enabled and is_owned(row_owner, self._owner):

@@ -261,8 +261,16 @@ async def test_update_foreign_schedule_persists_without_local_job(
         id=definition.schedule_id,
         kwargs={"manager_name": manager.registered_name, "schedule_id": definition.schedule_id, "fingerprint": "x"},
     )
+    queries_before_write: list[int] = []
+
+    async def _update() -> None:
+        queries_before_write.append(len(conn.queries))
+        stored.update_calls += 1
+
+    stored.update = _update  # type: ignore[method-assign]
     try:
         updated = await manager.update_schedule(definition.schedule_id, {"prompt": "changed", "enabled": True})
+        assert queries_before_write == [0]
         assert updated.prompt == "changed"
         assert stored.update_calls == 1
         assert manager.scheduler.get_job(definition.schedule_id, jobstore="default") is None
