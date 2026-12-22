@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+/// <reference types="node" />
 import { describe, it, expect, vi, afterEach } from "vitest";
 import DOMPurify from "dompurify";
-import { create, markdownToHtml, type AgentTalkWidget, type WidgetOptions } from "./agenttalk-widget";
+import { readFileSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
+import { create, createWidgetSelection, markdownToHtml, type AgentTalkWidget, type WidgetOptions } from "./agenttalk-widget";
 import { AgentTalkError, type AgentTalkRequest } from "./agenttalk-transport";
 
 const encoder = new TextEncoder();
@@ -72,6 +75,7 @@ afterEach(() => {
   for (const widget of widgets.splice(0)) widget.destroy();
   for (const host of hosts.splice(0)) host.remove();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("markdownToHtml", () => {
@@ -137,6 +141,205 @@ describe("create and panel lifecycle", () => {
         getAccessToken: async () => null,
       }),
     ).toThrow(AgentTalkError);
+  });
+
+  it("registers the infographic panel only when enabled", () => {
+    const disabled = mount();
+    expect(disabled.root.querySelector('button[aria-label="Create Infographic"]')).toBeNull();
+
+    const selectionMode = vi.fn();
+    const enabled = mount({
+      infographic: {
+        getWidgets: () => [{ id: "sales", title: "Sales" }],
+        onSelectionModeChange: selectionMode,
+      },
+    });
+    const infographicButton = enabled.root.querySelector<HTMLButtonElement>(
+      'button[aria-label="Create Infographic"]',
+    );
+    expect(infographicButton).not.toBeNull();
+    expect(() =>
+      enabled.widget.addPanel({ id: "infographic", label: "Duplicate", render: () => undefined }),
+    ).toThrow(/duplicate/);
+    infographicButton?.click();
+    expect(selectionMode).toHaveBeenLastCalledWith(true);
+    chatButton(enabled.root).click();
+    expect(selectionMode).toHaveBeenLastCalledWith(false);
+    enabled.widget.destroy();
+    expect(enabled.root.querySelector("dialog")).toBeNull();
+  });
+
+  /** Mount with a fake adapter whose infographic POST is answered by `generate`. */
+  function mountInfographic(generate: (signal: AbortSignal) => Promise<Response>, timeoutMs?: number) {
+    const signals: AbortSignal[] = [];
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      const catalog = /\/infographic\/(templates|themes)/.exec(url)?.[1];
+      if (catalog !== undefined) {
+        return new Response(JSON.stringify({ [catalog]: [] }), { headers: { "content-type": "application/json" } });
+      }
+      signals.push(init.signal as AbortSignal);
+      return generate(init.signal as AbortSignal);
+    });
+    const mounted = mount({
+      request: request as unknown as AgentTalkRequest,
+      infographic: { getWidgets: () => [{ id: "sales", title: "Sales" }], timeoutMs },
+    });
+    mounted.widget.openPanel("infographic");
+    return { ...mounted, signals };
+  }
+
+  const never = () => new Promise<Response>(() => undefined);
+
+  it.each([
+    ["panel switch", (widget: AgentTalkWidget) => widget.openPanel("agenttalk")],
+    ["close", (widget: AgentTalkWidget) => widget.close()],
+    ["destroy", (widget: AgentTalkWidget) => widget.destroy()],
+  ])("aborts a pending generation on %s", async (_name, leave) => {
+    const { widget, root, signals } = mountInfographic(never);
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0].aborted).toBe(false);
+    leave(widget);
+    expect(signals[0].aborted).toBe(true);
+  });
+
+  it("times out a generation and releases the chat", async () => {
+    const { root, signals } = mountInfographic(never, 20);
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector(".infographic-status")?.textContent).toBe("The infographic took too long to generate."),
+    );
+    expect(signals[0].aborted).toBe(true);
+    expect(buttonByText(root, "Generate Infographic").disabled).toBe(false);
+  });
+
+  it("says what to do when the reply holds no infographic", async () => {
+    const reply = async () =>
+      new Response(JSON.stringify({ response: "Just text" }), { headers: { "content-type": "application/json" } });
+    const { root } = mountInfographic(reply);
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector(".infographic-status")?.textContent).toContain("did not return an infographic"),
+    );
+  });
+
+  it("offers Generate only for a selection the user has seen", async () => {
+    let widgets = [{ id: "sales", title: "Sales" }];
+    const { widget, root, request } = mount({ infographic: { getWidgets: () => widgets } });
+    widget.openPanel("infographic");
+    const generate = buttonByText(root, "Generate Infographic");
+    const choice = root.querySelector<HTMLInputElement>(".infographic-widgets input") as HTMLInputElement;
+    choice.click();
+    expect(generate.disabled).toBe(true);
+    choice.click();
+    expect(generate.disabled).toBe(false);
+
+    widgets = [{ id: "payroll", title: "Payroll" }];
+    generate.click();
+    expect(root.querySelector(".infographic-status")?.textContent).toContain("widgets changed");
+    expect(generate.disabled).toBe(true);
+    expect(request.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
+  });
+
+  it("cancels a generation with the Cancel button", () => {
+    const signals: AbortSignal[] = [];
+    const request = vi.fn((_url: string, init: RequestInit) => {
+      if (init.method !== "POST") return Promise.resolve(new Response("{}", { status: 500 }));
+      signals.push(init.signal as AbortSignal);
+      return new Promise<Response>(() => undefined);
+    });
+    const { widget, root } = mount({ request, infographic: { getWidgets: () => [{ id: "sales", title: "Sales" }] } });
+    widget.openPanel("infographic");
+    buttonByText(root, "Generate Infographic").click();
+    buttonByText(root, "Cancel").click();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(buttonByText(root, "Generate Infographic").disabled).toBe(false);
+  });
+
+  it("does not show a host callback's exception text", () => {
+    const { widget, root } = mount({
+      infographic: {
+        getWidgets: () => [{ id: "sales", title: "Sales" }],
+        getContext: () => {
+          throw new Error("secret connection string");
+        },
+      },
+    });
+    widget.openPanel("infographic");
+    buttonByText(root, "Generate Infographic").click();
+    expect(root.querySelector(".infographic-status")?.textContent).toBe("Could not read dashboard filters.");
+  });
+
+  it("closes only the preview on Escape", async () => {
+    const reply = async () =>
+      new Response(
+        JSON.stringify({
+          output_mode: "infographic",
+          artifact_id: "a1",
+          metadata: { session_id: "s1", html_url: "/api/v1/artifacts/public/1.sig/a1.html" },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    const { root } = mountInfographic(reply);
+    buttonByText(root, "Generate Infographic").click();
+    const dialog = root.querySelector("dialog") as HTMLDialogElement;
+    await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+    buttonByText(root, "Close").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(dialog.hasAttribute("open")).toBe(false);
+    const toggle = root.querySelector('button[aria-label="Create Infographic"]');
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("serializes chat and infographic turns across reset", async () => {
+    let resolveGeneration!: (response: Response) => void;
+    const generation = new Promise<Response>((resolve) => {
+      resolveGeneration = resolve;
+    });
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.includes("/infographic/templates")) {
+        return new Response(JSON.stringify({ templates: [] }), { headers: { "content-type": "application/json" } });
+      }
+      if (url.includes("/infographic/themes")) {
+        return new Response(JSON.stringify({ themes: [] }), { headers: { "content-type": "application/json" } });
+      }
+      const body = JSON.parse(String(init.body)) as { output_mode?: string; session_id?: string };
+      if (body.output_mode === "infographic") return generation;
+      return answer("Fresh answer");
+    });
+    const { widget, root } = mount({
+      request: request as unknown as AgentTalkRequest,
+      infographic: { getWidgets: () => [{ id: "sales", title: "Sales" }] },
+    });
+    widget.openPanel("infographic");
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() =>
+      expect(request.mock.calls.some(([, init]) => JSON.parse(String(init.body || "{}"))?.output_mode === "infographic")).toBe(true),
+    );
+    await expect(widget.send("blocked")).rejects.toThrow(/in progress/);
+
+    widget.newConversation();
+    resolveGeneration(
+      new Response(
+        JSON.stringify({
+          output_mode: "infographic",
+          artifact_id: "late",
+          metadata: {
+            artifact_id: "late",
+            session_id: "late-session",
+            html_url: "/api/v1/artifacts/public/sig/late.html",
+          },
+        }),
+        { headers: { "content-type": "application/json" } },
+      ),
+    );
+    await widget.send("fresh");
+    const chatCalls = request.mock.calls.filter(([, init]) => {
+      const body = JSON.parse(String(init.body || "{}")) as { output_mode?: string };
+      return body.output_mode !== "infographic" && init.method === "POST";
+    });
+    expect(JSON.parse(String(chatCalls.at(-1)?.[1].body)).session_id).not.toBe("late-session");
+    expect(root.querySelectorAll(".msg.user")).toHaveLength(1);
+    expect(root.querySelector(".msg.user")?.textContent).toBe("fresh");
   });
 
   it("keeps the toolbar button and open() on one panel with synchronised aria-expanded", () => {
@@ -327,6 +530,196 @@ describe("turns", () => {
     await widget.send("Question");
     expect(request).toHaveBeenCalledTimes(1);
     expect(statusText(root)).toBe("The agent needs an extra authorization that this chat cannot collect.");
+  });
+});
+
+describe("Verizon report infographic", () => {
+  it("submits only the checked chart and table from the current month", async () => {
+    const html = readFileSync(resolvePath(__dirname,
+      "../../../../../../examples/auth_ui/verizon_visits_executive_narrative.html"), "utf8");
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const script = page.body.querySelector("script")!;
+    script.remove();
+    const report = document.createElement("main");
+    report.innerHTML = page.body.innerHTML;
+    document.body.append(report);
+    hosts.push(report);
+    vi.stubGlobal("ParrotAgentTalk", { createWidgetSelection, create: (options: WidgetOptions) => mount(options).widget });
+    vi.stubGlobal("__VV_AGENT", { agent: "analyst" });
+    vi.stubGlobal("ParrotAuth", {
+      ready: async () => ({ agent: { api_base: location.origin } }),
+      getAccessToken: async () => "fixture-token",
+      query: async () => [
+        { root_submission_id: "1", visit_date: "2026-10-12", region: "October only", store_number: "1" },
+        { root_submission_id: "2", visit_date: "2026-11-10", region: "November only", store_number: "2" },
+      ],
+      agent: async () => ({ response: "Sales summary" }),
+    });
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    new Function(script.textContent ?? "")();
+    await vi.waitFor(() => expect(report.querySelector(".widget")).toBeTruthy());
+
+    const widget = widgets.at(-1)!;
+    widget.openPanel("infographic");
+    const root = hosts.at(-1)!.shadowRoot!;
+    const selectAll = root.querySelector<HTMLInputElement>(".infographic-widgets input")!;
+    const generate = buttonByText(root, "Generate Infographic");
+    expect(generate.disabled).toBe(true);
+    selectAll.click();
+    expect(report.querySelectorAll(".widget > input:not(:checked)")).toHaveLength(0);
+    const month = report.querySelector<HTMLSelectElement>("#monthSel")!;
+    month.value = "2026-10";
+    month.dispatchEvent(new Event("change"));
+    expect(generate.disabled).toBe(true);
+    for (const id of ["visits-per-day", "visits-by-Region"]) {
+      report.querySelector<HTMLInputElement>(`[data-widget-id="${id}"] > input`)!.click();
+    }
+    expect(selectAll.indeterminate).toBe(true);
+    generate.click();
+    await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init.method === "POST")).toBe(true));
+    const post = fetch.mock.calls.find(([, init]) => init.method === "POST")![1];
+    const query = JSON.parse(String(post.body)).query as string;
+    const payload = JSON.parse(query.slice(query.indexOf("\n") + 1));
+    expect(payload.widgets.map((item: { id: string }) => item.id)).toEqual(["visits-by-Region", "visits-per-day"]);
+    expect(JSON.parse(payload.widgets[0].context)[1]).toContain("October only");
+    expect(JSON.parse(payload.widgets[1].context)).toEqual([{ date: "2026-10-12", visits: 1 }]);
+    expect(query).not.toContain("November only");
+    widget.close();
+    expect(report.querySelector(".agenttalk-widget-select")).toBeNull();
+  });
+});
+
+describe("standalone infographic dashboard", () => {
+  const SAVED_HTML = "<!doctype html><title>saved infographic</title>";
+  // Read verbatim from disk: Vite refuses a `?raw` import of a file outside the UI root.
+  const dashboardHtml = readFileSync(
+    resolvePath(__dirname, "../../../../../../examples/agenttalk_infographic_dashboard.html"),
+    "utf8",
+  );
+
+  function json(body: unknown): Response {
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }
+
+  /** Render the example's own markup and run its inline wiring against a deterministic host adapter. */
+  function loadDashboard(created: WidgetOptions[] = []) {
+    const page = new DOMParser().parseFromString(dashboardHtml, "text/html");
+    const scripts = Array.from(page.querySelectorAll("script"));
+    expect(scripts.map((script) => script.getAttribute("src"))).toEqual(["/sdk/agenttalk/v1/agenttalk.js", null]);
+    for (const script of scripts) script.remove();
+    const markup = document.createElement("div");
+    markup.innerHTML = page.body.innerHTML;
+    document.body.append(markup);
+    hosts.push(markup);
+
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      const catalog = /\/infographic\/(templates|themes)/.exec(url)?.[1];
+      if (catalog !== undefined) return json({ [catalog]: [] });
+      if (url.includes("/api/v1/threads/")) {
+        return new Response(SAVED_HTML, { headers: { "content-type": "text/html" } });
+      }
+      const body = JSON.parse(String(init.body)) as { output_mode?: string; session_id: string };
+      if (body.output_mode !== "infographic") return answer("Hello");
+      return json({
+        output_mode: "infographic",
+        artifact_id: "a1",
+        metadata: { session_id: body.session_id, html_url: "/api/v1/artifacts/public/1.sig/a1.html" },
+      });
+    });
+    vi.stubGlobal("agentTalkHostAuth", { request });
+    vi.stubGlobal("ParrotAgentTalk", {
+      create: (options: WidgetOptions) => {
+        created.push(options);
+        const widget = create(options);
+        widgets.push(widget);
+        hosts.push(Array.from(document.querySelectorAll<HTMLElement>("[data-agenttalk-host]")).at(-1) as HTMLElement);
+        return widget;
+      },
+    });
+    new Function(scripts[1].textContent ?? "")();
+
+    const root = hosts.at(-1)?.shadowRoot as ShadowRoot;
+    const control = (id: string) => document.getElementById(id) as HTMLInputElement;
+    return { widget: widgets.at(-1) as AgentTalkWidget, root, request, control };
+  }
+
+  it("gives host credentials only to the host's own API origin", () => {
+    const created: WidgetOptions[] = [];
+    const { control } = loadDashboard(created);
+    expect(created.at(-1)?.request).toBeTypeOf("function");
+    control("base").value = "https://elsewhere.example.com";
+    control("connect").click();
+    expect(created.at(-1)?.apiBase).toBe("https://elsewhere.example.com");
+    expect(created.at(-1)?.request).toBeUndefined();
+    expect(created.at(-1)?.getAccessToken).toBeUndefined();
+  });
+
+  it("uses the current region, selected widgets and owner download", async () => {
+    const { widget, root, request, control } = loadDashboard();
+    const selectionLabel = control("visits").closest("label") as HTMLLabelElement;
+    expect(request).not.toHaveBeenCalled();
+    await widget.send("How many visits?");
+    expect(selectionLabel.hidden).toBe(true);
+
+    (root.querySelector('button[aria-label="Create Infographic"]') as HTMLButtonElement).click();
+    expect(selectionLabel.hidden).toBe(false);
+    control("visits").click();
+    control("satisfaction").click();
+    control("region").value = "North";
+    control("period").value = "Current year";
+    buttonByText(root, "Generate Infographic").click();
+
+    const dialog = root.querySelector("dialog") as HTMLDialogElement;
+    await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+    const posts = () => request.mock.calls.filter(([, init]) => init.method === "POST");
+    const [url, init] = posts()[1];
+    expect(url).toBe(`${window.location.origin}/api/v1/agents/chat/analyst`);
+    const query = (JSON.parse(String(init.body)) as { query: string }).query;
+    const sent = JSON.parse(query.slice(query.indexOf("\n") + 1)) as { filters: string; widgets: { id: string }[] };
+    expect(sent.widgets.map((item) => item.id)).toEqual(["visits", "satisfaction"]);
+    expect(sent.filters).toBe("Region: North; Period: Current year");
+    expect(query).not.toContain("selectionControl");
+
+    const iframe = dialog.querySelector("iframe") as HTMLIFrameElement;
+    expect(iframe.getAttribute("src")).toBe(`${window.location.origin}/api/v1/artifacts/public/1.sig/a1.html`);
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(iframe.referrerPolicy).toBe("no-referrer");
+
+    const saved: Blob[] = [];
+    const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    URL.createObjectURL = (blob) => {
+      saved.push(blob as Blob);
+      return "blob:saved";
+    };
+    URL.revokeObjectURL = () => undefined;
+    const downloads: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloads.push(this.download);
+    });
+    try {
+      buttonByText(root, "Save").click();
+      await vi.waitFor(() => expect(downloads).toEqual(["a1.html"]));
+    } finally {
+      URL.createObjectURL = original.create;
+      URL.revokeObjectURL = original.revoke;
+    }
+    const text = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(saved[0]);
+    });
+    expect(text).toBe(SAVED_HTML);
+    expect(request.mock.calls.at(-1)?.[0]).toContain("/artifacts/a1?agent_id=analyst&download=1");
+
+    buttonByText(root, "Close").click();
+    chatButton(root).click();
+    expect(selectionLabel.hidden).toBe(true);
+    await widget.send("And revenue?");
+    expect(Array.from(root.querySelectorAll(".msg.user"), (item) => item.textContent)).toEqual([
+      "How many visits?",
+      "And revenue?",
+    ]);
   });
 });
 
