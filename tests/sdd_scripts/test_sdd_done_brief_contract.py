@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 _ROOT = Path(__file__).resolve().parents[2]
 _DOC = _ROOT / ".claude/commands/sdd-done.md"
 _TWIN = _ROOT / ".agents/skills/sdd-done/SKILL.md"
@@ -115,3 +117,75 @@ def test_agy_twin_has_brief_lane_and_fix_group_close() -> None:
     ):
         assert token in agy, token
     assert "--resolve-jira" not in agy
+
+
+_ASSETS = _ROOT / "packages/ai-parrot/src/parrot/sdd/_assets"
+_HOST_SURFACES = (
+    ".claude/commands/sdd-done.md",
+    ".agent/workflows/sdd-done.md",
+    ".agents/skills/sdd-done/SKILL.md",
+    "packages/ai-parrot/src/parrot/sdd/_assets/claude/commands/sdd-done.md",
+    "packages/ai-parrot/src/parrot/sdd/_assets/agent/workflows/sdd-done.md",
+    "packages/ai-parrot/src/parrot/sdd/_assets/agents/skills/sdd-done/SKILL.md",
+)
+_WORKER_SURFACES = (
+    ".claude/agents/sdd-worker.md",
+    ".agent/agents/sdd-worker/agent.md",
+    ".agents/agents/sdd-worker/agent.md",
+    ".codex/agents/sdd-worker.toml",
+    "packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md",
+    "packages/ai-parrot/src/parrot/sdd/_assets/agents/agents/sdd-worker/agent.md",
+    "packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml",
+)
+
+
+@pytest.mark.parametrize("rel", _WORKER_SURFACES)
+def test_worker_records_sandbox_deferred_checks(rel: str) -> None:
+    """FEAT-1076 AC1: the handoff names test, command and prerequisite; real failures stay failures."""
+    text = (_ROOT / rel).read_text(encoding="utf-8")
+    for token in (
+        "record the test ID (or bounded suite if collection failed)",
+        "the project validation command and the specific unavailable prerequisite",
+        "Mark it pending host verification",
+        "Preserve ordinary test failures, including unexplained import or collection errors",
+        "keep credential values out of the evidence",
+    ):
+        assert token in text, token
+
+
+@pytest.mark.parametrize("rel", _HOST_SURFACES)
+def test_host_reconciles_deferred_checks(rel: str) -> None:
+    """FEAT-1076 AC2/AC3: skipped, mixed and unresolved cases; configured, fallback and brief lanes."""
+    text = (_ROOT / rel).read_text(encoding="utf-8")
+    for token in (
+        "against the feature worktree, including its import paths",
+        "Verify commands and selectors against project-owned test configuration",
+        "a skip, deselection, cached worker result or zero collection does not establish host execution",
+        "Run the outstanding IDs or bounded suite on the host",
+        "environment error with a rerun command",
+        "including when another test lacked configuration",
+        "stays pending and blocks verification",
+        "Preserve the nonzero configured-command merge blocker",
+        "When it is null, the FEAT-699 steps below run unchanged",
+    ):
+        assert token in text, token
+    assert "brief" in text.lower()
+    assert re.search(r"apply the host reconciliation and environment-error rules", text, re.I)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        _ROOT / "sdd/WORKFLOW.md",
+        _ROOT / "sdd/CONVENTIONS.md",
+        _ROOT / "docs/sdd/WORKFLOW.md",
+        _ASSETS / "sdd/WORKFLOW.md",
+        _ASSETS / "sdd/CONVENTIONS.md",
+    ],
+    ids=lambda path: path.relative_to(_ROOT).as_posix(),
+)
+def test_guides_explain_local_config_and_host_prerequisites(path: Path) -> None:
+    """FEAT-1076 AC4: shipped guidance explains that a fresh checkout lacks ignored local config."""
+    text = " ".join(path.read_text(encoding="utf-8").split())
+    assert "does not automatically inherit ignored local config" in text
+    assert "host prerequisites" in text

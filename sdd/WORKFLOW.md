@@ -61,6 +61,23 @@ together on the feature branch. The manual (no-command) procedure is in
 `/sdd-done FEAT-<NNN>` verifies every task, snapshots the ledger, pushes, and
 opens a PR against `base_branch` (`--merge` merges directly; it never merges into `main`).
 
+**Sandbox-deferred tests.** A sandboxed worker records each required check it could
+not run in the task's Completion Note: the test ID (or a bounded suite when
+collection failed), the project validation command and the specific missing
+prerequisite, marked pending host verification. Ordinary failures remain failures.
+During `/sdd-done`, the host runs the usual configured test command (or the normal
+feature-tier selection) once from the feature checkout, then runs explicitly every
+deferred test the results do not show as executed. A skip, deselection, cached worker
+result or zero collection is not evidence. A confirmed missing prerequisite is
+reported as an environment error with a rerun command; an assertion or unexplained
+import/collection error remains a failure. A required check that never ran blocks
+verification.
+
+**Local configuration.** A fresh worktree checkout does not automatically inherit
+ignored local config. The operator supplies host prerequisites in the project's
+normal way; never copy credentials, change the visibility of `env/`, weaken sandbox
+isolation or add a global skip.
+
 ---
 
 ## Task Artifact Format
