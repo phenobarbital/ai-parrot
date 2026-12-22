@@ -112,3 +112,37 @@ async def test_infographic_endpoint_renders_wrapped_hero_cards_without_artifact_
         assert result.output_mode == OutputMode.HTML
         assert "+5.2%" in result.content
         assert "Visits" in result.content
+
+
+def test_executive_blocks_normalize_model_field_names() -> None:
+    from parrot.models.infographic import InfographicResponse
+
+    document = InfographicResponse.model_validate(
+        {
+            "template": "executive",
+            "theme": "corporate",
+            "blocks": [
+                {"type": "summary", "summary": "461 new accounts opened."},
+                {
+                    "type": "table",
+                    "columns": ["Region", "Visits", "VHI Blitz"],
+                    "data": [{"Visits": 720, "VHI Blitz": 245, "Region": "Mountain"}],
+                },
+                {"type": "callout", "title": "Coverage", "message": "Consider reporting factors."},
+            ],
+        }
+    )
+    summary, table, callout = document.model_dump()["blocks"]
+    assert summary["content"] == "461 new accounts opened."
+    assert table["rows"] == [["Mountain", 720, 245]]
+    assert callout["content"] == "Consider reporting factors."
+
+
+def test_canonical_infographic_fields_take_priority() -> None:
+    from parrot.models.infographic import CalloutBlock, SummaryBlock
+
+    assert SummaryBlock(content="canonical", summary="alias").content == "canonical"
+    assert CalloutBlock(content="canonical", text="alias").content == "canonical"
+    assert TableBlock(columns=["Visits"], rows=[], data=[{"Visits": 720}]).rows == []
+    with pytest.raises(ValidationError):
+        CalloutBlock(title="Missing body")

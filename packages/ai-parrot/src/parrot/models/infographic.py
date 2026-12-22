@@ -41,6 +41,7 @@ from enum import Enum
 from parrot.models.outputs import SeriesAxis
 from pydantic import (
     AfterValidator,
+    AliasChoices,
     BaseModel,
     Discriminator,
     Field,
@@ -510,16 +511,13 @@ class SummaryBlock(BaseModel):
 
     type: Literal["summary"] = "summary"
     title: Optional[str] = Field(None, description="Section heading")
-    content: str = Field(..., max_length=2000, description="Summary text content. Supports markdown formatting.")
+    content: str = Field(
+        ...,
+        max_length=2000,
+        validation_alias=AliasChoices("content", "text", "summary", "summary_text"),
+        description="Summary text content. Supports markdown formatting.",
+    )
     highlight: Optional[bool] = Field(False, description="Whether to visually emphasize this block")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _text_to_content(cls, values: Any) -> Any:
-        """Accept ``text`` as an alias for ``content``."""
-        if isinstance(values, dict) and "content" not in values and "text" in values:
-            values["content"] = values.pop("text")
-        return values
 
 
 class ChartDataSeries(BaseModel):
@@ -821,16 +819,14 @@ class TableBlock(BaseModel):
         if not isinstance(values, dict):
             return values
 
-        # Records under `data` (or `rows` without `columns`) → columns + rows.
-        if not values.get("columns"):
-            records = values.get("data")
-            if not isinstance(records, list):
-                records = values.get("rows")
-            if isinstance(records, list) and records and isinstance(records[0], dict):
-                keys = list(records[0].keys())
-                values["columns"] = keys
-                values["rows"] = [[row.get(k) for k in keys] for row in records]
-                values.pop("data", None)
+        # Resolve the row alias first, so explicit column order and legacy key mappings
+        # also apply when the model uses data instead of rows.
+        if "rows" not in values and isinstance(values.get("data"), list):
+            values = {**values, "rows": values["data"]}
+        records = values.get("rows")
+        if not values.get("columns") and isinstance(records, list) and records and isinstance(records[0], dict):
+            keys = list(records[0])
+            values = {**values, "columns": keys, "rows": [[row.get(key) for key in keys] for row in records]}
 
         cols = values.get("columns", [])
         rows = values.get("rows", [])
@@ -882,16 +878,18 @@ class CalloutBlock(BaseModel):
     type: Literal["callout"] = "callout"
     level: CalloutLevel = Field(CalloutLevel.INFO, description="Callout type: info, success, warning, error, tip")
     title: Optional[str] = Field(None, description="Callout heading")
-    content: str = Field(..., description="Callout body text")
+    content: str = Field(
+        ...,
+        validation_alias=AliasChoices("content", "text", "body", "message", "description", "callout", "callout_text"),
+        description="Callout body text",
+    )
 
     @model_validator(mode="before")
     @classmethod
     def _normalise_fields(cls, values: Any) -> Any:
-        """Accept ``text`` as alias for ``content`` and ``color`` as alias for ``level``."""
+        """Accept a recognized callout level supplied as color."""
         if not isinstance(values, dict):
             return values
-        if "content" not in values and "text" in values:
-            values["content"] = values.pop("text")
         if "level" not in values and "color" in values:
             raw = values.pop("color")
             try:

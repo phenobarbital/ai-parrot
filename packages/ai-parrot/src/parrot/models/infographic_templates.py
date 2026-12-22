@@ -120,6 +120,11 @@ class InfographicTemplate(BaseModel):
                 "Include trends and comparisons only when supported by the data."
             )
 
+        lines.append(
+            "Put summary and callout body text in 'content'. For a table, supply 'columns' and 'rows'; "
+            "each row is an array of cells in the same order as the columns."
+        )
+
         # Extended instructions for tab_view blocks
         if has_tab_view:
             lines.append("")
