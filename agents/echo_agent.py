@@ -1,6 +1,6 @@
 """EchoAgent — minimal agent for pipeline smoke-testing.
 
-Uses ``gemini-3.1-flash-lite`` and a single ``get_current_datetime`` tool
+Uses ``gemini-3.8-flash`` and a single ``get_current_datetime`` tool
 so integration tests can verify the full ask() → guardrails → tool-calling
 → LLM round-trip without any heavyweight dependencies.
 """
@@ -14,7 +14,7 @@ class EchoAgent(Agent):
     """Smoke-test agent: answers questions using a lightweight datetime tool."""
 
     agent_id: str = 'echo_agent'
-    model = 'gemini-3.1-flash-lite'
+    model = 'gemini-3.8-flash'
     system_prompt = (
         "You are a concise test agent.  When the user asks about the "
         "current date or time, you MUST call the get_current_datetime tool "
