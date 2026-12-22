@@ -7,14 +7,39 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+---
+
+## [3.1.1] — 2026-12-22 — Standalone auth and AgentTalk browser SDKs, catalog snapshot exclusions
+
 ### Added
+- **Standalone AgentTalk SDK** (FEAT-1068, `ai-parrot-server`): one script, `/sdk/agenttalk/v1/agenttalk.js`, gives
+  any HTML page an AgentTalk chat panel (`ParrotAgentTalk.create()`) and a sanitized Markdown renderer
+  (`markdownToHtml()`). See `wiki/server/agenttalk-standalone-sdk.md`.
+- **Standalone HTML authentication SDK** (FEAT-1069, `ai-parrot-server`): `/sdk/auth/v1/parrot-auth.js` adds
+  BasicAuth/MFA and OAuth device sign-in (generic, Azure, ADFS) to pages outside the admin UI. Device sign-in is off
+  until `PARROT_AUTH_DEVICE_CLIENT_ID` is set; behind a TLS-terminating proxy also set `PARROT_AUTH_LOGIN_BASE`.
+  See `wiki/server/standalone-html-auth-sdk.md`.
+- Admin UI `/login`: MFA factor selection, and device sign-in when `PARROT_AUTH_NATIVE_DEVICE_CLIENT_ID` is set
+  (FEAT-1069).
+- `AGENTTALK_CORS_ORIGINS`: optional origin allowlist for the AgentTalk chat views. Unset keeps the current behaviour;
+  `none` refuses all cross-origin access.
+- `DatasetCachePolicy.exclude_entries` keeps chosen catalog entries out of shared snapshots, so each session loads them
+  on first use. The cache owner and its borrowers must declare the same set (FEAT-1072).
+- Ontology Agent: named guards can also check tool results, through `NamedGuard` (FEAT-1051).
 - **`/sdd-done` blocks a push that would publish a credential.** Every `pre_pr` run now starts with a blocking
   `secret-leaks` hook (`parrot sdd closeout check-secrets`) that compares each commit to be pushed with the values in
   the primary checkout's `env/`, and prints setting names only. It needs no configuration; a `pre_pr` hook named
   `secret-leaks` in `.parrot/sdd_hooks.toml` replaces or disables it.
 
+### Changed
+- `ToolLoopGuard`'s efficiency methods are public (`attach_efficiency`, `memo_get`, `close_efficiency_round`, …); the
+  underscore names are gone. A bot warns once when its efficiency policy only shapes the prompt because the client's
+  tool-loop guard is disabled (FEAT-1051).
+- SDD: seats rotate by eligibility group, reviews and feedback keep durable attempt attribution (FEAT-1075), and host
+  closeout runs the tests a worker's sandbox deferred (FEAT-1076).
+
 ### Removed
-- **Flowtask integration moved to the flowtask package.** `parrot_tools.flowtask.FlowtaskToolkit` (#2455) and
+- **Breaking — Flowtask integration moved to the flowtask package.** `parrot_tools.flowtask.FlowtaskToolkit` (#2455) and
   `parrot.interfaces.FlowtaskInterface` now live in flowtask as `flowtask.parrot.tools.FlowtaskToolkit` and
   `flowtask.parrot.interfaces.FlowtaskInterface`, with no shims left behind. The `ai-parrot[flowtask]` and
   `ai-parrot-tools[flowtask]` extras are gone, and `ai-parrot[all]`, `ai-parrot-tools[all]` and
@@ -22,6 +47,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   pins (`pgvector`, `uvloop`, `zeep`, `ortools`, `blinker`, `asyncssh`) are dropped too, so the workspace now
   resolves `pgvector` to 0.4.1, the version asyncdb and `ai-parrot-embeddings[pgvector]` already pin.
   `make install-all` no longer passes `--no-extra liveavatar-voice`, an extra that no longer exists.
+
+### Fixed
+- Google client: retry delays honour the retry policy's jitter and fractional seconds, and never go below the server's
+  `retryDelay` hint; the `invoke()` tool loop gets its client through `_ensure_client` (FEAT-1051).
+- OpenAI-compatible clients no longer send the round-limit instruction twice when a budget runs out on the final
+  request (FEAT-1051).
+- SDD coder: native recovery survives an engine restart, a test runner that cannot start counts as infrastructure
+  instead of a failed delivery (FEAT-1074), and Vitest validation refuses a binary outside the worktree (FEAT-1071).
+- `parrot sdd launch worker` tolerates the sandbox's transient `.git/config.lock`.
 
 ---
 
