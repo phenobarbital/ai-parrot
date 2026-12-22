@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1079 — Isolate asyncdb row state and propagate PostgreSQL cancellation in ai-parrot
 **Spec**: `sdd/specs/scheduler-models-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6751
@@ -131,3 +131,21 @@ Extend the following regression modules through the normal entry points.
 - `pytest packages/ai-parrot-server/tests/handlers/test_infographic_recipes.py -q`
 - `pytest packages/ai-parrot-server/tests/handlers/test_ui_surfaces_store.py -q`
 - `pytest packages/ai-parrot-tools/tests/test_product_pg_cancellation.py -q`
+
+## Completion Note
+
+- Task: TASK-6752
+- Feature: scheduler-models-fixes
+- Implementation SHA: 3628ba83d15073b12a68f82eece243cb41393a75
+- Closed at (UTC): 2026-12-22T16:41:28+00:00
+- Fix commits: 3628ba83d15073b12a68f82eece243cb41393a75
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| limits | No cancellation or timeout was exercised against a real PostgreSQL server. The adapters skip the wrapper's empty-sentence check. |
+| reuse | Reuse Assessment: reused asyncdb pg.get_connection() and conn.output(). Decision: R2. |
+| review_fix | Unique, foreign-key and not-null violations keep asyncdb's effective [None, None] result (pre-existing silent success, issue:4c56fef563a3). Feedback coder-feedback:00b9b8cd893fac01aceb23e2. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 557s · Tokens: n/a |
+| unprotected_callers | scheduler/base.py (FEAT-1078 scope), storage/security_reports/store.py, handlers/crew/postgres_persistence.py, datacatalog/pg.py, bots/flows/core/storage/backends/postgres.py (issue:d77898ca0a3f). |
