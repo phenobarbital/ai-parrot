@@ -56,6 +56,8 @@ describe("Auth config", () => {
 		expect(resolved.standaloneDevice).toEqual({ clientId: "explicit-client", scope: "read profile" });
 
 		const fromServer = resolveAuthConfig({ apiBase: API }, defaults);
+		expect(resolveAuthConfig({ apiBase: API }).loginBase).toBeNull();
+		expect(resolveAuthConfig({ apiBase: API }, { ...defaults, loginBase: null, hasLocalLogin: true }).loginBase).toBe(API);
 		expect(fromServer.loginBase).toBe("https://defaults.example.com");
 		expect(fromServer.standaloneDevice).toEqual({ clientId: "server-client", scope: "read" });
 	});
@@ -118,6 +120,7 @@ describe("Auth config", () => {
 		expect(config).toEqual({
 			methods: ["basic", "device"],
 			loginBase: "https://login.example.com",
+			hasLocalLogin: false,
 			standaloneDevice: { clientId: "pub-client", scope: "read" },
 			nativeDevice: null,
 		});

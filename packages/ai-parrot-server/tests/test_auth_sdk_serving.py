@@ -182,7 +182,7 @@ class TestConfigDocument:
         assert resp.status == 200
         assert resp.headers["Cache-Control"] == "no-store"
         body = await resp.json()
-        assert set(body) == {"methods", "loginBase", "standaloneDevice", "nativeDevice"}
+        assert set(body) == {"methods", "loginBase", "hasLocalLogin", "standaloneDevice", "nativeDevice"}
         assert "secret" not in (await resp.text()).lower()
 
     async def test_config_served_without_cookies_or_bearer(self, fake_dist, aiohttp_client):
@@ -196,7 +196,13 @@ class TestConfigDocument:
         app = _make_app(backends=("BasicAuth",))
         serving.setup_auth_sdk(app)
         body = await _get_config(aiohttp_client, app)
-        assert body == {"methods": ["basic"], "loginBase": None, "standaloneDevice": None, "nativeDevice": None}
+        assert body == {
+            "methods": ["basic"],
+            "loginBase": None,
+            "hasLocalLogin": False,
+            "standaloneDevice": None,
+            "nativeDevice": None,
+        }
 
     async def test_methods_follow_backends_and_upstream_intersection(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
@@ -307,6 +313,13 @@ class TestConfigDocument:
 
 
 class TestLoginBase:
+    async def test_local_login_advertised_when_spa_mounted(self, fake_dist, aiohttp_client):
+        app = _make_app()
+        serving.setup_auth_sdk(app)
+        serving.setup_admin_ui(app, mount_root=False)
+        body = await _get_config(aiohttp_client, app)
+        assert body["hasLocalLogin"] is True
+
     async def test_https_login_base_normalised_to_origin(self, fake_dist, aiohttp_client, monkeypatch):
         monkeypatch.setenv("PARROT_AUTH_DEVICE_CLIENT_ID", "public-device-client")
         monkeypatch.setenv("PARROT_AUTH_LOGIN_BASE", "https://login.example.com/")
@@ -386,7 +399,13 @@ class TestFailClosed:
         app = web.Application()
         serving.setup_auth_sdk(app)
         body = await _get_config(aiohttp_client, app)
-        assert body == {"methods": [], "loginBase": None, "standaloneDevice": None, "nativeDevice": None}
+        assert body == {
+            "methods": [],
+            "loginBase": None,
+            "hasLocalLogin": False,
+            "standaloneDevice": None,
+            "nativeDevice": None,
+        }
 
     async def test_settings_read_per_request(self, fake_dist, aiohttp_client, monkeypatch):
         app = _make_app(device_route=True)

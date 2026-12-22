@@ -79,6 +79,19 @@ describe("Device client", () => {
 		);
 	});
 
+	it("uses an upstream verification link only for the trusted origin and paired user code", () => {
+		const upstream = { ...config, loginBase: null };
+		const pairing = { deviceCode: "private", userCode: "PUBLIC", expiresAt: 1, intervalMs: 1 };
+		const link = (verificationUriComplete: string | null) =>
+			deviceVerificationUrl(upstream, { ...pairing, verificationUriComplete }, "device");
+		const complete = "https://auth.example.test/verify?user_code=PUBLIC";
+		expect(link(complete)).toBe(complete);
+		for (const uri of [null, "invalid", complete.replace("auth.", "other."), complete.replace("PUBLIC", "OTHER"),
+			complete + "&device_code=private", complete + "#fragment", complete.replace("auth.", "user@auth.")]) {
+			expect(link(uri)).toBe("https://auth.example.test/oauth2/device?user_code=PUBLIC");
+		}
+	});
+
 	it("transient network redirects cancellation errors sanitized", async () => {
 		const fetchMock = vi.spyOn(globalThis, "fetch");
 		fetchMock.mockRejectedValueOnce(new TypeError("private DNS failure"));

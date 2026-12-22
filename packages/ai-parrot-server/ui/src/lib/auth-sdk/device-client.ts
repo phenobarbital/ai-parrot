@@ -223,7 +223,24 @@ export function deviceVerificationUrl(
 	pairing: DevicePairing,
 	method: "device" | "azure" | "adfs",
 ): string {
-	const login = new URL(config.loginBase);
+	if (method === "device" && config.loginBase === null) {
+		const fallback = new URL(`${config.authBase}/oauth2/device`);
+		fallback.searchParams.set("user_code", pairing.userCode);
+		if (pairing.verificationUriComplete) {
+			try {
+				const complete = new URL(pairing.verificationUriComplete);
+				if (
+					complete.origin === fallback.origin && !complete.username && !complete.password &&
+					!complete.hash && complete.searchParams.size === 1 &&
+					complete.searchParams.get("user_code") === pairing.userCode
+				) return complete.href;
+			} catch {
+				// A malformed optional URI leaves the fixed verification endpoint usable.
+			}
+		}
+		return fallback.href;
+	}
+	const login = new URL(config.loginBase ?? config.authBase);
 	// A shared origin reaches navigator-auth's federated entry directly; a separate
 	// verification host only serves its own /login, which carries the provider on.
 	if (method !== "device" && login.origin === new URL(config.authBase).origin) {

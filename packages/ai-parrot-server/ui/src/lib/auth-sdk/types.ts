@@ -14,6 +14,7 @@ export interface DeviceProfile {
 export interface PublicAuthConfig {
 	methods: AuthMethod[];
 	loginBase: string | null;
+	hasLocalLogin?: boolean;
 	standaloneDevice: DeviceProfile | null;
 	nativeDevice: DeviceProfile | null;
 }
@@ -34,7 +35,7 @@ export interface AuthOptions {
 export interface ResolvedAuthConfig {
 	apiBase: string;
 	authBase: string;
-	loginBase: string;
+	loginBase: string | null;
 	agentApiBase: string;
 	agent: string | null;
 	methods: AuthMethod[];

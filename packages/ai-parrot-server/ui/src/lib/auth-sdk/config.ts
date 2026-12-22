@@ -88,7 +88,8 @@ export function resolveAuthConfig(options: AuthOptions, defaults?: PublicAuthCon
 	if (!options.apiBase) throw new Error("missing_api_base");
 	const apiBase = normalizeBase(options.apiBase);
 	const authBase = normalizeBase(options.authBase ?? apiBase);
-	const loginBase = normalizeBase(options.loginBase ?? defaults?.loginBase ?? apiBase);
+	const entry = options.loginBase ?? defaults?.loginBase ?? (defaults?.hasLocalLogin ? apiBase : null);
+	const loginBase = entry === null ? null : normalizeBase(entry);
 	const agentApiBase = normalizeBase(options.agentApiBase ?? apiBase);
 	const agent = options.agent?.trim() ? options.agent.trim() : null;
 
@@ -203,6 +204,7 @@ export async function fetchPublicAuthConfig(
 		return {
 			methods,
 			loginBase,
+			hasLocalLogin: body.hasLocalLogin === true,
 			standaloneDevice: sanitizeDevice(body.standaloneDevice),
 			nativeDevice: sanitizeDevice(body.nativeDevice),
 		};

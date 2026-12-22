@@ -327,7 +327,7 @@ def setup_admin_ui(
 
     root_taken = mount_root and _root_is_taken(app)
     for path in _spa_paths(prefix, mount_root=mount_root and not root_taken):
-        router.add_get(path, _spa_fallback)
+        router.add_get(path, _spa_fallback, name="parrot_ui_login" if path == "/login" else None)
     if root_taken:
         # navigator's AppHandler.CreateApp() always registers its own
         # placeholder ``GET /`` ("home"); aiohttp has no public API to
@@ -576,7 +576,7 @@ def _auth_sdk_config_payload(request: web.Request) -> dict[str, object]:
         request: The config request; its app supplies backend capabilities.
 
     Returns:
-        A dict with exactly ``methods``, ``loginBase``, ``standaloneDevice``
+        A dict with ``methods``, ``loginBase``, ``hasLocalLogin``, ``standaloneDevice``
         and ``nativeDevice``.
     """
     app = request.app
@@ -590,6 +590,7 @@ def _auth_sdk_config_payload(request: web.Request) -> dict[str, object]:
     return {
         "methods": _auth_sdk_methods(app, standalone, native),
         "loginBase": login_base,
+        "hasLocalLogin": "parrot_ui_login" in app.router.named_resources(),
         "standaloneDevice": standalone,
         "nativeDevice": native,
     }
