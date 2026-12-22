@@ -433,7 +433,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -444,8 +444,9 @@
       "parallelism_notes": "Ledger fix issue:d9a609038be2; edits files of TASK-6716 and TASK-6722.",
       "assigned_to": null,
       "started_at": "2026-12-22T00:19:54+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6736-native-only-federated-device-methods.md"
+      "completed_at": "2026-12-22T00:20:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6736-native-only-federated-device-methods.md",
+      "verification": "verified"
     }
   ]
 }

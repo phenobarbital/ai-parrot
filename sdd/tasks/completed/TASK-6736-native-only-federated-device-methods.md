@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6716, TASK-6722
@@ -90,9 +90,9 @@ method when there is no standalone client, so `Login.svelte` would hide the choi
 
 ## Acceptance Criteria
 
-- [ ] Native-only config advertises exactly the enabled and installed upstream providers, never `device`.
-- [ ] Native login offers those providers and accepts their approval links without a standalone client.
-- [ ] Neither profile configured: no federated method is advertised.
+- [x] Native-only config advertises exactly the enabled and installed upstream providers, never `device`.
+- [x] Native login offers those providers and accepts their approval links without a standalone client.
+- [x] Neither profile configured: no federated method is advertised.
 
 ## Validation Commands
 
@@ -101,4 +101,15 @@ method when there is no standalone client, so `Login.svelte` would hide the choi
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+**Completed by**: /sdd-fix session (Claude Opus 5.6)
+**Implementation**: 4d46cac64e35f9d20b884189d2e02e21bd763bdb
+
+- The server now advertises enabled upstream providers when either device profile is available. The config document's
+  keys and `resolveAuthConfig` are unchanged.
+- Native login passes the advertised methods to `DeviceSignIn` and to `parseDeviceApproval`.
+- Side effect: on a native-only server, a standalone page that sets its own `deviceClientId` can now offer Azure/ADFS,
+  because the server really serves them.
+
+**Validation**: full UI vitest suite 856 passed; `test_auth_sdk_serving.py` + `test_admin_ui_serving.py` 56 passed.
+The login regressions failed before the `Login.svelte` edit. Lint residual `serving.py:626` (ASYNC240) predates this task.
+Not run: the e2e scenarios, which TASK-6723 was still writing.
