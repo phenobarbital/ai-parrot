@@ -15,9 +15,7 @@ FROM information_schema.columns
 WHERE table_schema = $1 AND table_name = $2 AND column_name = $3
 """
 _READ_OWNER_SQL = "SELECT owner FROM navigator.service_scheduler WHERE schedule_id = $1"
-_STAMP_OWNER_SQL = (
-    "UPDATE navigator.service_scheduler SET owner = $1 WHERE schedule_id = $2 RETURNING schedule_id"
-)
+_STAMP_OWNER_SQL = "UPDATE navigator.service_scheduler SET owner = $1 WHERE schedule_id = $2 RETURNING schedule_id"
 
 
 def scheduler_owner() -> str | None:
