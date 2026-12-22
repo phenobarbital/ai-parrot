@@ -899,7 +899,7 @@ describe("Verizon report infographic", () => {
     generate.click();
     await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init.method === "POST")).toBe(true));
     const [url, post] = fetch.mock.calls.find(([, init]) => init.method === "POST")!;
-    expect(url).toBe(location.origin + "/api/v1/agents/infographic/echo_agent?format=html");
+    expect(url).toBe(location.origin + "/api/v1/agents/infographic/verizon_analyst?format=html");
     const query = JSON.parse(String(post.body)).query as string;
     const payload = JSON.parse(query.slice(query.indexOf("\n") + 1));
     expect(payload.widgets.map((item: { id: string }) => item.id)).toEqual(["visits-by-Region", "visits-per-day"]);
