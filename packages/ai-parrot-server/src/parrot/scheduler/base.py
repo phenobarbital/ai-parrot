@@ -32,7 +32,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from asyncdb import AsyncDB
+from asyncdb import AsyncDB, AsyncPool
 from asyncdb.exceptions import NoDataFound
 from navigator.connections import PostgresPool
 from navconfig import config as nav_config
@@ -266,6 +266,7 @@ class SchedulerManager:
         self.db: AsyncDB | None = None
         self._pool: AsyncDB | None = None
         self._owns_pool = False
+        self._pool_lock = asyncio.Lock()
         self._job_context: Dict[str, Dict[str, Any]] = {}
         self._pending_success_tasks: Set[asyncio.Task[Any]] = set()
         self.registered_name = kwargs.get("registered_name", self.registered_name)
@@ -411,9 +412,37 @@ class SchedulerManager:
         if self.app and "agentdb" in self.app:
             self._pool = self.app["agentdb"]
             return self._pool
-        self._pool = AsyncDB("pg", dsn=default_dsn)
-        await self._pool.connection()
-        return self._pool
+        return await self._open_owned_pool(default_dsn)
+
+    async def _open_owned_pool(self, dsn: str) -> Any:
+        """Connect a manager-owned PostgreSQL pool once and publish it only when usable.
+
+        Args:
+            dsn: PostgreSQL connection string.
+
+        Returns:
+            The shared pool; a failed connection publishes nothing, so a later call retries.
+
+        Raises:
+            SchedulerUnavailableError: The driver returned without establishing the pool.
+        """
+        async with self._pool_lock:
+            if self._pool is None:
+                pool = AsyncPool("pg", dsn=dsn)
+                if not await pool.connect():
+                    raise SchedulerUnavailableError("Scheduler database pool could not be connected")
+                self._pool = pool
+                self._owns_pool = True
+            return self._pool
+
+    async def _close_owned_pool(self) -> None:
+        """Close and forget the pool if the manager owns it, after any in-flight connect."""
+        async with self._pool_lock:
+            if self._owns_pool and self._pool is not None:
+                with contextlib.suppress(Exception):
+                    await self._pool.close()
+                self._pool = None
+                self._owns_pool = False
 
     def _run_state_for(self, backend: str) -> RunStateStore:
         """Return the dedicated run-state store for the given persistence backend."""
@@ -1407,9 +1436,7 @@ class SchedulerManager:
                 )
 
         if dsn is not None and self._pool is None:
-            self._pool = AsyncDB("pg", dsn=dsn)
-            await self._pool.connection()
-            self._owns_pool = True
+            await self._open_owned_pool(dsn)
 
         if register_listeners:
             self.define_listeners()
@@ -1454,11 +1481,7 @@ class SchedulerManager:
             await asyncio.gather(*pending, return_exceptions=True)
             self._pending_success_tasks.difference_update(pending)
 
-        if self._owns_pool and self._pool is not None:
-            with contextlib.suppress(Exception):
-                await self._pool.close()
-            self._pool = None
-            self._owns_pool = False
+        await self._close_owned_pool()
 
         if self._redis_client is not None:
             with contextlib.suppress(Exception):
@@ -1500,6 +1523,8 @@ class SchedulerManager:
         ``backend="db"`` schedules can set it false and run without Redis at all (ledger 152e8ab53c60).
         """
         self.logger.info("Starting scheduler")
+        # An owned pool replaced by the application's must not leak, nor mark the borrowed one as owned.
+        await self._close_owned_pool()
         try:
             self._pool = conn
         except Exception as exc:

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -107,7 +108,6 @@ def test_setup_registers_routes(manager: SchedulerManager, scheduler_namespace: 
 
 async def test_restart_preserves_code_jobs(manager: SchedulerManager, monkeypatch: pytest.MonkeyPatch) -> None:
     """Restarting must not race asynchronous shutdown or discard code schedules."""
-    from unittest.mock import AsyncMock
     from parrot.scheduler.manager import schedule, ScheduleType
 
     class Target:
@@ -125,9 +125,6 @@ async def test_restart_preserves_code_jobs(manager: SchedulerManager, monkeypatc
 
 async def test_stop_waits_for_success_finalization(manager: SchedulerManager) -> None:
     """Run-state and delivery writes finish before their resources are closed."""
-    import asyncio
-    from unittest.mock import AsyncMock
-
     await manager.start_headless(coordination="none")
     pool = AsyncMock()
     manager._pool = pool
@@ -145,3 +142,155 @@ async def test_stop_waits_for_success_finalization(manager: SchedulerManager) ->
     assert finished.is_set()
     assert not manager.scheduler.running
     await task
+
+
+class FakePool:
+    """Stand-in for asyncdb's pgPool: ``acquire()`` only works once ``connect()`` has finished."""
+
+    gate: asyncio.Event | None = None
+
+    def __init__(self, dsn: str, failure: BaseException | None = None) -> None:
+        self.dsn = dsn
+        self.failure = failure
+        self.connecting = asyncio.Event()
+        self.connected = False
+        self.close = AsyncMock()
+
+    async def connect(self) -> "FakePool":
+        self.connecting.set()
+        if self.gate is not None:
+            await self.gate.wait()
+        await asyncio.sleep(0)
+        if self.failure is not None:
+            raise self.failure
+        self.connected = True
+        return self
+
+    def acquire(self) -> str:
+        assert self.connected, "pool published before connect() finished"
+        return "connection"
+
+
+@pytest.fixture
+def pools(monkeypatch: pytest.MonkeyPatch) -> list[FakePool]:
+    """Replace ``AsyncPool`` in the manager module and record every constructed pool."""
+    created: list[FakePool] = []
+    failures: list[BaseException] = []
+
+    def build(driver: str, *, dsn: str) -> FakePool:
+        assert driver == "pg"
+        created.append(FakePool(dsn, failures.pop(0) if failures else None))
+        return created[-1]
+
+    build.failures = failures
+    monkeypatch.setattr("parrot.scheduler.base.AsyncPool", build)
+    monkeypatch.setattr("parrot.scheduler.base.default_dsn", "postgres://default")
+    return created
+
+
+def fail_next_connect(error: BaseException) -> None:
+    """Make the next pool built through the patched factory fail to connect."""
+    from parrot.scheduler import base
+
+    base.AsyncPool.failures.append(error)
+
+
+async def test_lazy_pool_is_connected_shared_and_closed(manager: SchedulerManager, pools: list[FakePool]) -> None:
+    """Simultaneous callers get one connected pool, which the manager owns and closes."""
+    first, second = await asyncio.gather(manager._get_connection_pool(), manager._get_connection_pool())
+
+    assert first is second
+    assert pools == [first]
+    assert first.dsn == "postgres://default"
+    assert first.acquire() == "connection"
+    await manager.stop_headless()
+    first.close.assert_awaited_once()
+    assert manager._pool is None
+    assert manager._owns_pool is False
+
+
+async def test_start_headless_connects_owned_pool(
+    manager: SchedulerManager, pools: list[FakePool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Headless startup uses the given DSN and publishes a pool that supports acquire()."""
+    monkeypatch.setattr(manager, "load_schedules_from_db", AsyncMock())
+    await manager.start_headless(dsn="postgres://headless", coordination="none")
+
+    (pool,) = pools
+    assert pool.dsn == "postgres://headless"
+    assert manager._pool is pool
+    assert pool.acquire() == "connection"
+    await manager.stop_headless()
+    pool.close.assert_awaited_once()
+
+
+async def test_failed_connect_can_be_retried(manager: SchedulerManager, pools: list[FakePool]) -> None:
+    """A connection failure reaches the caller, publishes nothing and allows another attempt."""
+    fail_next_connect(OSError("refused"))
+    with pytest.raises(OSError, match="refused"):
+        await manager._get_connection_pool()
+    assert manager._pool is None
+    assert manager._owns_pool is False
+
+    pool = await manager._get_connection_pool()
+    assert pool is pools[1]
+    assert pool.acquire() == "connection"
+
+
+async def test_failed_headless_connect_can_be_retried(
+    manager: SchedulerManager, pools: list[FakePool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed headless start leaves no half-built pool behind."""
+    monkeypatch.setattr(manager, "load_schedules_from_db", AsyncMock())
+    fail_next_connect(OSError("refused"))
+    with pytest.raises(OSError, match="refused"):
+        await manager.start_headless(dsn="postgres://headless", coordination="none")
+    assert manager._pool is None
+
+    await manager.start_headless(dsn="postgres://headless", coordination="none")
+    assert manager._pool is pools[1]
+
+
+async def test_stop_during_connect_closes_the_new_pool(
+    manager: SchedulerManager, pools: list[FakePool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shutdown waits for an in-flight connect instead of leaking its pool."""
+    gate = asyncio.Event()
+    monkeypatch.setattr(FakePool, "gate", gate)
+    opening = asyncio.create_task(manager._get_connection_pool())
+    await asyncio.sleep(0)
+    await pools[0].connecting.wait()
+    stopping = asyncio.create_task(manager.stop_headless())
+    await asyncio.sleep(0)
+    assert not stopping.done()
+    gate.set()
+    await asyncio.gather(opening, stopping)
+
+    pools[0].close.assert_awaited_once()
+    assert manager._pool is None
+
+
+async def test_borrowed_pools_are_not_closed(manager: SchedulerManager, pools: list[FakePool]) -> None:
+    """An app ``agentdb`` pool takes precedence over the default and survives shutdown."""
+    borrowed = MagicMock(close=AsyncMock())
+    manager.app = {"agentdb": borrowed}
+
+    assert await manager._get_connection_pool() is borrowed
+    await manager.stop_headless()
+    borrowed.close.assert_not_awaited()
+    assert pools == []
+
+
+async def test_on_startup_replaces_owned_pool_without_owning_the_injected_one(
+    manager: SchedulerManager, pools: list[FakePool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An injected pool closes the earlier owned one and is itself left open."""
+    monkeypatch.setattr(manager, "start_headless", AsyncMock())
+    owned = await manager._get_connection_pool()
+    injected = MagicMock(close=AsyncMock())
+
+    await manager.on_startup({}, injected)
+    owned.close.assert_awaited_once()
+    assert await manager._get_connection_pool() is injected
+    await manager.stop_headless()
+    injected.close.assert_not_awaited()
