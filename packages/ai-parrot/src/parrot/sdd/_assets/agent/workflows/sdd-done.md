@@ -125,6 +125,7 @@ gets its own lane instead of conditionals threaded through the feature lane.
    frontmatter. Set `BASE_BRANCH` accordingly and `BRANCH` to the worktree's branch.
 3. Verify every task in the per-brief index is `done`, then run the brief's
    `## Validation Commands` from the worktree root. Any failure aborts.
+   Apply the host reconciliation and environment-error rules in Step 4.7 before verifying a required check.
 4. Skip `parrot sdd task close`, the ledger snapshot (Step 9.1) and E2E (as `TYPE == hotfix`
    does). Briefs close in place — there is no `active/` → `completed/` move.
 5. Continue at Step 8 / 9.2 using `$BRANCH` for every push and PR head.
@@ -277,6 +278,8 @@ Carry the `Docs:` line into Step 5's report, the PR body Evidence section and St
 No exit code of `techwiki check` aborts closeout.
 
 ### 4.7. Test Report (FEAT-695)
+
+Run the host checks against the feature worktree, including its import paths. Read sandbox-deferred IDs and prerequisites from the Completion Notes. Verify commands and selectors against project-owned test configuration before running them. Reconcile the normal host run with the deferred list using per-test results: a skip, deselection, cached worker result or zero collection does not establish host execution. Run the outstanding IDs or bounded suite on the host. Record each command, affected tests, exit status when run and outcome. Report a confirmed missing prerequisite as an environment error with a rerun command. An assertion or unexplained import/collection error remains a failure, including when another test lacked configuration. A required check that never ran stays pending and blocks verification. Preserve the nonzero configured-command merge blocker and omit credential values from evidence.
 
 When `test_command` in `sdd/config.json` is set (non-blank), skip `select_tests` and `test_report` and run that command once from the repository root instead: record the command, its exit code and the tail of its output, and treat a non-zero exit as a merge blocker. When it is null, the FEAT-699 steps below run unchanged. If the run executed zero tests (no `pytest` invocation, or 0 collected), report "⚠️ not run — no tests selected", never ✅ — even when `test_report render` prints its ✅ gate line.
 

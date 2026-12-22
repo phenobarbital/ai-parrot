@@ -314,6 +314,7 @@ If ANY check fails, fix or STOP.
 
 ### e) Validate (in worktree)
 - Run linting and fix issues.
+- For each required check deferred by sandbox protection, record the test ID (or bounded suite if collection failed), the project validation command and the specific unavailable prerequisite in the task's Completion Note. Mark it pending host verification. Preserve ordinary test failures, including unexplained import or collection errors. Record prerequisite names only; keep credential values out of the evidence.
 - When `test_command` in `sdd/config.json` is set, run it once from the repo root INSTEAD of the `select_tests` merge-tier sweep below: record the command, exit code and output tail; a non-zero exit blocks the merge; zero tests run → report "⚠️ not run — no tests selected", never ✅. When it is null, the sweep below is unchanged.
 - Run the task's `## Validation Commands`, then `parrot sdd tests select --tier merge --base origin/<base_branch> --index sdd/tasks/index/<feature-slug>.json
   --task-file sdd/tasks/active/TASK-<NNN>-<slug>.md --run`
