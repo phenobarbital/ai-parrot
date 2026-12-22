@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1077 — Explain selected dashboard KPIs
 **Spec**: `sdd/specs/agenttalk-widget-explain.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6742
@@ -146,4 +146,16 @@ Use the feature worktree and verify dependencies in sdd/tasks/index/agenttalk-wi
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6743
+- Feature: agenttalk-widget-explain
+- Implementation SHA: c61980f5fc4aea10f89631f5bac81bb540d079a3
+- Closed at (UTC): 2026-12-22T14:18:19+00:00
+- Fix commits: c61980f5fc4aea10f89631f5bac81bb540d079a3
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_fix | newConversation only switches away from the Explain panel (feedback coder-feedback:e8a74ebb10c5931916c03dc8). |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 298s · Tokens: n/a |

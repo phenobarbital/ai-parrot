@@ -56,7 +56,7 @@
       "feature_id": "FEAT-1077",
       "feature": "agenttalk-widget-explain",
       "spec": "sdd/specs/agenttalk-widget-explain.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -66,8 +66,9 @@
       "parallelism_notes": "Consumes attachExplainPanel and its visibility event from TASK-6742.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6743-explain-chat-turn.md"
+      "completed_at": "2026-12-22T14:18:20+00:00",
+      "file": "sdd/tasks/completed/TASK-6743-explain-chat-turn.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6744",
