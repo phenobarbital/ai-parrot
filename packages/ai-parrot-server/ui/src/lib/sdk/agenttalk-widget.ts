@@ -538,9 +538,6 @@ class MountedWidget implements AgentTalkWidget {
           this.infographicBusy = false;
           this.updateControls();
         },
-        adoptSession: (sessionId) => {
-          if (!this.destroyed && this.infographicBusy) this.serverSessionId = sessionId;
-        },
         subscribe: (onVisible, onReset) => {
           this.infographicLifecycle = { onVisible, onReset };
           return () => {

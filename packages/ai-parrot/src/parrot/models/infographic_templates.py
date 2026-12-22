@@ -112,6 +112,14 @@ class InfographicTemplate(BaseModel):
             "and chart 'y_axis_labels': [left, right]."
         )
 
+        if any(spec.block_type == BlockType.HERO_CARD for spec in self.block_specs):
+            lines.append(
+                "Emit each available KPI as a separate top-level hero_card with label and value. "
+                "A card_grid contains narrative cards with title and body. "
+                "When fewer metrics are supplied than the layout suggests, use only the supplied metrics. "
+                "Include trends and comparisons only when supported by the data."
+            )
+
         # Extended instructions for tab_view blocks
         if has_tab_view:
             lines.append("")

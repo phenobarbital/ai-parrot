@@ -1138,6 +1138,16 @@ class InfographicResponse(BaseModel):
                                 card = {"type": "hero_card", **item}
                                 expanded.append(card)
                         continue
+                # Some providers wrap a run of KPI blocks in a card_grid. Keep the
+                # hero-card schema (numeric formatting, unit and trend) for those metrics.
+                if isinstance(block, dict) and block.get("type") == "card_grid":
+                    cards = block.get("cards")
+                    if isinstance(cards, list) and cards and all(
+                        isinstance(card, dict) and card.get("type") == "hero_card" and "label" in card and "value" in card
+                        for card in cards
+                    ):
+                        expanded.extend(cards)
+                        continue
                 # Normalize tab_view: ensure tabs is a list
                 if isinstance(block, dict) and block.get("type") == "tab_view":
                     if not isinstance(block.get("tabs"), list):

@@ -1,16 +1,14 @@
 /**
- * Infographic requests for the standalone AgentTalk SDK: catalog discovery, one-turn
- * generation and canonical HTML download. Every call goes through the parent's
+ * Infographic requests for the standalone AgentTalk SDK: catalog discovery and HTML
+ * generation. Every call goes through the parent's
  * authenticated request, and every failure is a sanitized `AgentTalkError`.
  */
 import {
   AgentTalkError,
   abortFailure,
   agentSegment,
-  categoryForErrorPayload,
   isNonBlankString,
   isRecord,
-  randomId,
   untilAborted,
   type AuthenticatedRequest,
 } from "./agenttalk-transport";
@@ -26,7 +24,7 @@ export interface InfographicWidget {
   selectionControl?: HTMLInputElement;
 }
 
-/** User choices for one generation. A `null` template or theme lets the agent choose. */
+/** User choices for one generation. A `null` template or theme uses the handler default. */
 export interface InfographicConfig {
   title: string;
   template: string | null;
@@ -35,11 +33,9 @@ export interface InfographicConfig {
   instructions: string;
 }
 
-/** A persisted artifact whose signed preview URL has been verified. */
+/** The document rendered by InfographicTalk. */
 export interface InfographicArtifact {
-  artifactId: string;
-  sessionId: string;
-  htmlUrl: URL;
+  html: string;
   template?: string;
   theme?: string;
 }
@@ -49,13 +45,10 @@ type CatalogResult = { choices: readonly CatalogChoice[]; failed: boolean };
 /** Both configured catalogs; each one can fail on its own. */
 export type InfographicCatalogs = { templates: CatalogResult; themes: CatalogResult };
 
-const PUBLIC_ROUTE = "/api/v1/artifacts/public/";
 const PROMPT =
-  "Create an infographic using the provided widget descriptors, active filters, title, requested " +
-  "template/theme, language and instructions. When widget values are supplied, generate exclusively " +
-  "from those values without retrieving additional data. Otherwise analyze only the selected metrics " +
-  "using your authorized datasets. " +
-  "Complete the turn with the infographic render tool.";
+  "Create an infographic using the selected widget descriptors, filters, title, language and instructions. " +
+  "When widget values are supplied, generate exclusively " +
+  "from those values without retrieving additional data. Otherwise analyze only the selected metrics.";
 
 function prefixOf(base: URL): string {
   return base.pathname.replace(/\/+$/, "");
@@ -63,12 +56,6 @@ function prefixOf(base: URL): string {
 
 function apiUrl(base: URL, path: string): URL {
   return new URL(`${base.origin}${prefixOf(base)}${path}`);
-}
-
-/** Encode one path segment, refusing values the URL parser would treat as navigation. */
-function segment(value: string): string {
-  if (!isNonBlankString(value) || value === "." || value === "..") throw new AgentTalkError("config");
-  return encodeURIComponent(value);
 }
 
 function mimeType(response: Response): string {
@@ -185,17 +172,10 @@ function buildQuery(
   context: string,
   config: InfographicConfig,
 ): string {
-  const choice = (value: string | null): string | undefined => {
-    if (value === null) return undefined;
-    if (!isNonBlankString(value)) throw new AgentTalkError("config");
-    return value;
-  };
   const texts = [context, config.title, config.language, config.instructions];
   if (!texts.every((value) => typeof value === "string")) throw new AgentTalkError("config");
   const serialized = JSON.stringify({
     title: config.title,
-    template: choice(config.template),
-    theme: choice(config.theme),
     language: config.language,
     instructions: config.instructions,
     filters: context,
@@ -204,75 +184,7 @@ function buildQuery(
   return `${PROMPT}\n${serialized}`;
 }
 
-/** The server returned an artifact whose preview link this page must not load. */
-export class PreviewUrlError extends AgentTalkError {
-  constructor() {
-    super("malformed");
-    this.message = "The server returned a preview link this page cannot use. Check the configured API base.";
-  }
-}
-
-/** Accept only the signed public-HTML route of this artifact on the configured API origin. */
-function verifyHtmlUrl(raw: unknown, base: URL, artifactId: string, sessionId: string): URL {
-  const fail = (): AgentTalkError => new PreviewUrlError();
-  if (!isNonBlankString(raw) || raw.includes("#")) throw fail();
-  let url: URL;
-  try {
-    url = new URL(raw, base.origin);
-  } catch {
-    throw fail();
-  }
-  if (url.origin !== base.origin || url.username !== "" || url.password !== "") throw fail();
-  // A proxied API may or may not include its path prefix in the relative URL it signs.
-  const route = [`${prefixOf(base)}${PUBLIC_ROUTE}`, PUBLIC_ROUTE].find((value) => url.pathname.startsWith(value));
-  if (route === undefined) throw fail();
-  const parts = url.pathname.slice(route.length).split("/");
-  if (parts.length !== 2 || !/^\d+\.[A-Za-z0-9_-]+$/.test(parts[0])) throw fail();
-  let file: string;
-  try {
-    file = decodeURIComponent(parts[1]);
-  } catch {
-    throw fail();
-  }
-  if (file !== `${artifactId}.html`) throw fail();
-  if (url.searchParams.getAll("session_id").some((value) => value !== sessionId)) throw fail();
-  // A relative link signed without the proxy prefix must still be fetched through it.
-  if (raw.startsWith("/") && route === PUBLIC_ROUTE) url.pathname = `${prefixOf(base)}${url.pathname}`;
-  return url;
-}
-
-/** Turn a JSON generation envelope into a verified artifact, or fail. */
-function parseArtifact(envelope: Record<string, unknown>, base: URL): InfographicArtifact {
-  if (envelope.type === "auth_required" || "auth_required" in envelope) {
-    throw new AgentTalkError("auth-required", { retrySafe: envelope.retry_safe === true });
-  }
-  if ("error" in envelope && !("output" in envelope)) {
-    throw new AgentTalkError(categoryForErrorPayload(envelope));
-  }
-  const artifactId = envelope.artifact_id;
-  const metadata = envelope.metadata;
-  if (envelope.output_mode !== "infographic" || !isNonBlankString(artifactId) || !isRecord(metadata)) {
-    throw new AgentTalkError("malformed");
-  }
-  if (artifactId === "." || artifactId === ".." || /[/\\]/.test(artifactId)) throw new AgentTalkError("malformed");
-  if (metadata.artifact_id !== undefined && metadata.artifact_id !== artifactId) {
-    throw new AgentTalkError("malformed");
-  }
-  const sessionId = metadata.session_id;
-  if (!isNonBlankString(sessionId) || sessionId === "." || sessionId === "..") {
-    throw new AgentTalkError("malformed");
-  }
-  const artifact: InfographicArtifact = {
-    artifactId,
-    sessionId,
-    htmlUrl: verifyHtmlUrl(metadata.html_url, base, artifactId, sessionId),
-  };
-  if (isNonBlankString(metadata.template_name)) artifact.template = metadata.template_name;
-  if (isNonBlankString(metadata.theme)) artifact.theme = metadata.theme;
-  return artifact;
-}
-
-/** Generate one persisted artifact for the selected semantic descriptors. Never replays the POST. */
+/** Request the rendered HTML for the selected KPI descriptors. */
 export async function generateStandaloneInfographic(
   request: AuthenticatedRequest,
   agent: string,
@@ -283,46 +195,29 @@ export async function generateStandaloneInfographic(
   signal: AbortSignal,
 ): Promise<InfographicArtifact> {
   if (!isNonBlankString(sessionId)) throw new AgentTalkError("config");
-  const url = apiUrl(request.apiBase, `/api/v1/agents/chat/${agentSegment(agent)}`);
-  // Serialized before the first await, so later host mutations cannot change the request.
+  const url = apiUrl(request.apiBase, `/api/v1/agents/infographic/${agentSegment(agent)}?format=html`);
+  if ([config.template, config.theme].some(value => value !== null && !isNonBlankString(value))) {
+    throw new AgentTalkError("config");
+  }
+  const template = config.template ?? "basic";
   const body = JSON.stringify({
     query: buildQuery(widgets, context, config),
-    output_mode: "infographic",
-    output_format: "json",
-    stream: false,
+    template,
+    theme: config.theme ?? undefined,
+    use_vector_context: false,
     use_conversation_history: false,
     session_id: sessionId,
-    message_id: randomId(),
   });
   const response = await request.send(
     url,
-    { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json" }, body },
+    { method: "POST", headers: { "Content-Type": "application/json", Accept: "text/html" }, body },
     signal,
   );
-  return parseArtifact(await readJsonRecord(response, signal), request.apiBase);
-}
-
-/** Return validated canonical document bytes from the authenticated owner route. */
-export async function downloadInfographicHtml(
-  request: AuthenticatedRequest,
-  agent: string,
-  artifact: InfographicArtifact,
-  signal: AbortSignal,
-): Promise<Blob> {
-  const url = apiUrl(
-    request.apiBase,
-    `/api/v1/threads/${segment(artifact.sessionId)}/artifacts/${segment(artifact.artifactId)}`,
-  );
-  agentSegment(agent); // validation only: `searchParams` does its own encoding
-  // The artifact is filed under the agent id in its signed link, which can differ from the route name.
-  url.searchParams.set("agent_id", artifact.htmlUrl.searchParams.get("agent_id") || agent);
-  url.searchParams.set("download", "1");
-  const response = await request.send(url, { method: "GET", headers: { Accept: "text/html" } }, signal);
   if (mimeType(response) !== "text/html") {
     response.body?.cancel().catch(() => undefined);
     throw new AgentTalkError("malformed");
   }
-  const bytes = await readBody(response, response.arrayBuffer(), signal);
-  if (bytes.byteLength === 0) throw new AgentTalkError("malformed");
-  return new Blob([new Uint8Array(bytes)], { type: "text/html" });
+  const html = await readBody(response, response.text(), signal);
+  if (!html.trim()) throw new AgentTalkError("malformed");
+  return { html, template, theme: config.theme ?? undefined };
 }

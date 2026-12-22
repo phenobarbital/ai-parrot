@@ -97,8 +97,8 @@ async def client(mock_agent, aiohttp_client):
         async def _check_pbac_agent_access(self, agent_id: str, action: str = "agent:chat"):
             return None  # always allow
 
-        async def _get_agent(self, data):
-            return _captured_agent
+        async def _resolve_bot(self, data: dict) -> tuple[MagicMock, bool]:
+            return _captured_agent, False
 
         async def _get_user_session(self, data):
             return ("test_user", "test_session")

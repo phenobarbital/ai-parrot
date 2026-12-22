@@ -6,7 +6,6 @@ import type { InfographicArtifact } from "./agenttalk-infographic-api";
 const api = vi.hoisted(() => ({
   load: vi.fn(),
   generate: vi.fn(),
-  download: vi.fn(),
 }));
 
 vi.mock("./agenttalk-infographic-api", async (importOriginal) => {
@@ -15,7 +14,6 @@ vi.mock("./agenttalk-infographic-api", async (importOriginal) => {
     ...actual,
     loadInfographicCatalogs: api.load,
     generateStandaloneInfographic: api.generate,
-    downloadInfographicHtml: api.download,
   };
 });
 
@@ -26,9 +24,7 @@ import {
 } from "./agenttalk-infographic-panel";
 
 const artifact: InfographicArtifact = {
-  artifactId: "artifact-1",
-  sessionId: "server-session",
-  htmlUrl: new URL("https://agents.example.com/api/v1/artifacts/public/sig/artifact-1.html"),
+  html: "<html>selected KPI</html>",
 };
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -47,7 +43,6 @@ function fixture(options: StandaloneInfographicOptions) {
   let visible: (value: boolean) => void = () => undefined;
   let reset: () => void = () => undefined;
   let busy = false;
-  const adoptSession = vi.fn();
   const widget = {
     addPanel(value: ToolbarPanel) {
       panel = value;
@@ -74,7 +69,6 @@ function fixture(options: StandaloneInfographicOptions) {
     release: () => {
       busy = false;
     },
-    adoptSession,
     subscribe(onVisible, onReset) {
       visible = onVisible;
       reset = onReset;
@@ -82,7 +76,7 @@ function fixture(options: StandaloneInfographicOptions) {
     },
   };
   const dispose = attachInfographicPanel(widget, options, integration);
-  return { root, panel: () => panel, visible, reset, adoptSession, dispose, host };
+  return { root, panel: () => panel, visible, reset, dispose, host };
 }
 
 function button(root: ShadowRoot, text: string): HTMLButtonElement {
@@ -94,7 +88,6 @@ function button(root: ShadowRoot, text: string): HTMLButtonElement {
 afterEach(() => {
   api.load.mockReset();
   api.generate.mockReset();
-  api.download.mockReset();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -147,7 +140,6 @@ describe("infographic panel", () => {
     await pending.promise;
     await Promise.resolve();
 
-    expect(mounted.adoptSession).not.toHaveBeenCalled();
     expect(mounted.root.querySelector("dialog")?.hasAttribute("open")).toBe(false);
     expect(() => {
       mounted.dispose();
@@ -155,14 +147,13 @@ describe("infographic panel", () => {
     }).not.toThrow();
   });
 
-  it("previews the signed URL and retries a failed Save", async () => {
+  it("previews the returned HTML and retries a failed Save", async () => {
     api.load.mockResolvedValue({
       templates: { choices: [], failed: false },
       themes: { choices: [], failed: false },
     });
     api.generate.mockResolvedValue(artifact);
-    api.download.mockRejectedValueOnce(new Error("Download unavailable")).mockResolvedValueOnce(new Blob(["html"]));
-    const createObjectURL = vi.fn(() => "blob:infographic");
+    const createObjectURL = vi.fn(() => "blob:infographic").mockImplementationOnce(() => { throw new Error("unavailable"); });
     const revokeObjectURL = vi.fn();
     Object.defineProperty(URL, "createObjectURL", { configurable: true, value: createObjectURL });
     Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: revokeObjectURL });
@@ -182,7 +173,7 @@ describe("infographic panel", () => {
     await vi.waitFor(() => expect(mounted.root.querySelector(".infographic-preview-status")?.textContent).toBe("The download failed. Try Save again."));
     expect(mounted.root.querySelector("dialog")?.hasAttribute("open")).toBe(true);
     button(mounted.root, "Save").click();
-    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledTimes(2));
     button(mounted.root, "Close").click();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:infographic");
     mounted.dispose();

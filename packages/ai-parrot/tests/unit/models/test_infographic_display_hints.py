@@ -71,3 +71,44 @@ def test_old_payloads_unchanged():
     assert table.columns == ["A", "B"]
     dumped = ChartDataSeries(name="n", values=[1]).model_dump()
     assert dumped == {"name": "n", "values": [1], "color": None, "axis": None}
+
+
+def test_mixed_or_narrative_grid_still_requires_card_titles() -> None:
+    from parrot.models.infographic import InfographicResponse
+
+    with pytest.raises(ValidationError, match="title"):
+        InfographicResponse.model_validate({"blocks": [{"type": "card_grid", "cards": [{"body": "Untitled"}]}]})
+    document = InfographicResponse.model_validate({"blocks": [{"type": "card_grid", "cards": [{"title": "Notes"}]}]})
+    assert document.blocks[0].type == "card_grid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accept", ["text/html", "application/json"])
+async def test_infographic_endpoint_renders_wrapped_hero_cards_without_artifact_mode(accept: str) -> None:
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from parrot.bots.abstract import AbstractBot
+    from parrot.models.infographic import InfographicResponse
+    from parrot.models.outputs import OutputMode
+
+    cards = [
+        {"type": "hero_card", "label": "Visits", "value": 123, "format": "number", "trend": "up", "trend_value": "+5.2%"},
+        {"type": "hero_card", "label": "Stores", "value": 17, "trend": "stable"},
+        {"type": "hero_card", "label": "Accounts", "value": 9, "trend": "up"},
+        {"type": "hero_card", "label": "Sales seen", "value": 0.6, "format": "percent", "trend_value": "+0.8%"},
+    ]
+    blocks = [{"type": "title", "title": "Report"}, {"type": "card_grid", "cards": cards}]
+    answer = SimpleNamespace(structured_output=None, output=json.dumps({"blocks": blocks}))
+    agent = SimpleNamespace(ask=AsyncMock(return_value=answer))
+    result = await AbstractBot.get_infographic(agent, "Visits", template="executive", theme="light", accept=accept)
+
+    assert agent.ask.await_args.kwargs["output_mode"] == OutputMode.DEFAULT
+    assert agent.ask.await_args.kwargs["structured_output"] is InfographicResponse
+    assert [card.label for card in result.structured_output.blocks[1:]] == [card["label"] for card in cards]
+    assert result.structured_output.blocks[1].trend_value == "+5.2%"
+    if accept == "text/html":
+        assert result.output_mode == OutputMode.HTML
+        assert "+5.2%" in result.content
+        assert "Visits" in result.content

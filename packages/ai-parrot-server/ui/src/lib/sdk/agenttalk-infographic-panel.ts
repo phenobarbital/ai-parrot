@@ -2,7 +2,6 @@ import type { AgentTalkWidget, Context } from "./agenttalk-widget";
 import { element } from "./agenttalk-dom";
 import { AgentTalkError, type AuthenticatedRequest } from "./agenttalk-transport";
 import {
-  downloadInfographicHtml,
   generateStandaloneInfographic,
   loadInfographicCatalogs,
   type InfographicArtifact,
@@ -10,7 +9,6 @@ import {
   type InfographicConfig,
   type InfographicWidget,
   describeWidget,
-  PreviewUrlError,
 } from "./agenttalk-infographic-api";
 
 export interface StandaloneInfographicOptions {
@@ -30,7 +28,6 @@ export interface InfographicPanelIntegration {
   getSession: () => string;
   acquire: () => boolean;
   release: () => void;
-  adoptSession: (sessionId: string) => void;
   subscribe: (onVisible: (visible: boolean) => void, onReset: () => void) => () => void;
 }
 
@@ -61,8 +58,8 @@ function errorMessage(error: unknown, fallback: string): string {
   return (error instanceof AgentTalkError || error instanceof PanelError) && error.message !== "" ? error.message : fallback;
 }
 
-function safeFilename(artifactId: string): string {
-  const stem = artifactId.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 120);
+function safeFilename(title: string): string {
+  const stem = title.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "").slice(0, 120);
   return `${stem || "infographic"}.html`;
 }
 
@@ -84,7 +81,6 @@ export function attachInfographicPanel(
   let hostOff: Array<() => void> = [];
   let catalogController: AbortController | null = null;
   let operation: { controller: AbortController; timer: ReturnType<typeof setTimeout> } | null = null;
-  let downloadController: AbortController | null = null;
   let artifact: InfographicArtifact | null = null;
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   let revokeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -300,7 +296,10 @@ export function attachInfographicPanel(
     if (artifact === null) return;
     clearPreviewTimer();
     previewStatus.textContent = "Loading preview…";
-    iframe.src = artifact.htmlUrl.href;
+    // The HTML renderer embeds chart scripts and styles. Keep the preview offline and isolated.
+    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+      "img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
+    iframe.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">` + artifact.html;
     previewTimer = setTimeout(() => {
       previewTimer = null;
       previewStatus.textContent = "The preview did not load. Check the frame policy, then retry.";
@@ -309,17 +308,11 @@ export function attachInfographicPanel(
 
   function closeDialog(): void {
     clearPreviewTimer();
-    if (downloadController !== null) {
-      downloadController.abort();
-      downloadController = null;
-      save.disabled = false;
-      integration.release();
-    }
     if (revokeTimer !== null) clearTimeout(revokeTimer);
     revokeTimer = null;
     if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
     objectUrl = null;
-    iframe.removeAttribute("src");
+    iframe.removeAttribute("srcdoc");
     if (typeof dialog.close === "function" && dialog.open) dialog.close();
     else dialog.removeAttribute("open");
     if (restoreFocus?.isConnected) restoreFocus.focus();
@@ -397,14 +390,13 @@ export function attachInfographicPanel(
         controller.signal,
       );
       if (operation !== owner || controller.signal.aborted || !visible) return;
-      integration.adoptSession(result.sessionId);
       status.textContent = "Infographic generated.";
       openDialog(result);
     } catch (error) {
       if (operation === owner && !controller.signal.aborted) {
         // A reply without a rendered infographic surfaces as `malformed`; say what to do about it.
         status.textContent =
-          error instanceof AgentTalkError && error.category === "malformed" && !(error instanceof PreviewUrlError)
+          error instanceof AgentTalkError && error.category === "malformed"
             ? NO_INFOGRAPHIC_MESSAGE
             : errorMessage(error, "The infographic could not be generated. Try again.");
       } else if (operation === owner) {
@@ -415,24 +407,16 @@ export function attachInfographicPanel(
     }
   }
 
-  async function saveArtifact(): Promise<void> {
-    if (artifact === null || downloadController !== null) return;
-    if (!integration.acquire()) {
-      previewStatus.textContent = "Wait for the current AgentTalk request to finish before saving.";
-      return;
-    }
-    const currentArtifact = artifact;
-    const controller = new AbortController();
-    downloadController = controller;
-    save.disabled = true;
-    previewStatus.textContent = "Preparing download…";
+  function saveArtifact(): void {
+    if (artifact === null) return;
     try {
-      const blob = await downloadInfographicHtml(integration.request, integration.agent, currentArtifact, controller.signal);
-      if (downloadController !== controller || controller.signal.aborted || !dialog.open) return;
+      if (revokeTimer !== null) clearTimeout(revokeTimer);
+      if (objectUrl !== null) URL.revokeObjectURL(objectUrl);
+      const blob = new Blob([artifact.html], { type: "text/html;charset=utf-8" });
       objectUrl = URL.createObjectURL(blob);
       const anchor = element("a");
       anchor.href = objectUrl;
-      anchor.download = safeFilename(currentArtifact.artifactId);
+      anchor.download = safeFilename(title.value.trim() || "infographic");
       dialog.append(anchor);
       anchor.click();
       anchor.remove();
@@ -442,14 +426,8 @@ export function attachInfographicPanel(
         objectUrl = null;
         revokeTimer = null;
       }, 0);
-    } catch (error) {
-      if (!controller.signal.aborted) previewStatus.textContent = errorMessage(error, "The download failed. Try Save again.");
-    } finally {
-      if (downloadController === controller) {
-        downloadController = null;
-        save.disabled = false;
-        integration.release();
-      }
+    } catch {
+      previewStatus.textContent = "The download failed. Try Save again.";
     }
   }
 
@@ -563,7 +541,7 @@ export function attachInfographicPanel(
   dialog.addEventListener("cancel", onDialogCancel);
   close.addEventListener("click", closeDialog);
   retryPreview.addEventListener("click", startPreview);
-  save.addEventListener("click", () => void saveArtifact());
+  save.addEventListener("click", saveArtifact);
 
   return () => {
     if (disposed) return;

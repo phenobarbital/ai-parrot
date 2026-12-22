@@ -271,15 +271,7 @@ describe("create and panel lifecycle", () => {
   });
 
   it("closes only the preview on Escape", async () => {
-    const reply = async () =>
-      new Response(
-        JSON.stringify({
-          output_mode: "infographic",
-          artifact_id: "a1",
-          metadata: { session_id: "s1", html_url: "/api/v1/artifacts/public/1.sig/a1.html" },
-        }),
-        { headers: { "content-type": "application/json" } },
-      );
+    const reply = async () => new Response("<html>Preview</html>", { headers: { "content-type": "text/html" } });
     const { root } = mountInfographic(reply);
     buttonByText(root, "Generate Infographic").click();
     const dialog = root.querySelector("dialog") as HTMLDialogElement;
@@ -302,8 +294,7 @@ describe("create and panel lifecycle", () => {
       if (url.includes("/infographic/themes")) {
         return new Response(JSON.stringify({ themes: [] }), { headers: { "content-type": "application/json" } });
       }
-      const body = JSON.parse(String(init.body)) as { output_mode?: string; session_id?: string };
-      if (body.output_mode === "infographic") return generation;
+      if (url.includes("/infographic/")) return generation;
       return answer("Fresh answer");
     });
     const { widget, root } = mount({
@@ -313,31 +304,14 @@ describe("create and panel lifecycle", () => {
     widget.openPanel("infographic");
     buttonByText(root, "Generate Infographic").click();
     await vi.waitFor(() =>
-      expect(request.mock.calls.some(([, init]) => JSON.parse(String(init.body || "{}"))?.output_mode === "infographic")).toBe(true),
+      expect(request.mock.calls.some(([url, init]) => url.includes("/infographic/") && init.method === "POST")).toBe(true),
     );
     await expect(widget.send("blocked")).rejects.toThrow(/in progress/);
 
     widget.newConversation();
-    resolveGeneration(
-      new Response(
-        JSON.stringify({
-          output_mode: "infographic",
-          artifact_id: "late",
-          metadata: {
-            artifact_id: "late",
-            session_id: "late-session",
-            html_url: "/api/v1/artifacts/public/sig/late.html",
-          },
-        }),
-        { headers: { "content-type": "application/json" } },
-      ),
-    );
+    resolveGeneration(new Response("<html>Late</html>", { headers: { "content-type": "text/html" } }));
     await widget.send("fresh");
-    const chatCalls = request.mock.calls.filter(([, init]) => {
-      const body = JSON.parse(String(init.body || "{}")) as { output_mode?: string };
-      return body.output_mode !== "infographic" && init.method === "POST";
-    });
-    expect(JSON.parse(String(chatCalls.at(-1)?.[1].body)).session_id).not.toBe("late-session");
+    expect(root.querySelector("dialog")?.hasAttribute("open")).toBe(false);
     expect(root.querySelectorAll(".msg.user")).toHaveLength(1);
     expect(root.querySelector(".msg.user")?.textContent).toBe("fresh");
   });
@@ -580,7 +554,7 @@ describe("Verizon report infographic", () => {
     generate.click();
     await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init.method === "POST")).toBe(true));
     const [url, post] = fetch.mock.calls.find(([, init]) => init.method === "POST")!;
-    expect(url).toBe(location.origin + "/api/v1/agents/chat/echo_agent");
+    expect(url).toBe(location.origin + "/api/v1/agents/infographic/echo_agent?format=html");
     const query = JSON.parse(String(post.body)).query as string;
     const payload = JSON.parse(query.slice(query.indexOf("\n") + 1));
     expect(payload.widgets.map((item: { id: string }) => item.id)).toEqual(["visits-by-Region", "visits-per-day"]);
@@ -618,16 +592,10 @@ describe("standalone infographic dashboard", () => {
     const request = vi.fn(async (url: string, init: RequestInit) => {
       const catalog = /\/infographic\/(templates|themes)/.exec(url)?.[1];
       if (catalog !== undefined) return json({ [catalog]: [] });
-      if (url.includes("/api/v1/threads/")) {
+      if (url.includes("/api/v1/agents/infographic/")) {
         return new Response(SAVED_HTML, { headers: { "content-type": "text/html" } });
       }
-      const body = JSON.parse(String(init.body)) as { output_mode?: string; session_id: string };
-      if (body.output_mode !== "infographic") return answer("Hello");
-      return json({
-        output_mode: "infographic",
-        artifact_id: "a1",
-        metadata: { session_id: body.session_id, html_url: "/api/v1/artifacts/public/1.sig/a1.html" },
-      });
+      return answer("Hello");
     });
     vi.stubGlobal("agentTalkHostAuth", { request });
     vi.stubGlobal("ParrotAgentTalk", {
@@ -657,7 +625,7 @@ describe("standalone infographic dashboard", () => {
     expect(created.at(-1)?.getAccessToken).toBeUndefined();
   });
 
-  it("uses the current region, selected widgets and owner download", async () => {
+  it("saves the HTML generated for the current region and selected widgets", async () => {
     const { widget, root, request, control } = loadDashboard();
     const selectionLabel = control("visits").closest("label") as HTMLLabelElement;
     expect(request).not.toHaveBeenCalled();
@@ -676,7 +644,7 @@ describe("standalone infographic dashboard", () => {
     await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
     const posts = () => request.mock.calls.filter(([, init]) => init.method === "POST");
     const [url, init] = posts()[1];
-    expect(url).toBe(`${window.location.origin}/api/v1/agents/chat/analyst`);
+    expect(url).toBe(`${window.location.origin}/api/v1/agents/infographic/analyst?format=html`);
     const query = (JSON.parse(String(init.body)) as { query: string }).query;
     const sent = JSON.parse(query.slice(query.indexOf("\n") + 1)) as { filters: string; widgets: { id: string }[] };
     expect(sent.widgets.map((item) => item.id)).toEqual(["visits", "satisfaction"]);
@@ -684,7 +652,7 @@ describe("standalone infographic dashboard", () => {
     expect(query).not.toContain("selectionControl");
 
     const iframe = dialog.querySelector("iframe") as HTMLIFrameElement;
-    expect(iframe.getAttribute("src")).toBe(`${window.location.origin}/api/v1/artifacts/public/1.sig/a1.html`);
+    expect(iframe.srcdoc).toContain(SAVED_HTML);
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe.referrerPolicy).toBe("no-referrer");
 
@@ -701,7 +669,7 @@ describe("standalone infographic dashboard", () => {
     });
     try {
       buttonByText(root, "Save").click();
-      await vi.waitFor(() => expect(downloads).toEqual(["a1.html"]));
+      await vi.waitFor(() => expect(downloads).toEqual(["infographic.html"]));
     } finally {
       URL.createObjectURL = original.create;
       URL.revokeObjectURL = original.revoke;
@@ -712,7 +680,7 @@ describe("standalone infographic dashboard", () => {
       reader.readAsText(saved[0]);
     });
     expect(text).toBe(SAVED_HTML);
-    expect(request.mock.calls.at(-1)?.[0]).toContain("/artifacts/a1?agent_id=analyst&download=1");
+    expect(request.mock.calls.at(-1)?.[0]).toBe(url);
 
     buttonByText(root, "Close").click();
     chatButton(root).click();
