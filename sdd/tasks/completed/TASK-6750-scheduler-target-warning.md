@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1078 — Scheduler database reliability
 **Spec**: `sdd/specs/scheduler-base-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6749
@@ -63,3 +63,17 @@ Existing test import: `from parrot.scheduler import SchedulerManager`. Does NOT 
 ## Validation Commands
 
 - `pytest packages/ai-parrot-server/tests/scheduler/test_base_fire.py -q`
+
+## Completion Note
+
+- Task: TASK-6750
+- Feature: scheduler-base-fixes
+- Implementation SHA: bd8b4ba667a7cfa0dc8c07b16b0fdd15f9fa60b0
+- Closed at (UTC): 2026-12-22T16:24:42+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 92s · Tokens: 86867 total |
