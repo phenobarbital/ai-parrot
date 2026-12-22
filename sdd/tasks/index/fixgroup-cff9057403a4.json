@@ -43,7 +43,7 @@
       "parallel": true,
       "parallelism_notes": "Owns the Vitest adapter and its temporary-worktree tests.",
       "assigned_to": null,
-      "started_at": "2026-12-22T17:20:00+00:00",
+      "started_at": "2026-12-22T16:19:13+00:00",
       "completed_at": "2026-12-22T16:24:28+00:00",
       "file": "sdd/tasks/completed/TASK-6753-partial-vitest-install.md",
       "verification": "verified"
