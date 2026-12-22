@@ -1,5 +1,6 @@
 """Tests for the backend-independent scheduler model contracts."""
 
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -184,3 +185,41 @@ def test_code_job_record_to_definition_has_no_callable() -> None:
     assert definition.backend == "code"
     assert definition.target_kind == "service"
     assert "method" not in definition.model_dump()
+
+
+class _RawConnection:
+    """Record the statements asyncdb's pg driver sends."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    async def execute(self, sentence: str) -> str:
+        self.sql.append(sentence)
+        return "DELETE 1"
+
+    async def prepare(self, sentence: str) -> "_RawConnection":
+        self.sql.append(sentence)
+        return self
+
+    async def fetchrow(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+    def get_statusmsg(self) -> str:
+        return "UPDATE 1"
+
+
+@pytest.mark.parametrize("write", ["_delete_", "_update_"])
+async def test_service_schedule_writes_address_their_own_row(write: str) -> None:
+    """update()/delete() must filter on the instance's key, not the first row ever built."""
+    pg = pytest.importorskip("asyncdb.drivers.pg").pg
+    first = ServiceSchedule.from_definition(_definition())
+    second = ServiceSchedule.from_definition(_definition())
+    driver = pg.__new__(pg)
+    driver._connection = _RawConnection()
+    driver._logger = logging.getLogger(__name__)
+
+    await getattr(driver, write)(second)
+
+    condition = driver._connection.sql[0].split("WHERE", 1)[1]
+    assert str(second.schedule_id) in condition
+    assert str(first.schedule_id) not in condition

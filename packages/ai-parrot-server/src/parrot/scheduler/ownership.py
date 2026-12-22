@@ -7,6 +7,8 @@ from typing import Any
 
 from navconfig import config as nav_config
 
+from .sanitize import clean_str
+
 _COLUMN_EXISTS_SQL = """
 SELECT column_name
 FROM information_schema.columns
@@ -18,12 +20,8 @@ _NO_DATA = "Data was not found"
 
 
 def scheduler_owner() -> str | None:
-    """Return the configured scheduler owner, or ``None`` when it is blank."""
-    value = nav_config.get("SCHEDULER_OWNER")
-    if value is None:
-        return None
-    owner = str(value).strip()
-    return owner or None
+    """Return the configured scheduler owner, or ``None`` when it is blank or a null token."""
+    return clean_str(nav_config.get("SCHEDULER_OWNER"))
 
 
 def is_owned(row_owner: str | None, owner: str | None) -> bool:

@@ -523,11 +523,15 @@ class SchedulerManager:
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
             row = ServiceSchedule.from_definition(definition)
-            await row.save()
+            # One transaction: an unowned row must never be visible to, or survive for, another server.
+            await conn.transaction()
             try:
+                await row.save()
                 await stamp_owner(conn, uuid.UUID(schedule_id), self._owner)
-            except Exception:  # asyncdb raises driver errors too; never leave an unowned row behind
-                await row.delete()
+                await conn.commit()
+            except BaseException:  # includes cancellation
+                with contextlib.suppress(Exception):  # a dead connection must not hide the cause
+                    await conn.rollback()
                 raise
         try:
             job = self.scheduler.add_job(
@@ -726,10 +730,8 @@ class SchedulerManager:
         pool = await self._get_connection_pool()
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
-            # Write first: every await between _locate and update() lets another model load
-            # change the primary key asyncdb puts in the WHERE clause (see NAV-10363 below).
-            await stored.update()
             row_owner = await read_owner(conn, uuid.UUID(schedule_id))
+            await stored.update()
         with contextlib.suppress(JobLookupError):
             self.scheduler.remove_job(schedule_id, jobstore="default")
         if enabled and is_owned(row_owner, self._owner):
@@ -809,11 +811,9 @@ class SchedulerManager:
                     misfire_grace_time=300,
                 )
                 if job.next_run_time:
-                    # NAV-10363: stamp next_run with a targeted statement instead of
-                    # row.update(). datamodel keeps __values__ on the class, so a model
-                    # built directly with ServiceSchedule(**record) reports the first
-                    # row's values and Model.update() would build
-                    # "WHERE schedule_id = <first row>" for every following row.
+                    # NAV-10363: stamp only next_run with a targeted statement instead of
+                    # rewriting the whole row with row.update(). (The shared-__values__
+                    # defect behind it is fixed in ServiceSchedule's initializer.)
                     row.next_run = job.next_run_time
                     row.updated_at = utcnow()
                     async with await pool.acquire() as conn:  # pylint: disable=no-member

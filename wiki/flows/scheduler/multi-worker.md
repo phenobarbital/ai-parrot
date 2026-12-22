@@ -102,8 +102,9 @@ to.
   matches it. A server without the setting loads only unowned rows. The load
   logs how many foreign rows it skipped.
 - A schedule created through the scheduler manager is stamped with
-  `SCHEDULER_OWNER` when the setting and the column both exist. If stamping
-  fails, the new row is deleted and the request fails.
+  `SCHEDULER_OWNER` when the setting and the column both exist. The insert and
+  the stamp are one transaction: if stamping fails, no row is written and the
+  request fails.
 - Updating a foreign row saves the change but does not place a job on this
   server.
 - Before the migration, there is no column and every server loads every row.

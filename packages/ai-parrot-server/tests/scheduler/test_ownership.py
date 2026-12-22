@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from types import SimpleNamespace
 from typing import Any
@@ -26,6 +27,20 @@ class _Connection:
         self.execute_error = execute_error
         self.queries: list[tuple[str, tuple[Any, ...]]] = []
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
+        self.transactions: list[str] = []
+
+    async def transaction(self) -> "_Connection":
+        """Record the start of a transaction."""
+        self.transactions.append("begin")
+        return self
+
+    async def commit(self) -> None:
+        """Record a commit."""
+        self.transactions.append("commit")
+
+    async def rollback(self) -> None:
+        """Record a rollback."""
+        self.transactions.append("rollback")
 
     async def query(self, sentence: str, *args: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
         """Return column metadata or the selected row owner."""
@@ -130,7 +145,7 @@ def test_is_owned(row_owner: str | None, owner: str | None, expected: bool) -> N
     assert is_owned(row_owner, owner) is expected
 
 
-@pytest.mark.parametrize(("configured", "expected"), [(None, None), ("  ", None), (" ai-parrot ", "ai-parrot")])
+@pytest.mark.parametrize(("configured", "expected"), [(None, None), ("  ", None), ("null", None), ("None", None), (" ai-parrot ", "ai-parrot")])
 def test_scheduler_owner(monkeypatch: pytest.MonkeyPatch, configured: str | None, expected: str | None) -> None:
     """Configuration values are stripped and blanks are disabled."""
     monkeypatch.setattr("parrot.scheduler.ownership.nav_config.get", lambda _key: configured)
@@ -178,6 +193,7 @@ async def test_add_schedule_stamps_owner_on_persistence_connection(
             "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
         )
         assert conn.owner == "ai-parrot"
+        assert conn.transactions == ["begin", "commit"]
         assert conn.executed[0][1] == ("ai-parrot", uuid.UUID(definition.schedule_id))
         assert _ServiceSchedule.Meta.connection is conn
     finally:
@@ -187,7 +203,7 @@ async def test_add_schedule_stamps_owner_on_persistence_connection(
 async def test_add_schedule_deletes_row_when_owner_stamp_fails(
     monkeypatch: pytest.MonkeyPatch, scheduler_namespace: str
 ) -> None:
-    """A failed ownership stamp rolls back the newly persisted schedule row."""
+    """A failed ownership stamp rolls the insert back."""
     monkeypatch.setattr(base_module, "ServiceSchedule", _ServiceSchedule)
     conn = _Connection(execute_error="write failed")
     manager = SchedulerManager(registered_name=scheduler_namespace)
@@ -200,32 +216,34 @@ async def test_add_schedule_deletes_row_when_owner_stamp_fails(
             await manager.add_schedule(
                 "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
             )
-        assert _ServiceSchedule.last is not None
-        assert _ServiceSchedule.last.deleted is True
+        assert conn.transactions == ["begin", "rollback"]
         assert manager.scheduler.get_jobs(jobstore="default") == []
     finally:
         await manager.stop_headless(wait=False)
 
 
-async def test_add_schedule_deletes_row_when_driver_raises(
-    monkeypatch: pytest.MonkeyPatch, scheduler_namespace: str
+@pytest.mark.parametrize("error", [ConnectionError("lost"), asyncio.CancelledError()])
+async def test_add_schedule_rolls_back_when_the_stamp_raises(
+    monkeypatch: pytest.MonkeyPatch, scheduler_namespace: str, error: BaseException
 ) -> None:
-    """A driver exception during the stamp rolls the row back too, not only a returned error."""
+    """A driver error or a cancellation rolls back too, even when the rollback itself fails."""
     monkeypatch.setattr(base_module, "ServiceSchedule", _ServiceSchedule)
     conn = _Connection()
-    conn.execute = AsyncMock(side_effect=ConnectionError("lost"))  # type: ignore[method-assign]
+    conn.execute = AsyncMock(side_effect=error)  # type: ignore[method-assign]
+    rollback = AsyncMock(side_effect=RuntimeError("connection is closed"))
+    conn.rollback = rollback  # type: ignore[method-assign]
     manager = SchedulerManager(registered_name=scheduler_namespace)
     manager._owner = "ai-parrot"
     await manager.start_headless(register_listeners=False)
     manager._pool = _Pool(conn)
     manager.register_target("service", _Service(), methods=["run"])
     try:
-        with pytest.raises(ConnectionError, match="lost"):
+        with pytest.raises(type(error)):
             await manager.add_schedule(
                 "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
             )
-        assert _ServiceSchedule.last is not None
-        assert _ServiceSchedule.last.deleted is True
+        rollback.assert_awaited_once()
+        assert conn.transactions == ["begin"]
         assert manager.scheduler.get_jobs(jobstore="default") == []
     finally:
         await manager.stop_headless(wait=False)
@@ -261,16 +279,8 @@ async def test_update_foreign_schedule_persists_without_local_job(
         id=definition.schedule_id,
         kwargs={"manager_name": manager.registered_name, "schedule_id": definition.schedule_id, "fingerprint": "x"},
     )
-    queries_before_write: list[int] = []
-
-    async def _update() -> None:
-        queries_before_write.append(len(conn.queries))
-        stored.update_calls += 1
-
-    stored.update = _update  # type: ignore[method-assign]
     try:
         updated = await manager.update_schedule(definition.schedule_id, {"prompt": "changed", "enabled": True})
-        assert queries_before_write == [0]
         assert updated.prompt == "changed"
         assert stored.update_calls == 1
         assert manager.scheduler.get_job(definition.schedule_id, jobstore="default") is None

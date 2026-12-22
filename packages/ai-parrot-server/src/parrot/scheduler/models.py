@@ -149,7 +149,13 @@ _warned_service_schedule_keys: set[str] = set()
 
 
 def _init_service_schedule(self: ServiceSchedule, *args: Any, **values: Any) -> None:
-    """Initialize a schedule after dropping columns unknown to this release."""
+    """Initialize a schedule after dropping columns unknown to this release.
+
+    Each instance also gets its own ``__values__``. datamodel keeps that dict on the class,
+    where it remembers the first row ever built, and asyncdb takes the primary key of
+    ``update()``/``delete()`` from it, so both would address another row.
+    """
+    self.__values__ = {}
     unknown_keys = set(values) - _service_schedule_fields
     for key in sorted(unknown_keys - {"owner"}):
         if key not in _warned_service_schedule_keys:

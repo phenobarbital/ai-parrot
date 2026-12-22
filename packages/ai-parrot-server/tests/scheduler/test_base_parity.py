@@ -54,6 +54,15 @@ class _Pool:
 class _Connection:
     """Report the legacy schema to ownership compatibility checks."""
 
+    async def transaction(self) -> None:
+        """Start the insert transaction."""
+
+    async def commit(self) -> None:
+        """Commit the insert transaction."""
+
+    async def rollback(self) -> None:
+        """Roll the insert transaction back."""
+
     async def query(self, _sentence: str, *_args: object) -> tuple[None, str]:
         """Return asyncdb's no-row result for the absent owner column."""
         return None, "Data was not found"
