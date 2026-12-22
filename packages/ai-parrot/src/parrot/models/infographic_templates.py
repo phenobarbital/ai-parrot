@@ -102,6 +102,10 @@ class InfographicTemplate(BaseModel):
         lines.append(
             "Each block must include the 'type' field matching the block type above."
         )
+        lines.append(
+            "For every chart, include the source category names in 'labels' and align "
+            "each series' 'values' with those labels in the same order."
+        )
         lines.append("")
         lines.append(
             "Optional display hints: a hero_card 'value' may be a number with "

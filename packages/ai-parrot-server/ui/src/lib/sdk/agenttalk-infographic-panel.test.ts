@@ -284,7 +284,7 @@ describe("Explain selection", () => {
     await vi.waitFor(() => expect(mounted.status()).toBe("Question sent."));
     expect(mounted.submit).toHaveBeenCalledOnce();
     expect(payload(mounted.submit.mock.calls[0][0])).toEqual({ filters: "Region: APAC", widgets: [fresh] });
-    expect(mounted.submit.mock.calls[0][1]).toBe("Explain: Sales");
+    expect(mounted.submit.mock.calls[0][1]).toBe("Insights: Sales");
     mounted.dispose();
   });
 
@@ -359,7 +359,7 @@ describe("Explain selection", () => {
     const [query, label] = mounted.submit.mock.calls[0];
     expect(query).toContain("Answer in the report language: es.\n{");
     expect(payload(query)).toStrictEqual({ widgets: [trend, stores] });
-    expect(label).toBe("Explain: Trend, Stores");
+    expect(label).toBe("Insights: Trend, Stores");
     mounted.dispose();
   });
 

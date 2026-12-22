@@ -633,6 +633,8 @@ class ChartBlock(BaseModel):
           The x column is ``x_field``/``x``/``label_column``/``labels`` when given,
           else the record's first key.
         - ``series: [{"name": ..., "data": [...]}]`` → ``values`` instead of ``data``.
+        - Column-oriented series without labels use explicit categories when
+          available, otherwise one-based positions up to the longest series.
 
         Anything already carrying valid ``labels``/``series`` is left untouched.
 
@@ -644,6 +646,12 @@ class ChartBlock(BaseModel):
         """
         if isinstance(values, BaseModel) or not isinstance(values, dict):
             return values
+
+        if "labels" not in values:
+            for key in ("categories", "x_axis_labels"):
+                if isinstance(values.get(key), list):
+                    values = {**values, "labels": values[key]}
+                    break
 
         # series[].data → series[].values
         series = values.get("series")
@@ -659,6 +667,14 @@ class ChartBlock(BaseModel):
         if not isinstance(records, list):
             records = values.get("rows")
         if not isinstance(records, list) or not records or not isinstance(records[0], dict):
+            if "labels" not in values and isinstance(series, list):
+                lengths = [
+                    len(item["values"])
+                    for item in series
+                    if isinstance(item, dict) and isinstance(item.get("values"), list)
+                ]
+                if lengths:
+                    return {**values, "labels": [str(i + 1) for i in range(max(lengths))]}
             return values
 
         keys = list(records[0].keys())

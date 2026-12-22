@@ -66,6 +66,27 @@ def test_table_columndef_hints_survive_normalizer():
     assert block.columns[1].type is None
 
 
+@pytest.mark.parametrize("label_key", [None, "categories", "x_axis_labels", "labels"])
+def test_comparison_chart_recovers_labels(label_key: str | None) -> None:
+    """Validate the JSON document returned by get_infographic before rendering."""
+    import json
+
+    from parrot.models.infographic import InfographicResponse
+
+    chart = {
+        "type": "chart",
+        "chart_type": "bar",
+        "series": [{"name": "Previous", "values": [4]}, {"name": "Current", "data": [169, 10, 19, 2, 45]}],
+    }
+    categories = ["North", "South", "East", "West", "Central"]
+    if label_key:
+        chart[label_key] = categories
+    document = InfographicResponse.model_validate_json(json.dumps({"layout": "comparison", "blocks": [chart]}))
+    block = document.blocks[0]
+    assert block.labels == (categories if label_key else ["1", "2", "3", "4", "5"])
+    assert block.series[1].values == [169, 10, 19, 2, 45]
+
+
 def test_old_payloads_unchanged():
     table = TableBlock(columns=["A", "B"], rows=[["x", "y"]])
     assert table.columns == ["A", "B"]

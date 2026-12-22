@@ -148,7 +148,7 @@ transcript. Tokens are passed only to the request and are not stored by the widg
 
 ### Explain selected KPIs
 
-The `explain` option adds an **Explain** toolbar panel. The reader checks one KPI, a subset or
+The `explain` option adds an **Insights** toolbar panel above **Create Infographic** when both are enabled. The reader checks one KPI, a subset or
 all of them on the report, and the configured agent explains the values on screen. Explain is
 optional and independent: set `explain` alone for Explain only, or pass the same object as
 `infographic` to share one selection between Explain and the infographic panel.
@@ -172,7 +172,7 @@ Explain works like this:
    **no** KPIs selected. Checking KPIs and opening or closing the panel send nothing. The
    panel subscribes to `onWidgetsChanged` only while it is visible; closing it or switching to
    chat releases that subscription and the checkboxes.
-2. **Explain selected** takes the snapshot synchronously at submit. It re-reads the widgets,
+2. Readers can enter an optional question or focus for the explanation. **Explain selected** takes the snapshot synchronously at submit. It re-reads the widgets,
    keeps the selected IDs in report order, reads `getContext()` and then builds the question.
    The selected values and filters are the ones on screen at that moment.
 3. The submit stops without sending, and shows a message, in these cases:
@@ -186,7 +186,7 @@ Explain works like this:
      request, then try again."
 4. Otherwise the question is one string: the fixed instruction (plain language, distinguish
    facts from interpretation, no invented definitions), then a newline and one JSON object.
-   The object has `filters` (the `getContext()` text, omitted when empty) and `widgets`, one
+   The object includes `focus` when the reader enters text. It has `filters` (the `getContext()` text, omitted when empty) and `widgets`, one
    entry per selected KPI with its `id`, `title` and `context`, plus `dataset`, `metrics` and
    `dimensions` when the descriptor supplies them. When the page has a `lang` attribute, the
    instruction adds "Answer in the report language: <lang>."
@@ -195,7 +195,7 @@ Explain works like this:
 KPIs' values, the serialized data each `.widget` provides (for example all series, columns and
 rows of a table) and the filter text to the agent named by `agent`, as the turn's question on
 the server. The page is never scraped, and unchecked KPIs are not included. The transcript
-shows only the label `Explain: <titles>`, and the answer streams beneath it.
+shows `Insights: <titles>` followed by the optional focus, and the answer streams beneath it.
 
 Follow-up questions are ordinary chat turns. They use the same session, so the agent keeps the
 Explain answer as context, and they get the top-level `getContext()` text as usual.

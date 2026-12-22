@@ -524,7 +524,7 @@ describe("Explain chat turns", () => {
     }
     const adapter = new Adapter();
     const { root, request } = mount({ explain: adapter });
-    root.querySelector<HTMLButtonElement>('button[aria-label="Explain"]')?.click();
+    root.querySelector<HTMLButtonElement>('button[aria-label="Insights"]')?.click();
     root.querySelector<HTMLInputElement>('#explain-panel .infographic-widgets input[type="checkbox"]')?.click();
     buttonByText(root, "Explain selected").click();
 
@@ -554,7 +554,7 @@ describe("Explain chat turns", () => {
   ];
 
   function explainButton(root: ShadowRoot): HTMLButtonElement {
-    return root.querySelector<HTMLButtonElement>('button[aria-label="Explain"]') as HTMLButtonElement;
+    return root.querySelector<HTMLButtonElement>('button[aria-label="Insights"]') as HTMLButtonElement;
   }
 
   function selectAllExplain(root: ShadowRoot): void {
@@ -573,6 +573,8 @@ describe("Explain chat turns", () => {
     request.mockImplementationOnce(async () => new Response("failed", { status: 500 }));
 
     selectAllExplain(root);
+    const focus = "Compare store visits with the trend.";
+    root.querySelector<HTMLInputElement>('#explain-panel input[type="text"]')!.value = focus;
     expect(request).not.toHaveBeenCalled();
     buttonByText(root, "Explain selected").click();
     await vi.waitFor(() => expect(buttonByText(root, "Retry").hidden).toBe(false));
@@ -582,7 +584,7 @@ describe("Explain chat turns", () => {
       message_id: string;
     };
     const firstPayload = JSON.parse(first.query.slice(first.query.indexOf("\n") + 1));
-    expect(firstPayload).toEqual({ filters: "Month: October", widgets: explainWidgets() });
+    expect(firstPayload).toEqual({ filters: "Month: October", widgets: explainWidgets(), focus });
     expect(request.mock.calls[0][0]).toBe("https://agents.example.com/api/v1/agents/chat/analyst");
     expect(request.mock.calls.some(([url]) => url.includes("/infographic/"))).toBe(false);
 
@@ -599,8 +601,8 @@ describe("Explain chat turns", () => {
     expect(second.session_id).toBe(first.session_id);
     expect(second.message_id).not.toBe(first.message_id);
     expect(Array.from(root.querySelectorAll(".msg.user"), (message) => message.textContent)).toEqual([
-      "Explain: Store visits, Visit trend",
-      "Explain: Store visits, Visit trend",
+      `Insights: Store visits, Visit trend\n${focus}`,
+      `Insights: Store visits, Visit trend\n${focus}`,
     ]);
     expect(root.querySelector(".msg.assistant")?.textContent?.trim()).toBe("Hello");
 
@@ -615,6 +617,7 @@ describe("Explain chat turns", () => {
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
     const fresh = JSON.parse(String(request.mock.calls[3][1].body)) as { query: string; session_id: string };
     const freshPayload = JSON.parse(fresh.query.slice(fresh.query.indexOf("\n") + 1));
+    expect(freshPayload.focus).toBeUndefined();
     expect(freshPayload.filters).toBe("Month: November");
     expect(freshPayload.widgets).toEqual([currentWidgets[0]]);
     expect(fresh.session_id).toBe("server-session");
@@ -760,11 +763,11 @@ describe("Explain chat turns", () => {
     };
     const { widget, root } = mount({ infographic: adapter, explain: adapter });
     const toolbar = Array.from(root.querySelectorAll<HTMLButtonElement>("button.edge-btn"));
-    const [, infographic, explain] = toolbar;
+    const [, explain, infographic] = toolbar;
     expect(toolbar.map((button) => button.getAttribute("aria-label"))).toEqual([
       "AgentTalk",
+      "Insights",
       "Create Infographic",
-      "Explain",
     ]);
     const controlsPerWidget = (): number[] =>
       Array.from(report.querySelectorAll(".widget"), (node) => node.querySelectorAll('input[type="checkbox"]').length);
@@ -783,9 +786,9 @@ describe("Explain chat turns", () => {
 
     toolbar[0].focus();
     toolbar[0].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-    expect(root.activeElement).toBe(explain);
-    explain.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
     expect(root.activeElement).toBe(infographic);
+    infographic.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(root.activeElement).toBe(explain);
 
     explain.click();
     expect(selectionMode.mock.calls).toEqual([[true]]);
@@ -832,10 +835,10 @@ describe("Explain chat turns", () => {
     for (const spy of rerenders) expect(spy).not.toHaveBeenCalled();
 
     const explainOnly = mount({ explain: { getWidgets: explainWidgets } });
-    expect(explainOnly.root.querySelector('button[aria-label="Explain"]')).not.toBeNull();
+    expect(explainOnly.root.querySelector('button[aria-label="Insights"]')).not.toBeNull();
     expect(explainOnly.root.querySelector('button[aria-label="Create Infographic"]')).toBeNull();
     const optedOut = mount({ infographic: { getWidgets: explainWidgets } });
-    expect(optedOut.root.querySelector('button[aria-label="Explain"]')).toBeNull();
+    expect(optedOut.root.querySelector('button[aria-label="Insights"]')).toBeNull();
   });
 });
 
@@ -880,7 +883,7 @@ describe("Verizon report infographic", () => {
     expect(created.at(-1)?.explain).toBe(created.at(-1)?.infographic);
     widget.openPanel("infographic");
     const root = hosts.at(-1)!.shadowRoot!;
-    const selectAll = root.querySelector<HTMLInputElement>(".infographic-widgets input")!;
+    const selectAll = root.querySelector<HTMLInputElement>("#infographic-panel .infographic-widgets input")!;
     const generate = buttonByText(root, "Generate Infographic");
     expect(generate.disabled).toBe(true);
     selectAll.click();

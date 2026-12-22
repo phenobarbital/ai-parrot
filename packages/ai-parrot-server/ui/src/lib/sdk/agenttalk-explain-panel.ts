@@ -20,10 +20,12 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 /** Build the fixed instruction, a newline and one JSON object from the selected descriptors. */
-function buildQuery(widgets: ReturnType<typeof describeWidget>[], filters: string): string {
+function buildQuery(widgets: ReturnType<typeof describeWidget>[], filters: string, focus: string): string {
   const language = document.documentElement.lang.trim();
   const direction = language === "" ? "" : ` Answer in the report language: ${language}.`;
-  return `${INSTRUCTION}${direction}\n${JSON.stringify({ filters: filters === "" ? undefined : filters, widgets })}`;
+  const guidance = focus ? " Address the reader's requested focus in the focus field." : "";
+  const snapshot = { filters: filters || undefined, widgets, focus: focus || undefined };
+  return `${INSTRUCTION}${guidance}${direction}\n${JSON.stringify(snapshot)}`;
 }
 
 /** Register Explain and submit the selected snapshot and display label. */
@@ -32,16 +34,21 @@ export function attachExplainPanel(
   options: Pick<StandaloneInfographicOptions, "getWidgets" | "getContext" | "onSelectionModeChange" | "onWidgetsChanged">,
   submit: (query: string, label: string) => Promise<void>,
 ): () => void {
-  return widget.addPanel({ id: "explain", label: "Explain", render(container) {
+  return widget.addPanel({ id: "explain", label: "Insights", render(container) {
     const form = element("form", "infographic-panel");
     const choices = element("fieldset", "infographic-widgets");
     choices.append(element("legend", undefined, "Select KPIs to explain"));
+    const focusInput = element("input");
+    focusInput.type = "text";
+    focusInput.placeholder = "For example, how do visits relate to new accounts?";
+    const focusLabel = element("label", "infographic-field");
+    focusLabel.append(element("span", undefined, "What should the explanation focus on? (optional)"), focusInput);
     const action = element("button", "btn primary", "Explain selected");
     action.type = "submit";
     action.disabled = true;
     const status = element("p", "infographic-status");
     status.setAttribute("role", "status");
-    form.append(choices, action, status);
+    form.append(choices, focusLabel, action, status);
     container.append(form);
 
     /** One object per visible period; `null` while the panel is hidden. */
@@ -95,6 +102,7 @@ export function attachExplainPanel(
       } catch {
         status.textContent = "The dashboard could not release widget selection.";
       }
+      focusInput.value = "";
       chooser.reset();
       setSelectionMode(false);
     };
@@ -142,8 +150,10 @@ export function attachExplainPanel(
         status.textContent = errorMessage(error, "Could not read dashboard filters.");
         return;
       }
-      const query = buildQuery(widgets, filters);
-      const label = `Explain: ${widgets.map((item) => item.title).join(", ")}`;
+      const focus = focusInput.value.trim();
+      const query = buildQuery(widgets, filters, focus);
+      const summary = `Insights: ${widgets.map((item) => item.title).join(", ")}`;
+      const label = focus ? `${summary}\n${focus}` : summary;
       current.sending = true;
       updateAction();
       status.textContent = "Sending the selected KPIs to chat…";

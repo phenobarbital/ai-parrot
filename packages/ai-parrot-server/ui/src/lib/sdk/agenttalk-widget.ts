@@ -541,6 +541,24 @@ class MountedWidget implements AgentTalkWidget {
     });
     this.resetLog();
     this.updateControls();
+    if (config.explain !== undefined) {
+      // Bound one by one: a spread would drop the methods of a class-based adapter.
+      const source = config.explain;
+      const options = {
+        getWidgets: source.getWidgets.bind(source),
+        getContext: source.getContext?.bind(source) ?? config.getContext,
+        onSelectionModeChange: source.onSelectionModeChange?.bind(source),
+        onWidgetsChanged: source.onWidgetsChanged?.bind(source),
+      };
+      this.teardown.push(
+        attachExplainPanel(this, options, async (query, label) => {
+          this.assertLive();
+          if (this.turn !== null || this.infographicBusy) throw new Error("AgentTalk: a turn is already in progress.");
+          this.open();
+          await this.runTurn(label, false, query);
+        }),
+      );
+    }
     if (config.infographic !== undefined) {
       const disposeInfographic = attachInfographicPanel(this, config.infographic, {
         agent: config.agent,
@@ -567,24 +585,6 @@ class MountedWidget implements AgentTalkWidget {
         },
       });
       this.teardown.push(disposeInfographic);
-    }
-    if (config.explain !== undefined) {
-      // Bound one by one: a spread would drop the methods of a class-based adapter.
-      const source = config.explain;
-      const options = {
-        getWidgets: source.getWidgets.bind(source),
-        getContext: source.getContext?.bind(source) ?? config.getContext,
-        onSelectionModeChange: source.onSelectionModeChange?.bind(source),
-        onWidgetsChanged: source.onWidgetsChanged?.bind(source),
-      };
-      this.teardown.push(
-        attachExplainPanel(this, options, async (query, label) => {
-          this.assertLive();
-          if (this.turn !== null || this.infographicBusy) throw new Error("AgentTalk: a turn is already in progress.");
-          this.open();
-          await this.runTurn(label, false, query);
-        }),
-      );
     }
   }
 
