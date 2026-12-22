@@ -37,7 +37,7 @@
       "feature_id": "BRIEF-scheduler-schedule-owner",
       "feature": "scheduler-schedule-owner",
       "spec": "sdd/briefs/scheduler-schedule-owner.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -47,7 +47,7 @@
       "parallelism_notes": "base.py after task 1",
       "assigned_to": null,
       "started_at": "2026-12-22T13:25:59+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-22T13:41:41+00:00",
       "file": "sdd/briefs/scheduler-schedule-owner/tasks/HOTFIX-scheduler-schedule-owner-2-load-owned-schedules.md"
     },
     {

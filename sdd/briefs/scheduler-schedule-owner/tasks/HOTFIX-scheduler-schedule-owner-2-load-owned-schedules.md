@@ -105,4 +105,11 @@ added (brief, Decisions 1 and 5-7).
 
 ## Completion Note
 
-*(filled in by the implementer)*
+New `parrot/scheduler/ownership.py`; `ServiceSchedule` drops undeclared columns; the loader skips and unschedules foreign
+rows; `add_schedule` stamps the owner; `update_schedule` adds no local job for a foreign row.
+
+Validation: merge tier 95 passed, 42 passed after the review fix (unchanged targets cached).
+Review fix 305731a372: the row rollback after a failed stamp now covers any exception, not only `RuntimeError`
+(feedback `coder-feedback:330504b174680b628bab6367`).
+
+Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 445s · Tokens: n/a
