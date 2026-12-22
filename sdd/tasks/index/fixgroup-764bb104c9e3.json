@@ -1,0 +1,53 @@
+{
+  "feature": "fixgroup-764bb104c9e3",
+  "feature_id": "FEAT-1076",
+  "spec": "sdd/specs/fixgroup-764bb104c9e3.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-22T00:37:50.743931+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "tests/sdd_scripts/test_sdd_done_brief_contract.py",
+          "tests/sdd_scripts/test_ensure_worktree.py",
+          "tests/sdd_scripts/test_check_asset_sync.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:541fafefe822d141495d207a2befb14dba199ff33c862913c7431941a3cb4292"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6737",
+      "slug": "host-deferred-tests",
+      "title": "Verify sandbox-deferred tests during host closeout",
+      "feature_id": "FEAT-1076",
+      "feature": "fixgroup-764bb104c9e3",
+      "spec": "sdd/specs/fixgroup-764bb104c9e3.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "The worker and closeout agent configuration is host-applied in the feature worktree before dispatch. The implementation task owns CLI help, environment guides and regressions, and verifies the host edits.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6737-host-deferred-tests.md"
+    }
+  ]
+}
