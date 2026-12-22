@@ -14,6 +14,7 @@ from parrot.flows.dev_loop.models import DevelopmentOutput
 from parrot.flows.dev_loop.models.telemetry import AttemptTelemetry
 from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat, TaskResult
+from parrot.flows.dev_loop.sdd_coder.roster import RosterProbe
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     CheapModelIdentity,
     ComplexityPolicy,
@@ -1708,8 +1709,8 @@ class TestComplexityDispatchAdmission:
         assert await labels_for(engine, exec_id, "redispatch", "plain-a") == {"strong"}
 
     async def test_reviewed_routes_use_execution_bound_policy_after_roster_change(
-        self, git_sandbox_feature, noop_probe
-    ):
+        self, git_sandbox_feature: tuple, noop_probe: RosterProbe
+    ) -> None:
         """TASK-6731: reviewed routing keeps the policy captured when its execution began."""
         import uuid
 
@@ -1729,6 +1730,8 @@ class TestComplexityDispatchAdmission:
         plain = next(seat for seat in pool.seats if seat.label == "plain-a")
 
         engine.roster.complexity = ComplexityPolicy()
+        pool.complexity.strong_models.clear()  # a caller gets a copy
+        assert pool.complexity.strong_models
 
         assert await engine._eligible_retry_labels_for_id(  # noqa: SLF001
             ctx, "TASK-0001", execution_id=exec_id, failed_seat=plain, assessment=assessment

@@ -749,3 +749,30 @@ async def test_sandbox_runs_each_invocation_from_its_own_cwd(tmp_path: Path, mon
     )
     await _settle(supervisor, execution_id, "cwd-1")
     assert sandbox_cwds == [worktree, worktree / "packages" / "ui"]
+
+
+async def test_rejected_selector_request_leaves_no_pending_registration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request refused before any spawn must not block later checkpoints or burn its request_id."""
+    supervisor, registry, _store, worktree = _make_supervisor(tmp_path)
+    execution_id = str(uuid.uuid4())
+
+    def _reject(**_kwargs: object) -> ScopePlan:
+        raise ValueError("not a test-bearing path")
+
+    monkeypatch.setattr(background_module, "plan_tests", _reject)
+    kwargs = dict(
+        feature="demo-feature",
+        worktree=worktree,
+        execution_id=execution_id,
+        task_ids=["TASK-1"],
+        tier="merge",
+        timeout_seconds=5,
+        request_id="req-rejected",
+    )
+    for _attempt in range(2):
+        with pytest.raises(ValueError, match="not a test-bearing path"):
+            await supervisor.start(**kwargs)
+        with pytest.raises(background_module.BackgroundNotFoundError):
+            await registry.status(execution_id, "req-rejected")

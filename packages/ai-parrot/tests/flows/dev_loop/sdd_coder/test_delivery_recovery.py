@@ -31,6 +31,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
 from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryCaptureError, RecoveryReviewError, RecoveryStore
 from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback
 from parrot.knowledge.wiki.ledger.coder_suspensions import ModelKey, SuspensionRecord
+from parrot.flows.dev_loop.sdd_coder.roster import RosterProbe
 
 # --------------------------------------------------------------------------- helpers
 
@@ -868,7 +869,7 @@ async def test_reconstruct_adopts_only_owned_inactive_holds(tmp_path: Path) -> N
 
 
 async def test_begin_execution_captures_uncaptured_adopted_native_hold(
-    git_sandbox_feature, noop_probe, monkeypatch
+    git_sandbox_feature: tuple, noop_probe: RosterProbe, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     worktree, _fb, base_path, _ix = git_sandbox_feature
     engine = _native_engine(base_path, noop_probe)
@@ -907,7 +908,9 @@ async def test_begin_execution_captures_uncaptured_adopted_native_hold(
     assert "read every page" in repair.validation_verdict
 
 
-async def test_begin_execution_does_not_capture_live_native_hold(git_sandbox_feature, noop_probe, monkeypatch) -> None:
+async def test_begin_execution_does_not_capture_live_native_hold(
+    git_sandbox_feature: tuple, noop_probe: RosterProbe, monkeypatch: pytest.MonkeyPatch
+) -> None:
     worktree, _fb, base_path, _ix = git_sandbox_feature
     engine = _native_engine(base_path, noop_probe)
     await engine.begin_execution("demo", str(worktree), EXEC_ID)
@@ -923,7 +926,9 @@ async def test_begin_execution_does_not_capture_live_native_hold(git_sandbox_fea
     assert not (await engine._recovery.inventory())[prep.attempt_uid]["snapshot_digest"]
 
 
-async def test_adopted_native_capture_failure_is_retryable(git_sandbox_feature, noop_probe, monkeypatch) -> None:
+async def test_adopted_native_capture_failure_is_retryable(
+    git_sandbox_feature: tuple, noop_probe: RosterProbe, monkeypatch: pytest.MonkeyPatch
+) -> None:
     worktree, _fb, base_path, _ix = git_sandbox_feature
     engine = _native_engine(base_path, noop_probe)
     await engine.begin_execution("demo", str(worktree), EXEC_ID)
@@ -934,23 +939,112 @@ async def test_adopted_native_capture_failure_is_retryable(git_sandbox_feature, 
     restarted = _native_engine(base_path, noop_probe)
     capture = restarted._recovery.capture
 
-    async def _fail_capture(**_kwargs) -> RecoverySnapshot:
+    async def _fail_capture(**_kwargs: object) -> RecoverySnapshot:
         raise RecoveryCaptureError("temporary capture failure")
 
     monkeypatch.setattr(restarted._recovery, "capture", _fail_capture)
+    view = await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    assert view.recovery_pending == [prep.attempt_uid]
     with pytest.raises(CoderFailure) as raised:
-        await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+        await _read_pages(restarted, worktree, prep)
     assert raised.value.code == "recovery_capture_failed"
     assert "temporary capture failure" in raised.value.message
-    assert prep.attempt_uid not in restarted._recovery_meta
     record = (await restarted._recovery.inventory())[prep.attempt_uid]
     assert record["state"] == "held" and not record["snapshot_digest"]
     assert source.is_dir() and (source / "pkg/t1.py").read_text() == "# retry me\n"
 
     monkeypatch.setattr(restarted._recovery, "capture", capture)
-    retried = await restarted.begin_execution("demo", str(worktree), EXEC_ID)
-    assert retried.recovery_pending == [prep.attempt_uid]
+    items, _last = await _read_pages(restarted, worktree, prep)
+    assert {item["path"] for item in items} == {"pkg/t1.py"}
     assert (await restarted._recovery.inventory())[prep.attempt_uid]["snapshot_digest"]
+
+
+async def _restarted_native(git_sandbox_feature: tuple, noop_probe: RosterProbe) -> tuple:
+    """A prepared native attempt and a fresh engine that resumed its execution."""
+    worktree, _fb, base_path, _ix = git_sandbox_feature
+    engine = _native_engine(base_path, noop_probe)
+    await engine.begin_execution("demo", str(worktree), EXEC_ID)
+    prep = await engine.prepare_native("demo", str(worktree), "TASK-0001", EXEC_ID)
+    return worktree, prep, _native_engine(base_path, noop_probe)
+
+
+async def test_restart_adoption_neither_captures_nor_releases_a_native_hold(
+    git_sandbox_feature: tuple, noop_probe: RosterProbe
+) -> None:
+    """The native agent may still be running, so an empty tree at restart proves nothing."""
+    worktree, prep, restarted = await _restarted_native(git_sandbox_feature, noop_probe)
+
+    view = await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+
+    assert view.recovery_pending == [prep.attempt_uid]
+    record = (await restarted._recovery.inventory())[prep.attempt_uid]
+    assert record["state"] == "held" and not record["snapshot_digest"]
+
+
+async def test_adopted_hold_with_deleted_empty_worktree_does_not_block_resume(
+    git_sandbox_feature: tuple, noop_probe: RosterProbe
+) -> None:
+    worktree, prep, restarted = await _restarted_native(git_sandbox_feature, noop_probe)
+    _git("worktree", "remove", "--force", prep.worktree_path, cwd=worktree)
+
+    view = await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    assert view.recovery_pending == [prep.attempt_uid]
+    with pytest.raises(CoderFailure) as raised:
+        await _read_pages(restarted, worktree, prep)
+
+    assert raised.value.code == "recovery_scope_mismatch"
+    assert (await restarted._recovery.inventory())[prep.attempt_uid]["state"] == "released"
+    assert (await restarted.begin_execution("demo", str(worktree), EXEC_ID)).recovery_pending == []
+
+
+async def test_adopted_hold_with_deleted_worktree_keeps_its_commits(
+    git_sandbox_feature: tuple, noop_probe: RosterProbe
+) -> None:
+    worktree, prep, restarted = await _restarted_native(git_sandbox_feature, noop_probe)
+    source = Path(prep.worktree_path)
+    (source / "pkg/t1.py").write_text("# committed\n")
+    _git("add", "pkg/t1.py", cwd=source)
+    _git("commit", "-m", "work", cwd=source)
+    _git("worktree", "remove", "--force", str(source), cwd=worktree)
+
+    await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    items, _last = await _read_pages(restarted, worktree, prep)
+
+    assert {(item["path"], item["layer"]) for item in items} == {("pkg/t1.py", "committed")}
+
+
+async def test_capture_refuses_a_worktree_on_another_branch(
+    git_sandbox_feature: tuple, noop_probe: RosterProbe
+) -> None:
+    worktree, prep, restarted = await _restarted_native(git_sandbox_feature, noop_probe)
+    source = Path(prep.worktree_path)
+    (source / "pkg/t1.py").write_text("# elsewhere\n")
+    _git("switch", "-c", "other-work", cwd=source)
+
+    await restarted.begin_execution("demo", str(worktree), EXEC_ID)
+    with pytest.raises(CoderFailure) as raised:
+        await _read_pages(restarted, worktree, prep)
+
+    assert raised.value.code == "recovery_capture_failed"
+    assert "other-work" in raised.value.message
+    assert (await restarted._recovery.inventory())[prep.attempt_uid]["state"] == "held"
+
+
+async def test_return_to_review_refuses_a_damaged_snapshot(tmp_path: Path) -> None:
+    uid = "d" * 32
+    store, _res, _repo = await _released_handoff(tmp_path, uid, decision="adopt")
+    attempt_dir = store._attempt_dir(uid)
+    decision = (attempt_dir / "decision.json").read_bytes()
+    snapshot_dir = store.snapshot_dir(uid, str(store.hold_record(uid)["snapshot_digest"]))
+    blob = next(p for p in snapshot_dir.rglob("*") if p.is_file() and p.name != "manifest.json")
+    blob.chmod(0o600)
+    blob.write_bytes(b"damaged")
+
+    with pytest.raises(RecoveryReviewError) as raised:
+        await store.return_to_review(uid, OWNER, code="recovery_scope_mismatch", cause="drift")
+
+    assert raised.value.code == "recovery_stale"
+    assert (attempt_dir / "decision.json").read_bytes() == decision
 
 
 async def test_cleanup_gate_serializes_with_resolution_and_purges_after_removal(tmp_path: Path) -> None:
@@ -1745,7 +1839,7 @@ async def test_reviewed_repair_refused_when_its_seat_is_suspended(git_sandbox_fe
 
 async def _released_handoff(
     tmp_path: Path, uid: str, *, task_id: str = "T", worktree: str = "", decision: str = "repair"
-):
+) -> tuple:
     """Resolve and transfer a captured attempt, so the reviewed handoff is released and unspent."""
     store = await _captured_uid(tmp_path, uid, task_id=task_id, worktree=worktree)
     items, last = await _read_all_uid(store, uid)
@@ -2233,7 +2327,7 @@ async def test_plan_blocks_a_task_whose_only_eligible_seat_is_busy(git_sandbox_f
 
 @pytest.mark.parametrize("decision", ["repair", "adopt", "salvage"])
 async def test_changed_task_contract_returns_the_handoff_to_review(
-    git_sandbox_feature, noop_probe, decision: str
+    git_sandbox_feature: tuple, noop_probe: RosterProbe, decision: str
 ) -> None:
     """A reviewed handoff whose files left the task contract returns for a new owner decision."""
     worktree, _fb, base_path, _ix = git_sandbox_feature
@@ -2395,7 +2489,7 @@ async def test_rehold_archives_seeded_marker_and_new_handoff_seeds_once(tmp_path
     assert spent.value.code == "recovery_conflict"
 
 
-async def test_rehold_void_failure_is_finished_after_restart(tmp_path: Path, monkeypatch) -> None:
+async def test_rehold_void_failure_is_finished_after_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed post-commit void remains reviewable; resolving after restart archives the old seeded marker."""
     uid = "9" * 32
     store, old_resolution, repo = await _released_handoff(tmp_path, uid)
@@ -2438,6 +2532,8 @@ async def test_rehold_void_failure_is_finished_after_restart(tmp_path: Path, mon
     assert is_new and receipt.decision == "discard"
     assert not (attempt_dir / "seeded.json").exists()
     assert (attempt_dir / f"seeded-{old_digest}.json").exists()
+    # The interrupted void is finished, not dropped.
+    assert (attempt_dir / f"returned-{old_digest}.json").exists()
 
 
 async def test_verified_transfer_replay_releases_a_still_held_attempt(tmp_path: Path) -> None:
@@ -2460,7 +2556,7 @@ async def test_verified_transfer_replay_releases_a_still_held_attempt(tmp_path: 
 
 
 async def test_failed_merge_of_transferred_attempt_returns_to_review(
-    git_sandbox_feature, noop_probe, monkeypatch
+    git_sandbox_feature: tuple, noop_probe: RosterProbe, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A red re-merge takes and captures a fresh hold; after review the task is dispatchable again."""
     worktree, _fb, base_path, _ix = git_sandbox_feature

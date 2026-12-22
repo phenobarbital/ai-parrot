@@ -293,6 +293,19 @@ class BackgroundRegistry:
             await asyncio.to_thread(self._write_record, path, record)
             return registration.handle
 
+    async def discard_unspawned(self, execution_id: str, handle: str) -> None:
+        """Forget a still-pending registration of this instance whose selection was rejected."""
+        lock = await self._lock_for(execution_id, handle)
+        async with lock:
+            path = self._record_path(execution_id, handle)
+            record = await asyncio.to_thread(self._read_record, path)
+            if (
+                record is not None
+                and record.state == "pending"
+                and record.registration.owner_instance_id == self.owner_instance_id
+            ):
+                await asyncio.to_thread(path.unlink, True)
+
     async def status(
         self,
         execution_id: str,
@@ -538,15 +551,10 @@ class ValidationSupervisor:
         # of polling `coder_bg_status` in a tight loop.
         self._background_tasks: Dict[Tuple[str, str], "asyncio.Task[None]"] = {}
         self._verdict_refs: Dict[Tuple[str, str], EvidenceRef] = {}
-        # Last launcher that passed the probe; the probe runs again on every request that needs pytest.
-        self._pytest_launcher: Tuple[str, ...] = ("pytest",)
 
     async def resolve_pytest_launcher(self) -> Tuple[Optional[Tuple[str, ...]], str]:
-        """Probe the pytest launchers and remember the healthy one; ``None`` plus a diagnostic when none starts."""
-        launcher, diagnostic = await asyncio.to_thread(_probe_pytest_launchers)
-        if launcher is not None:
-            self._pytest_launcher = launcher
-        return launcher, diagnostic
+        """Probe the pytest launchers; the healthy one, or ``None`` plus a diagnostic when none starts."""
+        return await asyncio.to_thread(_probe_pytest_launchers)
 
     def declares_pytest(self, index_path: Path, worktree: Path, task_ids: Sequence[str]) -> bool:
         """Return whether any of the tasks' declared validation commands is a pytest command."""
@@ -658,6 +666,8 @@ class ValidationSupervisor:
             # request in this process -- idempotent no-op, never a second spawn.
             return registration
 
+        plan = None
+        launcher: Tuple[str, ...] = ("pytest",)
         try:
             feature_id = await asyncio.to_thread(self._resolve_feature_id, worktree, feature)
             # Task tier runs in a seat-writable attempt worktree: read the runner TOML from the
@@ -714,8 +724,8 @@ class ValidationSupervisor:
 
             pytest_invocations = [item for item in plan.invocations if item.argv[:1] == ("pytest",)]
             if pytest_invocations:
-                launcher, diagnostic = await self.resolve_pytest_launcher()
-                if launcher is None:
+                resolved, diagnostic = await self.resolve_pytest_launcher()
+                if resolved is None:
                     await asyncio.to_thread(
                         self._append_log,
                         log_path,
@@ -751,13 +761,14 @@ class ValidationSupervisor:
                         exit_code=127,
                     )
                     return registration
+                launcher = resolved
                 if launcher != ("pytest",):
                     self.logger.warning("PATH pytest does not start; validating with %s", shlex.join(launcher))
 
             launched_keys = await asyncio.to_thread(green_cache.target_keys, worktree, plan)
             first, *rest = plan.invocations
             await asyncio.to_thread(self._append_log, log_path, self._selection_header(plan))
-            first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0)
+            first, first_argv, first_report = self._prepare_invocation(feature_id, task_ids[0], first, 0, launcher)
             # bwrap's --chdir comes from this path and overrides the subprocess cwd below, so it must be
             # the invocation's own cwd (a vitest invocation runs from its UI package, not the worktree root).
             sandboxed_argv = protected_argv(worktree / first.cwd, first_argv)
@@ -774,10 +785,12 @@ class ValidationSupervisor:
             )
             await self.registry._record_transition(execution_id, handle, state="running", log_path=log_path)
         except Exception:
-            # A spawn/admission failure must never look like a settled
-            # validation: the registry's own record stays `pending` (still
-            # blocking checkpoint/cleanup), and the claim is released so a
-            # later retry under the SAME request_id is not locked out forever.
+            # A request the selection itself rejected can never run: forget it, or
+            # it stays `pending` forever and blocks every checkpoint and cleanup.
+            # A failure past that point (spawn, sandbox) stays registered. The claim
+            # is released either way so the SAME request_id can be retried.
+            if plan is None:
+                await self.registry.discard_unspawned(execution_id, handle)
             await self._release_claim(execution_id, handle)
             self.logger.exception(
                 "validation supervisor failed to admit handle=%s execution_id=%s", handle, execution_id
@@ -797,6 +810,7 @@ class ValidationSupervisor:
                 remaining_invocations=list(rest),
                 launched_keys=launched_keys,
                 first_invocation=first,
+                launcher=launcher,
                 plan=plan,
                 worktree=worktree,
                 feature_id=feature_id,
@@ -1071,6 +1085,7 @@ class ValidationSupervisor:
         first_report_path: Optional[Path] = None,
         launched_keys: Optional[dict[str, str]] = None,
         runner_registry: RunnerRegistry,
+        launcher: Tuple[str, ...] = ("pytest",),
     ) -> None:
         """Run every invocation with its own deadline under the overall cap, then settle."""
         reports: list[RunReport] = []
@@ -1087,7 +1102,7 @@ class ValidationSupervisor:
             log_offset = await asyncio.to_thread(lambda: log_path.stat().st_size if log_path.exists() else 0)
             if owned_process is None:
                 invocation, argv, report_path = self._prepare_invocation(
-                    feature_id, (task_ids or ["TASK-0"])[0], invocation, ordinal
+                    feature_id, (task_ids or ["TASK-0"])[0], invocation, ordinal, launcher
                 )
                 if time.monotonic() >= deadline:
                     report = await self._parse_invocation_report(
@@ -1202,7 +1217,12 @@ class ValidationSupervisor:
         )
 
     def _prepare_invocation(
-        self, feature_id: str, task_id: str, invocation: "Invocation", ordinal: int
+        self,
+        feature_id: str,
+        task_id: str,
+        invocation: "Invocation",
+        ordinal: int,
+        launcher: Tuple[str, ...] = ("pytest",),
     ) -> tuple["Invocation", list[str], Optional[Path]]:
         """Attach a fresh adapter report path and return the executable argv."""
         report_path: Optional[Path] = None
@@ -1234,7 +1254,7 @@ class ValidationSupervisor:
             ]
             prepared = replace(prepared, argv=tuple(argv))
         if argv[:1] == ["pytest"]:
-            argv = [*self._pytest_launcher, *argv[1:]]
+            argv = [*launcher, *argv[1:]]
         return prepared, argv, report_path
 
     @staticmethod

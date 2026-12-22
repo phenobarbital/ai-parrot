@@ -9,7 +9,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, Tuple
 
 from parrot import conf  # verified: navconfig `config` at parrot/conf.py
 from parrot.flows.dev_loop.task_scheduler import TaskRef, is_exclusive_batch, partition_wave
@@ -313,6 +313,11 @@ class RosterProbe:
         )
 
 
+def _seat_identity(seat: RosterSeat) -> Tuple[str, str]:
+    """The ``(backend, model)`` pair a policy names a seat by; native seats use ``backend="native"``."""
+    return ("native" if seat.kind == "native" else (seat.backend or ""), seat.model or "")
+
+
 def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     """Return True when `seat` is one of `policy.strong_models` (FEAT-987).
 
@@ -328,8 +333,8 @@ def is_strong_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
     Returns:
         True when the seat is a strong seat.
     """
-    backend = "native" if seat.kind == "native" else (seat.backend or "")
-    return any((sm.backend, sm.model) == (backend, seat.model or "") for sm in policy.strong_models)
+    identity = _seat_identity(seat)
+    return any((sm.backend, sm.model) == identity for sm in policy.strong_models)
 
 
 def is_cheap_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
@@ -352,8 +357,8 @@ def is_cheap_seat(seat: RosterSeat, policy: ComplexityPolicy) -> bool:
 
 def _cheap_identity(seat: RosterSeat, policy: ComplexityPolicy) -> Optional[CheapModelIdentity]:
     """The `policy.cheap_models` entry matching *seat*'s exact `(backend, model)` pair, if any."""
-    backend = "native" if seat.kind == "native" else (seat.backend or "")
-    return next((cm for cm in policy.cheap_models if (cm.backend, cm.model) == (backend, seat.model or "")), None)
+    identity = _seat_identity(seat)
+    return next((cm for cm in policy.cheap_models if (cm.backend, cm.model) == identity), None)
 
 
 def _ceiling(identity: CheapModelIdentity, policy: ComplexityPolicy) -> int:
@@ -505,13 +510,7 @@ def eligible_seats(
             out.append(seat)
         return out
 
-    strong_keys = {(sm.backend, sm.model) for sm in policy.strong_models}
-    out: List[RosterSeat] = []
-    for seat in seats:
-        backend = "native" if seat.kind == "native" else (seat.backend or "")
-        if (backend, seat.model or "") in strong_keys:
-            out.append(seat)
-    return out
+    return [seat for seat in seats if is_strong_seat(seat, policy)]
 
 
 def available_seats(roster: RosterConfig, results: List[SeatProbeResult]) -> List[RosterSeat]:

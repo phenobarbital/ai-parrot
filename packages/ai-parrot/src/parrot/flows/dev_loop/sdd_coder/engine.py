@@ -799,6 +799,10 @@ class SddCoderEngine:
         self._recovery = RecoveryStore(durable_root)
         # attempt_uid -> what `capture_attempt` needs to inspect that attempt later.
         self._recovery_meta: Dict[str, Dict[str, str]] = {}
+        # Holds adopted after a restart with no snapshot yet. Nothing shows their agent stopped, so only the
+        # owner's explicit review request captures (or releases) them.
+        self._uncaptured_adopted: Set[str] = set()
+        self._adoption_locks: Dict[str, asyncio.Lock] = {}
         self._resolution_locks: Dict[Tuple[str, str], asyncio.Lock] = {}
         if durable_root is not None:
             self._evidence_store = ExecutionEvidenceStore(durable_root)
@@ -885,15 +889,8 @@ class SddCoderEngine:
                 continue
             self._recovery_meta[uid] = entry
             if not rec.get("snapshot_digest"):
-                try:
-                    snapshot = await self.capture_attempt(uid)
-                except CoderFailure:
-                    self._recovery_meta.pop(uid, None)
-                    raise
-                if snapshot.empty and snapshot.complete:
-                    await self._recovery.release(uid)
-                    self._recovery_meta.pop(uid, None)
-        pending = sorted(await self._recovery.pending_attempts())
+                self._uncaptured_adopted.add(uid)
+        pending = sorted(await self._pending_attempts())
         return view.model_copy(update={"recovery_pending": pending}) if pending else view
 
     async def _begin_execution_core(
@@ -2104,6 +2101,8 @@ class SddCoderEngine:
             )
 
         attempt_no = int(identity.get("attempt", 1))
+        # The cap counts launches; the branch attempt number only names the next branch.
+        launches = int(identity.get("dispatch_ordinal") or attempt_no)
         failed_label = str(identity.get("seat_label", ""))
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
         planned = next((task for chunk in plan.chunks for task in chunk.tasks if task.task_id == task_id), None)
@@ -2156,9 +2155,9 @@ class SddCoderEngine:
                 snapshot_digest=snapshot_digest,
             )
 
-        ladder = bool(self.roster.complexity.cheap_models and assessment.classification == "standard")
+        ladder = bool(self._policy(execution_id).cheap_models and assessment.classification == "standard")
         max_launches = 3 if ladder else 2
-        if attempt_no >= max_launches:
+        if launches >= max_launches:
             return failed(f"retry budget exhausted: {max_launches} launches already spent")
 
         failed_seat = next((seat for seat in pool.seats if seat.label == failed_label), None)
@@ -2169,7 +2168,7 @@ class SddCoderEngine:
         if mcp is None:
             native = await self._select_native_retry_seat(pool, tried, eligible_labels=labels)
         if mcp is None and native is None and ladder and failed_seat is not None:
-            if self._retry_stage_of(failed_seat) == "cheap":
+            if self._retry_stage_of(failed_seat, self._policy(execution_id)) == "cheap":
                 # Plain capacity is busy or missing: skip to strong, as the MCP ladder does.
                 strong = self._stage_labels(pool.seats, "strong")
                 if await self._select_retry_seat(pool, failed_label, tried, eligible_labels=strong, wait=False):
@@ -2188,7 +2187,7 @@ class SddCoderEngine:
             )
             self._native_settled.pop(reservation_key, None)
             effort = resolve_native_effort(
-                native, assessment.classification, self.roster.complexity.strong_models, logger=self.logger
+                native, assessment.classification, self._policy(execution_id).strong_models, logger=self.logger
             )
             if effort is not None:
                 prep = prep.model_copy(update={"effort": effort})
@@ -2203,7 +2202,11 @@ class SddCoderEngine:
             )
 
         fallback: Set[str] = set()
-        if ladder and failed_seat is not None and self._retry_stage_of(failed_seat) == "cheap":
+        if (
+            ladder
+            and failed_seat is not None
+            and self._retry_stage_of(failed_seat, self._policy(execution_id)) == "cheap"
+        ):
             fallback = self._stage_labels(pool.seats, "strong")
         if not any(
             seat.kind == "mcp" and seat.label not in tried and (labels is None or seat.label in labels | fallback)
@@ -2477,7 +2480,7 @@ class SddCoderEngine:
                     execution_id=execution_id,
                     pool_generation=pool_generation,
                     suspension_summary=suspension_summary,
-                    recovery_pending=sorted(await self._recovery.pending_attempts()),
+                    recovery_pending=sorted(await self._pending_attempts()),
                 )
             seats = pool.seats
             probe_results = [
@@ -2544,13 +2547,13 @@ class SddCoderEngine:
                 # Compute routing band for this assessment (FEAT-1047)
                 band: Literal["trivial", "cheap_eligible", "plain_only"] | None = None
                 try:
-                    band = routing_band(assessment, self.roster.complexity)
+                    band = routing_band(assessment, self._policy(execution_id))
                 except ValueError:
                     band = None  # Inconsistent evidence fails closed
                 task_bands[task_ref.id] = band
 
                 # Determine eligible seats based on complexity classification
-                eligible = eligible_seats(assessment, seats, self.roster.complexity)
+                eligible = eligible_seats(assessment, seats, self._policy(execution_id))
                 # The assigner holds only admissible seats: a task must never be handed a label it cannot place.
                 # A reviewed repair/redispatch is placed on its own route, whatever seat kind that is.
                 allowed = {seat.label for seat in eligible}
@@ -2578,7 +2581,7 @@ class SddCoderEngine:
                         cheap_labels = {
                             seat.label
                             for seat in eligible
-                            if seat.label in labels and is_cheap_seat(seat, self.roster.complexity)
+                            if seat.label in labels and is_cheap_seat(seat, self._policy(execution_id))
                         }
                         if cheap_labels:
                             preferred_labels[task_ref.id] = cheap_labels
@@ -2618,7 +2621,7 @@ class SddCoderEngine:
                                 "required_models": (
                                     []
                                     if assessment.classification == "standard"
-                                    else [sm.canonical_model for sm in self.roster.complexity.strong_models]
+                                    else [sm.canonical_model for sm in self._policy(execution_id).strong_models]
                                 ),
                             },
                         )
@@ -2680,7 +2683,7 @@ class SddCoderEngine:
             execution_id=execution_id or "",
             pool_generation=pool_generation,
             suspension_summary=suspension_summary,
-            recovery_pending=sorted(await self._recovery.pending_attempts()),
+            recovery_pending=sorted(await self._pending_attempts()),
         )
         # Cache the computed plan, keyed by feature_id (and execution_id when present).
         # For execution pools, also store against execution_id for private cache.
@@ -2976,7 +2979,7 @@ class SddCoderEngine:
         is an escalation too, but only a strong ``target_seat`` authorizes strong
         effort -- the ``escalated_from`` label alone never does.
         """
-        policy = self.roster.complexity
+        policy = self._policy(execution_id)
         if is_strong_seat(seat, policy):
             return False
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
@@ -2986,10 +2989,25 @@ class SddCoderEngine:
         if not policy.cheap_models:
             return bool(policy.strong_models)
         if target_seat is not None:
-            return self._retry_stage_of(target_seat) != self._retry_stage_of(seat)
-        return self._stage_transition(seat) is not None
+            return self._retry_stage_of(target_seat, self._policy(execution_id)) != self._retry_stage_of(
+                seat, self._policy(execution_id)
+            )
+        return self._stage_transition(seat, self._policy(execution_id)) is not None
 
-    def _strong_effort_authorized(self, seat: RosterSeat, assessment: Optional[ComplexityAssessment]) -> bool:
+    def _next_dispatch_ordinal(self, execution_id: Optional[str], task_id: str) -> int:
+        """Count one more launch of *task_id* in the execution and return its ordinal."""
+        key = (execution_id or "", task_id)
+        self._dispatch_ordinals[key] = self._dispatch_ordinals.get(key, 0) + 1
+        return self._dispatch_ordinals[key]
+
+    def _policy(self, execution_id: Optional[str]) -> ComplexityPolicy:
+        """The policy bound to the execution, or the roster's when there is no execution."""
+        pool = self._executions.get(execution_id) if execution_id else None
+        return pool.complexity if pool is not None else self.roster.complexity
+
+    def _strong_effort_authorized(
+        self, seat: RosterSeat, assessment: Optional[ComplexityAssessment], execution_id: Optional[str] = None
+    ) -> bool:
         """Whether *seat* may resolve strong-model effort (FEAT-1047).
 
         A complex/unknown task always targets strong seats. A standard task may only
@@ -2997,7 +3015,7 @@ class SddCoderEngine:
         """
         if assessment is not None and assessment.classification in ("complex", "unknown"):
             return True
-        return is_strong_seat(seat, self.roster.complexity)
+        return is_strong_seat(seat, self._policy(execution_id))
 
     async def _reviewed_escalation(
         self,
@@ -3013,7 +3031,7 @@ class SddCoderEngine:
         Covers a `redispatch` from a plain seat, and a `repair` or `redispatch` of an attempt held on a strong
         seat (already an escalation): without the latter the accepted decision could never be dispatched.
         """
-        policy = self.roster.complexity
+        policy = self._policy(execution_id)
         if not policy.strong_models or not is_strong_seat(seat, policy):
             return ""
         seed = await self._reviewed_seed(ctx, task, execution_id)
@@ -3264,7 +3282,7 @@ class SddCoderEngine:
                 )
             model = seat.model
         else:
-            if is_strong_seat(seat, self.roster.complexity):
+            if is_strong_seat(seat, self._policy(execution_id)):
                 raise CoderFailure(
                     "standard_seat_unavailable",
                     f"native seat {seat.label!r} is a strong seat and cannot serve standard task {task_id}",
@@ -3318,7 +3336,7 @@ class SddCoderEngine:
             self._validation_reds.pop((execution_id or "", task_id), None)
             prep = prep.model_copy(update={"validation_verdict": verdict})
         effort = resolve_native_effort(
-            seat, assessment.classification, self.roster.complexity.strong_models, logger=self.logger
+            seat, assessment.classification, self._policy(execution_id).strong_models, logger=self.logger
         )
         if effort is not None:
             self.logger.info("native seat %r: Agent effort=%s for %s", seat.label, effort, task_id)
@@ -4215,6 +4233,12 @@ class SddCoderEngine:
                 "recovery_capture_failed", f"attempt {attempt_uid} is not held by this engine", attempt_uid=attempt_uid
             )
         try:
+            if await asyncio.to_thread(os.path.isdir, meta["path"]):
+                _rc, current, _err = await _git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=meta["path"])
+                if current.strip() != meta["branch"]:
+                    raise RecoveryCaptureError(
+                        f"{meta['path']} is on {current.strip() or 'a detached HEAD'}, not on {meta['branch']}"
+                    )
             _rc, fork, err = await _git(
                 "merge-base", meta["feature_branch"], meta["branch"], cwd=meta["feature_worktree"]
             )
@@ -4266,13 +4290,11 @@ class SddCoderEngine:
             except CoderFailure:
                 return "capture_failed", ""
         try:
-            snapshot = await self.capture_attempt(attempt_uid)
+            snapshot = await self._capture_or_release(attempt_uid)
         except CoderFailure as exc:
             self.logger.warning("recovery capture failed for %s (%s): %s", task.task_id, attempt_uid, exc.message)
             return "capture_failed", ""
         if snapshot.empty and snapshot.complete:
-            await self._recovery.release(attempt_uid)
-            self._recovery_meta.pop(attempt_uid, None)
             return "empty", ""
         return ("captured" if snapshot.complete else "capture_failed"), snapshot.digest
 
@@ -4659,7 +4681,65 @@ class SddCoderEngine:
 
     async def _pending_uids(self, task_id: str) -> List[str]:
         """Attempts of *task_id* still awaiting review or transfer, sorted."""
-        return sorted(u for u, t in (await self._recovery.pending_attempts()).items() if t == task_id)
+        return sorted(u for u, t in (await self._pending_attempts()).items() if t == task_id)
+
+    async def _pending_attempts(self) -> Dict[str, str]:
+        """``attempt_uid -> task_id`` of held attempts awaiting review, including restart-adopted ones."""
+        pending = await self._recovery.pending_attempts()
+        for uid in list(self._uncaptured_adopted):
+            meta = self._recovery_meta.get(uid)
+            if meta is None:
+                self._uncaptured_adopted.discard(uid)
+            else:
+                pending.setdefault(uid, meta["task_id"])
+        return pending
+
+    async def _capture_or_release(self, attempt_uid: str) -> RecoverySnapshot:
+        """Snapshot a held attempt and release the hold when it verifiably holds nothing."""
+        snapshot = await self.capture_attempt(attempt_uid)
+        if snapshot.empty and snapshot.complete:
+            await self._recovery.release(attempt_uid)
+            self._recovery_meta.pop(attempt_uid, None)
+        return snapshot
+
+    async def _capture_adopted(self, attempt_uid: str) -> bool:
+        """Capture a restart-adopted hold on the owner's request; ``False`` when it was released as empty.
+
+        A deleted sub-worktree is restored from its branch when the branch has commits of its own, and
+        released when it has none (or is gone): there is then nothing left to review.
+
+        Raises:
+            CoderFailure: ``recovery_capture_failed``; the hold stays and the request can be repeated.
+        """
+        async with self._adoption_locks.setdefault(attempt_uid, asyncio.Lock()):
+            if attempt_uid not in self._uncaptured_adopted:
+                return attempt_uid in self._recovery_meta
+            meta = self._recovery_meta[attempt_uid]
+            if not await asyncio.to_thread(os.path.isdir, meta["path"]) and not await self._restore_attempt(meta):
+                await self._recovery.release(attempt_uid)
+                self._recovery_meta.pop(attempt_uid, None)
+            else:
+                await self._capture_or_release(attempt_uid)
+            self._uncaptured_adopted.discard(attempt_uid)
+            return attempt_uid in self._recovery_meta
+
+    async def _restore_attempt(self, meta: Dict[str, str]) -> bool:
+        """Re-create a deleted sub-worktree from its branch; ``False`` when the branch holds no own commit."""
+        cwd = meta["feature_worktree"]
+        rc, _out, _err = await _git("rev-parse", "--verify", "--quiet", f"refs/heads/{meta['branch']}", cwd=cwd)
+        if rc != 0:
+            return False
+        rc, count, err = await _git("rev-list", "--count", f"{meta['feature_branch']}..{meta['branch']}", cwd=cwd)
+        if rc == 0 and count.strip() == "0":
+            return False
+        if rc == 0:
+            await _git("worktree", "prune", cwd=cwd)
+            rc, _out, err = await _git("worktree", "add", meta["path"], meta["branch"], cwd=cwd)
+        if rc != 0:
+            raise CoderFailure(
+                "recovery_capture_failed", f"cannot restore the sub-worktree of {meta['branch']}: {err.strip()[:200]}"
+            )
+        return True
 
     async def _require_no_pending_recovery(self, task_id: str) -> None:
         """Block a replacement attempt while an earlier attempt of *task_id* awaits review or transfer.
@@ -4684,7 +4764,7 @@ class SddCoderEngine:
         """Authorize one recovery review call: owned execution, known task, held attempt of that task."""
         ctx = await self._resolve_feature(feature, worktree)
         self._require_execution_owns(ctx, execution_id)
-        pending = await self._recovery.pending_attempts()
+        pending = await self._pending_attempts()
         if pending.get(attempt_uid) != task_id:
             raise CoderFailure(
                 "recovery_scope_mismatch",
@@ -4692,6 +4772,13 @@ class SddCoderEngine:
                 attempt_uid=attempt_uid,
             )
         meta = self._recovery_meta.get(attempt_uid, {})
+        if attempt_uid in self._uncaptured_adopted and meta.get("execution_id") == execution_id:
+            if not await self._capture_adopted(attempt_uid):
+                raise CoderFailure(
+                    "recovery_scope_mismatch",
+                    f"attempt {attempt_uid} held nothing to review; its hold was released",
+                    attempt_uid=attempt_uid,
+                )
         declared: Set[str] = set()
         task_file = meta.get("task_file", "")
         if task_file:
@@ -4897,7 +4984,7 @@ class SddCoderEngine:
         # The planned seat is busy: recompute current eligibility from the CURRENT
         # assessment (never the stale preference) and try free capacity without waiting.
         assessment = await self._assessment_for(ctx, task, task.task_file, execution_id=execution_id)
-        eligible = eligible_seats(assessment, pool.seats, self.roster.complexity)
+        eligible = eligible_seats(assessment, pool.seats, self._policy(execution_id))
         eligible_labels = {candidate.label for candidate in eligible}
         if seat.label not in eligible_labels:
             # The planned seat itself is no longer eligible for the current assessment
@@ -4946,14 +5033,14 @@ class SddCoderEngine:
         Repairs and reviewed decisions stay on their own seat. The caller re-plans the task so the
         worker issues the matching preparation or job; a native seat never runs in the MCP dispatcher.
         """
-        if not self.roster.complexity.cheap_models or not pool.is_busy(seat):
+        if not self._policy(execution_id).cheap_models or not pool.is_busy(seat):
             return None
         if (execution_id or "", task.task_id) in self._validation_reds:
             return None
         if await self._reviewed_seed(ctx, task, execution_id):
             return None
         assessment = await self._assessment_for(ctx, task, task.task_file, execution_id=execution_id)
-        labels = {s.label for s in eligible_seats(assessment, pool.seats, self.roster.complexity)}
+        labels = {s.label for s in eligible_seats(assessment, pool.seats, self._policy(execution_id))}
         return await pool.select_free_seat(
             kind="mcp" if seat.kind == "native" else "native",
             tried_seats=set(taken),
@@ -5541,11 +5628,11 @@ class SddCoderEngine:
         band: Any = None
         if assessment is not None:
             try:
-                band = routing_band(assessment, self.roster.complexity)
+                band = routing_band(assessment, self._policy(execution_id))
             except ValueError:
                 # Fail closed on inconsistent scored evidence: no band, never a guess.
                 band = None
-        seat_tier = self._retry_stage_of(seat)
+        seat_tier = self._retry_stage_of(seat, self._policy(execution_id))
         manager = self._manager_for(ctx, task.task_id, attempt, execution_id)
         # `_branch_for`/`_path_for` derive from the SAME `_worker_id` passed to
         # `manager.create()` below (spec: "centralize derived names; remove
@@ -5620,9 +5707,7 @@ class SddCoderEngine:
         # FEAT-1047: actual launch — allocate the one-based dispatch ordinal for
         # this (execution, task) and bind the score snapshot to the attempt_uid
         # before any terminal path (success, failure or cancellation) can write.
-        ordinal_key = (execution_id or "", task.task_id)
-        dispatch_ordinal = self._dispatch_ordinals.get(ordinal_key, 0) + 1
-        self._dispatch_ordinals[ordinal_key] = dispatch_ordinal
+        dispatch_ordinal = self._next_dispatch_ordinal(execution_id, task.task_id)
         self._attempt_score_snapshots[attempt_uid] = (
             band,
             assessment.classification if assessment is not None else None,
@@ -5673,7 +5758,7 @@ class SddCoderEngine:
                 # this defends against a plan/seat mismatch, not against re-probing.
                 # FEAT-1047: the plan/assessment were snapshotted before admission; reuse them here.
                 if assessment is not None and assessment.classification in ("complex", "unknown"):
-                    strong_keys = {(sm.backend, sm.model) for sm in self.roster.complexity.strong_models}
+                    strong_keys = {(sm.backend, sm.model) for sm in self._policy(execution_id).strong_models}
                     if (seat.backend, seat.model or "") not in strong_keys:
                         raise CoderFailure(
                             "complex_model_unavailable",
@@ -5692,7 +5777,7 @@ class SddCoderEngine:
                     assessment is not None
                     and assessment.classification == "standard"
                     and not strong_escalation
-                    and is_strong_seat(seat, self.roster.complexity)
+                    and is_strong_seat(seat, self._policy(execution_id))
                 ):
                     raise CoderFailure(
                         "standard_seat_unavailable",
@@ -5731,7 +5816,7 @@ class SddCoderEngine:
                 effort, effort_source = resolve_seat_effort_with_source(
                     seat,
                     "complex" if strong_escalation else (assessment.classification if assessment is not None else None),
-                    self.roster.complexity.strong_models,
+                    self._policy(execution_id).strong_models,
                 )
                 profile = apply_effort_to_profile(
                     profile, seat.backend or "", effort, seat_label=seat.label, logger=self.logger
@@ -5842,7 +5927,7 @@ class SddCoderEngine:
             # attempt into an error, so `_run_task` never consolidates it.
             if not error and assessment is not None and assessment.classification in ("complex", "unknown"):
                 reported_model = record.resolved_model or seat.model or ""
-                strong_keys = {(sm.backend, sm.model) for sm in self.roster.complexity.strong_models}
+                strong_keys = {(sm.backend, sm.model) for sm in self._policy(execution_id).strong_models}
                 if (seat.backend, reported_model) not in strong_keys:
                     error = (
                         f"complex_model_unavailable: reported model {reported_model!r} is not an allowed "
@@ -6129,9 +6214,7 @@ class SddCoderEngine:
         """
         if attempt_uid in self._native_identities:
             return
-        ordinal_key = (execution_id or "", task.task_id)
-        ordinal = self._dispatch_ordinals.get(ordinal_key, 0) + 1
-        self._dispatch_ordinals[ordinal_key] = ordinal
+        ordinal = self._next_dispatch_ordinal(execution_id, task.task_id)
         effective = seat.model_copy(update={"model": model})
         identity: Dict[str, Any] = {
             "task_id": task.task_id,
@@ -6141,7 +6224,7 @@ class SddCoderEngine:
             "model": model,
             "reserved_at": datetime.now(timezone.utc).isoformat(),
             "dispatch_ordinal": ordinal,
-            "seat_tier": self._retry_stage_of(effective),
+            "seat_tier": self._retry_stage_of(effective, self._policy(execution_id)),
         }
         self._native_identities[attempt_uid] = identity
         try:
@@ -6155,7 +6238,7 @@ class SddCoderEngine:
                 total_points=assessment.total_points,
                 component_points=dict(assessment.component_points),
             )
-            identity["routing_band"] = routing_band(assessment, self.roster.complexity)
+            identity["routing_band"] = routing_band(assessment, self._policy(execution_id))
         except Exception:  # noqa: BLE001 -- scoring telemetry must never break prepare_native
             self.logger.warning("native score snapshot unavailable for %s", task.task_id, exc_info=True)
 
@@ -6619,7 +6702,9 @@ class SddCoderEngine:
         plan = await self._cached_plan(ctx.feature, ctx.worktree, ctx, execution_id=execution_id)
         assessment = plan.assessments.get(task.task_id)
         ladder = (
-            self.roster.complexity.cheap_models and assessment is not None and assessment.classification == "standard"
+            self._policy(execution_id).cheap_models
+            and assessment is not None
+            and assessment.classification == "standard"
         )
         max_launches = 3 if ladder else 2
 
@@ -6632,7 +6717,7 @@ class SddCoderEngine:
             execution_id=execution_id,
             pool=pool,
             escalated_from=resume.escalated_from if resume else "",
-            strong_escalation=resume is not None and self._strong_effort_authorized(seat, assessment),
+            strong_escalation=resume is not None and self._strong_effort_authorized(seat, assessment, execution_id),
             attempts_log=attempts,
         )
         self._log_attempt(attempts, rec)
@@ -6778,7 +6863,7 @@ class SddCoderEngine:
                 tried_seats,
                 eligible_labels=eligible_labels,
                 # Only the last rung may wait for a busy seat.
-                wait=not ladder or self._retry_stage_of(seat) == "plain",
+                wait=not ladder or self._retry_stage_of(seat, self._policy(execution_id)) == "plain",
             )
             # A cheap failure with plain capacity busy skips to strong rather than giving up.
             if (
@@ -6786,7 +6871,7 @@ class SddCoderEngine:
                 and ladder
                 and pool is not None
                 and eligible_labels
-                and self._retry_stage_of(seat) == "cheap"
+                and self._retry_stage_of(seat, self._policy(execution_id)) == "cheap"
             ):
                 if await self._select_native_retry_seat(pool, tried_seats, eligible_labels=eligible_labels) is None:
                     retry = await self._select_retry_seat(
@@ -6898,7 +6983,7 @@ class SddCoderEngine:
                 # available, `rec` — still attempt 1 — falls through to the
                 # single emission below instead, avoiding a double-emit.)
                 escalating = await self._escalates(ctx, task, seat, execution_id=execution_id, target_seat=retry)
-                strong_escalation = self._strong_effort_authorized(retry, assessment)
+                strong_escalation = self._strong_effort_authorized(retry, assessment, execution_id)
                 if fidelity_result is not None:
                     rec = rec.model_copy(update={"error": err})
                     attempts[-1] = rec

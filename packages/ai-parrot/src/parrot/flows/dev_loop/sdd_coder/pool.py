@@ -235,8 +235,8 @@ class ExecutionPool:
 
     @property
     def complexity(self) -> ComplexityPolicy:
-        """The complexity policy snapshotted for this execution."""
-        return self._complexity
+        """A copy of the complexity policy snapshotted for this execution."""
+        return self._complexity.model_copy(deep=True)
 
     @property
     def persistence_degraded(self) -> bool:

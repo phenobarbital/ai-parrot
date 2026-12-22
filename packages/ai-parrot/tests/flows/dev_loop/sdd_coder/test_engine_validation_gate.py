@@ -529,7 +529,7 @@ async def test_gate_unavailable_never_suspends(git_sandbox_feature):
     assert not suspend_calls
 
 
-async def test_run_chunk_refuses_unavailable_pytest_before_dispatch(git_sandbox_feature):
+async def test_run_chunk_refuses_unavailable_pytest_before_dispatch(git_sandbox_feature: tuple) -> None:
     """A declared pytest command with no launcher creates no job, attempt, or worktree."""
     worktree, _feature_branch, base_path, _ix = git_sandbox_feature
     supervisor = _PreflightSupervisor(
@@ -557,7 +557,7 @@ async def test_run_chunk_refuses_unavailable_pytest_before_dispatch(git_sandbox_
     assert not _calls(builder)
 
 
-async def test_prepare_native_refuses_unavailable_pytest_before_reservation(git_sandbox_feature):
+async def test_prepare_native_refuses_unavailable_pytest_before_reservation(git_sandbox_feature: tuple) -> None:
     """Native preflight runs before a reservation or sub-worktree is allocated."""
     worktree, _feature_branch, base_path, _ix = git_sandbox_feature
     roster = RosterConfig(
@@ -585,7 +585,7 @@ async def test_prepare_native_refuses_unavailable_pytest_before_reservation(git_
     assert not engine._executions[EXECUTION_ID].snapshot().admitted_attempts
 
 
-async def test_preflight_skips_non_pytest_tasks_and_calls_without_execution(git_sandbox_feature):
+async def test_preflight_skips_non_pytest_tasks_and_calls_without_execution(git_sandbox_feature: tuple) -> None:
     """Only execution-scoped tasks that declare pytest probe the launcher."""
     worktree, _feature_branch, base_path, _ix = git_sandbox_feature
     supervisor = _PreflightSupervisor(declares_pytest=False, launcher=None, diagnostic="must not be used")
@@ -616,7 +616,7 @@ class _PytestEnvironmentErrorSupervisor(FakeSupervisor):
         return ValidationVerdict(schema=1, status="passed", tier="task", runners=(), failures=())
 
 
-async def test_pytest_environment_error_is_terminal_then_same_attempt_can_rerun(git_sandbox_feature):
+async def test_pytest_environment_error_is_terminal_then_same_attempt_can_rerun(git_sandbox_feature: tuple) -> None:
     """Infrastructure failure keeps the delivery and a repaired host validates it under a new request id."""
     worktree, _feature_branch, base_path, _ix = git_sandbox_feature
     builder = _recording_builder()
@@ -624,7 +624,7 @@ async def test_pytest_environment_error_is_terminal_then_same_attempt_can_rerun(
     engine = _engine(base_path, builder, supervisor, repair=True)
     suspend_calls: list[dict] = []
 
-    async def _suspend(**kwargs):
+    async def _suspend(**kwargs: object) -> None:
         suspend_calls.append(kwargs)
 
     engine._classify_and_suspend = _suspend  # type: ignore[method-assign]

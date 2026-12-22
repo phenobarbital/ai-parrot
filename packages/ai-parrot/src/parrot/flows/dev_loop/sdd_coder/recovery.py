@@ -1019,12 +1019,11 @@ class RecoveryStore:
         if returned:
             stored = self._read_json(attempt_dir / "decision.json") or {}
             if stored.get("payload_digest") == returned:
-                # FEAT-1055: finish a return that stopped after re-holding. decision.json only -- review.json now
-                # holds the reviewer's fresh report at the new revision.
-                with contextlib.suppress(FileNotFoundError):
-                    os.replace(attempt_dir / "seeded.json", attempt_dir / f"seeded-{returned}.json")
-                with contextlib.suppress(OSError):
-                    os.unlink(attempt_dir / "decision.json")
+                # FEAT-1055: finish a return that stopped after re-holding. review.json is kept -- it now holds
+                # the reviewer's fresh report at the new revision.
+                self._void_receipt_sync(
+                    attempt_dir, stored, "recovery_reheld", "finished an interrupted return", ("decision.json",)
+                )
 
         prior = _existing()
         if prior is not None:
@@ -1240,8 +1239,18 @@ class RecoveryStore:
                 "recovery_conflict", "this decision and cause do not identify an eligible unspent handoff"
             )
         digest = str(hold.get("snapshot_digest") or "")
-        if not digest or not (self.snapshot_dir(attempt_uid, digest) / "manifest.json").is_file():
-            raise RecoveryReviewError("recovery_stale", f"the reviewed snapshot of attempt {attempt_uid} is gone")
+        try:
+            if not digest:
+                raise RecoveryCaptureError("no snapshot digest")
+            snapshot_path = self.snapshot_dir(attempt_uid, digest)
+            snapshot = RecoverySnapshot.model_validate_json((snapshot_path / "manifest.json").read_bytes())
+            if snapshot.digest != digest or _snapshot_digest(snapshot) != digest:
+                raise RecoveryCaptureError("manifest digest mismatch")
+            self._verify_sync(snapshot_path, snapshot)
+        except (OSError, ValueError, RecoveryCaptureError) as exc:
+            raise RecoveryReviewError(
+                "recovery_stale", f"the reviewed snapshot of attempt {attempt_uid} is gone or damaged: {exc}"
+            ) from exc
         payload_digest = str(receipt.get("payload_digest", ""))
         record = dict(hold, state="held", revision=int(hold.get("revision", 1)) + 1, returned_digest=payload_digest)
         self._write_hold_sync(attempt_uid, record)  # (1) commit point: reviewable from here on
@@ -1262,7 +1271,13 @@ class RecoveryStore:
             self.logger.warning("attempt %s returned to review; voiding its receipt failed", attempt_uid, exc_info=True)
 
     @staticmethod
-    def _void_receipt_sync(directory: Path, receipt: Dict[str, Any], code: str, cause: str) -> None:
+    def _void_receipt_sync(
+        directory: Path,
+        receipt: Dict[str, Any],
+        code: str,
+        cause: str,
+        stale_names: Sequence[str] = ("decision.json", "review.json"),
+    ) -> None:
         """Steps 2 and 3 of a return to review: record the voided receipt, then unlink decision/review receipts.
 
         The candidate directory and ``review-<digest>.json`` stay, exactly as after a refused transfer.
@@ -1274,7 +1289,8 @@ class RecoveryStore:
             "cause": cause[:1000],
             "returned_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
-        _atomic_write(directory / f"returned-{payload_digest}.json", _canonical(returned))
+        if not (directory / f"returned-{payload_digest}.json").exists():  # keep the first recorded cause
+            _atomic_write(directory / f"returned-{payload_digest}.json", _canonical(returned))
         transfer = {
             "state": "returned",
             "code": code,
@@ -1285,7 +1301,7 @@ class RecoveryStore:
         # A later decision of this attempt must not look spent because an earlier one was seeded.
         with contextlib.suppress(FileNotFoundError):
             os.replace(directory / "seeded.json", directory / f"seeded-{payload_digest}.json")
-        for stale in ("decision.json", "review.json"):
+        for stale in stale_names:
             with contextlib.suppress(OSError):
                 os.unlink(directory / stale)
 
