@@ -1829,9 +1829,8 @@ class SddCoderEngine:
             wait_s = max(1, timeout_s - _GATE_WAIT_MARGIN_S)
             verdict = await self._validation_supervisor.wait_verdict(execution_id, registration.handle, wait_s)
             if self._runner_environment_error(verdict):
+                # Never reset: the base request id stays bound to the blocked verdict the supervisor replays.
                 self._gate_env_reruns[attempt_uid] = rerun + 1
-            else:
-                self._gate_env_reruns.pop(attempt_uid, None)
             return verdict
         except asyncio.TimeoutError as exc:
             status, note = "timed_out", str(exc) or f"gate exceeded {timeout_s}s"

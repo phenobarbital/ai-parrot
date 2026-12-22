@@ -648,7 +648,8 @@ async def test_pytest_environment_error_is_terminal_then_same_attempt_can_rerun(
     first_request = supervisor.starts[0]["request_id"]
     second_request = supervisor.starts[1]["request_id"]
     assert second_request == f"{first_request}-r1"
-    assert not engine._gate_env_reruns
+    # Kept, so a later gate run on this HEAD cannot fall back to the id bound to the blocked verdict.
+    assert engine._gate_env_reruns == {failed.attempts[0].attempt_uid: 1}
 
 
 class _VitestEnvironmentErrorSupervisor(FakeSupervisor):
