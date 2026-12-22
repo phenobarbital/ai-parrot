@@ -108,10 +108,18 @@
 
     // Same-origin cookie sessions need nothing more. Otherwise a trusted host script, loaded before this one,
     // defines window.agentTalkHostAuth with ONE of request(url, init) or getAccessToken().
-    // Never write credentials into this page.
+    // Never write credentials into this page. The API base is typed by a user, so host credentials are only
+    // attached to the origin the host trusts: its `origin` property, or this page's origin.
     const auth = window.agentTalkHostAuth;
-    if (auth && auth.request) options.request = (url, init) => auth.request(url, init);
-    else if (auth && auth.getAccessToken) options.getAccessToken = () => auth.getAccessToken();
+    let trusted = false;
+    try {
+      trusted = Boolean(auth) &&
+        new URL(options.apiBase, window.location.href).origin === (auth.origin || window.location.origin);
+    } catch {
+      // An invalid base is reported by create() below.
+    }
+    if (trusted && auth.request) options.request = (url, init) => auth.request(url, init);
+    else if (trusted && auth.getAccessToken) options.getAccessToken = () => auth.getAccessToken();
 
     try {
       widget = ParrotAgentTalk.create(options);

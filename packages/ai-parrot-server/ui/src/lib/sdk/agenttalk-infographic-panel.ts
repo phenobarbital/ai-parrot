@@ -191,7 +191,12 @@ export function attachInfographicPanel(
     return value as readonly InfographicWidget[];
   }
 
-  function refreshWidgets(): void {
+  /** Generate is offered only with a selection; an unreadable widget list keeps it enabled so a click reports why. */
+  function updateGenerate(): void {
+    generate.disabled = operation !== null || selectedIds.size === 0;
+  }
+
+  function refreshWidgets(selectNew = true): void {
     const widgets = readWidgets();
     detachHostControls();
     while (widgetList.children.length > 1) widgetList.lastElementChild?.remove();
@@ -201,7 +206,7 @@ export function attachInfographicPanel(
     for (const descriptor of widgets) {
       knownWidgets.set(descriptor.id, descriptor);
       const hadWidget = previous.has(descriptor.id);
-      const checked = descriptor.selectionControl?.checked ?? (hadWidget ? selectedIds.has(descriptor.id) : true);
+      const checked = descriptor.selectionControl?.checked ?? (hadWidget ? selectedIds.has(descriptor.id) : selectNew);
       if (checked) nextSelected.add(descriptor.id);
       const checkbox = node("input");
       checkbox.type = "checkbox";
@@ -214,6 +219,7 @@ export function attachInfographicPanel(
         if (descriptor.selectionControl !== undefined) descriptor.selectionControl.checked = selected;
         if (selected) selectedIds.add(descriptor.id);
         else selectedIds.delete(descriptor.id);
+        updateGenerate();
       };
       const onPanelChange = (): void => update(checkbox.checked);
       checkbox.addEventListener("change", onPanelChange);
@@ -227,6 +233,7 @@ export function attachInfographicPanel(
       }
     }
     selectedIds = nextSelected;
+    updateGenerate();
     if (widgets.length === 0) widgetList.append(node("p", "infographic-note", "No dashboard widgets are available."));
   }
 
@@ -264,7 +271,7 @@ export function attachInfographicPanel(
     if (owner === null || operation !== owner) return;
     clearTimeout(owner.timer);
     operation = null;
-    generate.disabled = false;
+    updateGenerate();
     cancel.hidden = true;
     integration.release();
   }
@@ -328,10 +335,16 @@ export function attachInfographicPanel(
 
   async function submit(): Promise<void> {
     if (operation !== null) return;
+    const chosen = Array.from(selectedIds);
     try {
-      refreshWidgets();
+      // A widget the user has not seen is never selected on their behalf.
+      refreshWidgets(false);
     } catch (error) {
       status.textContent = errorMessage(error, "Could not read dashboard widgets.");
+      return;
+    }
+    if (chosen.some((id) => !knownWidgets.has(id))) {
+      status.textContent = "The dashboard widgets changed. Review the selection and generate again.";
       return;
     }
     const widgets = Array.from(knownWidgets.values()).filter((item) => selectedIds.has(item.id));

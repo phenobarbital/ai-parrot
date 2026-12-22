@@ -222,6 +222,24 @@ describe("create and panel lifecycle", () => {
     );
   });
 
+  it("offers Generate only for a selection the user has seen", async () => {
+    let widgets = [{ id: "sales", title: "Sales" }];
+    const { widget, root, request } = mount({ infographic: { getWidgets: () => widgets } });
+    widget.openPanel("infographic");
+    const generate = buttonByText(root, "Generate Infographic");
+    const choice = root.querySelector<HTMLInputElement>(".infographic-widgets input") as HTMLInputElement;
+    choice.click();
+    expect(generate.disabled).toBe(true);
+    choice.click();
+    expect(generate.disabled).toBe(false);
+
+    widgets = [{ id: "payroll", title: "Payroll" }];
+    generate.click();
+    expect(root.querySelector(".infographic-status")?.textContent).toContain("widgets changed");
+    expect(generate.disabled).toBe(true);
+    expect(request.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
+  });
+
   it("closes only the preview on Escape", async () => {
     const reply = async () =>
       new Response(
@@ -498,7 +516,7 @@ describe("standalone infographic dashboard", () => {
   }
 
   /** Render the example's own markup and run its inline wiring against a deterministic host adapter. */
-  function loadDashboard() {
+  function loadDashboard(created: WidgetOptions[] = []) {
     const page = new DOMParser().parseFromString(dashboardHtml, "text/html");
     const scripts = Array.from(page.querySelectorAll("script"));
     expect(scripts.map((script) => script.getAttribute("src"))).toEqual(["/sdk/agenttalk/v1/agenttalk.js", null]);
@@ -525,6 +543,7 @@ describe("standalone infographic dashboard", () => {
     vi.stubGlobal("agentTalkHostAuth", { request });
     vi.stubGlobal("ParrotAgentTalk", {
       create: (options: WidgetOptions) => {
+        created.push(options);
         const widget = create(options);
         widgets.push(widget);
         hosts.push(Array.from(document.querySelectorAll<HTMLElement>("[data-agenttalk-host]")).at(-1) as HTMLElement);
@@ -537,6 +556,17 @@ describe("standalone infographic dashboard", () => {
     const control = (id: string) => document.getElementById(id) as HTMLInputElement;
     return { widget: widgets.at(-1) as AgentTalkWidget, root, request, control };
   }
+
+  it("gives host credentials only to the host's own API origin", () => {
+    const created: WidgetOptions[] = [];
+    const { control } = loadDashboard(created);
+    expect(created.at(-1)?.request).toBeTypeOf("function");
+    control("base").value = "https://elsewhere.example.com";
+    control("connect").click();
+    expect(created.at(-1)?.apiBase).toBe("https://elsewhere.example.com");
+    expect(created.at(-1)?.request).toBeUndefined();
+    expect(created.at(-1)?.getAccessToken).toBeUndefined();
+  });
 
   it("uses the current region, selected widgets and owner download", async () => {
     const { widget, root, request, control } = loadDashboard();

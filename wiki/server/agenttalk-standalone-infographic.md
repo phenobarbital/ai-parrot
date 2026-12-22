@@ -110,7 +110,8 @@ The panel uses the same three modes as the chat widget. The mode is chosen once 
 The SDK does not store tokens; it obtains one per request from the callback and passes it only to the configured origin. The
 `examples/agenttalk_infographic_dashboard.html` example reads an optional host script,
 `window.agentTalkHostAuth`, and passes it to the widget as one of the two modes above. It
-writes no credentials into the page. The SDK does not require the separate auth SDK; a host
+writes no credentials into the page. It attaches them only when the API base has the origin in
+`window.agentTalkHostAuth.origin` (by default the page origin), because the base is user input. The SDK does not require the separate auth SDK; a host
 can supply any credential source through either callback.
 
 The preview iframe never receives the bearer token. It loads a signed URL with no headers.
