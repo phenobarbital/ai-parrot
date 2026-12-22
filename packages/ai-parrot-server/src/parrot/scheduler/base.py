@@ -526,7 +526,7 @@ class SchedulerManager:
             await row.save()
             try:
                 await stamp_owner(conn, uuid.UUID(schedule_id), self._owner)
-            except RuntimeError:
+            except Exception:  # asyncdb raises driver errors too; never leave an unowned row behind
                 await row.delete()
                 raise
         try:

@@ -207,6 +207,30 @@ async def test_add_schedule_deletes_row_when_owner_stamp_fails(
         await manager.stop_headless(wait=False)
 
 
+async def test_add_schedule_deletes_row_when_driver_raises(
+    monkeypatch: pytest.MonkeyPatch, scheduler_namespace: str
+) -> None:
+    """A driver exception during the stamp rolls the row back too, not only a returned error."""
+    monkeypatch.setattr(base_module, "ServiceSchedule", _ServiceSchedule)
+    conn = _Connection()
+    conn.execute = AsyncMock(side_effect=ConnectionError("lost"))  # type: ignore[method-assign]
+    manager = SchedulerManager(registered_name=scheduler_namespace)
+    manager._owner = "ai-parrot"
+    await manager.start_headless(register_listeners=False)
+    manager._pool = _Pool(conn)
+    manager.register_target("service", _Service(), methods=["run"])
+    try:
+        with pytest.raises(ConnectionError, match="lost"):
+            await manager.add_schedule(
+                "service", "service", "interval", {"minutes": 5}, backend="db", method_name="run"
+            )
+        assert _ServiceSchedule.last is not None
+        assert _ServiceSchedule.last.deleted is True
+        assert manager.scheduler.get_jobs(jobstore="default") == []
+    finally:
+        await manager.stop_headless(wait=False)
+
+
 async def test_update_foreign_schedule_persists_without_local_job(
     monkeypatch: pytest.MonkeyPatch, scheduler_namespace: str
 ) -> None:
