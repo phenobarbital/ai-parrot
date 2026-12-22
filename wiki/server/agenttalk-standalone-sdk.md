@@ -106,9 +106,10 @@ Use the origin of the AI-Parrot server. For a same-origin page, a relative `src`
 | `agent` | `string` | required | Non-blank, at most 200 characters, no surrounding whitespace, no control characters. Sent as one URL path segment (`encodeURIComponent`). |
 | `apiBase` | `string` | required | An absolute URL. `https:` is allowed. `http:` is allowed only for `localhost`, `127.0.0.1`, `[::1]` or the page's own origin. No username, password, query or hash. A path prefix is kept (`https://host/prefix` calls `https://host/prefix/api/v1/agents/chat/{agent}`). |
 | `title` | `string` | `"AgentTalk"` | At most 120 characters. |
+| `subtitle` | `string` | none | At most 120 characters. Second, smaller header line, for example the report name. |
 | `placeholder` | `string` | `"Ask a question"` | At most 120 characters. |
-| `welcome` | `string` | none | At most 2000 characters. Shown as the first assistant message. |
-| `suggestions` | `string[]` | `[]` | At most 8 items, each at most 120 characters. Shown as chips. |
+| `welcome` | `string` | none | At most 2000 characters. Shown above the suggestions until the first question. |
+| `suggestions` | `string[]` | `[]` | At most 8 items, each at most 120 characters. Shown as full-width buttons. |
 | `getContext` | `() => {text: string} \| null` | none | Called on every `send()`. Non-blank `text` is appended to the query (see Context). |
 | `getAccessToken` | `() => Promise<string \| null>` | none | Bearer token source. Mutually exclusive with `request`. |
 | `request` | `(url: string, init: RequestInit) => Promise<Response>` | none | Host request adapter. Mutually exclusive with `getAccessToken`. |

@@ -211,6 +211,7 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 				retryRenewalAt = 0;
 				active = null;
 				current.deferred.resolve(next);
+				window.dispatchEvent(new Event("parrot-auth:signed-in"));
 			},
 		};
 		void (options.reauthenticate ? provider.reauthenticate(context) : provider.start(context)).catch(() => {
@@ -312,6 +313,10 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 			if (!sessionMethod) selected = initial;
 			return;
 		}
+		if (action.kind === "signIn") {
+			await standalone();
+			return;
+		}
 		if (action.kind === "signOut") {
 			await signOut();
 			return;
@@ -355,9 +360,10 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 		clearCredentials();
 		sessionMethod = null;
 		selected = initial;
-		await retire();
-		if (active || choice || parentEnabled()) return;
-		panel.render(selected === "basic" ? { kind: "password" } : { kind: "choose", methods: config.methods });
+		const retired = retire();
+		if (!parentEnabled()) panel.render({ kind: "signedOut" });
+		window.dispatchEvent(new Event("parrot-auth:signed-out"));
+		await retired;
 	}
 
 	return {

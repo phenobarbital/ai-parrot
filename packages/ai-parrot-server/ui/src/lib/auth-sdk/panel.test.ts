@@ -89,6 +89,11 @@ describe("Auth panel", () => {
     $<HTMLButtonElement>(".cancel-pw").click();
     expect(onAction).toHaveBeenLastCalledWith({ kind: "cancel" });
 
+    expect($(".chip-out").textContent).toBe("Sign In");
+    expect($(".chip-out").closest("[hidden]")).toBeNull();
+    $<HTMLButtonElement>(".chip-out").click();
+    expect(onAction).toHaveBeenLastCalledWith({ kind: "signIn" });
+
     panel.render({ kind: "choose", methods: ["basic"] });
     panel.render({ kind: "signedIn", message: "Signed in as jdoe" });
     expect($("[role=status]").textContent).toBe("Signed in as jdoe");

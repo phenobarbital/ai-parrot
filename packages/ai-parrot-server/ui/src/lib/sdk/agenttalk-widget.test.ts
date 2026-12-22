@@ -374,4 +374,18 @@ describe("review follow-ups", () => {
       if (!toolbar) expect((root.querySelector("#info-panel") as HTMLElement).hidden).toBe(true);
     }
   });
+
+  it("shows the reference header and starts over from its New chat button", async () => {
+    const { widget, root } = mount({ title: "Ask", subtitle: "Report", welcome: "Hi", suggestions: ["One"] });
+    const chat = root.querySelector(".chat-panel") as HTMLElement;
+    expect(chat.querySelector(".subtitle")?.textContent).toBe("Report");
+    expect(chat.querySelector('.send[aria-label="Send"] svg')).not.toBeNull();
+    expect(chat.classList.contains("is-empty")).toBe(true);
+    await widget.send("q");
+    expect(chat.classList.contains("is-empty")).toBe(false);
+    root.querySelector<HTMLButtonElement>('button[aria-label="New chat"]')?.click();
+    expect(chat.classList.contains("is-empty")).toBe(true);
+    expect(root.querySelector(".msg.user")).toBeNull();
+    expect(root.querySelector(".chip")?.textContent).toBe("One");
+  });
 });

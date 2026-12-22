@@ -25,7 +25,7 @@ const COPY = {
 		basic: "User name and password",
 		device: "Navigator device sign-in",
 		azure: "Microsoft Azure",
-		adfs: "AD FS",
+		adfs: "SSO Login",
 	} as Record<AuthMethod, string>,
 	username: "User name or email",
 	password: "Password",
@@ -194,6 +194,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 		target.addEventListener(type, listener as EventListener, { signal: lifecycle.signal });
 
 	let destroyed = false;
+	let signedIn = false;
 	let shownKind: AuthPanelState["kind"] | null = null;
 	let returnFocus: HTMLElement | null = null;
 	let challengeId: string | null = null;
@@ -249,9 +250,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 		clearSecrets();
 		clearPairing();
 		setStatus("", "error");
-		dom.dialog.hidden = true;
-		shownKind = null;
-		restoreFocus();
+		render({ kind: "signedOut" });
 		emit({ kind: "cancel" });
 	}
 
@@ -302,7 +301,7 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 	});
 	on(dom.chipOut, "click", () => {
 		dom.chipOut.disabled = true;
-		emit({ kind: "signOut" });
+		emit({ kind: signedIn ? "signOut" : "signIn" });
 	});
 
 	on<SubmitEvent>(dom.pw, "submit", (event) => {
@@ -412,8 +411,12 @@ export function mountAuthPanel(document: Document, onAction: (action: AuthPanelA
 		clearSecrets();
 		clearPairing();
 		enableAll();
-		if (state.kind === "signedIn") {
-			dom.chipText.textContent = state.message ?? COPY.signedIn;
+		if (state.kind === "signedIn" || state.kind === "signedOut") {
+			signedIn = state.kind === "signedIn";
+			dom.chipText.hidden = !signedIn;
+			dom.chipText.textContent = state.kind === "signedIn" ? state.message ?? COPY.signedIn : "";
+			dom.chipOut.textContent = signedIn ? COPY.signOut : "Sign In";
+			dom.chipOut.disabled = false;
 			dom.chip.hidden = false;
 			if (!dom.dialog.hidden) {
 				dom.dialog.hidden = true;

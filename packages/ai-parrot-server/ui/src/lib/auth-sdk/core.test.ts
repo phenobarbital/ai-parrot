@@ -201,6 +201,8 @@ describe("Auth core", () => {
 		expect(seams.panelRender).toHaveBeenLastCalledWith({ kind: "signedIn" });
 
 		await core.signOut();
+		expect(seams.panelRender).toHaveBeenLastCalledWith({ kind: "signedOut" });
+		seams.action?.({ kind: "signIn" });
 		const submit: AuthPanelAction = { kind: "password", username: "u", password: "p" };
 		seams.action?.(submit);
 		await Promise.resolve();

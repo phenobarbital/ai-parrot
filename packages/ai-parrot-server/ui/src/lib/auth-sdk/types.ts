@@ -106,7 +106,7 @@ export type AuthPanelAction =
 	| { kind: "select"; method: AuthMethod }
 	| { kind: "password"; username: string; password: string }
 	| { kind: "verify"; provider: string; code: string }
-	| { kind: "resend" | "cancel" | "signOut" | "newCode" };
+	| { kind: "resend" | "cancel" | "signIn" | "signOut" | "newCode" };
 
 /** `methods`, when it has more than one entry, lets the panel offer a switch to another sign-in method. */
 export type AuthPanelState =
@@ -115,6 +115,7 @@ export type AuthPanelState =
 	| { kind: "mfa"; challenge: MfaChallenge; message?: string; methods?: AuthMethod[] }
 	| { kind: "pair"; userCode: string; verificationUrl: string; expiresAt: number; message?: string; methods?: AuthMethod[] }
 	/** `canRetry` offers a new device code. */
+	| { kind: "signedOut" }
 	| { kind: "signedIn" | "waiting" | "error"; message?: string; methods?: AuthMethod[]; canRetry?: boolean };
 
 export interface AuthPanel {

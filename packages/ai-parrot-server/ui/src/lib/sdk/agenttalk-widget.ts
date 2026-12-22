@@ -45,6 +45,8 @@ export type WidgetOptions = {
   agent: string;
   apiBase: string;
   title?: string;
+  /** Second, smaller header line, for example the report name. */
+  subtitle?: string;
   placeholder?: string;
   welcome?: string;
   suggestions?: string[];
@@ -85,6 +87,10 @@ const COLOR_PATTERN = /^(?:#[0-9a-f]{3,8}|(?:rgb|hsl)a?\([\d\s.,%/+-]+\))$/i;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SPARKLE_PATH =
   "m19 1l-1.26 2.75L15 5l2.74 1.26L19 9l1.25-2.74L23 5l-2.75-1.25M9 4L6.5 9.5L1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5M19 15l-1.26 2.74L15 19l2.74 1.25L19 23l1.25-2.75L23 19l-2.75-1.26";
+const TRASH_PATH = "M4 7h16m-10 4v6m4-6v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3";
+const CHEVRON_PATH = "m9 6l6 6l-6 6";
+const SEND_PATH = "M12 19V5m-6 6l6-6l6 6";
+const DONE_MESSAGE = "Answer complete.";
 const WAIT_MESSAGE = "Wait for the current answer to finish, or press Stop.";
 const RETRY_NOTICE = "Retrying can duplicate a question the server may already have saved.";
 
@@ -165,6 +171,7 @@ type ResolvedConfig = {
   agent: string;
   apiBase: string;
   title: string;
+  subtitle: string | undefined;
   placeholder: string;
   welcome: string | undefined;
   suggestions: string[];
@@ -272,6 +279,7 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
     agent: options.agent,
     apiBase: options.apiBase,
     title: pickText(options.title, DEFAULT_TITLE, 120),
+    subtitle: options.subtitle === undefined ? undefined : pickText(options.subtitle, "", 120),
     placeholder: pickText(options.placeholder, DEFAULT_PLACEHOLDER, 120),
     welcome: options.welcome === undefined ? undefined : pickText(options.welcome, "", 2000),
     suggestions: [...suggestions],
@@ -316,13 +324,24 @@ function findNonce(): string | undefined {
 }
 
 function sparkleIcon(): Element {
+  return svgIcon(SPARKLE_PATH);
+}
+
+/** One 24x24 icon: filled, or drawn with a stroke of the given width. */
+function svgIcon(d: string, stroke?: number): Element {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", SPARKLE_PATH);
-  path.setAttribute("fill", "currentColor");
+  path.setAttribute("d", d);
+  path.setAttribute("fill", stroke === undefined ? "currentColor" : "none");
+  if (stroke !== undefined) {
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", String(stroke));
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+  }
   svg.append(path);
   return svg;
 }
@@ -372,6 +391,7 @@ class MountedWidget implements AgentTalkWidget {
   private readonly surface: HTMLElement;
   private readonly entries = new Map<string, Entry>();
   private readonly teardown: Array<() => void> = [];
+  private readonly chat: HTMLElement;
   private readonly log: HTMLElement;
   private readonly chips: HTMLElement;
   private readonly status: HTMLElement;
@@ -423,11 +443,21 @@ class MountedWidget implements AgentTalkWidget {
     chat.setAttribute("aria-label", config.title);
     chat.tabIndex = -1;
     const header = element("div", "header");
-    header.append(element("h2", "title", config.title));
-    const closeButton = element("button", "icon-btn", "×");
+    const heading = element("div", "heading");
+    heading.append(element("h2", "title", config.title));
+    if (config.subtitle !== undefined) heading.append(element("div", "subtitle", config.subtitle));
+    const newButton = element("button", "head-btn clear");
+    newButton.type = "button";
+    newButton.title = "New chat";
+    newButton.setAttribute("aria-label", "New chat");
+    newButton.append(svgIcon(TRASH_PATH, 2));
+    const closeButton = element("button", "head-btn");
     closeButton.type = "button";
+    closeButton.title = "Close";
     closeButton.setAttribute("aria-label", "Close");
-    header.append(closeButton);
+    closeButton.append(svgIcon(CHEVRON_PATH, 2));
+    header.append(sparkleIcon(), heading, newButton, closeButton);
+    this.chat = chat;
     this.log = element("div", "log");
     this.log.setAttribute("role", "log");
     this.log.setAttribute("aria-live", "off");
@@ -439,16 +469,16 @@ class MountedWidget implements AgentTalkWidget {
     this.retryButton.type = "button";
     this.stopButton = element("button", "btn", "Stop");
     this.stopButton.type = "button";
-    const newButton = element("button", "btn", "New chat");
-    newButton.type = "button";
-    controls.append(this.retryButton, this.stopButton, newButton);
+    controls.append(this.retryButton, this.stopButton);
     const form = element("form", "composer");
     this.input = element("textarea");
-    this.input.rows = 2;
+    this.input.rows = 1;
     this.input.placeholder = config.placeholder;
     this.input.setAttribute("aria-label", config.placeholder);
-    this.sendButton = element("button", "send", "Send");
+    this.sendButton = element("button", "send");
     this.sendButton.type = "submit";
+    this.sendButton.setAttribute("aria-label", "Send");
+    this.sendButton.append(svgIcon(SEND_PATH, 2.5));
     form.append(this.input, this.sendButton);
     chat.append(header, this.log, this.chips, this.status, controls, form);
     this.surface.append(chat);
@@ -459,6 +489,7 @@ class MountedWidget implements AgentTalkWidget {
       event.preventDefault();
       this.submitComposer();
     });
+    this.listen(this.input, "input", () => this.growComposer());
     this.listen(this.input, "keydown", (event) => this.onComposerKey(event as KeyboardEvent));
     this.listen(closeButton, "click", () => this.close());
     this.listen(newButton, "click", () => this.newConversation());
@@ -760,6 +791,12 @@ class MountedWidget implements AgentTalkWidget {
     }
   }
 
+  /** One line that grows with the text; the CSS max-height ends the growth. */
+  private growComposer(): void {
+    this.input.style.height = "auto";
+    this.input.style.height = `${this.input.scrollHeight}px`;
+  }
+
   private submitComposer(): void {
     const question = this.input.value;
     if (question.trim() === "") return;
@@ -768,6 +805,7 @@ class MountedWidget implements AgentTalkWidget {
       return;
     }
     this.input.value = "";
+    this.growComposer();
     this.dispatch(question);
   }
 
@@ -780,7 +818,9 @@ class MountedWidget implements AgentTalkWidget {
   private resetLog(): void {
     clearNode(this.log);
     clearNode(this.chips);
-    if (this.config.welcome !== undefined) this.appendMessage("assistant", this.config.welcome, false);
+    // Before the first question the welcome text and the suggestions fill the panel from the top.
+    this.chat.classList.add("is-empty");
+    if (this.config.welcome !== undefined) this.appendMessage("assistant", this.config.welcome, false).classList.add("welcome");
     if (this.config.suggestions.length > 0) {
       this.renderChips(this.config.suggestions.map((label) => ({ label, prompt: label })));
     }
@@ -819,6 +859,8 @@ class MountedWidget implements AgentTalkWidget {
 
   private setStatus(text: string): void {
     this.status.textContent = text;
+    // Announced to assistive technology only: the finished answer is already visible.
+    this.status.classList.toggle("quiet", text === DONE_MESSAGE);
   }
 
   private updateControls(): void {
@@ -883,6 +925,7 @@ class MountedWidget implements AgentTalkWidget {
     this.turn = turn;
     this.retryQuestion = null;
     clearNode(this.chips);
+    this.chat.classList.remove("is-empty");
     if (retrying) this.appendNotice(RETRY_NOTICE);
     this.appendMessage("user", question, false);
     const bubble = this.appendMessage("assistant", "", true);
@@ -917,7 +960,7 @@ class MountedWidget implements AgentTalkWidget {
       const answer = result.text;
       this.followStream(() => renderMarkdown(bubble, answer));
       this.renderChips(result.suggestions);
-      this.setStatus("Answer complete.");
+      this.setStatus(DONE_MESSAGE);
     } else if (failure !== null) {
       if (failure.partialText !== "") renderMarkdown(bubble, failure.partialText);
       else bubble.remove();

@@ -2,7 +2,7 @@
   /* !important on :host beats host-page rules that match the widget element. */
   all: initial !important;
   display: block !important;
-  --agenttalk-accent: #2563eb;
+  --agenttalk-accent: #005da3;
   --agenttalk-panel-width: 380px;
   --agenttalk-surface-width: min(var(--agenttalk-panel-width), calc(100vw - 44px));
   position: fixed !important;
@@ -12,8 +12,8 @@
   height: 0 !important;
   overflow: visible !important;
   z-index: var(--agenttalk-z, 2147483000) !important;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif !important;
-  font-size: 14px !important;
+  font-family: Roboto, "Helvetica Neue", Arial, sans-serif !important;
+  font-size: 13px !important;
   line-height: 1.45 !important;
   color: #101828 !important;
 }
@@ -33,7 +33,7 @@
   gap: 2px;
   padding: 4px;
   background: #ffffff;
-  border: 1px solid #d5d9df;
+  border: 1px solid #e3e7ee;
   border-right: 0;
   border-radius: 10px 0 0 10px;
   box-shadow: -2px 2px 8px rgba(16, 24, 40, 0.1);
@@ -80,6 +80,7 @@
 
 .edge-btn:focus-visible,
 .icon-btn:focus-visible,
+.head-btn:focus-visible,
 .btn:focus-visible,
 .chip:focus-visible,
 .send:focus-visible,
@@ -122,7 +123,7 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   background: #ffffff;
-  border-left: 1px solid #d5d9df;
+  border-left: 1px solid #e3e7ee;
   box-shadow: -4px 0 16px rgba(16, 24, 40, 0.12);
 }
 
@@ -140,18 +141,75 @@ textarea:focus-visible {
   padding: 12px;
 }
 
+/* Chat panel: the "Ask the data" panel of the v7 dashboard reference. */
 .header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 12px 14px;
-  border-bottom: 1px solid #eaecf0;
+  gap: 8px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid #e3e7ee;
+}
+
+.header > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--agenttalk-accent);
+}
+
+.heading {
+  flex: 1;
+  min-width: 0;
 }
 
 .title {
   margin: 0;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 600;
+  line-height: 1.2;
+  color: #18181b;
+}
+
+.subtitle {
+  font-size: 11px;
+  line-height: 1.2;
+  color: #6b7686;
+}
+
+.head-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #6b7686;
+  cursor: pointer;
+}
+
+.head-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.head-btn:hover {
+  background: color-mix(in srgb, var(--agenttalk-accent) 10%, transparent);
+  color: var(--agenttalk-accent);
+}
+
+.head-btn.clear {
+  color: #c25b5b;
+}
+
+.head-btn.clear:hover {
+  background: #fdeeee;
+  color: #b42318;
 }
 
 .icon-btn,
@@ -179,39 +237,70 @@ textarea:focus-visible {
   cursor: pointer;
 }
 
+.log,
+.chat-panel {
+  background: #fafbfd;
+}
+
+.header {
+  background: #ffffff;
+}
+
 .log {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 8px;
+  padding: 10px 12px 2px;
   overflow-y: auto;
+  color: #18181b;
 }
 
 .msg {
-  max-width: 92%;
-  padding: 8px 10px;
-  border-radius: 10px;
   overflow-wrap: anywhere;
 }
 
 .msg.user {
   align-self: flex-end;
-  background: color-mix(in srgb, var(--agenttalk-accent) 12%, #ffffff);
+  max-width: 80%;
+  padding: 4px 10px;
+  border-radius: 12px 12px 3px 12px;
+  background: var(--agenttalk-accent);
+  color: #ffffff;
   white-space: pre-wrap;
 }
 
+/* An answer runs the full width of the panel. */
 .msg.assistant {
-  align-self: flex-start;
-  background: #f2f4f7;
+  width: 100%;
 }
 
-.msg p {
-  margin: 0 0 0.5em;
+.msg p,
+.msg ul,
+.msg ol {
+  margin: 0 0 5px;
 }
 
-.msg p:last-child {
+.msg ul,
+.msg ol {
+  padding-left: 18px;
+}
+
+.msg li {
+  margin-bottom: 2px;
+}
+
+.msg > :last-child {
   margin-bottom: 0;
+}
+
+.msg.welcome {
+  font-size: 12px;
+  color: #6b7686;
+}
+
+.msg.welcome:not(:only-child) {
+  display: none;
 }
 
 .notice {
@@ -224,63 +313,127 @@ textarea:focus-visible {
 
 .chips {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 6px;
-  padding: 0 14px;
+  padding: 8px 12px 0;
+}
+
+.chips:empty {
+  display: none;
+}
+
+.is-empty .log {
+  flex: none;
+}
+
+.is-empty .chips {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.is-empty .chips:empty {
+  display: flex;
 }
 
 .chip {
-  padding: 4px 10px;
-  border: 1px solid color-mix(in srgb, var(--agenttalk-accent) 40%, transparent);
-  border-radius: 999px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid #e3e7ee;
+  border-radius: 8px;
   background: #ffffff;
   color: var(--agenttalk-accent);
   font: inherit;
-  font-size: 12px;
+  text-align: left;
   cursor: pointer;
 }
 
+.chip:hover {
+  background: color-mix(in srgb, var(--agenttalk-accent) 10%, #ffffff);
+}
+
 .status {
-  min-height: 1.2em;
-  padding: 4px 14px 0;
-  color: #475467;
+  padding: 4px 12px 0;
+  color: #6b7686;
   font-size: 12px;
+}
+
+.status:empty {
+  padding: 0;
+}
+
+.status.quiet {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .controls {
   display: flex;
   gap: 6px;
-  padding: 6px 14px;
+  padding: 6px 12px 0;
+}
+
+.controls:not(:has(> :not([hidden]))) {
+  display: none;
 }
 
 .composer {
   display: flex;
-  gap: 8px;
-  padding: 10px 14px;
-  border-top: 1px solid #eaecf0;
+  align-items: flex-end;
+  gap: 6px;
+  margin: 8px 12px 10px;
+  padding: 4px 4px 4px 10px;
+  border: 1px solid #d5dbe5;
+  border-radius: 10px;
+  background: #ffffff;
 }
 
-.composer textarea {
+.composer:focus-within {
+  border-color: var(--agenttalk-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--agenttalk-accent) 20%, transparent);
+}
+
+.composer textarea,
+.composer textarea:focus-visible {
   flex: 1;
+  min-width: 0;
+  max-height: 110px;
+  box-sizing: border-box;
+  padding: 5px 0;
+  border: 0;
+  outline: 0;
   resize: none;
-  padding: 8px;
-  border: 1px solid #d0d5dd;
-  border-radius: 8px;
+  background: none;
+  color: #18181b;
   font: inherit;
 }
 
 .send {
-  padding: 0 14px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 0;
   border-radius: 8px;
   background: var(--agenttalk-accent);
   color: #ffffff;
-  font: inherit;
   cursor: pointer;
 }
 
+.send svg {
+  width: 15px;
+  height: 15px;
+}
+
 .send:disabled {
-  opacity: 0.5;
+  opacity: 0.35;
   cursor: default;
 }
 
@@ -333,6 +486,7 @@ textarea:focus-visible {
   }
 
   .icon-btn,
+  .head-btn,
   .btn,
   .chip,
   .send {
