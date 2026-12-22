@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1070 - Standalone AgentTalk Infographic Panel
 **Spec**: `sdd/specs/agenttalk-standalone-infographic.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -182,3 +182,17 @@ describe("standalone infographic requests", () => {
 ## Test Specification
 
 Use an abort-aware fake transport, two selected widgets and a third excluded widget. Inspect outbound headers/body, signed route matching and exact download bytes. Exercise AC3–6 failure paths as well as both envelope variants.
+
+## Completion Note
+
+- Task: TASK-6738
+- Feature: agenttalk-standalone-infographic
+- Implementation SHA: 5c23a68b324cdf1690a1fafcaa4b69f580adea7a
+- Closed at (UTC): 2026-12-22T03:17:30+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 259s · Tokens: 164036 |

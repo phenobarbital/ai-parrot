@@ -1,0 +1,94 @@
+{
+  "feature": "scheduler-base-fixes",
+  "feature_id": "FEAT-1078",
+  "spec": "sdd/specs/scheduler-base-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-22T15:32:21.774Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/scheduler/test_base_lifecycle.py",
+          "packages/ai-parrot-server/tests/scheduler/test_base_crud.py",
+          "packages/ai-parrot-server/tests/scheduler/test_load_schedules.py",
+          "packages/ai-parrot-server/tests/scheduler/test_base_fire.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:1ada85fbe5c1f032e4affb1621608f5088c7e0e948f69245bcd17f6e603608be"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6748",
+      "slug": "scheduler-pg-pool",
+      "title": "Create an owned PostgreSQL pool for scheduler fallback",
+      "feature_id": "FEAT-1078",
+      "feature": "scheduler-base-fixes",
+      "spec": "sdd/specs/scheduler-base-fixes.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "First edit to packages/ai-parrot-server/src/parrot/scheduler/base.py, with isolated scheduler lifecycle tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6748-scheduler-pg-pool.md"
+    },
+    {
+      "id": "TASK-6749",
+      "slug": "scheduler-db-failure-handling",
+      "title": "Compensate failed schedule creation and propagate loader timeouts",
+      "feature_id": "FEAT-1078",
+      "feature": "scheduler-base-fixes",
+      "spec": "sdd/specs/scheduler-base-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6748"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialize edits to packages/ai-parrot-server/src/parrot/scheduler/base.py after TASK-6748.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6749-scheduler-db-failure-handling.md"
+    },
+    {
+      "id": "TASK-6750",
+      "slug": "scheduler-target-warning",
+      "title": "Emit one manager warning per skipped database schedule",
+      "feature_id": "FEAT-1078",
+      "feature": "scheduler-base-fixes",
+      "spec": "sdd/specs/scheduler-base-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6749"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Serialize edits to packages/ai-parrot-server/src/parrot/scheduler/base.py after TASK-6749.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6750-scheduler-target-warning.md"
+    }
+  ]
+}

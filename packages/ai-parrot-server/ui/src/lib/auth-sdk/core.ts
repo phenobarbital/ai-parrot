@@ -70,6 +70,14 @@ function denialReason(value: unknown): AuthDenyReason | null {
 	return value === "not_enabled" || value === "no_session" ? value : null;
 }
 
+/** Identify an opted-in Navigator frame after its host boot script has run. */
+export function trustedParent(root: Window, parentOrigin: string | null): { nonce: string; origin: string } | null {
+	if (!parentOrigin || root.parent === root) return null;
+	const boot = (root as unknown as Record<string, unknown>)[AUTH_BOOT_GLOBAL];
+	if (!isRecord(boot) || boot.v !== AUTH_PROTOCOL_VERSION || typeof boot.nonce !== "string" || !boot.nonce) return null;
+	return { nonce: boot.nonce, origin: parentOrigin };
+}
+
 /**
  * Creates one authentication session over the enabled C1 and C2 methods, with optional explicitly
  * trusted-parent credentials. Only one provider attempt exists at a time.
@@ -241,15 +249,9 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 		return choice.promise;
 	}
 
-	function parentEnabled(): { nonce: string; origin: string } | null {
-		if (!config.parentOrigin || window.parent === window) return null;
-		const boot = (window as unknown as Record<string, unknown>)[AUTH_BOOT_GLOBAL];
-		if (!isRecord(boot) || boot.v !== AUTH_PROTOCOL_VERSION || typeof boot.nonce !== "string" || !boot.nonce) return null;
-		return { nonce: boot.nonce, origin: config.parentOrigin };
-	}
 
 	function parentHandshake(): Promise<AuthCredentials> {
-		const enabled = parentEnabled();
+		const enabled = trustedParent(window, config.parentOrigin);
 		if (!enabled) return standalone();
 		if (parentFlight) return parentFlight;
 		const flight: Promise<AuthCredentials> = new Promise<AuthCredentials>((resolve, reject) => {
@@ -287,8 +289,10 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 					source: "parent",
 				});
 				finish(() => {
+					const newSession = credentials === null;
 					credentials = next;
 					resolve(next);
+					if (newSession) window.dispatchEvent(new Event("parrot-auth:signed-in"));
 				});
 			};
 			const timer = setTimeout(() => finish(() => reject(new TrocAuthError("parent_timeout"))), PARENT_TIMEOUT_MS);
@@ -321,7 +325,7 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 			await signOut();
 			return;
 		}
-		if (!active && !parentEnabled()) {
+		if (!active && !trustedParent(window, config.parentOrigin)) {
 			// After a failed pairing no attempt is left; a new code starts one.
 			if (action.kind === "newCode") {
 				if (selected && selected !== "basic") await begin(selected);
@@ -361,7 +365,7 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 		sessionMethod = null;
 		selected = initial;
 		const retired = retire();
-		if (!parentEnabled()) panel.render({ kind: "signedOut" });
+		if (!trustedParent(window, config.parentOrigin)) panel.render({ kind: "signedOut" });
 		window.dispatchEvent(new Event("parrot-auth:signed-out"));
 		await retired;
 	}
@@ -369,7 +373,7 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 	return {
 		ready(): Promise<AuthCredentials> {
 			if (credentials && !needsRenewal(credentials)) return Promise.resolve(credentials);
-			if (parentEnabled()) return parentHandshake();
+			if (trustedParent(window, config.parentOrigin)) return parentHandshake();
 			if (!active && credentials && selected) {
 				const fallback = millisecondsLeft(credentials) > 0 ? credentials : null;
 				return begin(selected, { reauthenticate: true, fallback });
@@ -377,7 +381,7 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 			return standalone();
 		},
 		refresh(): Promise<AuthCredentials> {
-			if (parentEnabled()) return parentHandshake();
+			if (trustedParent(window, config.parentOrigin)) return parentHandshake();
 			if (!active && selected) return begin(selected, { reauthenticate: true });
 			return standalone();
 		},

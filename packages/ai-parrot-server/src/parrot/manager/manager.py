@@ -2884,7 +2884,7 @@ class BotManager:
         self._register_descriptor_oauth2_providers(self.app)
         self._register_o365_oauth2_provider(self.app)
         self._register_jira_oauth2_provider(self.app)
-        self.app.on_startup.append(self._register_oauth2_providers)
+        self.schedule_oauth2_startup(self.app)
         # FEAT-598 (TASK-3805): default data-plane guard wiring, in two phases.
         # 1. Build PBAC + the guard NOW, while the app is still mutable:
         #    PDP.setup(app) appends a middleware, on_startup/on_shutdown
@@ -3527,6 +3527,17 @@ Available documentation UIs:
             self.logger.info("Registered O365OAuth2Provider with the global OAuth2ProviderRegistry")
         except Exception:  # noqa: BLE001
             self.logger.exception("Failed to register the O365 OAuth2 provider")
+
+    def schedule_oauth2_startup(self, app: web.Application) -> None:
+        """Schedule OAuth2 binding after the startup hooks registered so far.
+
+        Hosts that configure navigator-auth after BotManager should call this
+        again after AuthHandler.setup(), while the startup signal is mutable.
+        """
+        callback = self._register_oauth2_providers
+        if callback in app.on_startup:
+            app.on_startup.remove(callback)
+        app.on_startup.append(callback)
 
     async def _register_oauth2_providers(self, app: web.Application) -> None:
         """Register OAuth2 providers with the global registry (FEAT-144).

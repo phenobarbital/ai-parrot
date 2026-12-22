@@ -28,9 +28,12 @@ class Service:
 class _Acquire:
     """Async context manager returned by the fake database pool."""
 
-    async def __aenter__(self) -> SimpleNamespace:
+    def __init__(self, conn: "_Connection") -> None:
+        self.conn = conn
+
+    async def __aenter__(self) -> "_Connection":
         """Return the inert fake connection."""
-        return SimpleNamespace()
+        return self.conn
 
     async def __aexit__(self, *_args: object) -> bool:
         """Never suppress exceptions from the managed operation."""
@@ -40,9 +43,29 @@ class _Acquire:
 class _Pool:
     """Minimal pool surface used by database schedule CRUD."""
 
+    def __init__(self) -> None:
+        self.conn = _Connection()
+
     async def acquire(self) -> _Acquire:
         """Return a connection context manager."""
-        return _Acquire()
+        return _Acquire(self.conn)
+
+
+class _Connection:
+    """Report the legacy schema to ownership compatibility checks."""
+
+    async def transaction(self) -> None:
+        """Start the insert transaction."""
+
+    async def commit(self) -> None:
+        """Commit the insert transaction."""
+
+    async def rollback(self) -> None:
+        """Roll the insert transaction back."""
+
+    async def fetch_one(self, _sentence: str, *_args: object) -> None:
+        """Return asyncdb's no-row result for the absent owner column."""
+        return None
 
 
 class _ServiceSchedule:
@@ -70,15 +93,15 @@ class _ServiceSchedule:
         """Return one stored row."""
         return cls.records[str(schedule_id)]
 
-    async def save(self) -> None:
+    async def save(self, *, _connection: object = None) -> None:
         """Persist this fake row."""
         self.records[str(self.schedule_id)] = self
 
-    async def update(self) -> None:
+    async def update(self, *, _connection: object = None) -> None:
         """Persist in-place updates."""
         self.records[str(self.schedule_id)] = self
 
-    async def delete(self) -> None:
+    async def delete(self, *, _connection: object = None) -> None:
         """Delete this fake row."""
         self.records.pop(str(self.schedule_id), None)
 

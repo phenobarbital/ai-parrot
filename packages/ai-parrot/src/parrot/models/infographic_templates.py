@@ -102,6 +102,10 @@ class InfographicTemplate(BaseModel):
         lines.append(
             "Each block must include the 'type' field matching the block type above."
         )
+        lines.append(
+            "For every chart, include the source category names in 'labels' and align "
+            "each series' 'values' with those labels in the same order."
+        )
         lines.append("")
         lines.append(
             "Optional display hints: a hero_card 'value' may be a number with "
@@ -110,6 +114,19 @@ class InfographicTemplate(BaseModel):
             "'68.3%' or 68.3); a table's 'columns' may be objects "
             "{'header', 'type', 'format'}; for two chart scales set series 'axis': 'right' "
             "and chart 'y_axis_labels': [left, right]."
+        )
+
+        if any(spec.block_type == BlockType.HERO_CARD for spec in self.block_specs):
+            lines.append(
+                "Emit each available KPI as a separate top-level hero_card with label and value. "
+                "A card_grid contains narrative cards with title and body. "
+                "When fewer metrics are supplied than the layout suggests, use only the supplied metrics. "
+                "Include trends and comparisons only when supported by the data."
+            )
+
+        lines.append(
+            "Put summary and callout body text in 'content'. For a table, supply 'columns' and 'rows'; "
+            "each row is an array of cells in the same order as the columns."
         )
 
         # Extended instructions for tab_view blocks

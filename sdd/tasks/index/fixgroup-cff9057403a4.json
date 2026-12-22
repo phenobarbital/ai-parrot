@@ -1,0 +1,51 @@
+{
+  "feature": "fixgroup-cff9057403a4",
+  "feature_id": "FEAT-1080",
+  "spec": "sdd/specs/fixgroup-cff9057403a4.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-22T16:11:27.129Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/test_scope/test_runner_vitest.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:00f0a59b2a05f3c85e094b5d9699bba1c8c23bc5c85c891fd4aab2933357c256"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6753",
+      "slug": "partial-vitest-install",
+      "title": "Recover missing Vitest in partially installed pool worktrees",
+      "feature": "fixgroup-cff9057403a4",
+      "feature_id": "FEAT-1080",
+      "spec": "sdd/specs/fixgroup-cff9057403a4.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Owns the Vitest adapter and its temporary-worktree tests.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6753-partial-vitest-install.md"
+    }
+  ]
+}

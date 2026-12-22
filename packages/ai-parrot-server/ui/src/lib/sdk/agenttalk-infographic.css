@@ -1,0 +1,121 @@
+.infographic-panel {
+  display: grid;
+  gap: .75rem;
+  padding: 1rem;
+  overflow: auto;
+  block-size: 100%;
+}
+
+.infographic-panel h2,
+.infographic-preview h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.infographic-field {
+  display: grid;
+  gap: .3rem;
+  font-size: .78rem;
+  font-weight: 600;
+}
+
+.infographic-field input,
+.infographic-field select,
+.infographic-field textarea {
+  min-inline-size: 0;
+  padding: .55rem .65rem;
+  border: 1px solid #d5dbe5;
+  border-radius: .5rem;
+  color: #18181b;
+  background: #ffffff;
+  font: inherit;
+  font-weight: 400;
+}
+
+.infographic-widgets {
+  display: grid;
+  gap: .45rem;
+  margin: 0;
+  padding: .7rem;
+  border: 1px solid #e3e7ee;
+  border-radius: .5rem;
+}
+
+.infographic-widget-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: .5rem;
+  font-size: .82rem;
+}
+
+.infographic-widget-choice input {
+  margin-block-start: .15rem;
+}
+
+.infographic-note,
+.infographic-status,
+.infographic-preview-status {
+  margin: 0;
+  min-block-size: 1.2em;
+  color: #6b7686;
+  font-size: .78rem;
+}
+
+.infographic-actions,
+.infographic-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.infographic-preview {
+  /* The viewport limits include padding and border, so the dialog never overflows a narrow screen. */
+  box-sizing: border-box;
+  inline-size: min(96vw, 72rem);
+  max-inline-size: min(96vw, 72rem);
+  block-size: min(94dvh, 52rem);
+  max-block-size: 94dvh;
+  padding: .75rem;
+  border: 1px solid #e3e7ee;
+  border-radius: .75rem;
+  color: #101828;
+  background: #ffffff;
+  grid-template-rows: auto auto minmax(12rem, 1fr) auto;
+  gap: .6rem;
+}
+
+.infographic-preview[open] {
+  display: grid;
+}
+
+.infographic-preview::backdrop {
+  background: rgb(15 23 42 / 62%);
+}
+
+.infographic-preview iframe {
+  width: 100%;
+  height: 100%;
+  min-height: 12rem;
+  border: 0;
+  overflow: auto;
+  background: white;
+}
+
+.infographic-panel :focus-visible,
+.infographic-preview :focus-visible {
+  outline: 2px solid var(--agenttalk-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .infographic-preview {
+    inline-size: 96vw;
+    block-size: 94dvh;
+    padding: .5rem;
+  }
+
+  .infographic-actions {
+    flex-wrap: wrap;
+  }
+}

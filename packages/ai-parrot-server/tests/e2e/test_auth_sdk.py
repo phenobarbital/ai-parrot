@@ -46,6 +46,7 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
 from parrot.e2e.errors import E2EPrerequisiteError
+from parrot.server.ui import serving
 from parrot.server.ui.serving import setup_admin_ui, setup_auth_sdk
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -656,8 +657,9 @@ async def _serving() -> AsyncIterator[_AuthFixture]:
         The started fixture; its ``base_url`` is the loopback origin requests are forwarded to.
     """
     fixture = _AuthFixture()
-    server = TestServer(fixture.app(), host="127.0.0.1", port=0)
-    with mock.patch.dict(os.environ, _SDK_ENV):
+    # navconfig checks its loaded .env mapping before the process environment.
+    with mock.patch.dict(serving.config._mapping_, _SDK_ENV), mock.patch.dict(os.environ, _SDK_ENV):
+        server = TestServer(fixture.app(), host="127.0.0.1", port=0)
         await server.start_server()
         try:
             fixture.base_url = f"http://127.0.0.1:{server.port}"
@@ -1049,3 +1051,78 @@ async def test_auth_sdk_native_login() -> None:
             assert fixture.blocked_urls == [], fixture.blocked_urls
         finally:
             await context.close()
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_auth_sdk_navigator_htmlcontent_session() -> None:
+    """Reuse the host's session when ready() precedes HtmlContent's trailing boot script."""
+    _require_build()
+    parent_origin = "https://navigator.example.test"
+    api_origin = "https://api.example.test"
+    agent_origin = "https://agents.example.test"
+    child = f"""
+        <script src="{api_origin}/sdk/auth/v1/parrot-auth.js"
+                data-parent-origin="{parent_origin}" data-api-base="{api_origin}" data-agent-api-base="{agent_origin}"></script>
+        <script>
+          window.sessionEvents = 0;
+          window.addEventListener("parrot-auth:signed-in", () => window.sessionEvents++);
+          window.result = ParrotAuth.ready().then(async grant => [
+            grant.source, await ParrotAuth.query("visits"), await ParrotAuth.agent("Explain visits")
+          ]);
+        </script>
+        <script>window.__TROC_AUTH_BOOT__ = Object.freeze({{v: 1, nonce: "test-instance"}});</script>
+    """
+    host = f"""
+        <script>
+          window.addEventListener("message", event => {{
+            const frame = document.querySelector("iframe");
+            const msg = event.data;
+            if (event.source !== frame.contentWindow || msg.type !== "navigator:auth:token:request"
+                || msg.v !== 1 || msg.nonce !== "test-instance") return;
+            frame.contentWindow.postMessage({{
+              type: "navigator:auth:token", v: 1, nonce: msg.nonce, token_type: "Bearer",
+              token: "fixture-session", expires_at: null, api_base: "{api_origin}",
+              agent: {{name: "analyst", api_base: "{agent_origin}"}}
+            }}, "*");
+          }});
+        </script>
+        <iframe sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"
+                srcdoc="{html.escape(child, quote=True)}"></iframe>
+    """
+    unexpected = []
+    grants = []
+
+    async def route_request(route: Any) -> None:
+        request = route.request
+        if request.url == parent_origin + "/":
+            await route.fulfill(content_type="text/html", body=host)
+        elif request.url == api_origin + "/sdk/auth/v1/parrot-auth.js":
+            await route.fulfill(content_type="application/javascript", path=str(_BUNDLE))
+        elif request.url in {
+            api_origin + "/api/v2/services/queries/visits",
+            agent_origin + "/api/v1/agents/chat/analyst",
+        }:
+            if request.method in {"GET", "POST"}:
+                grants.append((request.method, await request.header_value("authorization")))
+            await route.fulfill(
+                json={"output": "12 visits"} if request.method == "POST" else {"visits": 12},
+                headers={
+                    "Access-Control-Allow-Origin": "null",
+                    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+                },
+            )
+        else:
+            unexpected.append(request.url)
+            await route.abort()
+
+    async with _owned_browser(_require_playwright()) as browser:
+        page = await browser.new_page()
+        await page.route("**/*", route_request)
+        await page.goto(parent_origin)
+        frame = page.frames[1]
+        assert await frame.evaluate("window.result") == ["parent", {"visits": 12}, {"output": "12 visits"}]
+        assert await frame.get_by_role("dialog").count() == 0
+        assert await frame.evaluate("window.sessionEvents") == 1
+        assert grants == [("GET", "Bearer fixture-session"), ("POST", "Bearer fixture-session")]
+        assert unexpected == []

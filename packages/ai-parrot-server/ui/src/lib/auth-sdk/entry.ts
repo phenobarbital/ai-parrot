@@ -1,7 +1,7 @@
 import type { AxiosInstance } from "axios";
 
 import { fetchPublicAuthConfig, resolveAuthConfig } from "./config";
-import { createAuthCore, type AuthCore } from "./core";
+import { createAuthCore, trustedParent, type AuthCore } from "./core";
 import { TrocAuthError, ApiError } from "./errors";
 import { createAuthHttp } from "./http";
 import type { AgentOptions, AuthCredentials, AuthMethod, AuthOptions, ResolvedAuthConfig } from "./types";
@@ -86,7 +86,7 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 
 	function build(config: ResolvedAuthConfig): AuthCore {
 		// Nothing usable (for example device-only and discovery failed): a later call retries.
-		if (!config.methods.length) throw new TrocAuthError("no_provider");
+		if (!config.methods.length && !trustedParent(root, config.parentOrigin)) throw new TrocAuthError("no_provider");
 		current = createAuthCore(config);
 		return current;
 	}
@@ -98,13 +98,22 @@ export function installParrotAuth(root: Window, script: HTMLScriptElement | null
 		if (!building) {
 			// An invalid configuration throws here and stays open to configure().
 			const explicit = resolveAuthConfig(options);
-			if (!needsDiscovery(options)) {
+			const inNavigatorFrame = explicit.parentOrigin !== null && root.parent !== root;
+			const waitForBoot = inNavigatorFrame && !trustedParent(root, explicit.parentOrigin)
+				&& root.document.readyState === "loading";
+			const discover = () => needsDiscovery(options) && !trustedParent(root, explicit.parentOrigin);
+			if (!waitForBoot && !discover()) {
 				const core = build(explicit);
 				started = true;
 				return use(core);
 			}
 			started = true;
-			building = discoverConfig(options, explicit)
+			// HtmlContent appends its boot script after the report's inline ready() call.
+			const parsed = waitForBoot
+				? new Promise<void>((resolve) => root.document.addEventListener("DOMContentLoaded", () => resolve(), { once: true }))
+				: Promise.resolve();
+			building = parsed
+				.then(() => discover() ? discoverConfig(options, explicit) : explicit)
 				.then(build)
 				.catch((error: unknown) => {
 					building = null;

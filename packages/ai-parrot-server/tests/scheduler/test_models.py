@@ -1,5 +1,6 @@
 """Tests for the backend-independent scheduler model contracts."""
 
+import logging
 import uuid
 from datetime import datetime, timezone
 
@@ -77,6 +78,53 @@ def test_service_schedule_roundtrip_definition() -> None:
     assert "scheduler_type" not in ServiceSchedule.__doc__
 
 
+def test_service_schedule_drops_owner_without_declaring_it() -> None:
+    """A migrated ``SELECT *`` row loads without coupling writes to the new column."""
+    first_id = uuid.uuid4()
+    second_id = uuid.uuid4()
+    first = ServiceSchedule(
+        schedule_id=first_id,
+        target_kind="service",
+        target_name="first",
+        schedule_type="interval",
+        schedule_config={"minutes": 5},
+        owner="ai-parrot",
+    )
+    second = ServiceSchedule(
+        schedule_id=second_id,
+        target_kind="service",
+        target_name="second",
+        schedule_type="interval",
+        schedule_config={"minutes": 10},
+        owner="navapi",
+    )
+
+    assert "owner" not in ServiceSchedule.__columns__
+    assert not hasattr(first, "owner")
+    assert first.schedule_id == first_id
+    assert first.target_name == "first"
+    assert second.schedule_id == second_id
+    assert second.target_name == "second"
+
+
+def test_service_schedule_warns_once_for_other_undeclared_keys(caplog: pytest.LogCaptureFixture) -> None:
+    """Unexpected caller typos remain visible without flooding the logs."""
+    values = {
+        "target_kind": "service",
+        "target_name": "svc",
+        "schedule_type": "interval",
+        "schedule_config": {"minutes": 5},
+        "unexpected_test_column": "typo",
+    }
+
+    with caplog.at_level("WARNING", logger="parrot.scheduler.models"):
+        ServiceSchedule(**values)
+        ServiceSchedule(**values)
+
+    warnings = [record for record in caplog.records if "unexpected_test_column" in record.message]
+    assert len(warnings) == 1
+
+
 def test_fingerprint_covers_misfire_and_target_fields() -> None:
     """Every field specified by the fingerprint contract changes the hash."""
     definition = _definition(
@@ -137,3 +185,41 @@ def test_code_job_record_to_definition_has_no_callable() -> None:
     assert definition.backend == "code"
     assert definition.target_kind == "service"
     assert "method" not in definition.model_dump()
+
+
+class _RawConnection:
+    """Record the statements asyncdb's pg driver sends."""
+
+    def __init__(self) -> None:
+        self.sql: list[str] = []
+
+    async def execute(self, sentence: str) -> str:
+        self.sql.append(sentence)
+        return "DELETE 1"
+
+    async def prepare(self, sentence: str) -> "_RawConnection":
+        self.sql.append(sentence)
+        return self
+
+    async def fetchrow(self, *_args: object, **_kwargs: object) -> None:
+        return None
+
+    def get_statusmsg(self) -> str:
+        return "UPDATE 1"
+
+
+@pytest.mark.parametrize("write", ["_delete_", "_update_"])
+async def test_service_schedule_writes_address_their_own_row(write: str) -> None:
+    """update()/delete() must filter on the instance's key, not the first row ever built."""
+    pg = pytest.importorskip("asyncdb.drivers.pg").pg
+    first = ServiceSchedule.from_definition(_definition())
+    second = ServiceSchedule.from_definition(_definition())
+    driver = pg.__new__(pg)
+    driver._connection = _RawConnection()
+    driver._logger = logging.getLogger(__name__)
+
+    await getattr(driver, write)(second)
+
+    condition = driver._connection.sql[0].split("WHERE", 1)[1]
+    assert str(second.schedule_id) in condition
+    assert str(first.schedule_id) not in condition

@@ -14,25 +14,23 @@ _MIGRATIONS = _ROOT / "src" / "parrot" / "server" / "migrations"
 
 
 @pytest.mark.parametrize(
-    "factory",
+    ("factory", "filenames"),
     [
-        providers.ui_surfaces_set,
-        providers.crew_definitions_set,
-        providers.metric_definitions_set,
-        providers.recipes_set,
-        providers.scheduler_set,
+        (providers.ui_surfaces_set, ["001_baseline.sql"]),
+        (providers.crew_definitions_set, ["001_baseline.sql"]),
+        (providers.metric_definitions_set, ["001_baseline.sql"]),
+        (providers.recipes_set, ["001_baseline.sql"]),
+        (providers.scheduler_set, ["001_baseline.sql", "002_owner.sql"]),
     ],
 )
-def test_complete_server_inventory_loads_body_check_pairs(factory: object) -> None:
-    """Load exactly one complete baseline pair for every server-owned set."""
+def test_complete_server_inventory_loads_body_check_pairs(factory: object, filenames: list[str]) -> None:
+    """Load the exact ordered body/check pairs of every server-owned set."""
     migration_set = factory()  # type: ignore[operator]
     migrations = load_migrations(migration_set)
 
-    assert len(migrations) == 1
-    assert migrations[0].filename == "001_baseline.sql"
-    assert migrations[0].sequence == 1
-    assert migrations[0].sql
-    assert migrations[0].check_sql
+    assert [migration.filename for migration in migrations] == filenames
+    assert [migration.sequence for migration in migrations] == list(range(1, len(filenames) + 1))
+    assert all(migration.sql and migration.check_sql for migration in migrations)
 
 
 @pytest.mark.parametrize("resource", ["metric_definitions", "recipes", "scheduler"])
@@ -119,6 +117,23 @@ def test_scheduler_baseline_has_all_model_fields_defaults_and_indexes() -> None:
     assert "idx_service_scheduler_target" in sql
 
 
+def test_scheduler_owner_migration_is_additive() -> None:
+    """Add a nullable owner column and index without touching rows; keep the check read-only."""
+    sql = (_MIGRATIONS / "sql" / "scheduler" / "002_owner.sql").read_text(encoding="utf-8")
+    check_sql = (_MIGRATIONS / "sql" / "scheduler" / "002_owner.check.sql").read_text(encoding="utf-8")
+    body = " ".join(line for line in sql.splitlines() if not line.startswith("--"))
+    statements = [statement.strip() for statement in body.split(";") if statement.strip()]
+
+    assert statements == [
+        "ALTER TABLE navigator.service_scheduler ADD COLUMN IF NOT EXISTS owner VARCHAR",
+        "CREATE INDEX IF NOT EXISTS idx_service_scheduler_owner ON navigator.service_scheduler(owner)",
+    ]
+    assert check_sql.startswith("SELECT")
+    assert check_sql.count(";") == 1
+    for keyword in ("CREATE ", "ALTER ", "DROP ", "UPDATE ", "INSERT ", "DELETE "):
+        assert keyword not in check_sql.upper()
+
+
 def test_runtime_fallback_sources_remain_outside_migration_delivery() -> None:
     """Limit this task to packaged resources rather than runtime fallback edits."""
     expected_resources = {
@@ -128,6 +143,8 @@ def test_runtime_fallback_sources_remain_outside_migration_delivery() -> None:
         "recipes/001_baseline.check.sql",
         "scheduler/001_baseline.sql",
         "scheduler/001_baseline.check.sql",
+        "scheduler/002_owner.sql",
+        "scheduler/002_owner.check.sql",
     }
     actual_resources = {
         str(path.relative_to(_MIGRATIONS / "sql"))

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1070 - Standalone AgentTalk Infographic Panel
 **Spec**: `sdd/specs/agenttalk-standalone-infographic.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-6739
@@ -29,7 +29,7 @@ Uses WidgetOptions.infographic and the mount fixture in agenttalk-widget.test.ts
 
 ### Verified Imports
 
-Plain browser HTML loads `/sdk/agenttalk/v1/agenttalk.js` as in `examples/agenttalk_standalone.html`. Use window.ParrotAgentTalk.create, native DOM and an optional host-owned auth callback. Tests reuse vitest, create and the existing jsdom fixture. Load the example verbatim via Vite `?raw`.
+Plain browser HTML loads `/sdk/agenttalk/v1/agenttalk.js` as in `examples/agenttalk_standalone.html`. Use window.ParrotAgentTalk.create, native DOM and an optional host-owned auth callback. Tests reuse vitest, create and the existing jsdom fixture. Load the example verbatim with `node:fs` `readFileSync`, as other UI tests do (Vite 6 denies `?raw` outside the UI root).
 
 ### Existing Signatures to Use
 
@@ -100,7 +100,7 @@ function onSelectionModeChange(active) {
 Anchor `describe("create and panel lifecycle", () => {` at `packages/ai-parrot-server/ui/src/lib/sdk/agenttalk-widget.test.ts:121`, occurrences: 1 (exact-line match).
 
 ```ts
-// Import the tracked dashboard HTML via a relative Vite ?raw import.
+// Read the tracked dashboard HTML with node:fs readFileSync (?raw is denied outside the UI root).
 // Add a sibling suite using the actual example markup and inline host callbacks.
 describe("standalone infographic dashboard", () => {
   it("uses the current region, selected widgets and owner download", async () => {
@@ -124,8 +124,24 @@ describe("standalone infographic dashboard", () => {
 
 ## Validation Commands
 
-- `vitest run src/lib/sdk/agenttalk-widget.test.ts -t 'standalone infographic dashboard'`
+- `vitest run src/lib/sdk/agenttalk-widget.test.ts`
 
 ## Test Specification
 
 Run the example’s own callbacks in the deterministic dashboard test. Record browser smoke results for keyboard and narrow viewport, interactive chart, isolated host DOM and actual HTML download. Live-provider verification requires a configured deployment.
+
+## Completion Note
+
+- Task: TASK-6740
+- Feature: agenttalk-standalone-infographic
+- Implementation SHA: 633dd97206c1551b5139d527b20372c44c24afdd
+- Closed at (UTC): 2026-12-22T03:52:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| browser_smoke | Headless Chromium with faked endpoints reported by the first coder attempt; live agent not tested |
+| contract_corrections | ?raw import replaced by node:fs readFileSync; vitest -t filter removed from Validation Commands (issue:b8b642198c0c) |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 4 over two executions (recovery adopt) · Duration: n/a · Tokens: n/a |

@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1070 - Standalone AgentTalk Infographic Panel
 **Spec**: `sdd/specs/agenttalk-standalone-infographic.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: L
 **Depends-on**: TASK-6738
@@ -205,3 +205,18 @@ Anchor `describe("create and panel lifecycle", () => {` at `packages/ai-parrot-s
 ## Test Specification
 
 Use a Shadow DOM fixture, mutable host descriptors and filter, deferred responses and fake timers. Cover mounting without network, keyboard navigation, duplicate submission, chat mutual exclusion, session reset and preview/save cleanup.
+
+## Completion Note
+
+- Task: TASK-6739
+- Feature: agenttalk-standalone-infographic
+- Implementation SHA: 8cd7f2a9d1d346d1948b1e0b0864df67805a65a4
+- Closed at (UTC): 2026-12-22T03:32:41+00:00
+- Fix commits: 8cd7f2a9d1d346d1948b1e0b0864df67805a65a4
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| coder_feedback | coder-feedback:3a7630874adbcd5312a01a99 (Escape bubbled to the parent panel; fixed, verified) |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 659s · Tokens: n/a |

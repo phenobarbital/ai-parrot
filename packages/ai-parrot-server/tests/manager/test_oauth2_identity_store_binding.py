@@ -42,6 +42,27 @@ async def test_binds_default_managers_only():
 
 
 @pytest.mark.asyncio
+async def test_auth_configured_after_bot_manager_binds_at_startup() -> None:
+    app = web.Application()
+    manager = _bm()
+    jira = _mgr()
+    app["jira_oauth_manager"] = jira
+    pool = object()
+
+    async def publish_authdb(application: web.Application) -> None:
+        application["authdb"] = pool
+
+    manager.schedule_oauth2_startup(app)
+    app.on_startup.append(publish_authdb)
+    manager.schedule_oauth2_startup(app)
+    assert app.on_startup.count(manager._register_oauth2_providers) == 1
+    app.on_startup.freeze()
+    await app.startup()
+    assert isinstance(jira._store, IdentityVaultCredentialStore)
+    assert jira._store._db_pool is pool
+
+
+@pytest.mark.asyncio
 async def test_no_authdb_leaves_stores():
     app = web.Application()
     jira = _mgr()
