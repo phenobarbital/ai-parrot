@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6712, TASK-6713, TASK-6714, TASK-6715, TASK-6716, TASK-6717, TASK-6718, TASK-6719, TASK-6720, TASK-6721, TASK-6722, TASK-6723
@@ -132,4 +132,17 @@ Anchor: `## Auth model` — `wiki/server/admin-ui.md:43`; exact full-line occurr
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6724
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 4fd79907e875fe6e8075392acd716101a86589ca
+- Closed at (UTC): 2026-12-22T01:03:57+00:00
+- Fix commits: 8c98eb64dbe434e2db866a1334c1326cbcc64a9c
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:714058ec461b9ddcf840fbfe |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 298s · Tokens: n/a |
+| validation_note | Task tier green. Merge tier ended failed only through engine bug issue:5cf64e39d52b; its e2e verdict is 2 passed and the docs check ok. |

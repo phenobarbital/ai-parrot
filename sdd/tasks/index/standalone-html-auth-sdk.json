@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-21T18:27:51.092224+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-22T01:03:58+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -403,7 +403,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -424,8 +424,9 @@
       "parallelism_notes": "TASK-6712: consumes ParrotAuth/TrocAuth compatibility API; TASK-6713: consumes native MFA AuthStore contract; TASK-6714: consumes native C1 form; TASK-6715: consumes build URL, release/version migration; TASK-6716: consumes public config/route and deployment settings; TASK-6717: consumes BotManager mount; TASK-6718: consumes C2 device client and controller; TASK-6719: consumes combined SDK chooser and SSO; TASK-6720: consumes native device session; TASK-6721: consumes proactive native HTTP refresh; TASK-6722: consumes native approval/initiation UX; TASK-6723: consumes reference HTML and E2E/browser evidence",
       "assigned_to": null,
       "started_at": "2026-12-21T18:42:27+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6724-auth-sdk-documentation.md"
+      "completed_at": "2026-12-22T01:03:58+00:00",
+      "file": "sdd/tasks/completed/TASK-6724-auth-sdk-documentation.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6736",
