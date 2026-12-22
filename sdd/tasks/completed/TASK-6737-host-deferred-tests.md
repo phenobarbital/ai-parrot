@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1076 - fixgroup-764bb104c9e3
 **Spec**: `sdd/specs/fixgroup-764bb104c9e3.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -179,4 +179,19 @@ Keep existing sandbox and credential access unchanged. Use project-owned setup; 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6737
+- Feature: fixgroup-764bb104c9e3
+- Implementation SHA: b156f589c07bbace166e44d45c933178bece4623
+- Closed at (UTC): 2026-12-22T01:25:19+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| close | Unverified: the skipped, mixed and unresolved decision rules are checked as wording only, with no live /sdd-done or worker run. Residual risk: agent adherence to prose rules |
+| decision | R6: ensure_worktree.main parser, the three guides, two existing test modules; host-applied procedure text (297de3bd37) already covers configured, fallback and brief lanes |
+| reuse_assessment | deferred-test handoff and guidance: existing Completion Note, worker and sdd-done procedures, argparse help, asset sync script. Limits: prose-only rules; CONVENTIONS.md is a seed, so existing installs are not updated |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 158s · Tokens: 103291 (subagent total) |
+| validation | merge tier, 102 passed, exit 0 (asset sync, ensure_worktree, sdd-done brief contract) |

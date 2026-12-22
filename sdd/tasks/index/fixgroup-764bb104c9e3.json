@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-22T00:37:50.743931+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-22T01:25:19+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -38,7 +38,7 @@
       "feature_id": "FEAT-1076",
       "feature": "fixgroup-764bb104c9e3",
       "spec": "sdd/specs/fixgroup-764bb104c9e3.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -46,8 +46,9 @@
       "parallelism_notes": "The worker and closeout agent configuration is host-applied in the feature worktree before dispatch. The implementation task owns CLI help, environment guides and regressions, and verifies the host edits.",
       "assigned_to": null,
       "started_at": "2026-12-22T01:19:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6737-host-deferred-tests.md"
+      "completed_at": "2026-12-22T01:25:19+00:00",
+      "file": "sdd/tasks/completed/TASK-6737-host-deferred-tests.md",
+      "verification": "verified"
     }
   ]
 }
