@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6709, TASK-6711, TASK-6715
@@ -201,4 +201,17 @@ describe("Device provider", () => {
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6718
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 4bbff141903bcf433ef8f6d9c0ffc59ec6ba09f4
+- Closed at (UTC): 2026-12-21T23:34:25+00:00
+- Fix commits: 6bf3f631b39a358d057d65a9eba8992ed7899e58
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| open_for_6719 | Renewal before expiry is not scheduled by the provider; ready() must renew expired credentials when core integrates the device provider. |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 507s · Tokens: n/a |
+| validation_note | Task-tier receipt covers the delivered code, before the review fix. Merge tier vitest 11/11; FAIL only for the two e2e scenarios TASK-6723 creates. |

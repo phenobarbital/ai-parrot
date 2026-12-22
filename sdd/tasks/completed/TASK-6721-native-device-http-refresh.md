@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6720
@@ -125,4 +125,17 @@ Anchor: `describe("extractServerMessage", () => {` — `packages/ai-parrot-serve
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6721
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 0a91a1729870503b7cc767be29de68a9bd4b38df
+- Closed at (UTC): 2026-12-22T00:00:58+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 0 |
+| behaviour_note | The bearer is now attached only to requests for the client's own origin. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 322s · Tokens: n/a |
+| validation_note | Task tier green. Merge tier vitest passes; FAIL only for the two e2e scenarios TASK-6723 creates. Full UI suite 837 passed. |

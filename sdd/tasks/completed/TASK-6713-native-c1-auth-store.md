@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6709
@@ -132,4 +132,17 @@ Anchor: `describe("AuthStore", () => {` — `packages/ai-parrot-server/ui/src/li
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6713
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: b7f5ebd981a3887f7c76f9c01863f7c33c0e3303
+- Closed at (UTC): 2026-12-21T22:50:50+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| merge_tier | vitest 19/19; FAIL only because test_auth_sdk_asset_present does not exist until TASK-6715 |
+| open_followup | Login.test.ts has 3 failures until TASK-6714; login page shows raw reason codes; plain-HTTP non-loopback API base is refused |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 3 (delivery adopted from attempt 074fee95) · Duration: 44s (adoption check) · Tokens: 93385 total |

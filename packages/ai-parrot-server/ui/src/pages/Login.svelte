@@ -9,12 +9,21 @@
   by TASK-2525.
 -->
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import axios from "axios";
 
   import { config } from "$lib/config";
+  import type { ResolvedAuthConfig } from "$lib/auth-sdk/types";
+  import { approvalUrl, parseDeviceApproval } from "$lib/auth-sdk/device-approval";
+  import { fetchPublicAuthConfig, resolveAuthConfig } from "$lib/auth-sdk/config";
+  import type { DeviceTokens } from "$lib/auth-sdk/device-client";
+  import type { DeviceController } from "$lib/auth-sdk/device-provider";
+  import DeviceSignIn from "$lib/components/auth/DeviceSignIn.svelte";
   import ProviderButtons, { type AuthMethodInfo } from "$lib/components/ProviderButtons.svelte";
+  import MfaStep from "$lib/components/auth/MfaStep.svelte";
   import PasskeySignIn from "$lib/components/auth/PasskeySignIn.svelte";
+  import { refusalText } from "$lib/auth-sdk/password-provider";
+  import type { MfaChallenge } from "$lib/auth-sdk/types";
   import { isInAppPath, router } from "$lib/router.svelte";
   import { authStore } from "$lib/stores/auth.svelte";
   import { Button } from "$lib/ui/internal/shadcn/ui/button/index.js";
@@ -22,11 +31,78 @@
   import { Input } from "$lib/ui/internal/shadcn/ui/input/index.js";
   import { Label } from "$lib/ui/internal/shadcn/ui/label/index.js";
 
+  interface Props {
+    /** Full-page navigation to the upstream approval page. */
+    redirect?: (url: string) => void;
+  }
+
+  let { redirect = (url: string) => window.location.assign(url) }: Props = $props();
+
+  // Captured once: a `user_code` makes this the approval tab, which never starts another pairing.
+  const search = window.location.search;
+  const verifying = new URLSearchParams(search).has("user_code");
+  const awaitsProvider = new URLSearchParams(search).has("provider");
+  const apiBase = new URL(config.apiBaseUrl || "/", window.location.origin).href;
+  const discovery = new AbortController();
+
+  /** Resolved without discovery, so a fast sign-in can continue the approval; null on an insecure base. */
+  function resolveLocal(): ResolvedAuthConfig | null {
+    try {
+      return resolveAuthConfig({ apiBase });
+    } catch {
+      return null;
+    }
+  }
+
+  const localConfig = resolveLocal();
+  let deviceConfig = $state<ResolvedAuthConfig | null>(null);
+  /** Advertised by the server; `deviceConfig.methods` only covers the standalone client. */
+  let offered = $state<AuthMethod[]>([]);
+  let configSettled = $state(false);
+  const approval = $derived(
+    verifying && localConfig ? parseDeviceApproval(search, offered) : null,
+  );
+  const checkingLink = $derived(verifying && awaitsProvider && !configSettled);
+  const invalidLink = $derived(verifying && !checkingLink && !approval);
+  const approvalHref = $derived(approval && localConfig ? approvalUrl(localConfig, approval).toString() : "");
+
+  async function loadDeviceConfig(): Promise<void> {
+    if (localConfig) {
+      const defaults = await fetchPublicAuthConfig(apiBase, discovery.signal);
+      if (defaults) {
+        try {
+          deviceConfig = resolveAuthConfig({ apiBase }, defaults);
+          offered = defaults.methods;
+        } catch {
+          deviceConfig = null;
+        }
+      }
+    }
+    configSettled = true;
+  }
+
+  /** Where a successful local sign-in goes: the upstream approval page, or the regular next path. */
+  function completeLogin(): void {
+    if (approvalHref) redirect(approvalHref);
+    else router.navigate(nextTarget(), { replace: true });
+  }
+
+  async function handleDeviceSuccess(tokens: DeviceTokens, controller: DeviceController): Promise<void> {
+    const trusted = deviceConfig;
+    if (!trusted?.nativeDevice) throw new Error("unknown");
+    const result = await authStore.adoptDeviceSession(tokens, controller, trusted, trusted.nativeDevice);
+    if (!result.success) throw new Error(("error" in result && result.error) || "unknown");
+    router.navigate(nextTarget(), { replace: true });
+  }
+
+  onDestroy(() => discovery.abort());
+
   let username = $state("");
   let password = $state("");
   let showPassword = $state(false);
   let loading = $state(false);
   let error = $state("");
+  let challenge = $state<MfaChallenge | null>(null);
   let methods = $state<Record<string, AuthMethodInfo> | null>(null);
   // Gated: "webauthn" autofill token is only emitted once passkeys are confirmed
   // available, so the markup is unchanged when PasskeyAuth is disabled (AC01).
@@ -41,6 +117,7 @@
   }
 
   onMount(async () => {
+    void loadDeviceConfig();
     // Discovery failure must never block the BasicAuth form — swallow and
     // just render the form alone.
     //
@@ -69,15 +146,73 @@
   async function handleSubmit(event: Event) {
     event.preventDefault();
     error = "";
+    challenge = null;
     loading = true;
 
     const result = await authStore.login(username, password);
+    password = "";
     loading = false;
 
     if (result.success) {
-      router.navigate(nextTarget(), { replace: true });
+      completeLogin();
+    } else if (result.mfa) {
+      challenge = result.mfa;
     } else {
-      error = result.error || "Login failed";
+      error = refusalText(result.error || "Login failed");
+    }
+  }
+
+  function clearMfa(): void {
+    authStore.cancelMfa();
+    const expired = challenge !== null && Date.now() >= challenge.expiresAt;
+    challenge = null;
+    error = expired ? refusalText("challenge_expired") : "";
+    loading = false;
+  }
+
+  async function handleMfaVerify(provider: string, code: string): Promise<void> {
+    const active = challenge;
+    if (!active) return;
+    error = "";
+    loading = true;
+    const result = await authStore.completeMfa(active, provider, code);
+
+    if (challenge?.challenge !== active.challenge) return;
+    if (challenge !== active) return;
+    loading = false;
+    if (result.success) {
+      challenge = null;
+      completeLogin();
+    } else if (result.mfa) {
+      challenge = { ...result.mfa, expiresAt: active.expiresAt };
+    } else if (result.error === "challenge_expired") {
+      clearMfa();
+      error = refusalText(result.error);
+    } else {
+      error = refusalText(result.error || "MFA verification failed");
+    }
+  }
+
+  async function handleMfaResend(): Promise<void> {
+    const active = challenge;
+    if (!active) return;
+    error = "";
+    loading = true;
+    const result = await authStore.resendMfa(active);
+
+    if (challenge?.challenge !== active.challenge) return;
+    if (challenge !== active) return;
+    loading = false;
+    if (result.success) {
+      challenge = null;
+      completeLogin();
+    } else if (result.mfa) {
+      challenge = { ...result.mfa, expiresAt: active.expiresAt };
+    } else if (result.error === "challenge_expired") {
+      clearMfa();
+      error = refusalText(result.error);
+    } else {
+      error = refusalText(result.error || "MFA resend failed");
     }
   }
 </script>
@@ -88,7 +223,7 @@
       <CardTitle class="text-xl">Sign in to AI-Parrot</CardTitle>
     </CardHeader>
     <CardContent class="flex flex-col gap-4">
-      {#if error}
+      {#if error && !challenge}
         <div
           class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
           role="alert"
@@ -97,6 +232,34 @@
         </div>
       {/if}
 
+      {#if invalidLink}
+        <div
+          class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          role="alert"
+        >
+          This verification link is not valid. Start again from the device you are signing in.
+        </div>
+      {:else if approval}
+        <p class="text-sm">Approve a device sign-in only if this code matches the one on your device:</p>
+        <p class="text-center font-mono text-2xl tracking-widest" data-testid="approval-code">{approval.userCode}</p>
+      {/if}
+
+      {#if checkingLink}
+        <p class="text-muted-foreground text-sm" role="status">Checking sign-in options…</p>
+      {:else if approval?.provider}
+        <Button href={approvalHref} rel="noreferrer" class="w-full">
+          Continue with {approval.provider === "azure" ? "Microsoft Azure" : "ADFS"}
+        </Button>
+      {:else if challenge}
+        <MfaStep
+          {challenge}
+          busy={loading}
+          {error}
+          onVerify={handleMfaVerify}
+          onResend={handleMfaResend}
+          onCancel={clearMfa}
+        />
+      {:else}
       <form class="flex flex-col gap-4" onsubmit={handleSubmit}>
         <div class="flex flex-col gap-1.5">
           <Label for="username">Username</Label>
@@ -143,10 +306,25 @@
         {username}
         disabled={loading}
         onAvailable={() => (passkeyAvailable = true)}
-        onSuccess={() => router.navigate(nextTarget(), { replace: true })}
+        onSuccess={completeLogin}
       />
 
-      <ProviderButtons {methods} />
+      <ProviderButtons {methods} verification={verifying && !invalidLink} />
+
+      {#if approval}
+        <Button variant="ghost" href={approvalHref} rel="noreferrer" class="w-full">
+          Use another sign-in method
+        </Button>
+      {:else if !verifying && deviceConfig?.nativeDevice}
+        <DeviceSignIn
+          config={deviceConfig}
+          profile={deviceConfig.nativeDevice}
+          {offered}
+          onSuccess={handleDeviceSuccess}
+          onCancel={() => (error = "")}
+        />
+      {/if}
+      {/if}
     </CardContent>
   </Card>
 </main>

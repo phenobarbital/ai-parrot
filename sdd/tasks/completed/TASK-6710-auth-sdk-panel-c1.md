@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6709
@@ -153,4 +153,16 @@ describe("Auth panel", () => {
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6710
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 58d74456d4e0c0418d3347b86fe6c30cd714512e
+- Closed at (UTC): 2026-12-21T22:50:26+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| merge_tier | vitest 19/19; FAIL only because test_auth_sdk_asset_present does not exist until TASK-6715 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 2 (delivery adopted from attempt 600a69b5) · Duration: 52s (adoption check) · Tokens: 85671 total |

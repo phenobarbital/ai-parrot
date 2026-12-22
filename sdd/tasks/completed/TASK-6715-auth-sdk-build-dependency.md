@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6712
@@ -177,4 +177,17 @@ def test_auth_sdk_asset_present(self, satellite_wheel_namelist):
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6715
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 6d654d0d6ba63f3ca51f2d5f2b0553e3363826af
+- Closed at (UTC): 2026-12-21T23:21:15+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| merge_tier | all existing pytest targets pass; FAIL only for the two e2e scenarios TASK-6723 creates |
+| release_record | navigator-auth resolved 0.29.8 in uv.lock; dist/parrot-auth.js 81.07 kB |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 301s · Tokens: n/a |

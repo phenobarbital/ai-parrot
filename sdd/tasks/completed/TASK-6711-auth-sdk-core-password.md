@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6709, TASK-6710
@@ -202,4 +202,16 @@ describe("Auth core", () => {
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6711
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 73425af07426b676b31d0d4ec56ac500098d7e6b
+- Closed at (UTC): 2026-12-21T23:03:46+00:00
+- Fix commits: cf7c2ec6a02fc7031425be81c8104fd3c3551253
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 525s · Tokens: n/a |
+| validation_note | Task-tier green receipt covers the delivered code, before the review fix. Final HEAD 083a4fe1: merge tier vitest 23/23, outcome FAIL only for pytest targets that TASK-6715/6723 have yet to create; 53 auth/Login tests run by the reviewer. |

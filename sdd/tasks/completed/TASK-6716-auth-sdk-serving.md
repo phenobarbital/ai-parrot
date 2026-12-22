@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6709, TASK-6715
@@ -147,4 +147,17 @@ async def test_auth_sdk_asset_and_config(aiohttp_client, tmp_path, monkeypatch):
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6716
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 3ca4891f21c3e74d29b7dbc2112280a02760f0a0
+- Closed at (UTC): 2026-12-21T23:32:01+00:00
+- Fix commits: 6290b9461514f2e1510c1e66ee46f8a37119d73d
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 1 |
+| lint_residual | serving.py:611 ASYNC240 (bundle.is_file in async handler) left as reported debt |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: n/a · Tokens: n/a |
+| validation_note | Task-tier receipt covers the delivered code (34 tests), before the review fix. Merge tier 54 passed; FAIL only for the two e2e scenarios TASK-6723 creates. |

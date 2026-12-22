@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6717, TASK-6719, TASK-6722
@@ -149,4 +149,17 @@ async def test_auth_sdk_native_login(e2e_supervisor_factory):
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6723
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 10dcb2bc6e80acc9b35a213111c4cbc0e0c480cf
+- Closed at (UTC): 2026-12-22T00:56:18+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| behaviour_note | Embedded scenario uses a test-launched Chromium, not Obscura (no iframe child frames). Azure and ADFS are simulated; token renewal and passkeys are not covered. |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 2542s · Tokens: n/a |
+| validation_note | Merge tier green (57 passed; the 2 e2e nodes skip there, opt-in). Run separately with PARROT_TEST_E2E=1 on the merged branch: e2e plus serving 40 passed, no skips. |

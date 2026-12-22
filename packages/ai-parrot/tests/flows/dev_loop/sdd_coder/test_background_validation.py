@@ -751,6 +751,46 @@ async def test_sandbox_runs_each_invocation_from_its_own_cwd(tmp_path: Path, mon
     assert sandbox_cwds == [worktree, worktree / "packages" / "ui"]
 
 
+async def test_chained_invocation_stdout_excludes_the_log_header(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A runner adapter parses only what its runner printed, never the supervisor's own `# $ ...` line."""
+    supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
+    monkeypatch.setenv("SDD_TEST_REPORT_DIR", str(tmp_path / "reports"))
+    printing = (sys.executable, "-c", "print('runner output')")
+    plan = ScopePlan(
+        tier="merge",
+        invocations=(
+            Invocation(distribution="first", argv=printing, targets=()),
+            Invocation(distribution="second", argv=printing, targets=()),
+        ),
+        escalated=(),
+        core_hits=(),
+        skipped_escalations=(),
+        notes=(),
+    )
+    monkeypatch.setattr(background_module, "plan_tests", lambda **_: plan)
+    monkeypatch.setattr(background_module, "protected_argv", lambda cwd, argv: list(argv))
+    captured: list[str] = []
+    parse = supervisor._parse_invocation_report
+
+    async def _capturing(**kwargs):
+        captured.append(kwargs["stdout"])
+        return await parse(**kwargs)
+
+    monkeypatch.setattr(supervisor, "_parse_invocation_report", _capturing)
+    execution_id = str(uuid.uuid4())
+    await supervisor.start(
+        feature="FEAT-903",
+        worktree=worktree,
+        execution_id=execution_id,
+        task_ids=["TASK-1"],
+        tier="merge",
+        timeout_seconds=15,
+        request_id="header-1",
+    )
+    await _settle(supervisor, execution_id, "header-1")
+    assert captured == ["runner output\n", "runner output\n"]
+
+
 async def test_rejected_selector_request_leaves_no_pending_registration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

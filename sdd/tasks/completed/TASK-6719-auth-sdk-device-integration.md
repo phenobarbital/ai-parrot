@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6712, TASK-6718, TASK-6710
@@ -209,4 +209,17 @@ Dependency-created file; planned anchor `describe("Auth panel", () => {`. Expect
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6719
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 3492014bf2be492cfa61229bf2d254793e9a4fa2
+- Closed at (UTC): 2026-12-21T23:43:42+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 0 |
+| scope_note | entry.ts now fetches the public config when the page states no methods or no device client; without it server-configured device sign-in could not be enabled. Renewal before expiry is on demand (30 s margin), not timer-driven. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 326s · Tokens: n/a |
+| validation_note | Merge tier vitest passes; FAIL only for the two e2e scenarios TASK-6723 creates. 103 auth/Login/store tests run by the reviewer; bundle 93.82 kB smoked in jsdom. |
