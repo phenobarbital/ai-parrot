@@ -119,6 +119,8 @@ Use the origin of the AI-Parrot server. For a same-origin page, a relative `src`
 | `panelWidth` | `number` | `380` | CSS pixels, from 240 to 1200. The panel is clamped to the viewport. |
 | `zIndex` | `integer` | `2147483000` | From 0 to 2147483647. |
 | `onOpenChange` | `(open: boolean) => void` | none | Called when the surface opens or closes, and on `destroy()` if it was open. Not called when switching between panels. |
+| `infographic` | `StandaloneInfographicOptions` | none | Opt-in Create infographic panel. Takes the selection callbacks `getWidgets`, `getContext`, `onSelectionModeChange` and `onWidgetsChanged`. See [the infographic page](agenttalk-standalone-infographic.md). |
+| `explain` | `Pick<StandaloneInfographicOptions, "getWidgets" \| "getContext" \| "onSelectionModeChange" \| "onWidgetsChanged">` | none | Opt-in Explain panel that uses the same four callbacks. Works without `infographic`. Its `getContext` falls back to the top-level one. See Explain selected KPIs. |
 
 Passing both `request` and `getAccessToken` throws the configuration error.
 
@@ -143,6 +145,121 @@ Choose one of three modes.
 Never put a token, password or client secret in the page source, a URL or the
 transcript. Tokens are passed only to the request and are not stored by the widget.
 
+### Explain selected KPIs
+
+The `explain` option adds an **Explain** toolbar panel. The reader checks one KPI, a subset or
+all of them on the report, and the configured agent explains the values on screen. Explain is
+optional and independent: set `explain` alone for Explain only, or pass the same object as
+`infographic` to share one selection between Explain and the infographic panel.
+
+The report marks each KPI with a `.widget` element. `ParrotAgentTalk.createWidgetSelection(root)`
+(also exported on the global) reads these attributes under `root`:
+
+- `data-widget-id` and `data-widget-title`, both required. A missing value makes the whole
+  list unreadable, so the panel shows "Could not read dashboard widgets."
+- `data-widget-value`, plain text or serialized JSON. Without it, a `table` inside the
+  `.widget` is serialized row by row and cell by cell. A `.widget` with neither has no data.
+
+The adapter prepends a checkbox to each `.widget`. Call `refresh()` after replacing the report
+content. The same adapter object is used for both actions, so one checkbox per KPI drives the
+infographic and Explain panels.
+
+Explain works like this:
+
+1. Opening the panel turns on selection mode (`onSelectionModeChange(true)`) and starts with
+   **no** KPIs selected. Checking KPIs and opening or closing the panel send nothing. The
+   panel subscribes to `onWidgetsChanged` only while it is visible; closing it or switching to
+   chat releases that subscription and the checkboxes.
+2. **Explain selected** takes the snapshot synchronously at submit. It re-reads the widgets,
+   keeps the selected IDs in report order, reads `getContext()` and then builds the question.
+   The selected values and filters are the ones on screen at that moment.
+3. The submit stops without sending, and shows a message, in these cases:
+   - A checked KPI is no longer on the report: "The dashboard widgets changed. Review the
+     selection and click Explain selected again." The list is updated for review.
+   - A selected KPI has no value: "No data is available for: <titles>. Adjust the selection
+     and try again." Explain never drops or truncates a selected KPI to get around this.
+   - The filter callback throws or returns something other than `{text: string}`: the panel
+     shows the callback's message or "Could not read dashboard filters."
+   - A chat turn is already running: "Could not send the question. Wait for any current
+     request, then try again."
+4. Otherwise the question is one string: the fixed instruction (plain language, distinguish
+   facts from interpretation, no invented definitions), then a newline and one JSON object.
+   The object has `filters` (the `getContext()` text, omitted when empty) and `widgets`, one
+   entry per selected KPI with its `id`, `title` and `context`, plus `dataset`, `metrics` and
+   `dimensions` when the descriptor supplies them. When the page has a `lang` attribute, the
+   instruction adds "Answer in the report language: <lang>."
+
+**Selected data is sent to the configured chat agent.** Each Explain submit sends the selected
+KPIs' values, the serialized data each `.widget` provides (for example all series, columns and
+rows of a table) and the filter text to the agent named by `agent`, as the turn's question on
+the server. The page is never scraped, and unchecked KPIs are not included. The transcript
+shows only the label `Explain: <titles>`, and the answer streams beneath it.
+
+Follow-up questions are ordinary chat turns. They use the same session, so the agent keeps the
+Explain answer as context, and they get the top-level `getContext()` text as usual.
+
+**Retries.** A Retry on an Explain turn replays the exact question built at submit, including
+the original filters and values, with a new message ID and the same session. It does not read
+the report or `getContext()` again. A new Explain submission reads fresh data. A Retry on an
+ordinary chat turn rebuilds the question and calls `getContext()` again. If the server
+rejects an Explain question as too large (HTTP 413), the widget shows "Select fewer widgets and
+try again." and offers no Retry. Nothing is resent automatically; the reader must change the
+selection and submit again.
+
+Example opt-in configuration for a host that shows the same KPI report to a signed-in user,
+with one selection adapter shared by both panels:
+
+```html
+<main id="report">
+  <section class="widget" data-widget-id="cover-store-visits" data-widget-title="Store visits"
+           data-widget-value='{"value":"4,910","detail":"2,810 stores, 111 IFLs"}'>
+    <!-- KPI content -->
+  </section>
+</main>
+<script src="https://agents.example.com/sdk/agenttalk/v1/agenttalk.js"></script>
+<script>
+  const report = document.getElementById("report");
+  const apiBase = "https://agents.example.com";
+  const agent = "analyst";
+  // Live label of the report on screen. Read at every send and at every Explain submit.
+  const getContext = () => ({ text: currentPeriodLabel() + " · " + currentScopeLabel() });
+
+  const selection = ParrotAgentTalk.createWidgetSelection(report);
+  const dashboardWidgets = { ...selection, getContext };
+  const widget = ParrotAgentTalk.create({
+    apiBase,
+    agent,
+    getContext,
+    infographic: dashboardWidgets,
+    explain: dashboardWidgets,
+  });
+  // currentPeriodLabel() and currentScopeLabel() are host functions, for example
+  // "December 2026" and "Overall". A signed-in host usually passes getAccessToken or request
+  // here (see Credentials); the Verizon example uses a request adapter.
+</script>
+```
+
+The labels are host functions. `currentPeriodLabel()` should return the period on screen,
+for example `"December 2026"`, and `currentScopeLabel()` the scope, for example `"Overall"`.
+Their joined text becomes the `filters` field, for example `"December 2026 · Overall"`.
+
+The Verizon executive narrative example
+([`examples/auth_ui/verizon_visits_executive_narrative.html`](../../examples/auth_ui/verizon_visits_executive_narrative.html))
+uses this pattern, with a bearer-token request adapter and the signed-in `agent.api_base`.
+
+An acceptable answer for the Store visits card, with the period and scope taken from the
+filters, looks like this:
+
+> In December 2026, the report recorded 4,910 store visits across 2,810 stores. A store can be
+> visited more than once, so the two counts answer different questions. The card also lists
+> 111 IFLs; it doesn't define that term.
+
+**The card does not define IFL.** Explain sends only the instruction, the filters and the
+selected values, and the instruction says not to invent definitions. So the answer says the
+card does not define the term. To have the agent explain IFL, put the definition in the
+configuration of the agent named by `agent`, not in `getContext()` or the `.widget` markup. The
+agent uses the report language from the `lang` attribute, as described above.
+
 ### Context
 
 `getContext()` is called once per turn, including a Retry. A non-blank `text` is appended to the
@@ -158,6 +275,12 @@ Context:
 The transcript shows only the question, not the appended context. A `null` return, an
 empty text or a thrown error does not send extra context. A thrown error fails the turn
 with the configuration message.
+
+The Explain panel does not use this append. It reads `explain.getContext`, or the top-level
+`getContext` when that is omitted, at each **Explain selected** submit, and puts the text in the
+`filters` field of the Explain question (see Explain selected KPIs). A `null` return or an empty
+text omits `filters`. A frozen Explain Retry reuses the filters captured at submit and does not
+call the callback again.
 
 ### Session and request fields
 
@@ -513,3 +636,4 @@ major version. Do not depend on exact build contents beyond the documented API.
 - [Standalone HTML authentication SDK proposal (FEAT-1067)](https://github.com/phenobarbital/ai-parrot/blob/0f5fc5522bd887c307eebc4cd10bd9fd03d7b1a3/sdd/proposals/standalone-html-auth-sdk.proposal.md) — the accepted proposal for the companion auth SDK.
 - [Standalone HTML authentication SDK spec (FEAT-1069)](https://github.com/phenobarbital/ai-parrot/blob/5c4e706f673a88f146aee0ef44308f98e7d3f029/sdd/specs/standalone-html-auth-sdk.spec.md) — the formal spec for that SDK.
 - [Standalone SDK example](../../examples/agenttalk_standalone.html) — a working HTML page using every pattern above.
+- [Standalone AgentTalk infographic](agenttalk-standalone-infographic.md) — the Create infographic panel that shares the selection adapter with Explain.
