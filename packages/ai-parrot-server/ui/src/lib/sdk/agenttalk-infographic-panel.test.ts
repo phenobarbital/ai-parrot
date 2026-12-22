@@ -119,7 +119,7 @@ describe("infographic panel", () => {
     mounted.visible(true);
     await vi.waitFor(() => expect(api.load).toHaveBeenCalledOnce());
     const choices = mounted.root.querySelectorAll<HTMLInputElement>('.infographic-widgets input[type="checkbox"]');
-    choices[1].click();
+    choices[2].click(); // Deselect Margin, leaving Sales selected.
     widgets = [widgets[0]];
     filters = "Region: APAC";
     button(mounted.root, "Generate Infographic").click();

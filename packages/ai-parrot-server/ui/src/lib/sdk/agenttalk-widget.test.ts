@@ -4,7 +4,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import DOMPurify from "dompurify";
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { create, markdownToHtml, type AgentTalkWidget, type WidgetOptions } from "./agenttalk-widget";
+import { create, createWidgetSelection, markdownToHtml, type AgentTalkWidget, type WidgetOptions } from "./agenttalk-widget";
 import { AgentTalkError, type AgentTalkRequest } from "./agenttalk-transport";
 
 const encoder = new TextEncoder();
@@ -530,6 +530,63 @@ describe("turns", () => {
     await widget.send("Question");
     expect(request).toHaveBeenCalledTimes(1);
     expect(statusText(root)).toBe("The agent needs an extra authorization that this chat cannot collect.");
+  });
+});
+
+describe("Verizon report infographic", () => {
+  it("submits only the checked chart and table from the current month", async () => {
+    const html = readFileSync(resolvePath(__dirname,
+      "../../../../../../examples/auth_ui/verizon_visits_executive_narrative.html"), "utf8");
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const script = page.body.querySelector("script")!;
+    script.remove();
+    const report = document.createElement("main");
+    report.innerHTML = page.body.innerHTML;
+    document.body.append(report);
+    hosts.push(report);
+    vi.stubGlobal("ParrotAgentTalk", { createWidgetSelection, create: (options: WidgetOptions) => mount(options).widget });
+    vi.stubGlobal("__VV_AGENT", { agent: "analyst" });
+    vi.stubGlobal("ParrotAuth", {
+      ready: async () => ({ agent: { api_base: location.origin } }),
+      getAccessToken: async () => "fixture-token",
+      query: async () => [
+        { root_submission_id: "1", visit_date: "2026-10-12", region: "October only", store_number: "1" },
+        { root_submission_id: "2", visit_date: "2026-11-10", region: "November only", store_number: "2" },
+      ],
+      agent: async () => ({ response: "Sales summary" }),
+    });
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}"));
+    vi.stubGlobal("fetch", fetch);
+    new Function(script.textContent ?? "")();
+    await vi.waitFor(() => expect(report.querySelector(".widget")).toBeTruthy());
+
+    const widget = widgets.at(-1)!;
+    widget.openPanel("infographic");
+    const root = hosts.at(-1)!.shadowRoot!;
+    const selectAll = root.querySelector<HTMLInputElement>(".infographic-widgets input")!;
+    const generate = buttonByText(root, "Generate Infographic");
+    expect(generate.disabled).toBe(true);
+    selectAll.click();
+    expect(report.querySelectorAll(".widget > input:not(:checked)")).toHaveLength(0);
+    const month = report.querySelector<HTMLSelectElement>("#monthSel")!;
+    month.value = "2026-10";
+    month.dispatchEvent(new Event("change"));
+    expect(generate.disabled).toBe(true);
+    for (const id of ["visits-per-day", "visits-by-Region"]) {
+      report.querySelector<HTMLInputElement>(`[data-widget-id="${id}"] > input`)!.click();
+    }
+    expect(selectAll.indeterminate).toBe(true);
+    generate.click();
+    await vi.waitFor(() => expect(fetch.mock.calls.some(([, init]) => init.method === "POST")).toBe(true));
+    const post = fetch.mock.calls.find(([, init]) => init.method === "POST")![1];
+    const query = JSON.parse(String(post.body)).query as string;
+    const payload = JSON.parse(query.slice(query.indexOf("\n") + 1));
+    expect(payload.widgets.map((item: { id: string }) => item.id)).toEqual(["visits-by-Region", "visits-per-day"]);
+    expect(JSON.parse(payload.widgets[0].context)[1]).toContain("October only");
+    expect(JSON.parse(payload.widgets[1].context)).toEqual([{ date: "2026-10-12", visits: 1 }]);
+    expect(query).not.toContain("November only");
+    widget.close();
+    expect(report.querySelector(".agenttalk-widget-select")).toBeNull();
   });
 });
 
