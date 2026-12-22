@@ -54,6 +54,7 @@ checks ruff; documentation only), and issue:d905ddd4cc1c (flowtask pins) is owne
 - G3: `/sdd-done` runs the marked tests on the host against the feature worktree's code, through a transient
   link to the main `env/` that is removed afterwards; when the session cannot read `env/` it reports them
   "not run" and prints the exact command.
+  Reconcile the worker’s deferred tests with the host results and report any known missing prerequisite separately.
 - G4: For users who sign, every SHA `/sdd-done` writes after the re-sign is the signed one, the old→new map is
   kept and published for audit, and a retry after a partial failure never re-signs twice.
 - G5: Signing stays optional: a user whose effective `commit.gpgsign` is not true sees no deferral, re-sign, map
@@ -77,8 +78,6 @@ checks ruff; documentation only), and issue:d905ddd4cc1c (flowtask pins) is owne
 - Deferred: `in-sandbox-signing-broker` (Option C). Justified only if a flow ever needs signed commits to leave
   the host without `/sdd-done`.
 - Deferred: `gpg-agent-extra-socket` (Option B). Rejected as a general signing oracle; no requirement needs it.
-- Deferred: `sdd-done-config-error-classification` (reporting a configuration import error apart from a real
-  failure, issue:1102528122ba's third bullet). Not needed once the marker separates credential tests.
 - Deferred: ruff in an ai-parrot extra. Decided against; doctor and docs only.
 
 ---
@@ -498,6 +497,12 @@ def primary_with_env(tmp_path):
 - [ ] AC15: No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External
       Dependencies (the §3 Necessity Ladder holds).
 - [ ] AC16: Documentation pages declared in §10 exist under `wiki/` (`parrot sdd techwiki check`).
+- [ ] AC17 (issue:1102528122ba): Given worker evidence listing sandbox-deferred tests, host closeout
+      executes them against the feature worktree, running a targeted command for any missed by the normal
+      test selection. Record the affected IDs, command, exit code when executed, and outcome. A confirmed
+      missing prerequisite is an environment error with a rerun command. An assertion failure or an
+      unexplained import/collection error remains a failure. A required test that never ran stays pending;
+      a nonzero `test_command` still blocks merge. Document these outcomes in the environment guidance.
 
 ---
 
