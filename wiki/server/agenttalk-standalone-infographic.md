@@ -238,8 +238,8 @@ The agent already persisted the infographic. Save means a local browser download
 ### Dashboard wiring from the example
 
 The tracked example is
-[`examples/agenttalk_infographic_dashboard.html`](https://github.com/phenobarbital/ai-parrot/blob/7e0f5c1ef9af6244bd20bf196b6f211335e07740/examples/agenttalk_infographic_dashboard.html)
-at commit `7e0f5c1ef9`. The three callbacks below are copied from it:
+[`examples/agenttalk_infographic_dashboard.html`](https://github.com/phenobarbital/ai-parrot/blob/19a0e8e7e282604603c9b113380ca5863403da81/examples/agenttalk_infographic_dashboard.html)
+at commit `19a0e8e7e2`. The three callbacks below are copied from it:
 
 ```js
 // Semantic descriptors: what each widget means, not its markup. `selectionControl` stays in the page.
@@ -425,5 +425,5 @@ return model output from them.
 - [AgentTalk Scoped Agents](agenttalk-scoped-agents.md) — how the agent instance and session
   are scoped per tenant, agent, user and session.
 - [Standalone SDK example](../../examples/agenttalk_standalone.html) — the chat-only example.
-- [Infographic dashboard example](https://github.com/phenobarbital/ai-parrot/blob/7e0f5c1ef9af6244bd20bf196b6f211335e07740/examples/agenttalk_infographic_dashboard.html)
-  — the tracked example at commit `7e0f5c1ef9`, with checkboxes, filters and both toolbar actions.
+- [Infographic dashboard example](https://github.com/phenobarbital/ai-parrot/blob/19a0e8e7e282604603c9b113380ca5863403da81/examples/agenttalk_infographic_dashboard.html)
+  — the tracked example at commit `19a0e8e7e2`, with checkboxes, filters and both toolbar actions.
