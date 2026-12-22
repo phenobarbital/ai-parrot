@@ -356,7 +356,7 @@
       "feature_id": "FEAT-1069",
       "feature": "standalone-html-auth-sdk",
       "spec": "sdd/specs/standalone-html-auth-sdk.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -369,8 +369,9 @@
       "parallelism_notes": "TASK-6714: consumes native Login and MFA form; TASK-6720: consumes native AuthStore.adoptDeviceSession and controller handoff; TASK-6721: consumes native API refresh transport; TASK-6719: consumes device provider and effective methods shared config",
       "assigned_to": null,
       "started_at": "2026-12-21T18:42:27+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6722-native-device-verification-ui.md"
+      "completed_at": "2026-12-22T00:09:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6722-native-device-verification-ui.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6723",

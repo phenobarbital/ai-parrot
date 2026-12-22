@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1069 — Standalone HTML authentication SDK and federated device login
 **Spec**: `sdd/specs/standalone-html-auth-sdk.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6714, TASK-6720, TASK-6721, TASK-6719
@@ -191,4 +191,17 @@ Anchor: `describe("Login", () => {` — `packages/ai-parrot-server/ui/src/pages/
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6722
+- Feature: standalone-html-auth-sdk
+- Implementation SHA: 7c2a8a0409ff40a99c4e3d1b399b80970991e0a3
+- Closed at (UTC): 2026-12-22T00:09:05+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 2 |
+| fix_commits | 0 |
+| behaviour_note | Unverified: live navigator-auth consent and provider round trip. Plain tsc cannot resolve the two named exports of Login.svelte used by Login.test.ts (TS2614). |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 284s · Tokens: n/a |
+| validation_note | Task tier green. Merge tier vitest passes; FAIL only for the two e2e scenarios TASK-6723 creates. Full UI suite 854 passed. |
