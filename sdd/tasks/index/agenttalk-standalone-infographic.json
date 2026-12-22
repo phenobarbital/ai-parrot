@@ -74,7 +74,7 @@
       "feature_id": "FEAT-1070",
       "feature": "agenttalk-standalone-infographic",
       "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "L",
       "depends_on": [
@@ -84,8 +84,9 @@
       "parallelism_notes": "Consumes loadInfographicCatalogs, generateStandaloneInfographic and downloadInfographicHtml from TASK-6738.",
       "assigned_to": null,
       "started_at": "2026-12-22T03:11:16+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6739-standalone-infographic-panel.md"
+      "completed_at": "2026-12-22T03:32:41+00:00",
+      "file": "sdd/tasks/completed/TASK-6739-standalone-infographic-panel.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6740",
