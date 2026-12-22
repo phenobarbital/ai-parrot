@@ -98,10 +98,6 @@ conflicts = [
     # no longer installs the `openlit` SDK at all. OpenLIT is now a pure OTLP
     # endpoint configuration (see ObservabilityConfig.otlp_targets /
     # OpenLitUsageRecorder), eliminating the version conflict entirely.
-    # REMOVED: all-fast x flowtask conflict — flowtask 5.12.14 loosens
-    # azure-identity (==1.20.0 → >=1.20.0,<2), so the constraint is no
-    # longer mutually exclusive with async-notify[all]>=1.6.0.
-    # flowtask/psutil vs liveavatar-voice — RESOLVED (flowtask 5.12.1).
     # openlit vs liveavatar-voice otel — RESOLVED via override-dependencies:
     # livekit-agents 1.6.1 pins otel~=1.39.0 (<1.40), but otel 1.39→1.42 is
     # backwards-compatible (stable semver API). We override the otel pins to
@@ -110,14 +106,6 @@ conflicts = [
     # OOM on the 15+ otel-instrumentation sub-packages.
 ]
 override-dependencies = [
-    # asyncdb (<=2.16.4) pins pgvector==0.4.1, but flowtask>=5.13.10 pins
-    # pgvector==0.5.1. flowtask>=5.13.10 is needed for pytomlpp>=1.1.0 (1.0.13
-    # has no cp312+ wheels). Remove once asyncdb relaxes its pgvector pin.
-    "pgvector>=0.5.1",
-    # asyncdb[uvloop] 2.16.2 pins uvloop==0.21.0, but navconfig[uvloop] 2.5.2
-    # requires uvloop>=0.22.1 (flowtask pulls both extras). Remove once
-    # asyncdb relaxes its exact pin.
-    "uvloop>=0.22.1",
     # asyncdb[boto3] (<=2.16.4) pins aioboto3==13.2.0 / aiobotocore==2.15.2, i.e.
     # botocore 1.35.36, whose Bedrock Converse model predates `cachePoint`
     # (prompt caching fails client-side with ParamValidationError). Remove
@@ -132,15 +120,12 @@ override-dependencies = [
     "av>=13.0.0,<14.0.0",
     "watchdog>=6.0.0",
     "selenium==4.36.0",
-    # 9.15 accepts the patched Protobuf 6.33 runtime (9.14 caps it below 6.32).
-    "ortools==9.15.6755",
     # WhisperX 3.8.7rc1 pins vulnerable torch 2.8 and its binary companions.
     # Keep one compatible 2.10 family until upstream relaxes those pins.
     "torch>=2.10.0,<2.11",
     "torchaudio>=2.10.0,<2.11",
     "torchvision>=0.25.0,<0.26",
     "torchcodec>=0.10.0,<0.11",
-    "blinker==1.7.0",
     "folium==0.20.0",
     "emoji==1.7.0",
     "babel>=2.16.0",
@@ -174,15 +159,10 @@ override-dependencies = [
     "opentelemetry-exporter-otlp-proto-grpc>=1.39.0",
     "opentelemetry-exporter-otlp-proto-http>=1.39.0",
     "opentelemetry-proto>=1.39.0",
-    # arxiv>=3.0.0 caps requests<2.34 (>=2.32); flowtask 5.12.3 needs >=2.33.0.
-    # The intersection is the 2.33 series, so pin requests there to let arxiv and
-    # flowtask co-resolve cleanly without forcing arxiv's ceiling open.
+    # arxiv>=3.0.0 caps requests<2.34, so the core pins the 2.33 series. The
+    # override also replaces docling-core>=2.106's requests>=2.34.2; without it
+    # docling falls back to 2.130.
     "requests>=2.33,<2.34",
-    # flowtask 5.12.3+ pins zeep[async]==4.3.2, but the agents extra pins
-    # ==4.3.3. Both are exact pins, and the `all` extra co-resolves agents +
-    # flowtask in one split, so they collide. Patch-level diff; force a single
-    # version (4.3.3, matching agents) so both extras resolve.
-    "zeep[async]==4.3.3",
     # xai-sdk caps packaging<26 in *every* published version (1.12 - 1.19),
     # but the research extra's sdmx1>=2.25.1 requires packaging>=26. The cap is
     # a preemptive major-version bound, not a real incompatibility: xai-sdk
@@ -200,10 +180,6 @@ override-dependencies = [
     # get_child_images, ImageCms product_name/product_info, IFD.Makernote).
     "pillow>=13.0.0",
     # --- Dependabot security overrides over sibling-package exact pins ---
-    # flowtask 5.12.14 pins asyncssh[...]==2.23.0; 2.23.1/2.24.0 fix 3
-    # advisories, 1 high + 2 medium (Dependabot #129 high, #128/#133 medium).
-    # Patch-level bump, no API change.
-    "asyncssh[bcrypt,fido2,pkcs11,pyopenssl]>=2.24.0",
     # querysource 5.2.0 pins geopy==2.4.1; 2.5.0 fixes a ReDoS in geopy.Point
     # (Dependabot #166). Minor bump, Point/geocoder APIs unchanged.
     "geopy>=2.5.0",
@@ -216,7 +192,7 @@ override-dependencies = [
 ]
 constraint-dependencies = [
     # Navigator stack floors for every resolution path (incl. transitive pulls
-    # from querysource/flowtask): older navigator-auth/navigator-session fail to
+    # from querysource): older navigator-auth/navigator-session fail to
     # build on Python 3.13+, older navconfig/asyncdb have a stalled-asyncio bug.
     "navconfig>=2.5.2",
     "asyncdb>=2.16.2",
@@ -276,6 +252,7 @@ ai-parrot-server = { workspace = true }
 ai-parrot-openlit-bridge = { workspace = true }
 ai-parrot-semantic = { workspace = true }
 navrules = { workspace = true }
+# navigator-auth = { path = "../navigator-auth", editable = true }
 # asyncdb = { path = "../asyncdb", editable = true }
 # querysource = { path = "../../parallel/querysource", editable = true }
 

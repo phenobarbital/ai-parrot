@@ -60,6 +60,9 @@ _NOTE_HEADING = re.compile(r"^## Completion Note\s*$", re.M)
 _NEXT_HEADING = re.compile(r"^## ", re.M)
 _TELEMETRY_ROOT_ENV = "SDD_CODER_TELEMETRY_DIR"
 _VERIFICATION = "verified"
+# A required check still pending on the host (FEAT-1076): the task closes, but is not verified.
+_PENDING_VERIFICATION = "partial"
+_HOST_DEFERRED_KEY = "host_deferred"
 
 
 class FinalizeTaskError(RuntimeError):
@@ -99,6 +102,23 @@ class OperationError(FinalizeTaskError):
     """close_task.sh failed, or a postcondition did not hold afterward."""
 
     error_code = "operation_error"
+
+
+def _verification_for(evidence: TaskCompletionEvidence) -> str:
+    """Return the label to close with: `partial` while `host_deferred` names a pending check.
+
+    The value is rendered as one Completion Note table cell, so it must be a non-empty
+    single line without `|`; anything else is refused before any mutation.
+    """
+    if _HOST_DEFERRED_KEY not in evidence.completion_facts:
+        return _VERIFICATION
+    value = evidence.completion_facts[_HOST_DEFERRED_KEY]
+    if not isinstance(value, str) or not value.strip() or "|" in value or len(value.splitlines()) != 1:
+        raise InvalidEvidenceError(
+            f"completion_facts[{_HOST_DEFERRED_KEY!r}] must be a non-empty single line without '|'; "
+            "omit the key when no check is pending"
+        )
+    return _PENDING_VERIFICATION
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +510,7 @@ def _ls_tree_entry(repo_root: Path, tree: str, path: str) -> tuple[str, str]:
     return mode, blob_sha
 
 
-def _close_task_isolated(repo_root: Path, task_id: str, feature_slug: str) -> tuple[list[str], list[str]]:
+def _close_task_isolated(repo_root: Path, task_id: str, feature_slug: str, verification: str) -> tuple[list[str], list[str]]:
     """Run `close_task.sh` under a throwaway index and transfer only this task's entries.
 
     `close_task.sh` internally runs `git add -u sdd/tasks/active`, which
@@ -541,7 +561,7 @@ def _close_task_isolated(repo_root: Path, task_id: str, feature_slug: str) -> tu
         tmp_env = {**os.environ, "GIT_INDEX_FILE": str(tmp_index_path)}
 
         proc = subprocess.run(
-            [*close_argv, task_id, feature_slug, _VERIFICATION],
+            [*close_argv, task_id, feature_slug, verification],
             cwd=repo_root,
             env=tmp_env,
             capture_output=True,
@@ -649,6 +669,7 @@ def finalize_task(*, evidence: TaskCompletionEvidence, worktree: Path, expected_
 
         # -- validation: never mutates anything below this point until it passes. --
         _verify_evidence_refs(durable_root, evidence, repo_root, expected_head)
+        verification = _verification_for(evidence)
 
         index_path = repo_root / "sdd" / "tasks" / "index" / f"{evidence.feature_slug}.json"
         if not index_path.is_file():
@@ -700,7 +721,9 @@ def finalize_task(*, evidence: TaskCompletionEvidence, worktree: Path, expected_
         assert source_path is not None
         _ensure_note_applied(source_path, note)
 
-        staged_paths, removed_paths = _close_task_isolated(repo_root, evidence.task_id, evidence.feature_slug)
+        staged_paths, removed_paths = _close_task_isolated(
+            repo_root, evidence.task_id, evidence.feature_slug, verification
+        )
         _verify_postconditions(repo_root, evidence.task_id, evidence.feature_slug, note)
 
         result: dict[str, object] = {

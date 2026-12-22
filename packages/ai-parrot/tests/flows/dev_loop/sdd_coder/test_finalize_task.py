@@ -878,3 +878,55 @@ def test_fidelity_failure_names_host_protected(tmp_path: Path, monkeypatch: pyte
     # The task file should still be in active/
     assert task_md_path.is_file()
     assert not (repo_root / "sdd" / "tasks" / "completed").exists()
+
+
+@pytest.mark.parametrize(
+    ("facts", "verification"),
+    [
+        ({"tests_passed": True}, "verified"),
+        ({"host_deferred": "tests/x.py::t :: command=pytest tests/x.py :: prerequisite=PG_HOST"}, "partial"),
+    ],
+)
+def test_host_deferred_check_survives_finalize_and_is_not_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, facts: dict[str, object], verification: str
+) -> None:
+    """FEAT-1076: the pending check stays in the Completion Note and the task is not stamped verified."""
+    task_id, feature_slug = "TASK-9150", "finalize-deferred"
+    task_md_path, index_path, sha = _build_repo(tmp_path / "repo", task_id=task_id, feature_slug=feature_slug)
+    repo_root = task_md_path.parents[3]
+    durable_root = tmp_path / "durable"
+    monkeypatch.setenv("SDD_CODER_TELEMETRY_DIR", str(durable_root))
+    evidence = _build_evidence(
+        durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=sha, completion_facts=facts
+    )
+
+    finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
+
+    note = next((repo_root / "sdd" / "tasks" / "completed").glob(f"{task_id}-*.md")).read_text(encoding="utf-8")
+    entry = next(t for t in json.loads(index_path.read_text(encoding="utf-8"))["tasks"] if t["id"] == task_id)
+    assert entry["status"] == "done"
+    assert entry["verification"] == verification
+    assert ("| host_deferred | tests/x.py::t ::" in note) is (verification == "partial")
+
+
+@pytest.mark.parametrize("value", ["", "a | b", "one\ntwo", ["tests/x.py::t"]])
+def test_malformed_host_deferred_is_refused_before_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """A value the note table cannot hold is invalid input; nothing is closed."""
+    task_id, feature_slug = "TASK-9151", "finalize-deferred-bad"
+    task_md_path, _index_path, sha = _build_repo(tmp_path / "repo", task_id=task_id, feature_slug=feature_slug)
+    repo_root = task_md_path.parents[3]
+    durable_root = tmp_path / "durable"
+    monkeypatch.setenv("SDD_CODER_TELEMETRY_DIR", str(durable_root))
+    evidence = _build_evidence(
+        durable_root,
+        task_id=task_id,
+        feature_slug=feature_slug,
+        implementation_sha=sha,
+        completion_facts={"host_deferred": value},
+    )
+
+    with pytest.raises(InvalidEvidenceError):
+        finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
+    assert task_md_path.exists()

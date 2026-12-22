@@ -126,6 +126,7 @@ gets its own lane instead of conditionals threaded through the feature lane.
    frontmatter. Set `BASE_BRANCH` accordingly and `BRANCH` to the worktree's branch.
 3. Verify every task in the per-brief index is `done`, then run the brief's
    `## Validation Commands` from the worktree root. Any failure aborts.
+   Apply the host reconciliation and environment-error rules in Step 4.7 before verifying a required check. When `test_command` is set, run it once from the worktree root too. An outstanding or failed required check stops the brief as in Step 6.
 4. Skip `parrot sdd task close`, the ledger snapshot (Step 9.1) and E2E (as `TYPE == hotfix`
    does). Briefs close in place — there is no `active/` → `completed/` move.
 5. Continue at Step 8 / 9.2 using `$BRANCH` for every push and PR head.
@@ -279,10 +280,12 @@ No exit code of `techwiki check` aborts closeout.
 
 ### 4.7. Test Report (FEAT-695)
 
-When `test_command` in `sdd/config.json` is set (non-blank), skip `select_tests` and `test_report` and run that command once from the repository root instead: record the command, its exit code and the tail of its output, and treat a non-zero exit as a merge blocker. When it is null, the FEAT-699 steps below run unchanged. If the run executed zero tests (no `pytest` invocation, or 0 collected), report "⚠️ not run — no tests selected", never ✅ — even when `test_report render` prints its ✅ gate line.
+Run the host checks against the feature worktree, including its import paths. Read sandbox-deferred IDs and prerequisites from the Completion Notes (the `host_deferred` row `finalize` renders, or the hand-written note). Verify commands and selectors against project-owned test configuration before running them. Reconcile the normal host run with the deferred list using per-test results: a skip, deselection, cached worker result or zero collection does not establish host execution. Run the outstanding IDs or bounded suite on the host. Run every deferred ID explicitly unless per-test output (`-rA` or a junit report) shows it ran and passed. Record each command, affected tests, exit status when run and outcome. Report a confirmed missing prerequisite as an environment error with a rerun command. An assertion or unexplained import/collection error remains a failure, including when another test lacked configuration. A required check that never ran stays pending and blocks verification. Preserve the nonzero configured-command merge blocker and omit credential values from evidence.
+
+When `test_command` in `sdd/config.json` is set (non-blank), skip `select_tests` and `test_report` and run that command once from the feature worktree root instead: record the command, its exit code and the tail of its output, and treat a non-zero exit as a merge blocker. When it is null, the FEAT-699 steps below run unchanged. If the run executed zero tests (no `pytest` invocation, or 0 collected), report "⚠️ not run — no tests selected", never ✅ — even when `test_report render` prints its ✅ gate line.
 
 Aggregate the per-task test results recorded during implementation into a `## Tests` section for the PR body.
-This step never blocks closeout and never changes an exit code (a missing or corrupt record is reported, not fatal).
+Rendering the report never blocks closeout and never changes an exit code (a missing or corrupt record is reported, not fatal). An outstanding or failed required check does block (Step 6).
 
 ```bash
 IDX="sdd/tasks/index/<feature-slug>.json"
@@ -320,7 +323,7 @@ parrot sdd tests report render --index "$IDX" --worktree "$WT" --out "$TEST_REPO
 
 ### 4.8. Closeout Hooks — pre_pr (FEAT-764)
 
-Repository-defined hooks from `.parrot/sdd_hooks.toml` (absent file ⇒ no-op). The dispatcher is
+Repository-defined hooks from `.parrot/sdd_hooks.toml` (absent file ⇒ only the built-in `secret-leaks` check). The dispatcher is
 code; **its exit code is the contract** — do not re-derive it here. A blocking `pre_pr` failure is
 never bypassed by `--force`. `pre_pr` runs under `--dry-run` too. The dispatcher prints one JSON
 object on stdout (`event`, `results[]`, `pending_agents[]`, `blocking_failed`, `evidence_md`).
@@ -369,8 +372,8 @@ The `EVIDENCE_MD` value is appended to the PR body in §9.2 as `## Evidence` whe
 ### 5. Build Verification Report
 Classify each task:
 
-- **✅ VERIFIED** — commit found AND files exist.
-- **⚠️ PARTIAL** — commit found but some files missing.
+- **✅ VERIFIED** — commit found AND files exist AND no required check is outstanding or failed.
+- **⚠️ PARTIAL** — commit found but some files missing, or a required check is outstanding or failed.
 - **❌ NO EVIDENCE** — no matching commits, files don't exist.
 
 Present the report:
@@ -411,6 +414,8 @@ If any tasks are ⚠️ PARTIAL or ❌ NO EVIDENCE:
   2. Close all with --force (mark partial as "done-with-issues")
   3. Abort — fix issues first
 ```
+
+**Outstanding or failed required checks.** A task closed `partial` for a deferred check stays so until the host run of that check passes; then stamp it `verified`. While one is outstanding or failed, stop before closing anything. `--force` overrides the stop but stamps those tasks `forced`, never `verified`, lists the checks in the PR body and is refused together with `--merge`.
 
 If `--dry-run`, show the report and STOP.
 If `--force`, close all tasks regardless.
@@ -561,6 +566,8 @@ git -C <worktree-path> push origin "$BRANCH"
 Before integrating the feature branch, check for critical unacknowledged issues
 (blockers) that were discovered by this feature. Issues from other features do
 not block this feature's merge.
+
+An outstanding or failed required check (Step 6) is also a merge blocker: `--merge` is refused, with or without `--force`.
 
 ```bash
 if [[ "$MERGE_FLAG" == "--merge" ]]; then

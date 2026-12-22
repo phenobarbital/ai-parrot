@@ -25,10 +25,6 @@
 #                         unconditionally needs sqlalchemy (db), aioquic
 #                         (mcp) and async-notify (integrations) — see
 #                         "Known coupling" below before trimming this down.
-#                         (Plain "all" doesn't resolve standalone: ai-parrot's
-#                         `flowtask` extra pins a pillow-heif version that
-#                         conflicts with `images`'s; both are only reconciled
-#                         by the monorepo workspace's dependency overrides.)
 #   SERVER_EXTRAS         ai-parrot-server extras (default "all": scheduler,
 #                         mcp, a2a, autonomous — same reasoning as above).
 #   INTEGRATIONS_EXTRAS  ai-parrot-integrations channel extras (default

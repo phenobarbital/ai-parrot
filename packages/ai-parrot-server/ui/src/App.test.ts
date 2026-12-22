@@ -59,9 +59,13 @@ test("visiting a guarded route while unauthenticated preserves ?next= through Lo
   vi.spyOn(apiClient, "get").mockResolvedValue({ data: adminStatus });
   // Login's discovery call — bare axios.get, not apiClient.get.
   vi.spyOn(axios, "get").mockResolvedValue({ data: {} });
-  const postSpy = vi
-    .spyOn(apiClient, "post")
-    .mockResolvedValue({ data: { token: "tok-1", username: "alice" } });
+  // Password login goes through the shared fetch client (FEAT-1069), not apiClient.
+  const loginSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    new Response(JSON.stringify({ token: "tok-1", username: "alice" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
 
   const { findByLabelText, getByLabelText, getByRole } = render(App);
 
@@ -80,7 +84,7 @@ test("visiting a guarded route while unauthenticated preserves ?next= through Lo
   await fireEvent.input(getByLabelText("Password"), { target: { value: "secret" } });
   await fireEvent.click(getByRole("button", { name: /sign in/i }));
 
-  await waitFor(() => expect(postSpy).toHaveBeenCalled());
+  await waitFor(() => expect(loginSpy).toHaveBeenCalled());
   await waitFor(() => expect(window.location.pathname).toBe("/admin/dashboard"));
 }, 15000);
 
@@ -126,9 +130,13 @@ test("a 401 from auth-method discovery on the login page does not corrupt the pe
   vi.spyOn(axios, "get").mockRejectedValue({
     response: { status: 401, data: { message: "Unauthorized" }, statusText: "" },
   });
-  const postSpy = vi
-    .spyOn(apiClient, "post")
-    .mockResolvedValue({ data: { token: "tok-1", username: "alice" } });
+  // Password login goes through the shared fetch client (FEAT-1069), not apiClient.
+  const loginSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    new Response(JSON.stringify({ token: "tok-1", username: "alice" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
 
   const { findByLabelText, getByLabelText, getByRole } = render(App);
 
@@ -149,6 +157,6 @@ test("a 401 from auth-method discovery on the login page does not corrupt the pe
   await fireEvent.input(getByLabelText("Password"), { target: { value: "secret" } });
   await fireEvent.click(getByRole("button", { name: /sign in/i }));
 
-  await waitFor(() => expect(postSpy).toHaveBeenCalled());
+  await waitFor(() => expect(loginSpy).toHaveBeenCalled());
   await waitFor(() => expect(window.location.pathname).toBe("/admin/dashboard"));
 }, 15000);

@@ -1,4 +1,5 @@
 # /sdd-done closeout hooks (FEAT-764) — copy to .parrot/sdd_hooks.toml. Docs: wiki/sdd-tooling/sdd/closeout-hooks.md
+# The blocking `secret-leaks` check always runs first in pre_pr; declare a hook of that name to replace or disable it.
 [[hooks.pre_pr]]
 name = "frontend-e2e"
 kind = "agent"

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from parrot.flows.dev_loop.test_scope.datatypes import TestTarget
+from parrot.flows.dev_loop.test_scope.datatypes import Invocation, TestTarget
 from parrot.flows.dev_loop.test_scope.policy import ScopePolicy
 from parrot.flows.dev_loop.test_scope.runners.vitest import ADAPTER
 
@@ -14,7 +15,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def test_vitest_invocation_uses_spec_argv_and_configured_cwd(tmp_path: Path) -> None:
-    """The adapter builds the fixed pnpm command with stable, de-duplicated paths."""
+    """The adapter runs the worktree-local binary with stable, de-duplicated paths."""
     targets = (
         TestTarget("src/z.test.ts", "admin-ui", "declared", runner="vitest"),
         TestTarget("src/a.test.ts", "admin-ui", "mirror", runner="vitest"),
@@ -31,9 +32,7 @@ def test_vitest_invocation_uses_spec_argv_and_configured_cwd(tmp_path: Path) -> 
     )
 
     assert invocation.argv == (
-        "pnpm",
-        "exec",
-        "vitest",
+        str(tmp_path / "packages/ui/node_modules/.bin/vitest"),
         "run",
         "--reporter=junit",
         "--outputFile=/tmp/vitest.xml",
@@ -43,6 +42,64 @@ def test_vitest_invocation_uses_spec_argv_and_configured_cwd(tmp_path: Path) -> 
     assert invocation.cwd == "packages/ui"
     assert invocation.targets == targets
     assert invocation.runner == "vitest"
+
+
+def _scoped_invocation(worktree: Path) -> Invocation:
+    """Build a one-file invocation for the ``packages/ui`` cwd of ``worktree``."""
+    return ADAPTER.invocation(
+        (TestTarget("src/a.test.ts", "admin-ui", "declared", runner="vitest"),),
+        distribution="admin-ui",
+        worktree=worktree,
+        settings={"cwd": "packages/ui"},
+        policy=ScopePolicy(),
+        report_path=str(worktree / "vitest.xml"),
+    )
+
+
+def _fake_vitest(path: Path, marker: Path) -> None:
+    """Write an executable that records that it ran."""
+    path.parent.mkdir(parents=True)
+    path.write_text(f'#!/bin/sh\ntouch "{marker}"\n')
+    path.chmod(0o755)
+
+
+@pytest.mark.parametrize("linked", ["node_modules", "node_modules/.bin/vitest"])
+def test_vitest_binary_linked_outside_worktree_is_never_run(tmp_path: Path, linked: str) -> None:
+    """A link leading out of the worktree yields environment_error without running the target."""
+    worktree = tmp_path / "worktree"
+    outside = tmp_path / "outside"
+    marker = tmp_path / "ran"
+    _fake_vitest(outside / "node_modules/.bin/vitest", marker)
+    link = worktree / "packages/ui" / linked
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside / linked)
+
+    invocation = _scoped_invocation(worktree)
+    result = subprocess.run(invocation.argv, capture_output=True, text=True, check=False)
+    report = ADAPTER.parse_report(
+        report_path=worktree / "vitest.xml",
+        exit_code=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert not marker.exists()
+    assert report.status == "environment_error"
+    assert "outside the worktree" in report.diagnostic
+
+
+def test_vitest_binary_linked_inside_worktree_is_run_directly(tmp_path: Path) -> None:
+    """Package-manager links that stay inside the worktree are still executed."""
+    target = tmp_path / "packages/ui/node_modules/vitest/vitest.mjs"
+    _fake_vitest(target, tmp_path / "ran")
+    executable = tmp_path / "packages/ui/node_modules/.bin/vitest"
+    executable.parent.mkdir(parents=True)
+    executable.symlink_to(target)
+
+    assert _scoped_invocation(tmp_path).argv[0] == str(executable)
 
 
 def test_vitest_broadness_uses_positional_operands() -> None:
@@ -101,6 +158,32 @@ def test_vitest_junit_fixture_parses_nodes_and_failure_text() -> None:
     assert "expected true to be false" in report.failure_text[nodeid]
 
 
+def test_vitest_report_without_file_attribute_maps_from_classname(tmp_path: Path) -> None:
+    """Vitest's default junit output has only ``classname`` (the relative test path) and ``name``."""
+    path = tmp_path / "vitest.xml"
+    path.write_text(
+        '<testsuites><testsuite name="src/a.test.ts" tests="4" failures="0" errors="0" skipped="0">'
+        '<testcase classname="src/a.test.ts" name="Panel &gt; renders" time="0.1"/>'
+        '<testcase classname="../other/a.test.ts" name="outside" time="0.1"/>'
+        '<testcase classname="/abs/a.test.ts" name="absolute" time="0.1"/>'
+        '<testcase classname="Panel" name="not a path" time="0.1"/>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    report = ADAPTER.parse_report(
+        report_path=path,
+        exit_code=0,
+        stdout="",
+        stderr="",
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.nodes == (("src/a.test.ts::Panel > renders", "passed"),)
+    assert report.unmapped == 3
+
+
 def test_vitest_missing_report_is_red() -> None:
     """A missing report path cannot produce a green result."""
     report = ADAPTER.parse_report(
@@ -114,6 +197,57 @@ def test_vitest_missing_report_is_red() -> None:
     )
     assert report.status == "no_report"
     assert report.tests == 0
+
+
+def test_vitest_missing_executable_is_environment_error_with_bounded_diagnostic(tmp_path: Path) -> None:
+    """Exit 127 plus launch evidence identifies unavailable worktree tooling."""
+    report_path = tmp_path / "reports" / "vitest.xml"
+    stderr = "\n".join([*(f"context {number}" for number in range(40)), "[Errno 2] No such file: vitest"])
+
+    report = ADAPTER.parse_report(
+        report_path=report_path,
+        exit_code=127,
+        stdout="",
+        stderr=stderr,
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.status == "environment_error"
+    assert str(report_path) in report.diagnostic
+    assert "No such file: vitest" in report.diagnostic
+    assert len(report.diagnostic.splitlines()) <= 32
+
+
+def test_vitest_timeout_precedes_environment_error(tmp_path: Path) -> None:
+    """A timeout keeps its established status even when the process exits 127."""
+    report = ADAPTER.parse_report(
+        report_path=tmp_path / "missing.xml",
+        exit_code=127,
+        stdout="",
+        stderr="[Errno 2] No such file: vitest",
+        duration_s=120.0,
+        timed_out=True,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.status == "timed_out"
+
+
+def test_vitest_exit_127_without_launch_evidence_stays_no_report(tmp_path: Path) -> None:
+    """An ordinary missing report is not promoted without failure-to-start evidence."""
+    report = ADAPTER.parse_report(
+        report_path=tmp_path / "missing.xml",
+        exit_code=127,
+        stdout="",
+        stderr="",
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert report.status == "no_report"
 
 
 def test_vitest_settings_require_cwd_with_package_json(tmp_path: Path) -> None:

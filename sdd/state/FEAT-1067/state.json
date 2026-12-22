@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1067",
+  "feature_slug": "standalone-html-auth-sdk",
+  "started_at": "2026-12-21T16:06:49Z",
+  "updated_at": "2026-12-21T16:21:04.625312+00:00",
+  "source": {
+    "kind": "inline",
+    "jira_key": null,
+    "jira_url": null,
+    "raw_path": "sdd/state/FEAT-1067/source.md",
+    "fetched_at": "2026-12-21T16:06:49Z",
+    "summary_oneline": "AI-Parrot-owned standalone authentication SDK with BasicAuth and Device Flow"
+  },
+  "mode": "enrichment",
+  "detected_mode": "enrichment",
+  "phase": "committed",
+  "phases": {
+    "source": {
+      "status": "completed"
+    },
+    "plan": {
+      "status": "completed",
+      "queries_total": 10,
+      "plan_path": "sdd/state/FEAT-1067/research_plan.json"
+    },
+    "research": {
+      "status": "completed",
+      "queries_executed": 10,
+      "queries_skipped": 0,
+      "depth_reached": 0,
+      "files_read": 35,
+      "grep_calls": 24,
+      "git_calls": 7,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": false,
+        "fallback_reason": "Sequential Codex research"
+      },
+      "measurement_note": "Grouped research queries; counters are approximate, wall duration was not measured independently."
+    },
+    "synthesis": {
+      "status": "completed",
+      "synthesis_path": "sdd/state/FEAT-1067/synthesis.json",
+      "overall_confidence": "medium",
+      "claims_total": 7,
+      "claims_high_conf": 5,
+      "claims_medium_conf": 2,
+      "claims_low_conf": 0,
+      "unknowns_count": 0
+    },
+    "qa": {
+      "status": "completed",
+      "questions_total": 3,
+      "questions_answered": 3,
+      "skipped_reason": null
+    },
+    "output": {
+      "status": "completed",
+      "proposal_path": "sdd/proposals/standalone-html-auth-sdk.proposal.md",
+      "next_command_recommended": "sdd-spec",
+      "next_command_rationale": "User confirmed a single SDK with embedded HTML support; formalize the design in sdd-spec.",
+      "commit_sha": null
+    }
+  },
+  "budget": {
+    "profile": "loose",
+    "max_files_read": 100,
+    "max_grep_calls": 60,
+    "max_git_calls": 20,
+    "max_depth": 3,
+    "max_wall_seconds": 900
+  },
+  "consumed": {
+    "files_read": 35,
+    "grep_calls": 24,
+    "git_calls": 7,
+    "wall_seconds": 0
+  },
+  "resume_hint": {
+    "next_phase": "committed",
+    "next_action": "Run sdd-spec standalone-html-auth-sdk"
+  }
+}

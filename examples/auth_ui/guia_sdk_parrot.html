@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login y chat con un agente en cualquier HTML · Guía de los SDK de AI-Parrot</title>
+<style>
+:root{ color-scheme:light; --ink:#14202b; --soft:#4d5c69; --line:#d5dde3; --bg:#f3f6f8; --card:#fff;
+  --auth:#1f4fd8; --chat:#0a7a55; --chat-bg:#e2f5ed; --warn:#8a4b00; --warn-bg:#fff3df; --bad:#b3261e;
+  --code:#111c27; --mono:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace; }
+*{ box-sizing:border-box; }
+body{ margin:0; background:var(--bg); color:var(--ink); font:17px/1.55 "Avenir Next","Segoe UI",Ubuntu,Roboto,"Helvetica Neue",Arial,sans-serif; }
+.wrap{ max-width:1080px; margin:0 auto; padding:0 24px; }
+h1,h2,h3{ line-height:1.15; text-wrap:balance; margin:0; }
+h1{ font-size:clamp(34px,5.6vw,60px); font-weight:800; letter-spacing:-.025em; max-width:22ch; }
+h2{ font-size:clamp(26px,3.4vw,36px); font-weight:800; letter-spacing:-.018em; }
+h3{ font-size:19px; font-weight:700; }
+p{ margin:0; max-width:68ch; } p + p{ margin-top:10px; }
+section{ padding:56px 0 0; } section > .wrap > h2 + p{ margin-top:10px; color:var(--soft); }
+code{ font-family:var(--mono); font-size:.87em; background:#e6ecf0; padding:1px 5px; border-radius:4px; overflow-wrap:anywhere; }
+a{ color:var(--auth); }
+.auth{ color:var(--auth); } .chat{ color:var(--chat); }
+:focus-visible{ outline:3px solid var(--auth); outline-offset:2px; }
+header{ background:var(--ink); color:#fff; padding:60px 0 64px; }
+header p{ font-size:20px; color:#c9d5de; margin-top:18px; max-width:56ch; }
+header b.a{ color:#9db7ff; } header b.c{ color:#74dbb3; }
+
+.map{ display:grid; grid-template-columns:1fr 1.25fr 1fr; gap:0; margin-top:28px; align-items:stretch; }
+.node{ background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+.node p{ font-size:15.5px; color:var(--soft); margin-top:6px; }
+.wires{ display:flex; flex-direction:column; justify-content:center; gap:14px; }
+.wire{ display:flex; align-items:center; }
+.wire::before{ content:""; flex:0 0 18px; height:3px; background:currentColor; }
+.wire::after{ content:""; flex:0 0 0; border:8px solid transparent; border-left:12px solid currentColor; margin-right:-4px; }
+.wire div{ flex:1; border:2px solid currentColor; border-radius:10px; padding:12px 14px; background:var(--card); }
+.wire strong{ display:block; font-family:var(--mono); font-size:15px; } .wire span{ color:var(--ink); font-size:15px; }
+
+.shots{ display:grid; grid-template-columns:1fr 1fr; gap:24px; margin-top:28px; }
+figure{ margin:0; } figcaption{ margin-top:12px; font-size:16px; color:var(--soft); } figcaption b{ color:var(--ink); }
+.win{ position:relative; height:290px; background:#fff; border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+.win .bar{ height:26px; background:#e6ecf0; display:flex; gap:5px; align-items:center; padding:0 10px; } .win .bar i{ width:9px; height:9px; border-radius:50%; background:#b9c5ce; }
+.win .doc{ padding:18px; } .doc i{ display:block; height:10px; border-radius:3px; background:#e3e9ee; margin-top:10px; } .doc i:first-child{ height:20px; width:42%; background:#c8d3db; }
+.side{ position:absolute; top:26px; right:0; bottom:0; width:47%; background:#fff; border-left:1px solid var(--line); padding:14px; font-size:12.5px; box-shadow:-10px 0 24px rgba(20,32,43,.09); }
+.side b{ display:block; font-size:14px; margin-bottom:8px; } .side u{ display:block; text-decoration:none; border:1px solid var(--line); border-radius:7px; padding:7px 9px; margin-top:6px; }
+.side.a{ border-top:4px solid var(--auth); } .side.c{ border-top:4px solid var(--chat); }
+.edge{ position:absolute; top:130px; right:47%; width:34px; height:38px; background:#fff; border:1px solid var(--line); border-right:0; border-radius:8px 0 0 8px; display:grid; place-items:center; } .edge::before{ content:""; width:18px; height:18px; border-radius:5px; background:var(--chat); }
+.bub{ background:var(--chat-bg); border-radius:9px; padding:7px 9px; margin-top:7px; } .bub.me{ background:#e6ecf0; margin-left:22%; }
+
+.tool{ margin-top:28px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:26px; }
+.fields{ display:grid; grid-template-columns:1.4fr 1fr; gap:18px 22px; }
+label{ display:block; font-weight:700; font-size:16px; } label small{ display:block; font-weight:400; font-size:14.5px; color:var(--soft); }
+input[type=text]{ width:100%; margin-top:7px; padding:11px 12px; font:16px var(--mono); color:var(--ink); border:1.5px solid #9fb0bc; border-radius:8px; background:#fff; } input[aria-invalid=true]{ border-color:var(--bad); }
+input[type=color]{ display:block; margin-top:7px; width:72px; height:44px; padding:3px; border:1.5px solid #9fb0bc; border-radius:8px; background:#fff; }
+.msg{ min-height:23px; margin-top:5px; font-size:14.5px; color:var(--soft); } .msg.bad{ color:var(--bad); font-weight:600; } .msg.warn{ color:var(--warn); font-weight:600; }
+.step{ display:grid; grid-template-columns:44px 1fr; gap:16px; margin-top:34px; } .step > div{ min-width:0; }
+.num{ width:44px; height:44px; border-radius:50%; background:var(--ink); color:#fff; font-weight:800; font-size:20px; display:grid; place-items:center; }
+.step h3{ padding-top:10px; } .step p{ margin-top:6px; color:var(--soft); }
+.code{ position:relative; margin-top:14px; background:var(--code); border-radius:10px; }
+pre{ margin:0; padding:52px 18px 18px; overflow-x:auto; color:#e4edf4; font:14px/1.6 var(--mono); tab-size:2; }
+.where{ position:absolute; top:13px; left:18px; right:110px; color:#93a7b6; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+button.do{ font-weight:600; font-size:14.5px; font-family:inherit; cursor:pointer; border:0; border-radius:7px; padding:8px 13px; background:#dfe8ef; color:var(--ink); } button.do:hover{ background:#fff; }
+.code .do{ position:absolute; top:9px; right:10px; }
+button.big{ background:var(--auth); color:#fff; font-size:16.5px; padding:13px 20px; margin-top:14px; } button.big:hover{ background:#173fb0; } button:disabled{ opacity:.45; cursor:not-allowed; }
+
+.scroll{ overflow-x:auto; margin-top:24px; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+table{ border-collapse:collapse; width:100%; min-width:620px; font-size:16px; } th,td{ text-align:left; vertical-align:top; padding:13px 16px; border-top:1px solid var(--line); } thead th{ border-top:0; font-size:14.5px; color:var(--soft); }
+td:first-child{ width:34%; font-weight:600; }
+.two{ display:grid; grid-template-columns:1fr 1fr; gap:22px; margin-top:26px; } .two > div{ min-width:0; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:22px; }
+.two .k-a{ border-top:5px solid var(--auth); } .two .k-c{ border-top:5px solid var(--chat); }
+dl{ margin:14px 0 0; } dt{ margin-top:13px; } dd{ margin:3px 0 0; font-size:16px; color:var(--soft); }
+.dark{ background:#e4eaee; margin-top:64px; padding-bottom:56px; }
+ol.chk{ margin:24px 0 0; padding:0; list-style:none; } ol.chk li{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-top:12px; } ol.chk p{ font-size:16px; color:var(--soft); margin-top:5px; }
+.note{ margin-top:22px; padding:16px 18px; background:var(--warn-bg); border-radius:10px; color:#4b2b00; } .note p{ max-width:none; }
+footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
+@media (max-width:820px){ .map,.shots,.fields,.two{ grid-template-columns:minmax(0,1fr); } .wires{ padding:16px 0; } .wire::before,.wire::after{ display:none; } .step{ grid-template-columns:minmax(0,1fr); gap:4px; } .step h3{ padding-top:4px; } .tool{ padding:18px; } }
+@media print{ header{ background:#fff; color:#000; } header p{ color:#333; } button{ display:none !important; } pre{ white-space:pre-wrap; } }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Pon login y un agente en tu página HTML</h1>
+  <p>Dos ficheros JavaScript bastan. <b class="a">parrot-auth.js</b> inicia la sesión del usuario y <b class="c">agenttalk.js</b> abre el chat con tu agente. No hay que instalar nada en la página.</p>
+</div></header>
+
+<main>
+<section><div class="wrap">
+  <h2>Qué hace cada pieza</h2>
+  <p>Tu página carga los dos ficheros desde el servidor AI-Parrot. Esa dirección es la «URL base», y es lo único imprescindible junto con el nombre del agente.</p>
+  <div class="map">
+    <div class="node"><h3>Servidor AI-Parrot</h3><p>Entrega los dos ficheros, comprueba quién es el usuario y ejecuta el agente.</p><p><code class="u-base">https://parrot.tu-empresa.com</code></p></div>
+    <div class="wires">
+      <div class="wire auth"><div><strong>parrot-auth.js</strong><span>Panel de inicio de sesión. Guarda la sesión en memoria.</span></div></div>
+      <div class="wire chat"><div><strong>agenttalk.js</strong><span>Botón lateral y panel de chat con el agente.</span></div></div>
+    </div>
+    <div class="node"><h3>Tu página HTML</h3><p>Un informe, un panel o una página en blanco. Tu contenido y tus estilos no cambian.</p></div>
+  </div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Qué verá quien abra tu página</h2>
+  <div class="shots">
+    <figure><div class="win" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div><div class="doc"><i></i><i></i><i></i><i></i></div><div class="side a"><b>Sign in to Navigator</b><u>User name and password</u><u>Navigator device sign-in</u><u>Microsoft Azure</u><u>SSO Login</u></div></div>
+      <figcaption><b class="auth">Primero, el inicio de sesión.</b> Solo salen los métodos activados en el servidor. Si se cierra el panel, queda un botón «Sign In» para volver a abrirlo.</figcaption></figure>
+    <figure><div class="win" aria-hidden="true"><div class="bar"><i></i><i></i><i></i></div><div class="doc"><i></i><i></i><i></i><i></i></div><div class="side c"><b>Pregunta al analista</b><div class="bub me">¿Cómo fue este mes?</div><div class="bub">Subieron las visitas en tres regiones…</div></div><div class="edge"></div></div>
+      <figcaption><b class="chat">Después, el chat.</b> Un botón en el borde derecho abre y cierra la conversación. Cada pregunta se envía con la sesión de esa persona.</figcaption></figure>
+  </div>
+</div></section>
+
+<section id="prepara"><div class="wrap">
+  <h2>Prepara tu página</h2>
+  <p>Rellena los datos y el código de abajo se actualiza. Nada de lo que escribas sale de esta página.</p>
+  <div class="tool">
+    <div class="fields">
+      <div><label for="base">URL base del servidor<small>La dirección del servidor AI-Parrot</small></label><input id="base" type="text" inputmode="url" spellcheck="false" autocomplete="off" value="https://parrot.tu-empresa.com" aria-describedby="baseMsg"><div class="msg" id="baseMsg" role="status"></div></div>
+      <div><label for="agent">Nombre del agente<small>Tal como está registrado en el servidor</small></label><input id="agent" type="text" maxlength="200" spellcheck="false" autocomplete="off" value="mi_agente" aria-describedby="agentMsg"><div class="msg" id="agentMsg" role="status"></div></div>
+      <div><label for="title">Título del chat<small>Lo que se lee en la cabecera del panel</small></label><input id="title" type="text" maxlength="120" autocomplete="off" value="Pregunta al analista"></div>
+      <div><label for="color">Color del chat<small>Normalmente, el de tu marca</small></label><input id="color" type="color" value="#0a7a55"></div>
+    </div>
+  </div>
+
+  <div class="step"><div class="num">1</div><div><h3>Carga los dos ficheros</h3><p>Pega esto dentro de <code>&lt;head&gt;</code>. La URL base aparece tres veces: una por cada fichero y otra en <code>data-api-base</code>.</p>
+    <div class="code"><span class="where">Dentro de &lt;head&gt;</span><button class="do" type="button" data-copy="outHead">Copiar</button><pre tabindex="0" id="outHead"></pre></div></div></div>
+  <div class="step"><div class="num">2</div><div><h3>Conecta el login con el chat</h3><p>Pega esto al final, justo antes de <code>&lt;/body&gt;</code>. Pide la sesión al abrir la página, crea el chat al entrar y lo quita al salir.</p>
+    <div class="code"><span class="where">Antes de &lt;/body&gt;</span><button class="do" type="button" data-copy="outBody">Copiar</button><pre tabindex="0" id="outBody"></pre></div></div></div>
+  <div class="step"><div class="num">3</div><div><h3>Abre la página y pruébala</h3><p>Inicia sesión, pulsa el botón del borde derecho y haz una pregunta. Si algo falla, mira <a href="#fallos">la lista de fallos</a>.</p>
+    <p>¿Empiezas de cero? Descarga una página completa con los dos bloques ya puestos.</p>
+    <button class="do big" type="button" id="download">Descargar página de ejemplo</button></div></div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Cómo elegir la URL base</h2>
+  <div class="scroll"><table><thead><tr><th>Dónde está el servidor</th><th>URL base</th></tr></thead><tbody>
+    <tr><td>En tu ordenador</td><td><code>http://localhost:5000</code><br>Usa <code>localhost</code>, no otro nombre local. Sin HTTPS, los SDK rechazan cualquier otra dirección.</td></tr>
+    <tr><td>En la empresa o en internet</td><td><code>https://parrot.tu-empresa.com</code><br>Debe empezar por <code>https://</code>.</td></tr>
+    <tr><td>En una ruta de otro sitio</td><td><code>https://tu-empresa.com/parrot</code><br>Se admite una ruta, pero no <code>?</code>, <code>#</code>, usuario ni contraseña.</td></tr>
+    <tr><td>El agente está en otro servidor</td><td>Añade <code>data-agent-api-base="https://…"</code> al primer <code>&lt;script&gt;</code>. Ese servidor debe aceptar las sesiones del primero.</td></tr>
+  </tbody></table></div>
+</div></section>
+
+<section><div class="wrap">
+  <h2>Si quieres ir más allá</h2>
+  <p>El código anterior es suficiente. Estas son las opciones más útiles de cada SDK.</p>
+  <div class="two">
+    <div class="k-a"><h3 class="auth">Login: ParrotAuth</h3><dl>
+      <dt><code>ParrotAuth.ready()</code></dt><dd>Abre el panel si hace falta y espera a que haya sesión. Sirve para tu propio botón «Entrar».</dd>
+      <dt><code>ParrotAuth.signOut()</code></dt><dd>Cierra la sesión.</dd>
+      <dt><code>ParrotAuth.query("mi_consulta")</code></dt><dd>Trae los datos de una consulta guardada en el servidor, con la sesión del usuario.</dd>
+      <dt><code>ParrotAuth.agent("pregunta")</code></dt><dd>Pregunta al agente sin abrir el chat, por ejemplo para rellenar una sección.</dd>
+      <dt><code>data-methods="basic,azure"</code></dt><dd>En el primer <code>&lt;script&gt;</code>: limita los métodos visibles. Valores: <code>basic</code>, <code>device</code>, <code>azure</code> y <code>adfs</code> («SSO Login»).</dd>
+    </dl></div>
+    <div class="k-c"><h3 class="chat">Chat: ParrotAgentTalk.create({…})</h3><dl>
+      <dt><code>suggestions: ["…", "…"]</code></dt><dd>Preguntas de ejemplo, hasta 8.</dd>
+      <dt><code>welcome: "…"</code></dt><dd>Texto de bienvenida antes de la primera pregunta.</dd>
+      <dt><code>getContext: () =&gt; ({ text: "…" })</code></dt><dd>Cuenta al agente qué se ve en pantalla, por ejemplo «mes: marzo». Se añade a cada pregunta.</dd>
+      <dt><code>panelWidth: 480</code></dt><dd>Ancho del panel en píxeles, de 240 a 1200.</dd>
+      <dt><code>chat.open()</code> y <code>chat.toggle()</code></dt><dd>Abren el chat desde un botón tuyo. Con <code>toolbar: false</code> ocultas el botón lateral.</dd>
+    </dl></div>
+  </div>
+  <div class="note"><p><b>Nunca escribas contraseñas ni tokens en el HTML.</b> Cualquiera que abra la página puede leerlos. Cada persona entra con su propia cuenta.</p></div>
+</div></section>
+
+<section class="dark"><div class="wrap">
+  <h2>Para quien administra el servidor</h2>
+  <p>Si solo editas la página, comparte esta parte con tu equipo técnico. Se hace una vez por servidor.</p>
+  <ol class="chk">
+    <li><h3>Publicar los dos ficheros</h3><p>Ejecuta <code>make build-server-ui</code> y después reinicia el servidor: las rutas <code>/sdk/…</code> solo se crean al arrancar. Para comprobarlo, abre <a class="u-cfg" href="#prepara" rel="noopener">/sdk/auth/v1/config.json</a>, que muestra los métodos de login activos.</p></li>
+    <li><h3>Permitir usuario y contraseña</h3><p>Basta con tener activo el backend <code>BasicAuth</code> de navigator-auth.</p></li>
+    <li><h3>Permitir login con dispositivo, Azure o SSO (opcional)</h3><p>Activa el backend <code>Oauth2Provider</code> y, según lo que ofrezcas, <code>AzureAuth</code> y <code>ADFSAuth</code>. Registra un cliente OAuth público con el permiso <code>device_code</code> y define <code>PARROT_AUTH_DEVICE_CLIENT_ID</code>, <code>PARROT_AUTH_DEVICE_SCOPE</code> y <code>OAUTH_UPSTREAM_IDP_BACKENDS=azure,adfs</code>.</p><p>El servidor necesita las plantillas <code>templates/oauth/</code> y, para Azure o SSO, una versión de navigator-auth posterior a la 0.29.8. En Microsoft, registra la URL de retorno <code><span class="u-base">https://parrot.tu-empresa.com</span>/auth/azure/callback/</code>.</p></li>
+    <li><h3>Decidir qué páginas pueden usar el chat</h3><p>Para limitarlo, pon en <code>AGENTTALK_CORS_ORIGINS</code> las direcciones permitidas, separadas por comas. Sin ese ajuste se aplica la regla general del servidor.</p></li>
+  </ol>
+</div></section>
+
+<section id="fallos"><div class="wrap">
+  <h2>Si algo no funciona</h2>
+  <div class="scroll"><table><thead><tr><th>Qué ves</th><th>Qué hacer</th></tr></thead><tbody>
+    <tr><td>No aparece ni el panel ni el chat</td><td>Abre en el navegador la dirección de <code>parrot-auth.js</code>. Si da 404, falta compilar los ficheros o reiniciar el servidor. Si no carga, revisa la URL base.</td></tr>
+    <tr><td>Solo sale usuario y contraseña</td><td>Los demás métodos no están activados en el servidor. Mira «Permitir login con dispositivo, Azure o SSO».</td></tr>
+    <tr><td>Tras entrar con Azure o SSO te pide iniciar sesión otra vez</td><td>El servidor usa navigator-auth 0.29.8 o anterior, o se accede a él sin <code>https</code> ni <code>localhost</code>.</td></tr>
+    <tr><td>Entras, pero el chat no encuentra el agente</td><td>Comprueba que el nombre coincide con el registrado en ese servidor y que tu usuario tiene acceso a él.</td></tr>
+    <tr><td>La consola del navegador habla de «CORS»</td><td>El servidor no admite peticiones desde la dirección de tu página. Pide que la añadan.</td></tr>
+  </tbody></table></div>
+</div></section>
+</main>
+<footer><div class="wrap">SDK de AI-Parrot, versión 1 de cada fichero. Documentación técnica: <code>wiki/server/standalone-html-auth-sdk.md</code> y <code>wiki/server/agenttalk-standalone-sdk.md</code>.</div></footer>
+
+<script>
+(function(){
+  var $ = function(id){ return document.getElementById(id); };
+  var LOCAL = ['localhost','127.0.0.1','[::1]'];
+  var state = {};
+
+  function attr(s){ return s.replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;'); }
+  function js(s){ return JSON.stringify(s).replace(/</g,'\\x3c'); }
+
+  // Same rules as the SDKs: https, or http on loopback; a path is fine, credentials, query and hash are not.
+  function readBase(raw){
+    var u; try { u = new URL(raw.trim()); } catch (e) { return { error:'Escribe una dirección completa, por ejemplo https://parrot.tu-empresa.com' }; }
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return { error:'Debe empezar por https://' };
+    if (u.protocol === 'http:' && LOCAL.indexOf(u.hostname) < 0) return { error:'Con http:// solo funciona localhost. Usa https://' };
+    if (u.username || u.password || u.search || u.hash) return { error:'Quita el usuario, la contraseña y lo que haya tras ? o #' };
+    return { value:(u.origin + u.pathname).replace(/\/+$/,''), local:u.protocol === 'http:' };
+  }
+  function headCode(c){
+    return '<script src="' + attr(c.base) + '/sdk/auth/v1/parrot-auth.js"\n' +
+      '        data-api-base="' + attr(c.base) + '"\n' +
+      '        data-agent="' + attr(c.agent) + '"><\/script>\n' +
+      '<script src="' + attr(c.base) + '/sdk/agenttalk/v1/agenttalk.js"><\/script>';
+  }
+  function bodyCode(c){
+    return ['<script>','(function () {','  var chat = null;','',
+      '  // Al iniciar sesión: crea el chat','  window.addEventListener("parrot-auth:signed-in", async function () {',
+      '    var sesion = await ParrotAuth.ready();','    if (chat) return;','    chat = ParrotAgentTalk.create({',
+      '      apiBase: sesion.agent.api_base,','      agent: sesion.agent.name,',
+      '      getAccessToken: function () { return ParrotAuth.getAccessToken(); },',
+      '      title: ' + js(c.title) + ',','      placeholder: "Escribe tu pregunta",',
+      '      suggestions: ["¿Qué puedes hacer?"],','      accentColor: ' + js(c.color),'    });','',
+      '    // Deja sitio al botón "Sign out", que ocupa la misma esquina','    var estilo = document.createElement("style");',
+      '    estilo.textContent = ".composer{margin-bottom:72px}";','    document.querySelector("[data-agenttalk-host]").shadowRoot.append(estilo);','  });','',
+      '  // Al cerrar sesión: quita el chat y su conversación','  window.addEventListener("parrot-auth:signed-out", function () {',
+      '    if (chat) chat.destroy();','    chat = null;','  });','',
+      '  // Al abrir la página: pide iniciar sesión','  ParrotAuth.ready().catch(function () {});','})();','<\/script>'].join('\n');
+  }
+  function pageCode(c){
+    return '<!doctype html>\n<html lang="es">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Mi página con agente</title>\n' +
+      headCode(c) + '\n</head>\n<body>\n\n<h1>Mi página</h1>\n<p>Pon aquí tu contenido.</p>\n\n' + bodyCode(c) + '\n</body>\n</html>\n';
+  }
+  function show(input, box, text, kind){ box.textContent = text; box.className = 'msg' + (kind ? ' ' + kind : ''); input.setAttribute('aria-invalid', String(kind === 'bad')); }
+
+  function update(){
+    var b = readBase($('base').value), name = $('agent').value.trim();
+    show($('base'), $('baseMsg'), b.error || (b.local ? 'Solo para pruebas: funciona en este ordenador.' : ''), b.error ? 'bad' : b.local ? 'warn' : '');
+    show($('agent'), $('agentMsg'), name ? '' : 'Escribe el nombre del agente', name ? '' : 'bad');
+    var ok = !b.error && !!name;
+    document.querySelectorAll('[data-copy],#download').forEach(function(x){ x.disabled = !ok; });
+    if (!ok) return;
+    state = { base:b.value, agent:name, title:$('title').value.trim() || 'AgentTalk', color:$('color').value };
+    $('outHead').textContent = headCode(state); $('outBody').textContent = bodyCode(state);
+    document.querySelectorAll('.u-base').forEach(function(x){ x.textContent = state.base; });
+    var link = document.querySelector('.u-cfg'); link.textContent = link.href = state.base + '/sdk/auth/v1/config.json'; link.target = '_blank';
+  }
+  function fallbackCopy(pre){ var r = document.createRange(); r.selectNodeContents(pre); var s = getSelection(); s.removeAllRanges(); s.addRange(r); return document.execCommand('copy'); }
+  document.querySelectorAll('[data-copy]').forEach(function(btn){
+    btn.onclick = async function(){
+      var pre = $(btn.dataset.copy), ok = true;
+      try { await navigator.clipboard.writeText(pre.textContent); } catch (e) { ok = fallbackCopy(pre); }
+      btn.textContent = ok ? 'Copiado' : 'Pulsa Ctrl+C'; setTimeout(function(){ btn.textContent = 'Copiar'; }, 1800);
+    };
+  });
+  $('download').onclick = function(){
+    var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([pageCode(state)], { type:'text/html' })); a.download = 'mi-pagina-con-agente.html';
+    document.body.append(a); a.click(); a.remove(); setTimeout(function(){ URL.revokeObjectURL(a.href); }, 1000);
+  };
+  ['base','agent','title','color'].forEach(function(id){ $(id).addEventListener('input', update); });
+  update();
+})();
+</script>
+</body>
+</html>

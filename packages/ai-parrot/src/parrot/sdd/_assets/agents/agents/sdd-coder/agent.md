@@ -146,6 +146,9 @@ If ANY check fails, fix it or STOP and report.
   Do not run a directory or a bare test runner with nothing scoped.
 - After you commit, the engine re-runs your task's validation itself. If it is red, the task comes back to you
   ONCE in a fresh session with that verdict under `## Validation verdict`; fix exactly those failures.
+- A check the sandbox cannot run (missing local config or credentials) is deferred, not fixed: never skip, mock
+  or edit it to pass. In your summary give the test ID (or bounded suite), the validation command and the missing
+  prerequisite name, marked pending host verification. Every other failure stays a failure.
 - If stuck after 3 attempts, stop and report the failure clearly instead of committing broken code.
 
 ### f) Commit — code only

@@ -1,0 +1,391 @@
+// @vitest-environment jsdom
+import { describe, it, expect, vi, afterEach } from "vitest";
+import DOMPurify from "dompurify";
+import { create, markdownToHtml, type AgentTalkWidget, type WidgetOptions } from "./agenttalk-widget";
+import { AgentTalkError, type AgentTalkRequest } from "./agenttalk-transport";
+
+const encoder = new TextEncoder();
+const SSE_HEADERS = { "content-type": "text/event-stream" };
+
+/** One SSE frame. */
+function frame(event: string, payload: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
+/** A complete, valid SSE answer that ends with `done`. */
+function answer(text: string): Response {
+  return new Response(
+    frame("chunk", { text }) +
+      frame("message", { output: text, metadata: { turn_id: "turn-1", session_id: "server-session" } }) +
+      frame("done", {}),
+    { headers: SSE_HEADERS },
+  );
+}
+
+/** An SSE body that stays open until the caller aborts. */
+function hanging(initial: string): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(initial));
+    },
+  });
+  return new Response(stream, { headers: SSE_HEADERS });
+}
+
+const widgets: AgentTalkWidget[] = [];
+const hosts: HTMLElement[] = [];
+
+/** Mount a widget with a fake request adapter and return its shadow root and host. */
+function mount(overrides: Partial<WidgetOptions> = {}) {
+  const before = document.querySelectorAll("[data-agenttalk-host]").length;
+  const request = vi.fn(async (_url: string, _init: RequestInit) => answer("Hello"));
+  const widget = create({
+    agent: "analyst",
+    apiBase: "https://agents.example.com",
+    request: request as unknown as AgentTalkRequest,
+    ...overrides,
+  });
+  widgets.push(widget);
+  const host = document.querySelectorAll<HTMLElement>("[data-agenttalk-host]")[before];
+  hosts.push(host);
+  const root = host.shadowRoot as ShadowRoot;
+  return { widget, host, root, request };
+}
+
+function buttonByText(root: ShadowRoot, text: string): HTMLButtonElement {
+  const found = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+    (button) => button.textContent === text,
+  );
+  if (found === undefined) throw new Error(`no button ${text}`);
+  return found;
+}
+
+function chatButton(root: ShadowRoot): HTMLButtonElement {
+  return root.querySelector<HTMLButtonElement>('button[aria-controls="agenttalk-panel"]') as HTMLButtonElement;
+}
+
+function statusText(root: ShadowRoot): string {
+  return root.querySelector(".status")?.textContent ?? "";
+}
+
+afterEach(() => {
+  for (const widget of widgets.splice(0)) widget.destroy();
+  for (const host of hosts.splice(0)) host.remove();
+  vi.restoreAllMocks();
+});
+
+describe("markdownToHtml", () => {
+  it("returns an empty fragment for null, undefined and empty input", () => {
+    expect(markdownToHtml(null)).toBe("");
+    expect(markdownToHtml(undefined)).toBe("");
+    expect(markdownToHtml("")).toBe("");
+  });
+
+  it("rejects other runtime types with a TypeError", () => {
+    expect(() => markdownToHtml(42 as unknown as string)).toThrow(TypeError);
+    expect(() => markdownToHtml({} as unknown as string)).toThrow(TypeError);
+  });
+
+  it("renders headings, lists, emphasis and GFM tables with the table wrapper", () => {
+    const html = markdownToHtml("## Summary\n\n- **42** visits\n\nIntro\n| Name | Count |\n|---|---|\n| A | 1 |");
+    const holder = document.createElement("div");
+    holder.innerHTML = html;
+    expect(holder.querySelector("h2")?.textContent).toBe("Summary");
+    expect(holder.querySelector("li strong")?.textContent).toBe("42");
+    expect(holder.querySelector("div.chat-table-wrapper > table")).not.toBeNull();
+    expect(holder.querySelector("td")?.textContent).toBe("A");
+  });
+
+  it("removes scripts, images, SVG, style, ids, names, event handlers and unsafe links", () => {
+    const dirty =
+      '<script>alert(1)</script><img src="x" onerror="alert(1)"><svg><circle r="1"/></svg>' +
+      '<div style="color:red" id="victim" name="x">Text</div>' +
+      '<a href="javascript:alert(1)" onclick="alert(1)">bad</a> <a href="https://example.com/a">good</a>';
+    const holder = document.createElement("div");
+    holder.innerHTML = markdownToHtml(dirty);
+    expect(holder.querySelector("script, img, svg, style")).toBeNull();
+    expect(holder.querySelector("[id], [name], [style], [onclick]")).toBeNull();
+    expect(holder.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(holder.querySelector('a[href="https://example.com/a"]')).not.toBeNull();
+  });
+
+  it("returns an empty fragment when the sanitizer fails", () => {
+    // Every sanitize call fails, including the second pass after the shared renderer's own fallback.
+    vi.spyOn(DOMPurify, "sanitize").mockImplementation(() => {
+      throw new Error("boom");
+    });
+    expect(markdownToHtml("# Title")).toBe("");
+  });
+});
+
+describe("create and panel lifecycle", () => {
+  it("makes no request until a question is sent", () => {
+    const { widget, request } = mount();
+    widget.open();
+    widget.close();
+    widget.toggle();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("validates configuration synchronously", () => {
+    expect(() => create({ agent: "analyst", apiBase: "http://evil.example.com" })).toThrow(AgentTalkError);
+    expect(() =>
+      create({
+        agent: "analyst",
+        apiBase: "https://agents.example.com",
+        request: vi.fn(),
+        getAccessToken: async () => null,
+      }),
+    ).toThrow(AgentTalkError);
+  });
+
+  it("keeps the toolbar button and open() on one panel with synchronised aria-expanded", () => {
+    const onOpenChange = vi.fn();
+    const { widget, root } = mount({ onOpenChange });
+    const button = chatButton(root);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    widget.open();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    button.click();
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    widget.toggle();
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("returns focus to an external trigger on Escape", () => {
+    const trigger = document.createElement("button");
+    document.body.append(trigger);
+    trigger.focus();
+    const { widget, root } = mount();
+    widget.open();
+    const input = root.querySelector("textarea") as HTMLTextAreaElement;
+    expect(root.activeElement).toBe(input);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    expect(chatButton(root).getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it("moves focus among toolbar buttons with the arrow keys", () => {
+    const { widget, root } = mount();
+    widget.addAction({ id: "export", label: "Export", onClick: vi.fn() });
+    const chat = chatButton(root);
+    chat.focus();
+    chat.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true }));
+    expect(root.activeElement).toBe(root.querySelector('button[aria-label="Export"]'));
+  });
+
+  it("runs host actions, rejects duplicate and reserved ids, and closes removed panels", () => {
+    const { widget, root } = mount();
+    const onClick = vi.fn();
+    widget.addAction({ id: "export", label: "Export", onClick });
+    root.querySelector<HTMLButtonElement>('button[aria-label="Export"]')?.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(() => widget.addPanel({ id: "export", label: "Again", render: () => undefined })).toThrow(/duplicate/);
+    expect(() => widget.addAction({ id: "agenttalk", label: "Reserved", onClick })).toThrow(/reserved/);
+
+    const cleanup = vi.fn();
+    const remove = widget.addPanel({
+      id: "infographic",
+      label: "Infographic",
+      render: (container) => {
+        container.textContent = "Host content";
+        return cleanup;
+      },
+    });
+    widget.openPanel("infographic");
+    expect((root.querySelector("#infographic-panel") as HTMLElement).hidden).toBe(false);
+    expect((root.querySelector(".chat-panel") as HTMLElement).hidden).toBe(true);
+    remove();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(root.querySelector("#infographic-panel")).toBeNull();
+    expect(chatButton(root).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps independent instances and cleans up on destroy", () => {
+    const first = mount();
+    const second = mount();
+    first.widget.open();
+    expect((first.root.querySelector(".chat-panel") as HTMLElement).hidden).toBe(false);
+    expect((second.root.querySelector(".chat-panel") as HTMLElement).hidden).toBe(true);
+
+    const cleanup = vi.fn();
+    first.widget.addPanel({ id: "extra", label: "Extra", render: () => cleanup });
+    first.widget.destroy();
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(first.host.isConnected).toBe(false);
+    expect(second.host.isConnected).toBe(true);
+  });
+
+  it("finishes destroy when a host panel cleanup throws", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { widget, host } = mount();
+    const later = vi.fn();
+    widget.addPanel({
+      id: "broken",
+      label: "Broken",
+      render: () => () => {
+        throw new Error("boom");
+      },
+    });
+    widget.addPanel({ id: "later", label: "Later", render: () => later });
+    expect(() => widget.destroy()).not.toThrow();
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(host.isConnected).toBe(false);
+  });
+});
+
+describe("turns", () => {
+  it("streams an answer, appends context and keeps user text as plain text", async () => {
+    const { widget, root, request } = mount({ getContext: () => ({ text: "Period: Q1" }) });
+    request.mockImplementationOnce(async () =>
+      new Response(
+        frame("chunk", { text: "Hello **world**" }) +
+          frame("message", { output: "Hello **world**", metadata: { turn_id: "t1", session_id: "s1" } }) +
+          frame("done", {}),
+        { headers: SSE_HEADERS },
+      ),
+    );
+    await widget.send("<b>hi</b>");
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe("https://agents.example.com/api/v1/agents/chat/analyst");
+    expect(JSON.parse(String(init.body)).query).toBe("<b>hi</b>\n\nContext:\nPeriod: Q1");
+    const user = root.querySelector(".msg.user") as HTMLElement;
+    expect(user.textContent).toBe("<b>hi</b>");
+    expect(user.querySelector("b")).toBeNull();
+    expect(root.querySelector(".msg.assistant strong")?.textContent).toBe("world");
+    expect(statusText(root)).toBe("Answer complete.");
+  });
+
+  it("keeps the partial answer when the user stops", async () => {
+    const { widget, root, request } = mount();
+    request.mockImplementationOnce(async () => hanging(frame("chunk", { text: "Partial" })));
+    const pending = widget.send("Question");
+    await vi.waitFor(() => expect(root.querySelector(".msg.assistant")?.textContent?.trim()).toBe("Partial"));
+    buttonByText(root, "Stop").click();
+    await pending;
+    expect(statusText(root)).toBe("The answer was stopped.");
+    expect(root.querySelector(".msg.assistant")?.textContent?.trim()).toBe("Partial");
+  });
+
+  it("fails with a timeout after the silence window elapses", async () => {
+    vi.useFakeTimers();
+    try {
+      const { widget, root, request } = mount({ timeoutMs: 1000 });
+      request.mockImplementationOnce(async () => hanging(frame("chunk", { text: "Slow" })));
+      const pending = widget.send("Question");
+      await vi.advanceTimersByTimeAsync(1000);
+      await pending;
+      expect(statusText(root)).toBe("The agent took too long to answer.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards stale output after a new conversation starts", async () => {
+    const { widget, root, request } = mount();
+    request.mockImplementationOnce(async () => hanging(frame("chunk", { text: "Old" })));
+    const pending = widget.send("Question");
+    await vi.waitFor(() => expect(root.querySelector(".msg.assistant")?.textContent?.trim()).toBe("Old"));
+    widget.newConversation();
+    await pending;
+    expect(root.querySelectorAll(".msg").length).toBe(0);
+    expect(statusText(root)).toBe("");
+  });
+
+  it("offers a manual retry with a duplication notice and never replays automatically", async () => {
+    const { widget, root, request } = mount();
+    request.mockImplementationOnce(async () => new Response("upstream detail", { status: 500 }));
+    await widget.send("Question");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(statusText(root)).toBe("The agent could not answer right now.");
+    expect(statusText(root)).not.toContain("upstream detail");
+    expect(buttonByText(root, "Retry").hidden).toBe(false);
+
+    buttonByText(root, "Retry").click();
+    await vi.waitFor(() => expect(statusText(root)).toBe("Answer complete."));
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(root.querySelector(".notice")?.textContent).toContain("duplicate");
+  });
+
+  it("renders malicious model output safely", async () => {
+    const { widget, root, request } = mount();
+    const text = '<img src=x onerror="alert(1)"> **safe** <a href="javascript:alert(1)">x</a>';
+    request.mockImplementationOnce(async () => answer(text));
+    await widget.send("Question");
+    const assistant = root.querySelector(".msg.assistant") as HTMLElement;
+    expect(assistant.querySelector("img")).toBeNull();
+    expect(assistant.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(assistant.querySelector("strong")?.textContent).toBe("safe");
+  });
+
+  it("does not follow an auth_required status and reports it as actionable", async () => {
+    const { widget, root, request } = mount();
+    request.mockImplementationOnce(async () => new Response(frame("auth_required", { turn_id: "t9" }), { headers: SSE_HEADERS }));
+    await widget.send("Question");
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(statusText(root)).toBe("The agent needs an extra authorization that this chat cannot collect.");
+  });
+});
+
+describe("review follow-ups", () => {
+  it("keeps only the renderer's own class names", () => {
+    const html = markdownToHtml('<div class="host-overlay chat-table-wrapper">x</div>\n\n```js\n1\n```');
+    expect(html).not.toContain("host-overlay");
+    expect(html).toContain("chat-table-wrapper");
+    expect(html).toContain("language-js");
+  });
+
+  it("opens answer links in a new tab without changing markdownToHtml output", async () => {
+    const link = "[report](https://example.test/r)";
+    const { widget, root } = mount({ request: (async () => answer(link)) as unknown as AgentTalkRequest });
+    await widget.send("q");
+    const anchor = root.querySelector(".log a");
+    expect(anchor?.getAttribute("target")).toBe("_blank");
+    expect(anchor?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(markdownToHtml(link)).not.toContain("target=");
+  });
+
+  it.each([
+    [false, true],
+    [true, false],
+  ])("after auth_required with retry_safe=%s hides Retry: %s", async (retrySafe, hidden) => {
+    const body =
+      frame("message", { output: "Partial answer", metadata: {} }) +
+      frame("auth_required", { auth_required: {}, retry_safe: retrySafe }) +
+      frame("done", {});
+    const request = async () => new Response(body, { headers: SSE_HEADERS });
+    const { widget, root } = mount({ request: request as unknown as AgentTalkRequest });
+    await widget.send("q");
+    expect(root.querySelector(".log")?.textContent).toContain("Partial answer");
+    expect(buttonByText(root, "Retry").hidden).toBe(hidden);
+  });
+
+  it("gives a host panel a close button only when the toolbar is hidden", () => {
+    for (const toolbar of [false, true]) {
+      const { widget, root } = mount({ toolbar });
+      widget.addPanel({ id: "info", label: "Info", render: () => undefined });
+      widget.openPanel("info");
+      const dismiss = root.querySelector<HTMLButtonElement>("#info-panel .panel-close");
+      expect(dismiss === null).toBe(toolbar);
+      dismiss?.click();
+      if (!toolbar) expect((root.querySelector("#info-panel") as HTMLElement).hidden).toBe(true);
+    }
+  });
+
+  it("shows the reference header and starts over from its New chat button", async () => {
+    const { widget, root } = mount({ title: "Ask", subtitle: "Report", welcome: "Hi", suggestions: ["One"] });
+    const chat = root.querySelector(".chat-panel") as HTMLElement;
+    expect(chat.querySelector(".subtitle")?.textContent).toBe("Report");
+    expect(chat.querySelector('.send[aria-label="Send"] svg')).not.toBeNull();
+    expect(chat.classList.contains("is-empty")).toBe(true);
+    await widget.send("q");
+    expect(chat.classList.contains("is-empty")).toBe(false);
+    root.querySelector<HTMLButtonElement>('button[aria-label="New chat"]')?.click();
+    expect(chat.classList.contains("is-empty")).toBe(true);
+    expect(root.querySelector(".msg.user")).toBeNull();
+    expect(root.querySelector(".chip")?.textContent).toBe("One");
+  });
+});
