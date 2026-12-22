@@ -130,6 +130,7 @@ export function resolveAuthConfig(options: AuthOptions, defaults?: PublicAuthCon
 		authBase,
 		loginBase,
 		agentApiBase,
+		agentApiBaseDeclared: options.agentApiBase !== undefined,
 		agent,
 		methods,
 		method,

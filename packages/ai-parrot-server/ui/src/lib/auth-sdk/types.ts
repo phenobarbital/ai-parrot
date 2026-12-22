@@ -37,6 +37,8 @@ export interface ResolvedAuthConfig {
 	authBase: string;
 	loginBase: string | null;
 	agentApiBase: string;
+	/** True when the page itself set the agent host, which then wins over the one a trusted parent replies with. */
+	agentApiBaseDeclared?: boolean;
 	agent: string | null;
 	methods: AuthMethod[];
 	method: AuthMethod | null;

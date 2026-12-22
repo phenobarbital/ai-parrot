@@ -274,12 +274,16 @@ export function createAuthCore(config: ResolvedAuthConfig): AuthCore {
 				if (data.expires_at !== null && (typeof data.expires_at !== "number" || !Number.isFinite(data.expires_at))) return;
 				const apiBase = allowedBase(data.api_base, resourceOrigins);
 				const agent = isRecord(data.agent) ? data.agent : null;
-				const agentBase = agent && allowedBase(agent.api_base, resourceOrigins);
+				// An agent host set by the page wins: the parent only knows its own dashboard's agent.
+				const declared = config.agentApiBaseDeclared === true;
+				const agentBase = declared ? config.agentApiBase : agent && allowedBase(agent.api_base, resourceOrigins);
 				if (!apiBase || !agentBase || !agent) {
 					finish(() => reject(new TrocAuthError("bad_reply")));
 					return;
 				}
-				const name = typeof agent.name === "string" && agent.name ? agent.name : null;
+				const parentName = typeof agent.name === "string" && agent.name ? agent.name : null;
+				// The page's agent belongs to the page's host, so both are taken together.
+				const name = declared ? (config.agent ?? parentName) : parentName;
 				const next: AuthCredentials = Object.freeze({
 					token: data.token,
 					token_type: "Bearer",

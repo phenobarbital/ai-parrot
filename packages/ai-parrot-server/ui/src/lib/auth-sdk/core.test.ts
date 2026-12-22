@@ -67,6 +67,19 @@ function emit(data: unknown, parent: object, origin = "https://host.example.test
 	window.dispatchEvent(new MessageEvent("message", { data, origin, source: parent as MessageEventSource }));
 }
 
+function parentToken(nonce: string, apiBase: string, agentBase: string): Record<string, unknown> {
+	return {
+		type: AUTH_TOKEN,
+		v: AUTH_PROTOCOL_VERSION,
+		nonce,
+		token: "parent-token",
+		token_type: "Bearer",
+		expires_at: null,
+		api_base: apiBase,
+		agent: { name: "dashboard-agent", api_base: agentBase },
+	};
+}
+
 beforeEach(() => {
 	seams.action = null;
 	seams.provider = null;
@@ -146,6 +159,37 @@ describe("Auth core", () => {
 
 		await expect(ready).resolves.toMatchObject({ token: "parent-token", source: "parent" });
 		expect(fake.start).not.toHaveBeenCalled();
+		restore();
+	});
+
+	it.each([
+		["page host and agent win over the parent's", { agentApiBaseDeclared: true }, "https://other.example.test", { name: "analyst", api_base: CONFIG.agentApiBase }],
+		["parent agent name is kept when the page names none", { agentApiBaseDeclared: true, agent: null }, "https://other.example.test", { name: "dashboard-agent", api_base: CONFIG.agentApiBase }],
+		["parent agent is used when the page declares no host", {}, CONFIG.agentApiBase, { name: "dashboard-agent", api_base: CONFIG.agentApiBase }],
+	])("parent session: %s", async (_name, overrides, parentAgentBase, expected) => {
+		const { parent, restore } = parentWindow();
+		(window as unknown as Record<string, unknown>)[AUTH_BOOT_GLOBAL] = { v: AUTH_PROTOCOL_VERSION, nonce: "nonce-4" };
+		const core = createAuthCore({ ...CONFIG, ...overrides, parentOrigin: "https://host.example.test" });
+		const ready = core.ready();
+		emit(parentToken("nonce-4", CONFIG.apiBase, parentAgentBase), parent);
+
+		await expect(ready).resolves.toMatchObject({ token: "parent-token", api_base: CONFIG.apiBase, agent: expected });
+		expect(core.allowedOrigins()).not.toContain("https://other.example.test");
+		restore();
+	});
+
+	it.each([
+		["an undeclared agent host", {}, CONFIG.apiBase, "https://other.example.test"],
+		["an unknown API host, even with a declared agent host", { agentApiBaseDeclared: true }, "https://other.example.test", CONFIG.agentApiBase],
+	])("parent session rejects %s", async (_name, overrides, apiBase, agentBase) => {
+		const { parent, restore } = parentWindow();
+		(window as unknown as Record<string, unknown>)[AUTH_BOOT_GLOBAL] = { v: AUTH_PROTOCOL_VERSION, nonce: "nonce-5" };
+		const core = createAuthCore({ ...CONFIG, ...overrides, parentOrigin: "https://host.example.test" });
+		const rejected = expect(core.ready()).rejects.toMatchObject({ code: "bad_reply" });
+		emit(parentToken("nonce-5", apiBase, agentBase), parent);
+
+		await rejected;
+		expect(core.current()).toBeNull();
 		restore();
 	});
 
