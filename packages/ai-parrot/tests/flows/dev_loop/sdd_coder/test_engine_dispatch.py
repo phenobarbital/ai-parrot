@@ -1730,7 +1730,7 @@ class TestComplexityDispatchAdmission:
         plain = next(seat for seat in pool.seats if seat.label == "plain-a")
 
         engine.roster.complexity = ComplexityPolicy()
-        pool.complexity.strong_models.clear()  # a caller gets a copy
+        assert isinstance(pool.complexity.strong_models, tuple)  # immutable: a caller cannot edit the snapshot
         assert pool.complexity.strong_models
 
         assert await engine._eligible_retry_labels_for_id(  # noqa: SLF001
