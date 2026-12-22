@@ -503,31 +503,32 @@ def test_directory_contract_operand_is_malformed(tmp_path):
     assert "tests/flows" in malformed[0].message
 
 
-def test_host_protected_target_is_warned(tmp_path):
-    """issue:2dbafd651d08: a task declaring host-applied agent configuration is flagged at decomposition."""
-    index = _repo(tmp_path, [{"id": "TASK-1", "files": {".claude/commands/x.md": "MODIFY", "src/a.py": "MODIFY"}}])
+@pytest.mark.parametrize("notes", ["", "Agent configuration is host-applied before dispatch."])
+def test_host_protected_write_target_blocks_graph(tmp_path: Path, notes: str) -> None:
+    """A host-applied note cannot authorize a coder write."""
+    index = _repo(
+        tmp_path,
+        [{"id": "TASK-1", "files": {".claude/commands/x.md": "MODIFY", "src/a.py": "MODIFY"}, "notes": notes}],
+    )
     report = check_graph(index, tmp_path)
-    found = [f for f in report.findings if f.code == "host-protected-target"]
-    assert len(found) == 1
-    assert found[0].level == "warning"
-    assert found[0].tasks == ["TASK-1"]
-    assert ".claude/commands/x.md" in found[0].message
-    assert "src/a.py" not in found[0].message
-    assert report.errors == []
+    assert [finding.code for finding in report.errors] == ["host-protected-target"]
+    finding = report.errors[0]
+    assert finding.tasks == ["TASK-1"]
+    assert ".claude/commands/x.md" in finding.message
+    assert "src/a.py" not in finding.message
+    assert main([str(index), "--root", str(tmp_path)]) == 1
 
 
-def test_host_protected_target_silenced_by_host_applied_note(tmp_path):
-    """A host-applied note acknowledges the target; .claude/rules/ is not agent configuration."""
+def test_host_protected_verification_reference_passes_graph(tmp_path: Path) -> None:
+    """The blueprint can name a host-owned path while the task writes an allowed file."""
     index = _repo(
         tmp_path,
         [
             {
                 "id": "TASK-1",
-                "files": {".claude/commands/x.md": "MODIFY"},
-                "notes": "host-applied: the host applies .claude/commands/x.md",
-            },
-            {"id": "TASK-2", "files": {".claude/rules/x.md": "CREATE"}},
+                "files": {".claude/rules/x.md": "CREATE"},
+                "contract": "## Implementation Blueprint\n\n- `.claude/commands/x.md` — verify host edit.",
+            }
         ],
     )
-    report = check_graph(index, tmp_path)
-    assert [f for f in report.findings if f.code == "host-protected-target"] == []
+    assert main([str(index), "--root", str(tmp_path)]) == 0
