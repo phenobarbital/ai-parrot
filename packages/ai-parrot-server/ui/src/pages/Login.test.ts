@@ -6,7 +6,7 @@ import type { MfaChallenge } from "$lib/auth-sdk/types";
 import { router } from "$lib/router.svelte";
 import { authStore } from "$lib/stores/auth.svelte";
 
-import Login from "./Login.svelte";
+import Login, { approvalUrl, parseDeviceApproval } from "./Login.svelte";
 
 describe("Login", () => {
   beforeEach(() => {
@@ -19,6 +19,8 @@ describe("Login", () => {
     // and calls bare `axios.get` instead — mock that directly so it never
     // hits the network in tests. Default: no providers discovered.
     vi.spyOn(axios, "get").mockResolvedValue({ data: {} });
+    // The public SDK configuration is read with bare fetch. Default: unavailable.
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
   });
 
   afterEach(() => {
@@ -222,5 +224,163 @@ describe("Login", () => {
     await waitFor(() => expect(axios.get).toHaveBeenCalled());
     expect(queryByText("Passkey (WebAuthn) authentication")).toBeNull();
     expect(queryByTestId("provider-buttons")).toBeNull();
+  });
+
+  const AUTH_BASE = window.location.origin;
+
+  function publicConfig(methods: string[], nativeClient: string | null = "native"): void {
+    vi.mocked(globalThis.fetch).mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          methods,
+          loginBase: null,
+          standaloneDevice: { clientId: "html", scope: "read" },
+          nativeDevice: nativeClient ? { clientId: nativeClient, scope: "read" } : null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+  }
+
+  function visit(query: string): void {
+    window.history.pushState({}, "", `/login${query}`);
+  }
+
+  async function signIn(view: {
+    getByLabelText: (label: string) => HTMLElement;
+    getByRole: (role: string, options: { name: string }) => HTMLElement;
+  }): Promise<void> {
+    await fireEvent.input(view.getByLabelText("Username"), { target: { value: "alice" } });
+    await fireEvent.input(view.getByLabelText("Password"), { target: { value: "secret" } });
+    await fireEvent.click(view.getByRole("button", { name: "Sign In" }));
+  }
+
+  it("parses a single code and enabled provider and refuses everything else", () => {
+    const methods = ["basic", "azure"] as const;
+    const parse = (query: string) => parseDeviceApproval(query, [...methods]);
+
+    expect(parse("?user_code=BCDF-GHJK")).toEqual({ userCode: "BCDF-GHJK", provider: null });
+    expect(parse("?user_code=BCDF&provider=azure")).toEqual({ userCode: "BCDF", provider: "azure" });
+    for (const query of [
+      "",
+      "?user_code=",
+      "?user_code=BCDF&user_code=GHJK",
+      "?user_code=https%3A%2F%2Fevil.example",
+      "?user_code=BC%20DF",
+      `?user_code=${"B".repeat(33)}`,
+      "?user_code=BCDF&provider=adfs",
+      "?user_code=BCDF&provider=google",
+      "?user_code=BCDF&provider=",
+      "?user_code=BCDF&provider=azure&provider=azure",
+    ]) {
+      expect(parse(query), query).toBeNull();
+    }
+  });
+
+  it("builds fixed auth-origin continuations", () => {
+    const trusted = { authBase: "https://auth.example/base" } as Parameters<typeof approvalUrl>[0];
+
+    expect(approvalUrl(trusted, { userCode: "BCDF", provider: null }).href).toBe(
+      "https://auth.example/base/oauth2/device?user_code=BCDF",
+    );
+    expect(approvalUrl(trusted, { userCode: "BCDF", provider: "adfs" }).href).toBe(
+      "https://auth.example/base/oauth2/login?provider=adfs&device_user_code=BCDF",
+    );
+  });
+
+  it("continues a password approval to the fixed upstream page, ignoring ?next, without pairing again", async () => {
+    publicConfig(["basic", "device", "azure"]);
+    vi.spyOn(axios, "get").mockResolvedValue({
+      data: { google: { name: "g", uri: "/auth/google", description: "Sign in with Google", external: true, headers: {} } },
+    });
+    vi.spyOn(authStore, "login").mockResolvedValue({ success: true });
+    visit("?user_code=BCDF-GHJK&next=https%3A%2F%2Fevil.example&redirect_uri=https%3A%2F%2Fevil.example");
+    const redirect = vi.fn();
+
+    const view = render(Login, { props: { redirect } });
+    expect(view.getByTestId("approval-code").textContent).toBe("BCDF-GHJK");
+    await waitFor(() => expect(axios.get).toHaveBeenCalled());
+    await signIn(view);
+
+    await waitFor(() => expect(redirect).toHaveBeenCalledWith(`${AUTH_BASE}/oauth2/device?user_code=BCDF-GHJK`));
+    expect(router.path).toBe("/login");
+    expect(view.queryByTestId("device-signin")).toBeNull();
+    expect(view.queryByTestId("provider-buttons")).toBeNull();
+  });
+
+  it("continues to the upstream approval page after MFA", async () => {
+    vi.spyOn(authStore, "login").mockResolvedValue({
+      success: false,
+      mfa: { challenge: "c", providers: ["totp"], preferred: "totp", expiresAt: Date.now() + 60_000 },
+    });
+    vi.spyOn(authStore, "completeMfa").mockResolvedValue({ success: true });
+    visit("?user_code=BCDF");
+    const redirect = vi.fn();
+
+    const view = render(Login, { props: { redirect } });
+    await signIn(view);
+    await fireEvent.input(await view.findByRole("textbox", { name: "Authenticator code" }), {
+      target: { value: "123456" },
+    });
+    await fireEvent.click(view.getByRole("button", { name: "Verify" }));
+
+    await waitFor(() => expect(redirect).toHaveBeenCalledWith(`${AUTH_BASE}/oauth2/device?user_code=BCDF`));
+  });
+
+  it.each([
+    ["azure", "Continue with Microsoft Azure"],
+    ["adfs", "Continue with ADFS"],
+  ])("offers only the fixed %s continuation for a selected provider", async (provider, label) => {
+    publicConfig(["basic", "device", "azure", "adfs"]);
+    visit(`?user_code=BCDF&provider=${provider}`);
+
+    const view = render(Login);
+    const link = await view.findByRole("link", { name: label });
+
+    expect(link.getAttribute("href")).toBe(
+      `${AUTH_BASE}/oauth2/login?provider=${provider}&device_user_code=BCDF`,
+    );
+    expect(view.getByTestId("approval-code").textContent).toBe("BCDF");
+    expect(view.queryByLabelText("Password")).toBeNull();
+    expect(view.queryByTestId("device-signin")).toBeNull();
+  });
+
+  it.each([
+    "?user_code=BCDF&provider=adfs",
+    "?user_code=BCDF&user_code=GHJK",
+    "?user_code=%2F%2Fevil.example",
+  ])("refuses the verification link %s and never redirects or pairs", async (query) => {
+    publicConfig(["basic", "device", "azure"]);
+    vi.spyOn(authStore, "login").mockResolvedValue({ success: true });
+    visit(query);
+    const redirect = vi.fn();
+
+    const view = render(Login, { props: { redirect } });
+    expect((await view.findByRole("alert")).textContent).toContain("verification link is not valid");
+    expect(view.queryByTestId("approval-code")).toBeNull();
+    expect(view.queryByTestId("device-signin")).toBeNull();
+    await signIn(view);
+
+    await waitFor(() => expect(router.path).toBe("/agents"));
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("offers native device initiation only with a dedicated client", async () => {
+    publicConfig(["basic", "device", "azure"]);
+    const view = render(Login);
+
+    expect(await view.findByRole("button", { name: "Sign in with another device" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Device sign-in with Microsoft Azure" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Device sign-in with ADFS" })).toBeNull();
+    expect(view.getByLabelText("Password")).toBeTruthy();
+  });
+
+  it("hides native device initiation without a dedicated client", async () => {
+    publicConfig(["basic", "device"], null);
+    const view = render(Login);
+
+    await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(view.queryByTestId("device-signin")).toBeNull();
   });
 });

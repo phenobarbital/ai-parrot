@@ -29,9 +29,14 @@
   interface Props {
     /** Raw GET /api/v1/auth/methods response: {<backend_key>: AuthMethodInfo}. */
     methods: Record<string, AuthMethodInfo> | null;
+    /**
+     * True on the device approval page: these links would leave the pending pairing behind and repeat
+     * its provider choices, so none are rendered.
+     */
+    verification?: boolean;
   }
 
-  let { methods }: Props = $props();
+  let { methods, verification = false }: Props = $props();
 
   function isBasicAuth(info: AuthMethodInfo): boolean {
     const header = info.headers?.["x-auth-method"];
@@ -45,7 +50,7 @@
   }
 
   const providers = $derived(
-    methods
+    methods && !verification
       ? Object.entries(methods)
           .map(([key, info]) => ({ key, info }))
           .filter(({ info }) => !isBasicAuth(info) && !isPasskeyAuth(info))
