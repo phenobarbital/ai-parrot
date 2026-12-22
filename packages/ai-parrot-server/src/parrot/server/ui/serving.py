@@ -17,7 +17,7 @@ same ``setup_*_routes(app)`` pattern as
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TypeVar
 from urllib.parse import urlsplit
@@ -624,7 +624,7 @@ async def _auth_sdk_config(request: web.Request) -> web.Response:
     )
 
 
-def _make_auth_sdk_asset_handler(bundle: Path):
+def _make_auth_sdk_asset_handler(bundle: Path) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
     """Build a handler serving the fixed SDK ``bundle`` file.
 
     Args:

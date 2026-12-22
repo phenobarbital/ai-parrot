@@ -374,3 +374,28 @@ describe("Auth core with C1 and C2", () => {
 		expect(fetchMock).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe("Auth core device renewal", () => {
+	it.each([
+		[true, 1],
+		[false, 0],
+	])("renews a nearly expired grant early only when renewable=%s", async (renewable, renewals) => {
+		const fake = provider();
+		fake.provider.renewable = () => renewable;
+		seams.device = () => fake.provider;
+		const core = createAuthCore({
+			...CONFIG,
+			methods: ["device"],
+			method: "device",
+			standaloneDevice: { clientId: "client", scope: "read" },
+		});
+		const first = core.ready();
+		fake.contexts[0].publish("nearly-expired", Date.now() + 10_000);
+		await first;
+
+		const next = core.ready();
+		expect(fake.reauthenticate).toHaveBeenCalledTimes(renewals);
+		if (renewals) fake.contexts[1].publish("renewed", Date.now() + 600_000);
+		expect((await next).token).toBe(renewable ? "renewed" : "nearly-expired");
+	});
+});
