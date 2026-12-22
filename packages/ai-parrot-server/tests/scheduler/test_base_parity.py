@@ -28,9 +28,12 @@ class Service:
 class _Acquire:
     """Async context manager returned by the fake database pool."""
 
-    async def __aenter__(self) -> SimpleNamespace:
+    def __init__(self, conn: "_Connection") -> None:
+        self.conn = conn
+
+    async def __aenter__(self) -> "_Connection":
         """Return the inert fake connection."""
-        return SimpleNamespace()
+        return self.conn
 
     async def __aexit__(self, *_args: object) -> bool:
         """Never suppress exceptions from the managed operation."""
@@ -40,9 +43,20 @@ class _Acquire:
 class _Pool:
     """Minimal pool surface used by database schedule CRUD."""
 
+    def __init__(self) -> None:
+        self.conn = _Connection()
+
     async def acquire(self) -> _Acquire:
         """Return a connection context manager."""
-        return _Acquire()
+        return _Acquire(self.conn)
+
+
+class _Connection:
+    """Report the legacy schema to ownership compatibility checks."""
+
+    async def query(self, _sentence: str, *_args: object) -> tuple[None, str]:
+        """Return asyncdb's no-row result for the absent owner column."""
+        return None, "Data was not found"
 
 
 class _ServiceSchedule:
