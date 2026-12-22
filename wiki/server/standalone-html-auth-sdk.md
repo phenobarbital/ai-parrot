@@ -83,6 +83,27 @@ opaque iframe parent receives no credentials. A simple embedded page needs no sp
 <iframe src="standalone_auth.html" title="AI-Parrot assistant"></iframe>
 ```
 
+### Reuse a Navigator session in HtmlContent
+
+Set the Navigator widget's `params.auth` to `"bearer"`. Its HtmlContent component
+renders the report in a sandboxed iframe and adds the v1 boot script. Configure the
+report with the exact deployed frontend origin and the API origins returned by
+Navigator (including the dashboard's configured agent). For example:
+
+```html
+<script src="https://verizon-analyst.trocdigital.io/sdk/auth/v1/parrot-auth.js"
+        data-parent-origin="https://front.trocdigital.io"
+        data-api-base="https://api.trocdigital.io"
+        data-agent-api-base="https://verizon-analyst.trocdigital.io"></script>
+```
+
+With a live host session, `await ParrotAuth.ready()` resolves with `source === "parent"`.
+The SDK waits for the boot script, obtains the bearer through the host bridge, and uses
+it for `ParrotAuth.query()` and `ParrotAuth.agent()`. A denied or timed-out handshake
+rejects the request. Opening the report directly still uses standalone sign-in;
+set `data-auth-base` and the standalone options for that deployment as needed.
+A plain div in the host document does not implement the HtmlContent bridge.
+
 ## Deployment and configuration
 
 Build and package the Admin UI's auth bundle before deploying it. The SDK routes are independent
