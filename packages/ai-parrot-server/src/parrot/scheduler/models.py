@@ -4,6 +4,7 @@ import uuid
 from asyncdb.models import Model, Field
 import hashlib
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import timezone
 from typing import Awaitable, Callable, Literal
@@ -11,6 +12,7 @@ from typing import Awaitable, Callable, Literal
 from pydantic import BaseModel, ConfigDict, field_validator
 
 JOB_DEFINITION_VERSION: int = 1
+logger = logging.getLogger(__name__)
 
 
 def utcnow() -> datetime:
@@ -20,6 +22,10 @@ def utcnow() -> datetime:
 
 class ServiceSchedule(Model):
     """asyncdb model for ``navigator.service_scheduler`` (backend='db' rows only).
+
+    ``owner`` intentionally remains undeclared so this model can still save and
+    fetch rows before the optional owner column has been migrated. ``SELECT *``
+    compatibility is provided by the post-class initializer wrapper below.
 
     CREATE TABLE IF NOT EXISTS navigator.service_scheduler (
         schedule_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -135,6 +141,24 @@ class ServiceSchedule(Model):
             send_result=definition.send_result,
             callbacks=definition.callbacks,
         )
+
+
+_service_schedule_init = ServiceSchedule.__init__
+_service_schedule_fields = frozenset(ServiceSchedule.__columns__)
+_warned_service_schedule_keys: set[str] = set()
+
+
+def _init_service_schedule(self: ServiceSchedule, *args: Any, **values: Any) -> None:
+    """Initialize a schedule after dropping columns unknown to this release."""
+    unknown_keys = set(values) - _service_schedule_fields
+    for key in sorted(unknown_keys - {"owner"}):
+        if key not in _warned_service_schedule_keys:
+            logger.warning("Ignoring undeclared ServiceSchedule column %r", key)
+            _warned_service_schedule_keys.add(key)
+    _service_schedule_init(self, *args, **{key: value for key, value in values.items() if key not in unknown_keys})
+
+
+ServiceSchedule.__init__ = _init_service_schedule
 
 
 class JobDefinition(BaseModel):

@@ -77,6 +77,53 @@ def test_service_schedule_roundtrip_definition() -> None:
     assert "scheduler_type" not in ServiceSchedule.__doc__
 
 
+def test_service_schedule_drops_owner_without_declaring_it() -> None:
+    """A migrated ``SELECT *`` row loads without coupling writes to the new column."""
+    first_id = uuid.uuid4()
+    second_id = uuid.uuid4()
+    first = ServiceSchedule(
+        schedule_id=first_id,
+        target_kind="service",
+        target_name="first",
+        schedule_type="interval",
+        schedule_config={"minutes": 5},
+        owner="ai-parrot",
+    )
+    second = ServiceSchedule(
+        schedule_id=second_id,
+        target_kind="service",
+        target_name="second",
+        schedule_type="interval",
+        schedule_config={"minutes": 10},
+        owner="navapi",
+    )
+
+    assert "owner" not in ServiceSchedule.__columns__
+    assert not hasattr(first, "owner")
+    assert first.schedule_id == first_id
+    assert first.target_name == "first"
+    assert second.schedule_id == second_id
+    assert second.target_name == "second"
+
+
+def test_service_schedule_warns_once_for_other_undeclared_keys(caplog: pytest.LogCaptureFixture) -> None:
+    """Unexpected caller typos remain visible without flooding the logs."""
+    values = {
+        "target_kind": "service",
+        "target_name": "svc",
+        "schedule_type": "interval",
+        "schedule_config": {"minutes": 5},
+        "unexpected_test_column": "typo",
+    }
+
+    with caplog.at_level("WARNING", logger="parrot.scheduler.models"):
+        ServiceSchedule(**values)
+        ServiceSchedule(**values)
+
+    warnings = [record for record in caplog.records if "unexpected_test_column" in record.message]
+    assert len(warnings) == 1
+
+
 def test_fingerprint_covers_misfire_and_target_fields() -> None:
     """Every field specified by the fingerprint contract changes the hash."""
     definition = _definition(

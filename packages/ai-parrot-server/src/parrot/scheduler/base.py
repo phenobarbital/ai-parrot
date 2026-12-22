@@ -55,6 +55,7 @@ from .coordination import (
 from .functions import build_scheduler_callback
 from .models import CodeJobRecord, JOB_DEFINITION_VERSION, ServiceSchedule, schedule_fingerprint
 from .models import FireContext, JobDefinition, RunState, utcnow
+from .ownership import is_owned, read_owner, scheduler_owner, stamp_owner
 from .runstate import MemoryRunState, PostgresRunState, RedisRunState, RunStateStore, truncate
 from .sanitize import (
     SchedulerConfigError,
@@ -275,6 +276,7 @@ class SchedulerManager:
         self._code_jobs: dict[str, CodeJobRecord] = {}
         self._memory_state = MemoryRunState()
         self._redis_client: aioredis.Redis | None = None
+        self._owner = scheduler_owner()
         self._max_failures = clean_int(
             nav_config.get("SCHEDULER_MAX_CONSECUTIVE_FAILURES"),
             default=3,
@@ -522,6 +524,11 @@ class SchedulerManager:
             ServiceSchedule.Meta.connection = conn
             row = ServiceSchedule.from_definition(definition)
             await row.save()
+            try:
+                await stamp_owner(conn, uuid.UUID(schedule_id), self._owner)
+            except RuntimeError:
+                await row.delete()
+                raise
         try:
             job = self.scheduler.add_job(
                 jobs.run_db_schedule,
@@ -719,10 +726,11 @@ class SchedulerManager:
         pool = await self._get_connection_pool()
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
+            row_owner = await read_owner(conn, uuid.UUID(schedule_id))
             await stored.update()
         with contextlib.suppress(JobLookupError):
             self.scheduler.remove_job(schedule_id, jobstore="default")
-        if enabled:
+        if enabled and is_owned(row_owner, self._owner):
             job = self.scheduler.add_job(
                 jobs.run_db_schedule,
                 trigger=trigger,
@@ -776,7 +784,13 @@ class SchedulerManager:
         if error:
             self.logger.warning("Error querying service schedules: %s", error)
             return
+        foreign_rows = 0
         for record in rows:
+            if not is_owned(record.get("owner"), self._owner):
+                foreign_rows += 1
+                with contextlib.suppress(JobLookupError):
+                    self.scheduler.remove_job(str(record.get("schedule_id")), jobstore="default")
+                continue
             try:
                 row = ServiceSchedule(**record)
                 definition = row.to_definition()
@@ -806,6 +820,8 @@ class SchedulerManager:
                         raise RuntimeError(error)
             except Exception as exc:  # noqa: BLE001
                 self.logger.error("Failed to load schedule %s: %s", record.get("schedule_id"), exc)
+        if foreign_rows:
+            self.logger.info("Skipped %d foreign scheduler rows", foreign_rows)
 
     def register_object_schedules(self, obj: Any, name: str, *, coordinated: bool = True) -> int:
         """Register ``@schedule`` methods from an object as in-memory code jobs.
