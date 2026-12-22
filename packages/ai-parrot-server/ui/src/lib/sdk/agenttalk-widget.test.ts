@@ -165,6 +165,80 @@ describe("create and panel lifecycle", () => {
     expect(enabled.root.querySelector("dialog")).toBeNull();
   });
 
+  /** Mount with a fake adapter whose infographic POST is answered by `generate`. */
+  function mountInfographic(generate: (signal: AbortSignal) => Promise<Response>, timeoutMs?: number) {
+    const signals: AbortSignal[] = [];
+    const request = vi.fn(async (url: string, init: RequestInit) => {
+      const catalog = /\/infographic\/(templates|themes)/.exec(url)?.[1];
+      if (catalog !== undefined) {
+        return new Response(JSON.stringify({ [catalog]: [] }), { headers: { "content-type": "application/json" } });
+      }
+      signals.push(init.signal as AbortSignal);
+      return generate(init.signal as AbortSignal);
+    });
+    const mounted = mount({
+      request: request as unknown as AgentTalkRequest,
+      infographic: { getWidgets: () => [{ id: "sales", title: "Sales" }], timeoutMs },
+    });
+    mounted.widget.openPanel("infographic");
+    return { ...mounted, signals };
+  }
+
+  const never = () => new Promise<Response>(() => undefined);
+
+  it.each([
+    ["panel switch", (widget: AgentTalkWidget) => widget.openPanel("agenttalk")],
+    ["close", (widget: AgentTalkWidget) => widget.close()],
+    ["destroy", (widget: AgentTalkWidget) => widget.destroy()],
+  ])("aborts a pending generation on %s", async (_name, leave) => {
+    const { widget, root, signals } = mountInfographic(never);
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0].aborted).toBe(false);
+    leave(widget);
+    expect(signals[0].aborted).toBe(true);
+  });
+
+  it("times out a generation and releases the chat", async () => {
+    const { root, signals } = mountInfographic(never, 20);
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector(".infographic-status")?.textContent).toBe("The infographic took too long to generate."),
+    );
+    expect(signals[0].aborted).toBe(true);
+    expect(buttonByText(root, "Generate Infographic").disabled).toBe(false);
+  });
+
+  it("says what to do when the reply holds no infographic", async () => {
+    const reply = async () =>
+      new Response(JSON.stringify({ response: "Just text" }), { headers: { "content-type": "application/json" } });
+    const { root } = mountInfographic(reply);
+    buttonByText(root, "Generate Infographic").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector(".infographic-status")?.textContent).toContain("did not return an infographic"),
+    );
+  });
+
+  it("closes only the preview on Escape", async () => {
+    const reply = async () =>
+      new Response(
+        JSON.stringify({
+          output_mode: "infographic",
+          artifact_id: "a1",
+          metadata: { session_id: "s1", html_url: "/api/v1/artifacts/public/1.sig/a1.html" },
+        }),
+        { headers: { "content-type": "application/json" } },
+      );
+    const { root } = mountInfographic(reply);
+    buttonByText(root, "Generate Infographic").click();
+    const dialog = root.querySelector("dialog") as HTMLDialogElement;
+    await vi.waitFor(() => expect(dialog.hasAttribute("open")).toBe(true));
+    buttonByText(root, "Close").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(dialog.hasAttribute("open")).toBe(false);
+    const toggle = root.querySelector('button[aria-label="Create Infographic"]');
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+  });
+
   it("serializes chat and infographic turns across reset", async () => {
     let resolveGeneration!: (response: Response) => void;
     const generation = new Promise<Response>((resolve) => {

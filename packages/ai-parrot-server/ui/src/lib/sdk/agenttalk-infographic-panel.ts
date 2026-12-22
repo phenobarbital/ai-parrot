@@ -1,5 +1,5 @@
 import type { AgentTalkWidget, Context } from "./agenttalk-widget";
-import type { AuthenticatedRequest } from "./agenttalk-transport";
+import { AgentTalkError, type AuthenticatedRequest } from "./agenttalk-transport";
 import {
   downloadInfographicHtml,
   generateStandaloneInfographic,
@@ -33,6 +33,8 @@ const PANEL_ID = "infographic";
 const DEFAULT_TIMEOUT_MS = 300_000;
 const MAX_TIMEOUT_MS = 3_600_000;
 const PREVIEW_TIMEOUT_MS = 15_000;
+const NO_INFOGRAPHIC_MESSAGE =
+  "The agent did not return an infographic. Adjust the instructions or selected widgets and try again.";
 
 function node<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -250,7 +252,7 @@ export function attachInfographicPanel(
       populateCatalog(template, catalogs.templates.choices);
       populateCatalog(theme, catalogs.themes.choices);
       const failed = [catalogs.templates.failed && "templates", catalogs.themes.failed && "themes"].filter(Boolean);
-      catalogStatus.textContent = failed.length === 0 ? "" : `Could not load ${failed.join(" and ")}; Automatic remains available.`;
+      catalogStatus.textContent = failed.length === 0 ? "" : `Could not load ${failed.join(" and ")}; Automatic remains available. Reopen the panel to retry.`;
     } catch (error) {
       if (!controller.signal.aborted) catalogStatus.textContent = errorMessage(error, "Could not load catalogs. Reopen the panel to retry.");
     } finally {
@@ -382,7 +384,11 @@ export function attachInfographicPanel(
       openDialog(result);
     } catch (error) {
       if (operation === owner && !controller.signal.aborted) {
-        status.textContent = errorMessage(error, "The infographic could not be generated. Try again.");
+        // A reply without a rendered infographic surfaces as `malformed`; say what to do about it.
+        status.textContent =
+          error instanceof AgentTalkError && error.category === "malformed"
+            ? NO_INFOGRAPHIC_MESSAGE
+            : errorMessage(error, "The infographic could not be generated. Try again.");
       } else if (operation === owner) {
         status.textContent = errorMessage(controller.signal.reason, "Infographic generation was stopped.");
       }
@@ -512,6 +518,8 @@ export function attachInfographicPanel(
   const onDialogKeydown = (event: KeyboardEvent): void => {
     if (event.key === "Escape") {
       event.preventDefault();
+      // The shadow root also listens for Escape and would close the whole panel.
+      event.stopPropagation();
       closeDialog();
       return;
     }
