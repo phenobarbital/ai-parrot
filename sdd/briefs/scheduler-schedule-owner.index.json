@@ -19,7 +19,7 @@
       "feature_id": "BRIEF-scheduler-schedule-owner",
       "feature": "scheduler-schedule-owner",
       "spec": "sdd/briefs/scheduler-schedule-owner.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -27,7 +27,7 @@
       "parallelism_notes": "base.py is shared with task 2",
       "assigned_to": null,
       "started_at": "2026-12-22T13:25:59+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-22T13:30:42+00:00",
       "file": "sdd/briefs/scheduler-schedule-owner/tasks/HOTFIX-scheduler-schedule-owner-1-skip-missing-db-target.md"
     },
     {

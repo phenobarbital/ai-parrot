@@ -84,4 +84,14 @@ A `db` row may belong to another application. A target that this process cannot 
 
 ## Completion Note
 
-*(filled in by the implementer)*
+A missing target on a `db` schedule now logs a "not counted" WARNING and returns `jobs.SKIPPED` (run-now re-raises);
+nothing is stamped or disabled. `redis` and `code` are unchanged. `job_success` checks SKIPPED before the missing-context
+warning. `_execute_job` still logs its own earlier resolver/missing-target warnings.
+
+Validation: merge tier 42 passed. Review: diff checked against the task, no corrections, lint pass clean.
+
+Reuse Assessment: existing `jobs.SKIPPED` sentinel and `FireContext.run_now`; no new code paths duplicated.
+Decision: R6, single-site edit per behaviour.
+Close: not verified against a live database or deployment; stolen Redis fires remain until task 2 and backfill.
+
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: 84515 total
