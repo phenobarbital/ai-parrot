@@ -16,12 +16,16 @@ _DIAGNOSTIC_MAX_CHARS = 4_000
 # Stands in for a refused binary. Every executor runs the argv, so the refusal travels in it: exit 127 plus the
 # reason on stderr is what `parse_report` already reports as `environment_error`.
 _REFUSAL_SCRIPT = 'printf "%s\\n" "$1" >&2; exit 127'
-# Provisions a fresh worktree (a same-seat repair starts without `node_modules`) from the local pnpm store only:
-# no network and no lifecycle scripts. A failed install exits 127, which reports as `environment_error`.
+# Provisions a worktree whose runner binary is missing (a fresh worktree, or a partial install without `.bin/vitest`)
+# from the local pnpm store only: no network and no lifecycle scripts. A failed install, or one that finishes without
+# supplying the binary, prints a diagnostic and exits 127, which reports as `environment_error`.
 # Corepack is pointed at the cache in HOME, because a sandbox may move XDG_CACHE_HOME, and kept off the network.
 _INSTALL_SCRIPT = (
     'COREPACK_ENABLE_NETWORK=0 COREPACK_HOME="${COREPACK_HOME:-$HOME/.cache/node/corepack}" '
-    'pnpm install --offline --frozen-lockfile --ignore-scripts >&2 || exit 127; exec "$0" "$@"'
+    'pnpm install --offline --frozen-lockfile --ignore-scripts >&2 || '
+    '{ echo "vitest: offline pnpm install failed; the local store must hold the lockfile deps" >&2; exit 127; }; '
+    '[ -x "$0" ] || { echo "vitest: pnpm install finished but $0 is missing or not executable" >&2; exit 127; }; '
+    'exec "$0" "$@"'
 )
 # Options that take their value as the next argument, so that value is not a file operand.
 _VALUE_OPTIONS = frozenset({"-t", "-c", "-r"})
@@ -130,7 +134,7 @@ class VitestAdapter:
                 "Install dependencies inside the worktree instead of linking them."
             )
             argv = ("/bin/sh", "-c", _REFUSAL_SCRIPT, "vitest-refused", reason)
-        elif (cwd / "pnpm-lock.yaml").is_file() and not (cwd / "node_modules").exists():
+        elif (cwd / "pnpm-lock.yaml").is_file() and not executable.exists():
             argv = ("/bin/sh", "-c", _INSTALL_SCRIPT, *argv)
         return Invocation(
             distribution=distribution,
