@@ -22,7 +22,7 @@ _REFUSAL_SCRIPT = 'printf "%s\\n" "$1" >&2; exit 127'
 # Corepack is pointed at the cache in HOME, because a sandbox may move XDG_CACHE_HOME, and kept off the network.
 _INSTALL_SCRIPT = (
     'COREPACK_ENABLE_NETWORK=0 COREPACK_HOME="${COREPACK_HOME:-$HOME/.cache/node/corepack}" '
-    'pnpm install --offline --frozen-lockfile --ignore-scripts >&2 || '
+    "pnpm install --offline --frozen-lockfile --ignore-scripts >&2 || "
     '{ echo "vitest: offline pnpm install failed; the local store must hold the lockfile deps" >&2; exit 127; }; '
     '[ -x "$0" ] || { echo "vitest: pnpm install finished but $0 is missing or not executable" >&2; exit 127; }; '
     'exec "$0" "$@"'
