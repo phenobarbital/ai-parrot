@@ -359,6 +359,19 @@ async def test_hold_is_durable_and_release_is_explicit(tmp_path: Path) -> None:
         await store.hold("../escape", task_id="T", branch="b", path="/x")
 
 
+async def test_rehold_keeps_the_seat_and_refuses_another_execution(tmp_path: Path) -> None:
+    store = RecoveryStore(tmp_path / "durable")
+    uid = "2" * 32
+    await store.hold(uid, task_id="T", branch="b", path="/x", execution_id="owner", meta={"seat_label": "native"})
+
+    await store.hold(uid, task_id="T", branch="b", path="/x", execution_id="owner", meta={"seat_label": ""})
+    assert (await store.inventory())[uid]["meta"]["seat_label"] == "native"
+
+    with pytest.raises(RecoveryCaptureError):
+        await store.hold(uid, task_id="T", branch="b", path="/x", execution_id="intruder")
+    assert (await store.inventory())[uid]["execution_id"] == "owner"
+
+
 # --------------------------------------------------------------------------- engine lifecycle
 
 

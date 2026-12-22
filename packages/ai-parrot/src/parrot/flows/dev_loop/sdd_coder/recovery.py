@@ -339,9 +339,16 @@ class RecoveryStore:
             receipt: Optional[Dict[str, Any]] = None
             if self.root is not None:
                 directory = self._attempt_dir(attempt_uid)
+                previous = await asyncio.to_thread(self._read_json, directory / "hold.json") or {}
+                owner = str(previous.get("execution_id") or "")
+                if owner and owner != execution_id:
+                    raise RecoveryCaptureError(f"attempt {attempt_uid} is held by another execution")
+                # A re-hold from a path that does not know the seat must not erase it: repair routes by seat.
+                seat_label = str((previous.get("meta") or {}).get("seat_label") or "")
+                if seat_label and not record["meta"].get("seat_label"):
+                    record["meta"]["seat_label"] = seat_label
                 receipt = await asyncio.to_thread(self._read_json, directory / "decision.json")
                 if receipt:
-                    previous = await asyncio.to_thread(self._read_json, directory / "hold.json") or {}
                     record["revision"] = max(
                         int(previous.get("revision", 0)),
                         int(receipt.get("revision", 0)),
