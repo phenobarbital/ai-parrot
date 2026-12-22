@@ -482,7 +482,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ``sdd-planner``/``sdd-research`` can lift ``worktree_path`` straight into
     their ``PlannerOutput``/``ResearchOutput`` contracts (spec §8).
     """
-    parser = argparse.ArgumentParser(description="Idempotent feature/hotfix worktree provisioning for SDD commands.")
+    parser = argparse.ArgumentParser(
+        description="Idempotent feature/hotfix worktree provisioning for SDD commands.",
+        epilog="A fresh checkout does not automatically inherit ignored local config (git checks out "
+        "tracked files only). Supply host prerequisites in your project's normal way before running "
+        "tests that need them; do not copy credentials into the worktree or weaken sandbox isolation.",
+    )
     parser.add_argument("--slug", required=True, help="Feature slug, kebab-case.")
     parser.add_argument("--feature-id", help="FEAT-<NNN>; required for feature runs.")
     parser.add_argument(

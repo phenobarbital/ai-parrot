@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1076 - fixgroup-764bb104c9e3
 **Spec**: `sdd/specs/fixgroup-764bb104c9e3.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -27,10 +27,8 @@ Use the existing task Completion Note as the handoff and the existing worker and
 - MODIFY `sdd/CONVENTIONS.md`
 - MODIFY `tests/sdd_scripts/test_sdd_done_brief_contract.py`
 - MODIFY `tests/sdd_scripts/test_ensure_worktree.py`
-- MODIFY `.claude/commands/sdd-done.md`
 - MODIFY `.agent/workflows/sdd-done.md`
 - MODIFY `.agents/skills/sdd-done/SKILL.md`
-- MODIFY `.claude/agents/sdd-worker.md`
 - MODIFY `.agent/agents/sdd-worker/agent.md`
 - MODIFY `.agents/agents/sdd-worker/agent.md`
 - MODIFY `packages/ai-parrot/src/parrot/sdd/_assets/sdd/WORKFLOW.md`
@@ -76,19 +74,11 @@ The host procedures run commands directly. `ensure_worktree.main(argv: Sequence[
       "action": "MODIFY"
     },
     {
-      "path": ".claude/commands/sdd-done.md",
-      "action": "MODIFY"
-    },
-    {
       "path": ".agent/workflows/sdd-done.md",
       "action": "MODIFY"
     },
     {
       "path": ".agents/skills/sdd-done/SKILL.md",
-      "action": "MODIFY"
-    },
-    {
-      "path": ".claude/agents/sdd-worker.md",
       "action": "MODIFY"
     },
     {
@@ -151,10 +141,10 @@ The worker and closeout agent configuration is host-applied in the feature workt
 - `sdd/CONVENTIONS.md` — anchor `## Format, lint and test commands` (one occurrence).
 - `tests/sdd_scripts/test_sdd_done_brief_contract.py` — anchor `def test_brief_lane_present_and_never_checks_out_main(` (one occurrence).
 - `tests/sdd_scripts/test_ensure_worktree.py` — anchor `def test_ensure_creates_worktree_when_absent(` (one occurrence).
-- `.claude/commands/sdd-done.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
+- `.claude/commands/sdd-done.md` — host-applied in `297de3bd37`, verify only. Anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agent/workflows/sdd-done.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agents/skills/sdd-done/SKILL.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
-- `.claude/agents/sdd-worker.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
+- `.claude/agents/sdd-worker.md` — host-applied in `297de3bd37`, verify only. Anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agent/agents/sdd-worker/agent.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `.agents/agents/sdd-worker/agent.md` — anchor `When `test_command` in `sdd/config.json` is set` (one occurrence).
 - `packages/ai-parrot/src/parrot/sdd/_assets/sdd/WORKFLOW.md` — anchor `### Phase 4 — Validation` (one occurrence).
@@ -189,4 +179,19 @@ Keep existing sandbox and credential access unchanged. Use project-owned setup; 
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6737
+- Feature: fixgroup-764bb104c9e3
+- Implementation SHA: b156f589c07bbace166e44d45c933178bece4623
+- Closed at (UTC): 2026-12-22T01:25:19+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| close | Unverified: the skipped, mixed and unresolved decision rules are checked as wording only, with no live /sdd-done or worker run. Residual risk: agent adherence to prose rules |
+| decision | R6: ensure_worktree.main parser, the three guides, two existing test modules; host-applied procedure text (297de3bd37) already covers configured, fallback and brief lanes |
+| reuse_assessment | deferred-test handoff and guidance: existing Completion Note, worker and sdd-done procedures, argparse help, asset sync script. Limits: prose-only rules; CONVENTIONS.md is a seed, so existing installs are not updated |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 158s · Tokens: 103291 (subagent total) |
+| validation | merge tier, 102 passed, exit 0 (asset sync, ensure_worktree, sdd-done brief contract) |

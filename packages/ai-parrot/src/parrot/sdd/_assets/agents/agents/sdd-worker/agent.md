@@ -440,6 +440,13 @@ consolidate, and own SDD state. Coders (`sdd-coder`) run one task each in their 
      `message` — `git add` exactly the `staged_paths` and commit with that message WITHOUT a pathspec: the deletion of
      the old `active/` copy (`removed_paths`) is already staged, and `git commit -- <paths>` would leave it out and
      strand the task in `active/`. Never hand-edit the note it wrote. On red, treat as `failed`.
+     **Sandbox-deferred checks (FEAT-1076).** One exception: every failure is confirmed, from its own output, to be
+     a missing local prerequisite. That red is still not green and not a coder defect: do not retry or redispatch for
+     it. Finalize with `completion_facts["host_deferred"]`, one line without `|`:
+     `<test id or suite> :: command=<validation command> :: prerequisite=<name>` (`; ` between entries). Use the same
+     key for checks a coder reports as deferred on a green run. The task is then stamped `partial`, not `verified`.
+     An assertion, an unexplained import or collection error, or a mixed run is `failed`. This never overrides an
+     engine `validation_failed` outcome: report it with the prerequisite and stop on that task.
      The engine already ran its diff-scoped lint pass and committed any edit it made (`lint.commit`). Fix ONLY
      `lint.errors` (syntax errors / undefined names) in this worktree. `lint.residual` is reported debt, never a
      cleanup target. A non-empty `lint.tool_error` or a failure-class `lint.skipped` entry (`scope_unavailable`,
@@ -663,6 +670,7 @@ parrot sdd lint apply --worktree <wt> --base <task-base-sha> --path <each-task-o
 ### f) Validate the Final HEAD (in worktree)
 - Validate after step (e), so the evidence covers the post-lint source. When a failure needs a fix, commit it, run
   step (e)'s lint pass again, then validate again.
+- For each required check deferred by sandbox protection, record the test ID (or bounded suite if collection failed), the project validation command and the specific unavailable prerequisite in the task's Completion Note. Mark it pending host verification. Preserve ordinary test failures, including unexplained import or collection errors. Record prerequisite names only; keep credential values out of the evidence. While a check is pending, close the task with `partial`, not `verified` (`finalize`: put it in `completion_facts["host_deferred"]`).
 - When `test_command` in `sdd/config.json` is set, run it once from the repo root INSTEAD of the `select_tests` merge-tier sweep below: record the command, exit code and output tail; a non-zero exit blocks the merge; zero tests run → report "⚠️ not run — no tests selected", never ✅. When it is null, the sweep below is unchanged.
 - Run the task's `## Validation Commands`, then `LOGS="${SDD_LOGS_ROOT:-/tmp/claude-$(id -u)/sdd-logs}/FEAT-<NNN>";
   mkdir -p "$LOGS"; parrot sdd tests select --tier merge --base origin/<base_branch> --index sdd/tasks/index/<feature-slug>.json
