@@ -1,4 +1,5 @@
 import type { AgentTalkWidget, Context } from "./agenttalk-widget";
+import { element } from "./agenttalk-dom";
 import { AgentTalkError, type AuthenticatedRequest } from "./agenttalk-transport";
 import {
   downloadInfographicHtml,
@@ -8,6 +9,8 @@ import {
   type InfographicCatalogs,
   type InfographicConfig,
   type InfographicWidget,
+  describeWidget,
+  PreviewUrlError,
 } from "./agenttalk-infographic-api";
 
 export interface StandaloneInfographicOptions {
@@ -31,38 +34,29 @@ export interface InfographicPanelIntegration {
 
 const PANEL_ID = "infographic";
 const DEFAULT_TIMEOUT_MS = 300_000;
-const MAX_TIMEOUT_MS = 3_600_000;
 const PREVIEW_TIMEOUT_MS = 15_000;
 const NO_INFOGRAPHIC_MESSAGE =
   "The agent did not return an infographic. Adjust the instructions or selected widgets and try again.";
 
-function node<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const result = document.createElement(tag);
-  if (className !== undefined) result.className = className;
-  if (text !== undefined) result.textContent = text;
-  return result;
-}
+/** A failure whose message the panel wrote itself, so it is safe to show. */
+class PanelError extends Error {}
 
 function field(label: string, control: HTMLElement): HTMLLabelElement {
-  const wrapper = node("label", "infographic-field");
-  wrapper.append(node("span", undefined, label), control);
+  const wrapper = element("label", "infographic-field");
+  wrapper.append(element("span", undefined, label), control);
   return wrapper;
 }
 
 function contextText(value: Context | null | undefined): string {
   if (value === null) return "";
   if (typeof value !== "object" || typeof value.text !== "string") {
-    throw new Error("The dashboard context is invalid.");
+    throw new PanelError("The dashboard context is invalid.");
   }
   return value.text;
 }
 
 function errorMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message.trim() !== "" ? error.message : fallback;
+  return (error instanceof AgentTalkError || error instanceof PanelError) && error.message !== "" ? error.message : fallback;
 }
 
 function safeFilename(artifactId: string): string {
@@ -76,17 +70,8 @@ export function attachInfographicPanel(
   options: StandaloneInfographicOptions,
   integration: InfographicPanelIntegration,
 ): () => void {
-  if (typeof options.getWidgets !== "function") throw new Error("AgentTalk: infographic.getWidgets is required.");
-  if (options.getContext !== undefined && typeof options.getContext !== "function") {
-    throw new Error("AgentTalk: invalid infographic context callback.");
-  }
-  if (options.onSelectionModeChange !== undefined && typeof options.onSelectionModeChange !== "function") {
-    throw new Error("AgentTalk: invalid infographic selection callback.");
-  }
+  // The callbacks and the timeout are validated by the widget's `resolveConfig`.
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
-    throw new Error("AgentTalk: invalid infographic timeout.");
-  }
 
   let disposed = false;
   let visible = false;
@@ -103,49 +88,49 @@ export function attachInfographicPanel(
   let objectUrl: string | null = null;
   let restoreFocus: HTMLElement | null = null;
 
-  const title = node("input");
+  const title = element("input");
   title.type = "text";
   title.placeholder = "Optional title";
-  const template = node("select");
-  const theme = node("select");
-  const language = node("input");
+  const template = element("select");
+  const theme = element("select");
+  const language = element("input");
   language.type = "text";
   language.value = document.documentElement.lang;
   language.placeholder = "Agent default";
-  const instructions = node("textarea");
+  const instructions = element("textarea");
   instructions.rows = 3;
   instructions.placeholder = "Optional instructions";
-  const widgetList = node("fieldset", "infographic-widgets");
-  const widgetLegend = node("legend", undefined, "Dashboard widgets");
+  const widgetList = element("fieldset", "infographic-widgets");
+  const widgetLegend = element("legend", undefined, "Dashboard widgets");
   widgetList.append(widgetLegend);
-  const catalogStatus = node("p", "infographic-note");
-  const status = node("p", "infographic-status");
+  const catalogStatus = element("p", "infographic-note");
+  const status = element("p", "infographic-status");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
-  const generate = node("button", "btn primary", "Generate Infographic");
+  const generate = element("button", "btn primary", "Generate Infographic");
   generate.type = "submit";
-  const cancel = node("button", "btn", "Cancel");
+  const cancel = element("button", "btn", "Cancel");
   cancel.type = "button";
   cancel.hidden = true;
 
-  const dialog = node("dialog", "infographic-preview");
+  const dialog = element("dialog", "infographic-preview");
   dialog.setAttribute("aria-labelledby", "agenttalk-infographic-preview-title");
-  const dialogHeader = node("div", "infographic-preview-header");
-  const dialogTitle = node("h2", undefined, "Infographic preview");
+  const dialogHeader = element("div", "infographic-preview-header");
+  const dialogTitle = element("h2", undefined, "Infographic preview");
   dialogTitle.id = "agenttalk-infographic-preview-title";
-  const previewStatus = node("p", "infographic-preview-status", "Loading preview…");
+  const previewStatus = element("p", "infographic-preview-status", "Loading preview…");
   previewStatus.setAttribute("role", "status");
-  const iframe = node("iframe");
+  const iframe = element("iframe");
   iframe.title = "Generated infographic preview";
   iframe.setAttribute("sandbox", "allow-scripts");
   iframe.referrerPolicy = "no-referrer";
-  const dialogActions = node("div", "infographic-actions");
-  const retryPreview = node("button", "btn", "Retry preview");
+  const dialogActions = element("div", "infographic-actions");
+  const retryPreview = element("button", "btn", "Retry preview");
   // Always offered: a frame blocked by CSP usually still fires `load`, so failure cannot be detected.
   retryPreview.type = "button";
-  const save = node("button", "btn primary", "Save");
+  const save = element("button", "btn primary", "Save");
   save.type = "button";
-  const close = node("button", "btn", "Close");
+  const close = element("button", "btn", "Close");
   close.type = "button";
   dialogHeader.append(dialogTitle, close);
   dialogActions.append(retryPreview, save);
@@ -166,26 +151,20 @@ export function attachInfographicPanel(
 
   function readWidgets(): readonly InfographicWidget[] {
     const value: unknown = options.getWidgets();
-    if (!Array.isArray(value)) throw new Error("The dashboard widget list is invalid.");
+    if (!Array.isArray(value)) throw new PanelError("The dashboard widget list is invalid.");
     const seen = new Set<string>();
     for (const item of value) {
-      if (
-        typeof item !== "object" ||
-        item === null ||
-        typeof item.id !== "string" ||
-        item.id.trim() === "" ||
-        typeof item.title !== "string" ||
-        item.title.trim() === "" ||
-        seen.has(item.id)
-      ) {
-        throw new Error("The dashboard widget list is invalid.");
+      let id: string;
+      try {
+        id = describeWidget(item).id;
+      } catch {
+        throw new PanelError("The dashboard widget list is invalid.");
       }
-      seen.add(item.id);
-      if (
-        item.selectionControl !== undefined &&
-        (!(item.selectionControl instanceof HTMLInputElement) || item.selectionControl.type !== "checkbox")
-      ) {
-        throw new Error(`The selection control for ${item.title} is not a checkbox.`);
+      if (seen.has(id)) throw new PanelError("The dashboard widget list is invalid.");
+      seen.add(id);
+      const { selectionControl: control, title } = item as InfographicWidget;
+      if (control !== undefined && (!(control instanceof HTMLInputElement) || control.type !== "checkbox")) {
+        throw new PanelError(`The selection control for ${title} is not a checkbox.`);
       }
     }
     return value as readonly InfographicWidget[];
@@ -208,11 +187,11 @@ export function attachInfographicPanel(
       const hadWidget = previous.has(descriptor.id);
       const checked = descriptor.selectionControl?.checked ?? (hadWidget ? selectedIds.has(descriptor.id) : selectNew);
       if (checked) nextSelected.add(descriptor.id);
-      const checkbox = node("input");
+      const checkbox = element("input");
       checkbox.type = "checkbox";
       checkbox.checked = checked;
-      const label = node("label", "infographic-widget-choice");
-      label.append(checkbox, node("span", undefined, descriptor.title));
+      const label = element("label", "infographic-widget-choice");
+      label.append(checkbox, element("span", undefined, descriptor.title));
       widgetList.append(label);
       const update = (selected: boolean): void => {
         checkbox.checked = selected;
@@ -234,7 +213,7 @@ export function attachInfographicPanel(
     }
     selectedIds = nextSelected;
     updateGenerate();
-    if (widgets.length === 0) widgetList.append(node("p", "infographic-note", "No dashboard widgets are available."));
+    if (widgets.length === 0) widgetList.append(element("p", "infographic-note", "No dashboard widgets are available."));
   }
 
   function populateCatalog(select: HTMLSelectElement, choices: readonly { name: string; description?: string }[]): void {
@@ -366,7 +345,7 @@ export function attachInfographicPanel(
     const controller = new AbortController();
     const owner = {
       controller,
-      timer: setTimeout(() => controller.abort(new Error("The infographic took too long to generate.")), timeoutMs),
+      timer: setTimeout(() => controller.abort(new PanelError("The infographic took too long to generate.")), timeoutMs),
     };
     operation = owner;
     generate.disabled = true;
@@ -397,7 +376,7 @@ export function attachInfographicPanel(
       if (operation === owner && !controller.signal.aborted) {
         // A reply without a rendered infographic surfaces as `malformed`; say what to do about it.
         status.textContent =
-          error instanceof AgentTalkError && error.category === "malformed"
+          error instanceof AgentTalkError && error.category === "malformed" && !(error instanceof PreviewUrlError)
             ? NO_INFOGRAPHIC_MESSAGE
             : errorMessage(error, "The infographic could not be generated. Try again.");
       } else if (operation === owner) {
@@ -423,7 +402,7 @@ export function attachInfographicPanel(
       const blob = await downloadInfographicHtml(integration.request, integration.agent, currentArtifact, controller.signal);
       if (downloadController !== controller || controller.signal.aborted || !dialog.open) return;
       objectUrl = URL.createObjectURL(blob);
-      const anchor = node("a");
+      const anchor = element("a");
       anchor.href = objectUrl;
       anchor.download = safeFilename(currentArtifact.artifactId);
       dialog.append(anchor);
@@ -462,9 +441,9 @@ export function attachInfographicPanel(
     label: "Create Infographic",
     render(panel) {
       container = panel;
-      const heading = node("h2", undefined, "Create Infographic");
-      const form = node("form", "infographic-panel");
-      const actions = node("div", "infographic-actions");
+      const heading = element("h2", undefined, "Create Infographic");
+      const form = element("form", "infographic-panel");
+      const actions = element("div", "infographic-actions");
       actions.append(generate, cancel);
       form.append(
         heading,

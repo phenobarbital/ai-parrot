@@ -179,7 +179,7 @@ describe("infographic panel", () => {
     frame.dispatchEvent(new Event("load"));
     expect(button(mounted.root, "Retry preview").hidden).toBe(false);
     button(mounted.root, "Save").click();
-    await vi.waitFor(() => expect(mounted.root.querySelector(".infographic-preview-status")?.textContent).toContain("Download unavailable"));
+    await vi.waitFor(() => expect(mounted.root.querySelector(".infographic-preview-status")?.textContent).toBe("The download failed. Try Save again."));
     expect(mounted.root.querySelector("dialog")?.hasAttribute("open")).toBe(true);
     button(mounted.root, "Save").click();
     await vi.waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());

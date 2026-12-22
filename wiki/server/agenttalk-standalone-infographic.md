@@ -144,7 +144,7 @@ Each Generate sends one `POST /api/v1/agents/chat/{agent}` with JSON body fields
 | `stream` | `false` |
 | `use_conversation_history` | `false` |
 | `session_id` | The widget's current session ID. |
-| `message_id` | A new unique ID for each Generate: a UUID, or a random fallback where `crypto.randomUUID` is unavailable (plain HTTP). |
+| `message_id` | A new UUID for each Generate. |
 
 The `widgets` array holds only `id`, `title`, `dataset`, `metrics`, `dimensions` and `context`
 for the widgets selected at submit time. The page sends no DOM nodes, raw HTML, access tokens
@@ -175,7 +175,7 @@ request's `filters` field. When `getContext` is not given in `infographic`, the 
   `GET /api/v1/agents/infographic/themes?detailed=true`. Each catalog can fail on its own.
   A failed catalog shows "Could not load templates…; Automatic remains available. Reopen the
   panel to retry." Reopening the panel is the retry. Changing a field never sends a request.
-- **Automatic** (the default) sends `null`, so the agent chooses. A chosen name is sent as an
+- **Automatic** (the default) leaves the field out of the request, so the agent chooses. A chosen name is sent as an
   instruction to use that catalog name. The agent may still deviate, which is why the preview
   title shows the template and theme the server reported.
 - Language defaults to the document language (`<html lang>`). An empty field means the agent's
@@ -221,7 +221,10 @@ the element that opened it.
 
 Save downloads the canonical HTML, not the preview URL:
 
-`GET /api/v1/threads/{session_id}/artifacts/{artifact_id}?agent_id={agent}&download=1`
+`GET /api/v1/threads/{session_id}/artifacts/{artifact_id}?agent_id={agent_id}&download=1`
+
+`agent_id` is the one named in the signed preview URL, under which the server filed the artifact. It
+can differ from the agent name in the chat route. The configured name is used when the URL names none.
 
 - The request uses the same authenticated path as generation. The session ID and artifact ID
   are encoded path segments.
@@ -372,7 +375,7 @@ The SDK cannot detect a blocked frame, so **Retry preview** and Save are the use
   HTML route for this artifact (its file name must be the artifact ID plus `.html`), has no
   credentials or fragment, and carries no `session_id` query value other than the envelope's
   session ID.
-  Otherwise the generation fails as malformed. Relative URLs resolve against the API origin.
+  Otherwise the generation is rejected with "The server returned a preview link this page cannot use." Relative URLs resolve against the API origin and keep the path prefix of `apiBase`.
 
 ### A cancelled or timed-out generation can still save an artifact
 

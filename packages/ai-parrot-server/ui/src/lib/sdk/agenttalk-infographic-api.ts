@@ -8,6 +8,9 @@ import {
   abortFailure,
   agentSegment,
   categoryForErrorPayload,
+  isNonBlankString,
+  isRecord,
+  randomId,
   untilAborted,
   type AuthenticatedRequest,
 } from "./agenttalk-transport";
@@ -51,14 +54,6 @@ const PROMPT =
   "Create an infographic using the provided widget descriptors, active filters, title, requested " +
   "template/theme, language and instructions. Analyze the data using your authorized datasets and " +
   "complete the turn with the infographic render tool.";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNonBlankString(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "";
-}
 
 function prefixOf(base: URL): string {
   return base.pathname.replace(/\/+$/, "");
@@ -161,25 +156,26 @@ function optionalStrings(value: unknown): string[] | undefined {
   return [...value];
 }
 
-/** Validate the selected descriptors and copy only their semantic fields. */
+/** Validate one host descriptor and copy only its semantic fields. */
+export function describeWidget(widget: unknown): InfographicWidget {
+  if (!isRecord(widget) || !isNonBlankString(widget.id) || !isNonBlankString(widget.title)) {
+    throw new AgentTalkError("config");
+  }
+  return {
+    id: widget.id,
+    title: widget.title,
+    dataset: optionalString(widget.dataset),
+    metrics: optionalStrings(widget.metrics),
+    dimensions: optionalStrings(widget.dimensions),
+    context: optionalString(widget.context),
+  };
+}
+
 function describeWidgets(widgets: readonly InfographicWidget[]): InfographicWidget[] {
   if (!Array.isArray(widgets) || widgets.length === 0) throw new AgentTalkError("config");
-  const seen = new Set<string>();
-  return widgets.map((widget: unknown) => {
-    if (!isRecord(widget) || !isNonBlankString(widget.id) || !isNonBlankString(widget.title)) {
-      throw new AgentTalkError("config");
-    }
-    if (seen.has(widget.id)) throw new AgentTalkError("config");
-    seen.add(widget.id);
-    return {
-      id: widget.id,
-      title: widget.title,
-      dataset: optionalString(widget.dataset),
-      metrics: optionalStrings(widget.metrics),
-      dimensions: optionalStrings(widget.dimensions),
-      context: optionalString(widget.context),
-    };
-  });
+  const described = widgets.map(describeWidget);
+  if (new Set(described.map((widget) => widget.id)).size !== described.length) throw new AgentTalkError("config");
+  return described;
 }
 
 function buildQuery(
@@ -206,16 +202,17 @@ function buildQuery(
   return `${PROMPT}\n${serialized}`;
 }
 
-function newMessageId(): string {
-  const cryptoApi = globalThis.crypto as Crypto | undefined;
-  // `randomUUID` is missing on plain-HTTP same-origin pages.
-  if (cryptoApi !== undefined && typeof cryptoApi.randomUUID === "function") return cryptoApi.randomUUID();
-  return `${Date.now().toString(16)}-${Math.random().toString(16).slice(2)}`;
+/** The server returned an artifact whose preview link this page must not load. */
+export class PreviewUrlError extends AgentTalkError {
+  constructor() {
+    super("malformed");
+    this.message = "The server returned a preview link this page cannot use. Check the configured API base.";
+  }
 }
 
 /** Accept only the signed public-HTML route of this artifact on the configured API origin. */
 function verifyHtmlUrl(raw: unknown, base: URL, artifactId: string, sessionId: string): URL {
-  const fail = (): AgentTalkError => new AgentTalkError("malformed");
+  const fail = (): AgentTalkError => new PreviewUrlError();
   if (!isNonBlankString(raw) || raw.includes("#")) throw fail();
   let url: URL;
   try {
@@ -237,6 +234,8 @@ function verifyHtmlUrl(raw: unknown, base: URL, artifactId: string, sessionId: s
   }
   if (file !== `${artifactId}.html`) throw fail();
   if (url.searchParams.getAll("session_id").some((value) => value !== sessionId)) throw fail();
+  // A relative link signed without the proxy prefix must still be fetched through it.
+  if (raw.startsWith("/") && route === PUBLIC_ROUTE) url.pathname = `${prefixOf(base)}${url.pathname}`;
   return url;
 }
 
@@ -291,7 +290,7 @@ export async function generateStandaloneInfographic(
     stream: false,
     use_conversation_history: false,
     session_id: sessionId,
-    message_id: newMessageId(),
+    message_id: randomId(),
   });
   const response = await request.send(
     url,
@@ -313,7 +312,8 @@ export async function downloadInfographicHtml(
     `/api/v1/threads/${segment(artifact.sessionId)}/artifacts/${segment(artifact.artifactId)}`,
   );
   agentSegment(agent); // validation only: `searchParams` does its own encoding
-  url.searchParams.set("agent_id", agent);
+  // The artifact is filed under the agent id in its signed link, which can differ from the route name.
+  url.searchParams.set("agent_id", artifact.htmlUrl.searchParams.get("agent_id") || agent);
   url.searchParams.set("download", "1");
   const response = await request.send(url, { method: "GET", headers: { Accept: "text/html" } }, signal);
   if (mimeType(response) !== "text/html") {

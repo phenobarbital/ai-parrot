@@ -10,6 +10,7 @@ import DOMPurify from "dompurify";
 import { markdownToHtml as sharedMarkdownToHtml } from "$lib/utils/markdown";
 import styles from "./agenttalk-widget.css?inline";
 import infographicStyles from "./agenttalk-infographic.css?inline";
+import { element } from "./agenttalk-dom";
 import {
   attachInfographicPanel,
   type StandaloneInfographicOptions,
@@ -17,6 +18,7 @@ import {
 import {
   AgentTalkError,
   authenticatedRequest,
+  randomId,
   sendAgentTalkTurn,
   type AgentTalkRequest,
   type AgentTalkResult,
@@ -318,27 +320,8 @@ function resolveConfig(options: WidgetOptions): ResolvedConfig {
   };
 }
 
-function element<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  className?: string,
-  text?: string,
-): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className !== undefined) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
 function clearNode(node: Element): void {
   while (node.firstChild !== null) node.removeChild(node.firstChild);
-}
-
-function randomId(): string {
-  const cryptoApi = globalThis.crypto as Crypto | undefined;
-  if (cryptoApi !== undefined && typeof cryptoApi.randomUUID === "function") return cryptoApi.randomUUID();
-  const bytes = new Uint8Array(16);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function findNonce(): string | undefined {

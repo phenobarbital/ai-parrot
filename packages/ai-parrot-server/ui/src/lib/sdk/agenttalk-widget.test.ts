@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+/// <reference types="node" />
 import { describe, it, expect, vi, afterEach } from "vitest";
 import DOMPurify from "dompurify";
 import { readFileSync } from "node:fs";
@@ -238,6 +239,35 @@ describe("create and panel lifecycle", () => {
     expect(root.querySelector(".infographic-status")?.textContent).toContain("widgets changed");
     expect(generate.disabled).toBe(true);
     expect(request.mock.calls.filter(([, init]) => init.method === "POST")).toHaveLength(0);
+  });
+
+  it("cancels a generation with the Cancel button", () => {
+    const signals: AbortSignal[] = [];
+    const request = vi.fn((_url: string, init: RequestInit) => {
+      if (init.method !== "POST") return Promise.resolve(new Response("{}", { status: 500 }));
+      signals.push(init.signal as AbortSignal);
+      return new Promise<Response>(() => undefined);
+    });
+    const { widget, root } = mount({ request, infographic: { getWidgets: () => [{ id: "sales", title: "Sales" }] } });
+    widget.openPanel("infographic");
+    buttonByText(root, "Generate Infographic").click();
+    buttonByText(root, "Cancel").click();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(buttonByText(root, "Generate Infographic").disabled).toBe(false);
+  });
+
+  it("does not show a host callback's exception text", () => {
+    const { widget, root } = mount({
+      infographic: {
+        getWidgets: () => [{ id: "sales", title: "Sales" }],
+        getContext: () => {
+          throw new Error("secret connection string");
+        },
+      },
+    });
+    widget.openPanel("infographic");
+    buttonByText(root, "Generate Infographic").click();
+    expect(root.querySelector(".infographic-status")?.textContent).toBe("Could not read dashboard filters.");
   });
 
   it("closes only the preview on Escape", async () => {

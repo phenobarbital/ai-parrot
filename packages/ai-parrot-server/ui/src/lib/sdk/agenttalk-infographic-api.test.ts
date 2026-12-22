@@ -116,7 +116,7 @@ describe("standalone infographic requests", () => {
       expect(artifact).toEqual({
         artifactId: "infographic-1",
         sessionId: "sess-1",
-        htmlUrl: new URL(HTML_URL, BASE),
+        htmlUrl: new URL(`/proxy${HTML_URL}`, BASE),
         template: "executive",
         theme: "dark",
       });
@@ -160,6 +160,19 @@ describe("standalone infographic requests", () => {
     expect(second.artifactId).toBe("infographic-1");
     const ids = inline.send.mock.calls.map(([, sent]) => JSON.parse(sent.body as string).message_id);
     expect(new Set(ids).size).toBe(2);
+  });
+
+  it("accepts a scoped signed link and downloads under the agent id it names", async () => {
+    const scoped = `${HTML_URL.split("?")[0]}?user_id=7&agent_id=sales_analyst&session_id=sess-1`;
+    const { send, request } = adapter((url) =>
+      url.includes("/threads/")
+        ? new Response("<html></html>", { headers: { "content-type": "text/html" } })
+        : json(envelope({}, { html_url: scoped })),
+    );
+    const artifact = await generate(request);
+    expect(artifact.htmlUrl.href).toBe(`${BASE}${scoped}`);
+    await downloadInfographicHtml(request, "sales", artifact, new AbortController().signal);
+    expect(String(send.mock.calls.at(-1)?.[0])).toContain("agent_id=sales_analyst");
   });
 
   it("rejects envelopes without a matching signed route and server session", async () => {
