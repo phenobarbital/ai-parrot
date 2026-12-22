@@ -252,6 +252,7 @@ ai-parrot-server = { workspace = true }
 ai-parrot-openlit-bridge = { workspace = true }
 ai-parrot-semantic = { workspace = true }
 navrules = { workspace = true }
+# navigator-auth = { path = "../navigator-auth", editable = true }
 # asyncdb = { path = "../asyncdb", editable = true }
 # querysource = { path = "../../parallel/querysource", editable = true }
 
