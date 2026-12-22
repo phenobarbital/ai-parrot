@@ -89,4 +89,10 @@ findings). The migration therefore ships with an explicit rollout order.
 
 ## Completion Note
 
-*(filled in by the implementer)*
+Added `002_owner.sql` and its read-only check, updated both migration tests, and documented the setting, ownership rules
+and four-step rollout in the two wiki pages.
+
+Validation: merge tier 23 passed, including both wheel tests (skipped in the coder's sandbox). No review corrections.
+The SQL has not been run against any database.
+
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: 102420 total

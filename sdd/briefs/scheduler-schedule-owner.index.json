@@ -57,7 +57,7 @@
       "feature_id": "BRIEF-scheduler-schedule-owner",
       "feature": "scheduler-schedule-owner",
       "spec": "sdd/briefs/scheduler-schedule-owner.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -67,7 +67,7 @@
       "parallelism_notes": "documents and migrates what task 2 reads",
       "assigned_to": null,
       "started_at": "2026-12-22T13:25:59+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-22T13:46:42+00:00",
       "file": "sdd/briefs/scheduler-schedule-owner/tasks/HOTFIX-scheduler-schedule-owner-3-owner-migration-docs.md"
     }
   ]
