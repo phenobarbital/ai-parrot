@@ -1,0 +1,132 @@
+{
+  "feature": "agenttalk-standalone-infographic",
+  "feature_id": "FEAT-1070",
+  "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-22T03:00:45Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "vitest",
+        "targets": [
+          "src/lib/sdk/agenttalk-infographic-api.test.ts",
+          "src/lib/sdk/agenttalk-infographic-panel.test.ts",
+          "src/lib/sdk/agenttalk-widget.test.ts",
+          "src/lib/sdk/agenttalk-transport.test.ts",
+          "src/lib/components/agents/canvas/infographic-tab-builder.test.ts"
+        ],
+        "settings": {
+          "cwd": "packages/ai-parrot-server/ui"
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      },
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-server/tests/test_agenttalk_infographic_explanation.py",
+          "packages/ai-parrot-server/tests/test_agenttalk_dual_emit.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:f871f3980b2160ac5caf3c5161b7a6694bdcdb6b72afe36612d19dbd909e23c4"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6738",
+      "slug": "standalone-infographic-requests",
+      "title": "Authenticated infographic catalogs, generation and download",
+      "feature_id": "FEAT-1070",
+      "feature": "agenttalk-standalone-infographic",
+      "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent. Uses the merged AgentTalk transport and existing server routes.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6738-standalone-infographic-requests.md"
+    },
+    {
+      "id": "TASK-6739",
+      "slug": "standalone-infographic-panel",
+      "title": "Opt-in toolbar panel, accessible preview and Save",
+      "feature_id": "FEAT-1070",
+      "feature": "agenttalk-standalone-infographic",
+      "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "L",
+      "depends_on": [
+        "TASK-6738"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Consumes loadInfographicCatalogs, generateStandaloneInfographic and downloadInfographicHtml from TASK-6738.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6739-standalone-infographic-panel.md"
+    },
+    {
+      "id": "TASK-6740",
+      "slug": "standalone-infographic-dashboard",
+      "title": "Runnable dashboard example and host callback tests",
+      "feature_id": "FEAT-1070",
+      "feature": "agenttalk-standalone-infographic",
+      "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6739"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Uses WidgetOptions.infographic and the mount fixture in agenttalk-widget.test.ts from TASK-6739; serializes edits to that test file.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6740-standalone-infographic-dashboard.md"
+    },
+    {
+      "id": "TASK-6741",
+      "slug": "standalone-infographic-guide",
+      "title": "Documentation — wiki/server/agenttalk-standalone-infographic.md",
+      "feature_id": "FEAT-1070",
+      "feature": "agenttalk-standalone-infographic",
+      "spec": "sdd/specs/agenttalk-standalone-infographic.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6738",
+        "TASK-6739",
+        "TASK-6740"
+      ],
+      "parallel": true,
+      "parallelism_notes": "Documents the catalog and download functions from TASK-6738, WidgetOptions.infographic from TASK-6739, and getWidgets/getContext/onSelectionModeChange in examples/agenttalk_infographic_dashboard.html from TASK-6740.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6741-standalone-infographic-guide.md"
+    }
+  ]
+}
