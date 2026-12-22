@@ -42,14 +42,14 @@
       "feature_id": "FEAT-1079",
       "feature": "scheduler-models-fixes",
       "spec": "sdd/specs/scheduler-models-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Owns instance-state regression coverage and the initial model edit to the product module.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-22T16:14:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6751-asyncdb-row-identity.md"
     },
@@ -60,7 +60,7 @@
       "feature_id": "FEAT-1079",
       "feature": "scheduler-models-fixes",
       "spec": "sdd/specs/scheduler-models-fixes.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -69,7 +69,7 @@
       "parallel": true,
       "parallelism_notes": "Needs TASK-6751 to finish its edit to packages/ai-parrot-tools/src/parrot_tools/products/__init__.py before changing the two tool methods in that file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-22T16:14:44+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6752-postgres-cancellation.md"
     }
