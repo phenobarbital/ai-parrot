@@ -55,8 +55,9 @@ separate managers do not claim one another's fires.
 | `SCHEDULER_REDIS_DB` | Redis database used by the scheduler jobstore and coordinator | Redis client's configured database |
 | `SCHEDULER_FIRE_LOCK_TTL` | Seconds before a scheduled-fire claim expires | `86400` |
 | `SCHEDULER_RUN_NOW_LOCK_TTL` | Seconds before a run-now guard expires | `3600` |
-| `SCHEDULER_MAX_CONSECUTIVE_FAILURES` | Consecutive `error` or `target_missing` runs before auto-disable | `3` |
+| `SCHEDULER_MAX_CONSECUTIVE_FAILURES` | Consecutive failed runs before auto-disable: `error`, plus `target_missing` for `redis` and `code` schedules only. A `db` fire with a missing target is skipped, not counted | `3` |
 | `SCHEDULER_ALERT_RECIPIENTS` | Comma-separated recipients for the single auto-disable alert | unset |
+| `SCHEDULER_OWNER` | Name of this application in the shared schedule table, read when the scheduler manager is created (see [Several applications sharing the table](#several-applications-sharing-the-table)). A blank value counts as unset | unset |
 
 ### How a fire is claimed
 
@@ -86,6 +87,75 @@ If Redis cannot answer the claim, the scheduler does not run the job
 uncoordinated. Database schedules record `last_status = "lock_unavailable"`
 in their run-state column. Decorator schedules are skipped because they have
 no database row to stamp.
+
+## Several applications sharing the table
+
+Several applications can read `navigator.service_scheduler`, and each can only
+run the targets in its own registry. The optional `owner` column, added by the
+`scheduler` migration `002_owner`, says which application a `db` row belongs
+to.
+
+### Ownership rules
+
+- A row with a `NULL` (or blank) `owner` is loaded by every server.
+- A row with an owner is loaded only by the server whose `SCHEDULER_OWNER`
+  matches it. A server without the setting loads only unowned rows. The load
+  logs how many foreign rows it skipped.
+- A schedule created through the scheduler manager is stamped with
+  `SCHEDULER_OWNER` when the setting and the column both exist. The insert and
+  the stamp are one transaction: if stamping fails, no row is written and the
+  request fails.
+- Updating a foreign row saves the change but does not place a job on this
+  server.
+- Before the migration, there is no column and every server loads every row.
+
+Ownership is checked when rows are loaded and when a schedule is updated, not
+at fire time. Restart the schedulers after changing owners in SQL. Run-now,
+pause and delete requests are not filtered by owner: they act on the row the
+caller names.
+
+A `db` schedule whose target is not in the registry is skipped with a warning:
+the row is not stamped, counted or disabled. A run-now request for it still
+raises, and is not counted either. A deleted or misspelled agent therefore no
+longer auto-disables its `db` schedule. `redis` and `code` schedules still
+count `target_missing`.
+
+### Limit: rows without an owner
+
+Every server still loads an unowned row. Applications that share Redis and the
+same `registered_name` also share fire claims, and the claim is taken before
+the target is resolved. A server that cannot run the target can win the claim,
+and that fire is then not executed by anyone. This remains possible until the
+row is given an owner.
+
+### Rollout
+
+Follow these steps in order, after the release that carries ownership support.
+
+1. Upgrade **every** application that reads the table, navapi included, to a
+   release with ownership support.
+2. Set `SCHEDULER_OWNER` in each application (for example `ai-parrot` and
+   `navapi`) and restart.
+3. Run `parrot self migration upgrade --set scheduler`.
+4. Backfill owners, then restart the schedulers. Check the rows first; for
+   navapi:
+
+   ```sql
+   UPDATE navigator.service_scheduler SET owner = 'navapi'
+   WHERE method_name IN ('refresh_module_notification', 'refresh_dashboard_artifact');
+   ```
+
+> **Do not migrate early.** Once the column exists, a server that has not been
+> upgraded loads **no** `db` schedule at all. `upgrade --all` also applies
+> `002_owner`.
+
+> **Do not backfill early.** A server without `SCHEDULER_OWNER` loads only
+> unowned rows, so backfilling before step 2 stops navapi from loading its own
+> rows.
+
+Rows that an application inserts directly, without the scheduler manager, keep
+a `NULL` owner until that application stamps them
+(`parrot.scheduler.ownership.stamp_owner`).
 
 ## Missed fires and catch-up
 

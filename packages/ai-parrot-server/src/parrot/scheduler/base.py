@@ -55,6 +55,7 @@ from .coordination import (
 from .functions import build_scheduler_callback
 from .models import CodeJobRecord, JOB_DEFINITION_VERSION, ServiceSchedule, schedule_fingerprint
 from .models import FireContext, JobDefinition, RunState, utcnow
+from .ownership import is_owned, read_owner, scheduler_owner, stamp_owner
 from .runstate import MemoryRunState, PostgresRunState, RedisRunState, RunStateStore, truncate
 from .sanitize import (
     SchedulerConfigError,
@@ -275,6 +276,7 @@ class SchedulerManager:
         self._code_jobs: dict[str, CodeJobRecord] = {}
         self._memory_state = MemoryRunState()
         self._redis_client: aioredis.Redis | None = None
+        self._owner = scheduler_owner()
         self._max_failures = clean_int(
             nav_config.get("SCHEDULER_MAX_CONSECUTIVE_FAILURES"),
             default=3,
@@ -521,7 +523,16 @@ class SchedulerManager:
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
             row = ServiceSchedule.from_definition(definition)
-            await row.save()
+            # One transaction: an unowned row must never be visible to, or survive for, another server.
+            await conn.transaction()
+            try:
+                await row.save(_connection=conn)
+                await stamp_owner(conn, uuid.UUID(schedule_id), self._owner)
+                await conn.commit()
+            except BaseException:  # includes cancellation
+                with contextlib.suppress(Exception):  # a dead connection must not hide the cause
+                    await conn.rollback()
+                raise
         try:
             job = self.scheduler.add_job(
                 jobs.run_db_schedule,
@@ -537,10 +548,10 @@ class SchedulerManager:
                 row.next_run = job.next_run_time
                 row.updated_at = utcnow()
                 async with await pool.acquire() as conn:  # pylint: disable=no-member
-                    ServiceSchedule.Meta.connection = conn
-                    await row.update()
+                    await row.update(_connection=conn)
         except Exception as exc:
-            await row.delete()
+            async with await pool.acquire() as conn:  # pylint: disable=no-member
+                await row.delete(_connection=conn)
             raise RuntimeError(f"Failed to add schedule to jobstore: {exc}") from exc
         if success_callback is not None:
             self._local_callbacks[schedule_id] = success_callback
@@ -718,11 +729,11 @@ class SchedulerManager:
         stored.updated_at = utcnow()
         pool = await self._get_connection_pool()
         async with await pool.acquire() as conn:  # pylint: disable=no-member
-            ServiceSchedule.Meta.connection = conn
-            await stored.update()
+            row_owner = await read_owner(conn, uuid.UUID(schedule_id))
+            await stored.update(_connection=conn)
         with contextlib.suppress(JobLookupError):
             self.scheduler.remove_job(schedule_id, jobstore="default")
-        if enabled:
+        if enabled and is_owned(row_owner, self._owner):
             job = self.scheduler.add_job(
                 jobs.run_db_schedule,
                 trigger=trigger,
@@ -735,8 +746,7 @@ class SchedulerManager:
             )
             stored.next_run = job.next_run_time
             async with await pool.acquire() as conn:  # pylint: disable=no-member
-                ServiceSchedule.Meta.connection = conn
-                await stored.update()
+                await stored.update(_connection=conn)
         await self._run_state_for("db").set_enabled(schedule_id, enabled)
         return updated
 
@@ -757,8 +767,7 @@ class SchedulerManager:
             self.scheduler.remove_job(schedule_id, jobstore="default")
         pool = await self._get_connection_pool()
         async with await pool.acquire() as conn:  # pylint: disable=no-member
-            ServiceSchedule.Meta.connection = conn
-            await stored.delete()
+            await stored.delete(_connection=conn)
         self._local_callbacks.pop(schedule_id, None)
 
     async def remove_schedule(self, schedule_id: str) -> None:
@@ -776,7 +785,13 @@ class SchedulerManager:
         if error:
             self.logger.warning("Error querying service schedules: %s", error)
             return
+        foreign_rows = 0
         for record in rows:
+            if not is_owned(record.get("owner"), self._owner):
+                foreign_rows += 1
+                with contextlib.suppress(JobLookupError):
+                    self.scheduler.remove_job(str(record.get("schedule_id")), jobstore="default")
+                continue
             try:
                 row = ServiceSchedule(**record)
                 definition = row.to_definition()
@@ -793,11 +808,9 @@ class SchedulerManager:
                     misfire_grace_time=300,
                 )
                 if job.next_run_time:
-                    # NAV-10363: stamp next_run with a targeted statement instead of
-                    # row.update(). datamodel keeps __values__ on the class, so a model
-                    # built directly with ServiceSchedule(**record) reports the first
-                    # row's values and Model.update() would build
-                    # "WHERE schedule_id = <first row>" for every following row.
+                    # NAV-10363: stamp only next_run with a targeted statement instead of
+                    # rewriting the whole row with row.update(). (The shared-__values__
+                    # defect behind it is fixed in ServiceSchedule's initializer.)
                     row.next_run = job.next_run_time
                     row.updated_at = utcnow()
                     async with await pool.acquire() as conn:  # pylint: disable=no-member
@@ -806,6 +819,8 @@ class SchedulerManager:
                         raise RuntimeError(error)
             except Exception as exc:  # noqa: BLE001
                 self.logger.error("Failed to load schedule %s: %s", record.get("schedule_id"), exc)
+        if foreign_rows:
+            self.logger.info("Skipped %d foreign scheduler rows", foreign_rows)
 
     def register_object_schedules(self, obj: Any, name: str, *, coordinated: bool = True) -> int:
         """Register ``@schedule`` methods from an object as in-memory code jobs.
@@ -946,12 +961,12 @@ class SchedulerManager:
             kwargs = getattr(job, "kwargs", {}) or {}
             schedule_id = str(kwargs.get("schedule_id", job_id))
             context = self._job_context.pop(schedule_id, None)
-        if context is None:
-            self.logger.warning("job_success: no execution context for %s", job_id)
-            return False
         result = getattr(event, "retval", None)
         if result is jobs.SKIPPED:
             return True
+        if context is None:
+            self.logger.warning("job_success: no execution context for %s", job_id)
+            return False
         definition = context["definition"]
         fire = context["fire"]
         task = asyncio.create_task(self._process_job_success(definition, fire, result, context.get("success_callback")))
@@ -1012,11 +1027,28 @@ class SchedulerManager:
     async def _execute_with_failure(
         self, definition: JobDefinition, fire: FireContext, *, success_callback: Callable[..., Any] | None = None
     ) -> Any:
-        """Execute one definition and stamp failures before propagating them."""
+        """Execute one definition and stamp failures before propagating them.
+
+        A missing target on a ``db`` schedule is not a failure: the row may belong to another
+        application, so it is neither stamped nor counted. A scheduled fire returns
+        ``jobs.SKIPPED``; a run-now fire re-raises ``TargetMissingError``. ``redis`` and ``code``
+        definitions stamp ``target_missing`` and count it toward the failure threshold.
+        """
         failure: BaseException | None = None
         try:
             return await self._execute_job(definition, fire, success_callback=success_callback)
         except TargetMissingError as exc:
+            if definition.backend == "db":
+                self.logger.warning(
+                    "Skipped schedule %s: target %s/%s is unavailable, not counted as a failure: %s",
+                    definition.schedule_id,
+                    definition.target_kind,
+                    definition.target_name,
+                    exc,
+                )
+                if fire.run_now:
+                    raise
+                return jobs.SKIPPED
             status = "target_missing"
             failure = exc
             self.logger.warning("Target missing for schedule %s: %s", definition.schedule_id, exc)
