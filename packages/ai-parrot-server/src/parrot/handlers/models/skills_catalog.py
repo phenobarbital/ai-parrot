@@ -26,7 +26,10 @@ from typing import Optional
 
 from asyncdb.models import Field, Model
 
+from parrot.models.asyncdb import isolate_row_state
 
+
+@isolate_row_state
 class SkillCatalogEntry(Model):
     """Database model for the org-wide shared skills catalog (spec §2).
 

@@ -7,6 +7,7 @@ from navconfig import BASE_DIR
 from asyncdb import AsyncDB
 from asyncdb.models import Model, Field as ModelField
 from parrot._imports import lazy_import
+from parrot.models.asyncdb import isolate_row_state
 from ..abstract import AbstractTool
 
 
@@ -183,6 +184,7 @@ class ProductListTool(AbstractTool):
             return products
 
 
+@isolate_row_state
 class ProductResponse(Model):
     """
     ProductResponse is a model that defines the structure of the response for Product agents.

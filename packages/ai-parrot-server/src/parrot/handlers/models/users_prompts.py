@@ -14,9 +14,11 @@ from datamodel import Field
 from asyncdb.models import Model
 
 from parrot.conf import PARROT_SCHEMA
+from parrot.models.asyncdb import isolate_row_state
 from .bots import PromptCategory
 
 
+@isolate_row_state
 class UserPrompts(Model):
     """Per-user prompt definition.
 
