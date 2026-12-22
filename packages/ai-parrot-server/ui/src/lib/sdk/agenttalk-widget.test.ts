@@ -507,8 +507,340 @@ describe("turns", () => {
   });
 });
 
+describe("Explain chat turns", () => {
+  it("accepts a class-based selection adapter", async () => {
+    class Adapter {
+      private readonly title = "Store visits";
+      readonly modes: boolean[] = [];
+      getWidgets() {
+        return [{ id: "visits", title: this.title, context: "4,910" }];
+      }
+      getContext() {
+        return { text: `Scope of ${this.title}` };
+      }
+      onSelectionModeChange(active: boolean) {
+        this.modes.push(active);
+      }
+    }
+    const adapter = new Adapter();
+    const { root, request } = mount({ explain: adapter });
+    root.querySelector<HTMLButtonElement>('button[aria-label="Explain"]')?.click();
+    root.querySelector<HTMLInputElement>('#explain-panel .infographic-widgets input[type="checkbox"]')?.click();
+    buttonByText(root, "Explain selected").click();
+
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+    const { query } = JSON.parse(String(request.mock.calls[0][1].body)) as { query: string };
+    expect(JSON.parse(query.slice(query.indexOf("\n") + 1))).toEqual({
+      filters: "Scope of Store visits",
+      widgets: [{ id: "visits", title: "Store visits", context: "4,910" }],
+    });
+    expect(adapter.modes).toEqual([true, false]);
+  });
+
+  const explainWidgets = () => [
+    {
+      id: "visits-table",
+      title: "Store visits",
+      dataset: "visits",
+      metrics: ["visit_count"],
+      dimensions: ["store"],
+      context: JSON.stringify([["Store", "Visits"], ["North", 12], ["South", 0]]),
+    },
+    {
+      id: "trend-chart",
+      title: "Visit trend",
+      context: JSON.stringify({ series: [{ name: "Visits", data: [4, 8, 0] }] }),
+    },
+  ];
+
+  function explainButton(root: ShadowRoot): HTMLButtonElement {
+    return root.querySelector<HTMLButtonElement>('button[aria-label="Explain"]') as HTMLButtonElement;
+  }
+
+  function selectAllExplain(root: ShadowRoot): void {
+    explainButton(root).click();
+    root.querySelector<HTMLInputElement>('#explain-panel .infographic-widgets input[type="checkbox"]')?.click();
+  }
+
+  it("replays the original snapshot with a fresh message ID", async () => {
+    let filters = "Month: October";
+    let currentWidgets = explainWidgets();
+    const { widget, root, request } = mount({
+      getContext: () => ({ text: "Ordinary context" }),
+      infographic: { getWidgets: () => currentWidgets },
+      explain: { getWidgets: () => currentWidgets, getContext: () => ({ text: filters }) },
+    });
+    request.mockImplementationOnce(async () => new Response("failed", { status: 500 }));
+
+    selectAllExplain(root);
+    expect(request).not.toHaveBeenCalled();
+    buttonByText(root, "Explain selected").click();
+    await vi.waitFor(() => expect(buttonByText(root, "Retry").hidden).toBe(false));
+    const first = JSON.parse(String(request.mock.calls[0][1].body)) as {
+      query: string;
+      session_id: string;
+      message_id: string;
+    };
+    const firstPayload = JSON.parse(first.query.slice(first.query.indexOf("\n") + 1));
+    expect(firstPayload).toEqual({ filters: "Month: October", widgets: explainWidgets() });
+    expect(request.mock.calls[0][0]).toBe("https://agents.example.com/api/v1/agents/chat/analyst");
+    expect(request.mock.calls.some(([url]) => url.includes("/infographic/"))).toBe(false);
+
+    filters = "Month: November";
+    currentWidgets = explainWidgets().map((item) => ({ ...item, context: `fresh:${item.context}` }));
+    buttonByText(root, "Retry").click();
+    await vi.waitFor(() => expect(statusText(root)).toBe("Answer complete."));
+    const second = JSON.parse(String(request.mock.calls[1][1].body)) as {
+      query: string;
+      session_id: string;
+      message_id: string;
+    };
+    expect(second.query).toBe(first.query);
+    expect(second.session_id).toBe(first.session_id);
+    expect(second.message_id).not.toBe(first.message_id);
+    expect(Array.from(root.querySelectorAll(".msg.user"), (message) => message.textContent)).toEqual([
+      "Explain: Store visits, Visit trend",
+      "Explain: Store visits, Visit trend",
+    ]);
+    expect(root.querySelector(".msg.assistant")?.textContent?.trim()).toBe("Hello");
+
+    await widget.send("Which store needs attention?");
+    const followUp = JSON.parse(String(request.mock.calls[2][1].body)) as { query: string; session_id: string };
+    expect(followUp.query).toBe("Which store needs attention?\n\nContext:\nOrdinary context");
+    expect(followUp.session_id).toBe("server-session");
+
+    explainButton(root).click();
+    root.querySelectorAll<HTMLInputElement>('#explain-panel .infographic-widgets input[type="checkbox"]')[1].click();
+    buttonByText(root, "Explain selected").click();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    const fresh = JSON.parse(String(request.mock.calls[3][1].body)) as { query: string; session_id: string };
+    const freshPayload = JSON.parse(fresh.query.slice(fresh.query.indexOf("\n") + 1));
+    expect(freshPayload.filters).toBe("Month: November");
+    expect(freshPayload.widgets).toEqual([currentWidgets[0]]);
+    expect(fresh.session_id).toBe("server-session");
+    expect(request.mock.calls.map(([url]) => url)).toEqual(Array(4).fill(request.mock.calls[0][0]));
+  });
+
+  it.each([
+    {
+      name: "401",
+      response: () => new Response("private detail", { status: 401 }),
+      expected: "Your session is not authorized for this agent. Sign in again, then retry.",
+      retryHidden: false,
+    },
+    {
+      name: "unsafe authorization request",
+      response: () =>
+        new Response(frame("auth_required", { auth_required: {}, retry_safe: false }), { headers: SSE_HEADERS }),
+      expected: "The agent needs an extra authorization that this chat cannot collect.",
+      retryHidden: true,
+    },
+    {
+      name: "oversized snapshot",
+      response: () => new Response("too large", { status: 413 }),
+      expected: "Select fewer widgets and try again.",
+      retryHidden: true,
+    },
+  ])("handles $name without exposing transport details", async ({ response, expected, retryHidden }) => {
+    const { root, request } = mount({ explain: { getWidgets: explainWidgets } });
+    request.mockImplementationOnce(async () => response());
+    selectAllExplain(root);
+    buttonByText(root, "Explain selected").click();
+
+    await vi.waitFor(() => expect(statusText(root)).toBe(expected));
+    expect(statusText(root)).not.toContain("private detail");
+    expect(statusText(root)).not.toContain("too large");
+    expect(buttonByText(root, "Retry").hidden).toBe(retryHidden);
+  });
+
+  it("rejects a busy Explain, stops it, and ignores late responses after reset and destroy", async () => {
+    const { widget, host, root, request } = mount({ explain: { getWidgets: explainWidgets } });
+    request.mockImplementationOnce(async () => hanging(frame("chunk", { text: "Partial explanation" })));
+    selectAllExplain(root);
+    expect(request).not.toHaveBeenCalled();
+    buttonByText(root, "Explain selected").click();
+    await vi.waitFor(() => expect(root.querySelector(".msg.assistant")?.textContent).toContain("Partial explanation"));
+
+    selectAllExplain(root);
+    buttonByText(root, "Explain selected").click();
+    await vi.waitFor(() =>
+      expect(root.querySelector("#explain-panel .infographic-status")?.textContent).toBe(
+        "Could not send the question. Wait for any current request, then try again.",
+      ),
+    );
+    expect(request).toHaveBeenCalledTimes(1);
+
+    widget.open();
+    expect(buttonByText(root, "Stop").hidden).toBe(false);
+    buttonByText(root, "Stop").click();
+    await vi.waitFor(() => expect(statusText(root)).toBe("The answer was stopped."));
+
+    /** Submit an Explain whose response arrives only when the returned function runs. */
+    async function submitDeferred(): Promise<() => Promise<void>> {
+      let resolve: (response: Response) => void = () => undefined;
+      const pending = new Promise<Response>((done) => {
+        resolve = done;
+      });
+      request.mockImplementationOnce(() => pending);
+      const calls = request.mock.calls.length;
+      selectAllExplain(root);
+      buttonByText(root, "Explain selected").click();
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(calls + 1));
+      return async () => {
+        resolve(answer("Late explanation"));
+        await new Promise((done) => setTimeout(done, 0));
+      };
+    }
+
+    let deliver = await submitDeferred();
+    widget.newConversation();
+    expect(request.mock.calls.at(-1)?.[1].signal?.aborted).toBe(true);
+    await deliver();
+    expect(root.querySelector(".msg")).toBeNull();
+    expect(statusText(root)).toBe("");
+
+    deliver = await submitDeferred();
+    const log = root.querySelector(".log") as HTMLElement;
+    widget.destroy();
+    expect(request.mock.calls.at(-1)?.[1].signal?.aborted).toBe(true);
+    await deliver();
+    expect(log.textContent).not.toContain("Late explanation");
+    expect(host.isConnected).toBe(false);
+  });
+
+  it("switches both panels over one dashboard adapter without duplicating checkboxes or leaking callbacks", () => {
+    const report = document.createElement("main");
+    const markup =
+      '<div class="widget" data-widget-id="visits" data-widget-title="Visits" data-widget-value="12"></div>' +
+      '<div class="widget" data-widget-id="audits" data-widget-title="Audits" data-widget-value="4"></div>';
+    report.innerHTML = markup;
+    document.body.append(report);
+    hosts.push(report);
+
+    // Track every listener bound to an injected report checkbox until it is removed.
+    const listeners = new Map<EventTarget, Set<unknown>>();
+    const { addEventListener, removeEventListener } = EventTarget.prototype;
+    vi.spyOn(HTMLInputElement.prototype, "addEventListener").mockImplementation(function (
+      this: HTMLInputElement,
+      type: string,
+      handler: EventListenerOrEventListenerObject,
+    ) {
+      if (this.className === "agenttalk-widget-select") {
+        listeners.set(this, (listeners.get(this) ?? new Set()).add(handler));
+      }
+      addEventListener.call(this, type, handler);
+    });
+    vi.spyOn(HTMLInputElement.prototype, "removeEventListener").mockImplementation(function (
+      this: HTMLInputElement,
+      type: string,
+      handler: EventListenerOrEventListenerObject,
+    ) {
+      listeners.get(this)?.delete(handler);
+      removeEventListener.call(this, type, handler);
+    });
+    const liveListeners = (): number => Array.from(listeners.values()).reduce((sum, set) => sum + set.size, 0);
+
+    const selection = createWidgetSelection(report);
+    const rerenders: Array<ReturnType<typeof vi.fn>> = [];
+    let subscribed = 0;
+    const selectionMode = vi.fn();
+    const adapter = {
+      ...selection,
+      onSelectionModeChange: selectionMode,
+      onWidgetsChanged: (refresh: () => void) => {
+        const spy = vi.fn(refresh);
+        rerenders.push(spy);
+        subscribed += 1;
+        const off = selection.onWidgetsChanged?.(spy);
+        return () => {
+          subscribed -= 1;
+          off?.();
+        };
+      },
+    };
+    const { widget, root } = mount({ infographic: adapter, explain: adapter });
+    const toolbar = Array.from(root.querySelectorAll<HTMLButtonElement>("button.edge-btn"));
+    const [, infographic, explain] = toolbar;
+    expect(toolbar.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "AgentTalk",
+      "Create Infographic",
+      "Explain",
+    ]);
+    const controlsPerWidget = (): number[] =>
+      Array.from(report.querySelectorAll(".widget"), (node) => node.querySelectorAll('input[type="checkbox"]').length);
+    const expectActive = (id: "infographic" | "explain"): void => {
+      expect(controlsPerWidget()).toEqual([1, 1]);
+      expect(subscribed).toBe(1);
+      expect(liveListeners()).toBe(2);
+      // "Select all" plus one choice per widget.
+      expect(root.querySelectorAll(`#${id}-panel .infographic-widgets input[type="checkbox"]`)).toHaveLength(3);
+    };
+    const expectReleased = (): void => {
+      expect(controlsPerWidget()).toEqual([0, 0]);
+      expect(subscribed).toBe(0);
+      expect(liveListeners()).toBe(0);
+    };
+
+    toolbar[0].focus();
+    toolbar[0].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(root.activeElement).toBe(explain);
+    explain.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    expect(root.activeElement).toBe(infographic);
+
+    explain.click();
+    expect(selectionMode.mock.calls).toEqual([[true]]);
+    expectActive("explain");
+    for (const [button, id] of [
+      [infographic, "infographic"],
+      [explain, "explain"],
+      [infographic, "infographic"],
+      [explain, "explain"],
+    ] as const) {
+      selectionMode.mockClear();
+      button.click();
+      // The panel being left releases the adapter before the new one activates it.
+      expect(selectionMode.mock.calls).toEqual([[false], [true]]);
+      expectActive(id);
+    }
+
+    report.innerHTML = markup;
+    adapter.refresh();
+    expect(rerenders.at(-1)).toHaveBeenCalledTimes(1);
+    expectActive("explain");
+
+    explain.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
+    expect(explain.getAttribute("aria-expanded")).toBe("false");
+    expect(root.activeElement).toBe(explain);
+    expectReleased();
+
+    infographic.click();
+    expectActive("infographic");
+    widget.close();
+    expectReleased();
+
+    explain.click();
+    widget.newConversation();
+    expect(toolbar[0].getAttribute("aria-expanded")).toBe("true");
+    expectReleased();
+
+    explain.click();
+    expectActive("explain");
+    widget.destroy();
+    expectReleased();
+    for (const spy of rerenders) spy.mockClear();
+    adapter.refresh();
+    for (const spy of rerenders) expect(spy).not.toHaveBeenCalled();
+
+    const explainOnly = mount({ explain: { getWidgets: explainWidgets } });
+    expect(explainOnly.root.querySelector('button[aria-label="Explain"]')).not.toBeNull();
+    expect(explainOnly.root.querySelector('button[aria-label="Create Infographic"]')).toBeNull();
+    const optedOut = mount({ infographic: { getWidgets: explainWidgets } });
+    expect(optedOut.root.querySelector('button[aria-label="Explain"]')).toBeNull();
+  });
+});
+
 describe("Verizon report infographic", () => {
-  it("submits only the checked chart and table from the current month", async () => {
+  it("submits the current checked chart and table to Infographic and Explain", async () => {
     const html = readFileSync(resolvePath(__dirname,
       "../../../../../../examples/auth_ui/verizon_visits_executive_narrative.html"), "utf8");
     const page = new DOMParser().parseFromString(html, "text/html");
@@ -518,7 +850,14 @@ describe("Verizon report infographic", () => {
     report.innerHTML = page.body.innerHTML;
     document.body.append(report);
     hosts.push(report);
-    vi.stubGlobal("ParrotAgentTalk", { createWidgetSelection, create: (options: WidgetOptions) => mount(options).widget });
+    const created: WidgetOptions[] = [];
+    vi.stubGlobal("ParrotAgentTalk", {
+      createWidgetSelection,
+      create: (options: WidgetOptions) => {
+        created.push(options);
+        return mount(options).widget;
+      },
+    });
     vi.stubGlobal("__VV_AGENT", undefined);
     new Function(page.head.querySelector("script:not([src])")!.textContent ?? "")();
     vi.stubGlobal("ParrotAuth", {
@@ -530,12 +869,15 @@ describe("Verizon report infographic", () => {
       ],
       agent: async () => ({ response: "Sales summary" }),
     });
-    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response("{}"));
+    const fetch = vi.fn(async (url: string, _init: RequestInit) =>
+      url.includes("/api/v1/agents/chat/") ? answer("Fixture KPI explanation") : new Response("{}"),
+    );
     vi.stubGlobal("fetch", fetch);
     new Function(script.textContent ?? "")();
     await vi.waitFor(() => expect(report.querySelector(".widget")).toBeTruthy());
 
     const widget = widgets.at(-1)!;
+    expect(created.at(-1)?.explain).toBe(created.at(-1)?.infographic);
     widget.openPanel("infographic");
     const root = hosts.at(-1)!.shadowRoot!;
     const selectAll = root.querySelector<HTMLInputElement>(".infographic-widgets input")!;
@@ -563,6 +905,43 @@ describe("Verizon report infographic", () => {
     expect(query).not.toContain("November only");
     widget.close();
     expect(report.querySelector(".agenttalk-widget-select")).toBeNull();
+
+    const explainChoice = (title: string): HTMLInputElement => {
+      const label = Array.from(root.querySelectorAll<HTMLLabelElement>("#explain-panel .infographic-widget-choice")).find(
+        (item) => item.querySelector("span")?.textContent === title,
+      );
+      return label?.querySelector("input") as HTMLInputElement;
+    };
+    widget.openPanel("explain");
+    const reportWidgets = Array.from(report.querySelectorAll(".widget"));
+    expect(reportWidgets.length).toBeGreaterThan(1);
+    expect(reportWidgets.map((node) => node.querySelectorAll(".agenttalk-widget-select").length)).toEqual(
+      reportWidgets.map(() => 1),
+    );
+    explainChoice("Visits per Day").click();
+    buttonByText(root, "Explain selected").click();
+    await vi.waitFor(() => expect(statusText(root)).toBe("Answer complete."));
+    let chatPosts = fetch.mock.calls.filter(([url, init]) => url.includes("/api/v1/agents/chat/") && init.method === "POST");
+    const one = JSON.parse(String(chatPosts[0][1].body)) as { query: string; session_id: string };
+    const onePayload = JSON.parse(one.query.slice(one.query.indexOf("\n") + 1));
+    expect(onePayload.widgets.map((item: { id: string }) => item.id)).toEqual(["visits-per-day"]);
+    expect(JSON.parse(onePayload.widgets[0].context)).toEqual([{ date: "2026-10-12", visits: 1 }]);
+    expect(onePayload.filters).toContain("October");
+
+    widget.openPanel("explain");
+    explainChoice("Visits by Region").click();
+    explainChoice("Visits per Day").click();
+    buttonByText(root, "Explain selected").click();
+    await vi.waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.includes("/api/v1/agents/chat/"))).toHaveLength(2));
+    chatPosts = fetch.mock.calls.filter(([url, init]) => url.includes("/api/v1/agents/chat/") && init.method === "POST");
+    const subset = JSON.parse(String(chatPosts[1][1].body)) as { query: string; session_id: string };
+    const subsetPayload = JSON.parse(subset.query.slice(subset.query.indexOf("\n") + 1));
+    expect(subsetPayload.widgets.map((item: { id: string }) => item.id)).toEqual([
+      "visits-by-Region",
+      "visits-per-day",
+    ]);
+    expect(JSON.parse(subsetPayload.widgets[0].context)[1]).toContain("October only");
+    expect(subset.session_id).toBe("server-session");
   });
 });
 
