@@ -50,6 +50,7 @@ from parrot.flows.dev_loop.test_scope import baseline, green_cache
 from parrot.flows.dev_loop.test_scope import report as test_report
 from parrot.flows.dev_loop.test_scope.contract import (
     contract_from_index_header,
+    is_pytest_invocation,
     load_index_header,
     parse_validation_commands,
 )
@@ -107,29 +108,32 @@ def _probe_pytest_launchers() -> Tuple[Optional[Tuple[str, ...]], str]:
     """Return the first pytest launcher that starts, or ``None`` plus why each one failed.
 
     The ``PATH`` pytest comes first (a foreign repository's own venv), then the engine's interpreter, which
-    ``baseline.classify_failures`` already uses. Probed outside the worktree so that a delivered ``conftest.py``
-    can never look like a broken runner.
+    ``baseline.classify_failures`` already uses. Probed in a fresh private directory: outside the worktree, so that
+    a delivered ``conftest.py`` can never look like a broken runner, and never a shared temp directory, because the
+    probe runs unsandboxed and ``-m`` imports from its working directory.
     """
     problems: list[str] = []
-    for launcher in (("pytest",), (sys.executable, "-m", "pytest")):
-        try:
-            done = subprocess.run(
-                [*launcher, "--version"],
-                cwd=tempfile.gettempdir(),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=_PYTEST_PROBE_TIMEOUT_S,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            problems.append(f"{shlex.join(launcher)}: {exc}")
-            continue
-        if done.returncode == 0:
-            return launcher, ""
-        output_lines = [line.strip() for line in (*done.stderr.splitlines(), *done.stdout.splitlines()) if line.strip()]
-        last_line = output_lines[-1] if output_lines else "no output"
-        problems.append(f"{shlex.join(launcher)}: exit {done.returncode}: {last_line}")
+    with tempfile.TemporaryDirectory(prefix="pytest-probe-") as probe_dir:
+        for launcher in (("pytest",), (sys.executable, "-m", "pytest")):
+            try:
+                done = subprocess.run(
+                    [*launcher, "--version"],
+                    cwd=probe_dir,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=_PYTEST_PROBE_TIMEOUT_S,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                problems.append(f"{shlex.join(launcher)}: {exc}")
+                continue
+            if done.returncode == 0:
+                return launcher, ""
+            output = (*done.stderr.splitlines(), *done.stdout.splitlines())
+            output_lines = [line.strip() for line in output if line.strip()]
+            last_line = output_lines[-1] if output_lines else "no output"
+            problems.append(f"{shlex.join(launcher)}: exit {done.returncode}: {last_line}")
     return None, "; ".join(problems)
 
 
@@ -546,9 +550,8 @@ class ValidationSupervisor:
 
     def declares_pytest(self, index_path: Path, worktree: Path, task_ids: Sequence[str]) -> bool:
         """Return whether any of the tasks' declared validation commands is a pytest command."""
-        return any(
-            command[:1] == ["pytest"] for command in self._load_declared_commands(index_path, worktree, task_ids)
-        )
+        commands = self._load_declared_commands(index_path, worktree, task_ids)
+        return any(is_pytest_invocation(command) for command in commands)
 
     async def start(
         self,

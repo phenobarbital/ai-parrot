@@ -297,6 +297,39 @@ async def test_unavailable_pytest_launchers_settle_blocked_without_spawn(
     assert f"{broken_interpreter} -m pytest: exit 32: module launcher broken" in notes
 
 
+def test_pytest_probe_ignores_modules_planted_in_the_shared_temp_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unsandboxed ``-m pytest`` probe never imports from the shared temp directory."""
+    bin_dir = tmp_path / "bin"
+    _write_pytest_stub(bin_dir, "exit 1")
+    shared_tmp = tmp_path / "shared-tmp"
+    shared_tmp.mkdir()
+    marker = tmp_path / "planted-ran.txt"
+    (shared_tmp / "pytest.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(background_module.tempfile, "tempdir", str(shared_tmp))
+
+    launcher, diagnostic = background_module._probe_pytest_launchers()
+
+    assert not marker.exists()
+    assert launcher == (sys.executable, "-m", "pytest"), diagnostic
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["PYTHONPATH=src", "pytest", "tests"], ["python", "-m", "pytest", "tests"], ["uv", "run", "pytest"]],
+)
+def test_declares_pytest_recognizes_prefixed_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    """Every declared pytest form reaches the launcher preflight, not only a bare ``pytest``."""
+    supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
+    monkeypatch.setattr(supervisor, "_load_declared_commands", lambda *_args: [command])
+
+    assert supervisor.declares_pytest(tmp_path / "index.json", worktree, ["TASK-1"])
+
+
 async def test_non_pytest_plan_does_not_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A plan without pytest bypasses launcher resolution entirely (AC-4)."""
     supervisor, _registry, _store, worktree = _make_supervisor(tmp_path)
@@ -349,8 +382,10 @@ async def test_pytest_probe_runs_outside_worktree(tmp_path: Path, monkeypatch: p
 
     assert launcher == ("pytest",)
     assert diagnostic == ""
-    assert Path(probe_cwd.read_text(encoding="utf-8").strip()) == Path(background_module.tempfile.gettempdir())
-    assert Path(probe_cwd.read_text(encoding="utf-8").strip()) != worktree
+    used = Path(probe_cwd.read_text(encoding="utf-8").strip())
+    assert used.parent == Path(background_module.tempfile.gettempdir())
+    assert used.name.startswith("pytest-probe-")
+    assert not used.exists()
 
 
 async def test_exit_signal_and_deadline_receipts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
