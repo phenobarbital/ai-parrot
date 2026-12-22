@@ -165,6 +165,17 @@ async def test_pg_recipe_store_propagates_ddl_timeout_and_leaves_not_ready(monke
     assert conn.released is True
 
 
+async def test_pg_recipe_store_ordinary_ddl_error_leaves_not_ready(monkeypatch):
+    conn = _SignalConnection(_SignalNativeConnection(error=ValueError("permission denied")))
+    store = recipes_module.PgRecipeStore(dsn="postgres://fake")
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(conn))
+
+    with pytest.raises(RuntimeError, match="permission denied"):
+        await store.ensure_schema()
+    assert store._schema_ensured is False
+    assert conn.released is True
+
+
 async def test_pg_recipe_store_save_propagates_cancellation_and_releases_connection(monkeypatch):
     native = _SignalNativeConnection(result=_BLOCK)
     conn = _SignalConnection(native)

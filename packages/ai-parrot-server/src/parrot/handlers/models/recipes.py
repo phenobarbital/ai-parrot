@@ -165,7 +165,11 @@ class PgRecipeStore(AbstractRecipeStore):
         async with await db.connection() as conn:
             for stmt in _ddl_statements(self.schema):
                 try:
-                    await postgres_execute(conn, stmt)
+                    result = await postgres_execute(conn, stmt)
+                    # execute reports ordinary errors in the tuple; raise so readiness stays false.
+                    if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
+                        error = result[1]
+                        raise error if isinstance(error, Exception) else RuntimeError(str(error))
                 except Exception as exc:
                     if "already exists" in str(exc).lower():
                         self.logger.debug("infographic_recipes DDL race tolerated: %s", exc)
