@@ -37,14 +37,14 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent Jira settings in config.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6765-jira-auto-type-settings.md"
     },
@@ -55,14 +55,14 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent payload schema in events.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6766-jira-auto-opening-schema.md"
     },
@@ -73,7 +73,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -82,7 +82,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6765 supplies JiraSyncSettings type mappings",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6767-jira-auto-prepare.md"
     },
@@ -93,7 +93,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -102,7 +102,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6767 supplies prepare, the immutable intent format and its publication tests",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6768-jira-auto-dispatch.md"
     },
@@ -113,7 +113,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -123,7 +123,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6766 supplies IssueOpenedPayload.jira_auto_eligible; TASK-6767 supplies primary-checkout configuration reader",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6769-jira-auto-stamp-opening.md"
     },
@@ -134,7 +134,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -144,7 +144,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6768 supplies dispatch and the shared intent/receipt format; TASK-6769 supplies opening events with origin-time eligibility",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6770-jira-auto-stage-groups.md"
     },
@@ -155,7 +155,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -164,7 +164,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6768 supplies prepare and dispatch CLI, stdout path and exit status",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6771-jira-auto-authoring-hooks.md"
     },
@@ -175,7 +175,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -184,7 +184,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6770 supplies verified shared push, group intent and dispatch in LedgerIntegrator._attempt",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6772-jira-auto-delivery-acceptance.md"
     },
@@ -195,7 +195,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -211,7 +211,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6765 supplies JiraSyncSettings mappings; TASK-6766 supplies origin eligibility marker; TASK-6767 supplies prepare and activation policy; TASK-6768 supplies dispatch and recovery statuses; TASK-6769 supplies LedgerService.open_issue origin gating; TASK-6770 supplies published group intent; TASK-6771 supplies authoring CLI invocation; TASK-6772 supplies tested three-issues/two-groups example",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T00:40:52+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6773-document-jira-auto-publication.md"
     }
