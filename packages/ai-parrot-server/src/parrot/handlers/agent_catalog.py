@@ -83,7 +83,11 @@ def _policy_allowed(caller: CallerScope, resource_type: str, resource_name: str,
         action=action,
         env=Environment(),
     )
-    return result.allowed is True
+    # The evaluator reports an engine failure as a denial; it is an outage, not a policy decision.
+    if str(result.reason or "").startswith("Evaluation engine error"):
+        raise RuntimeError("Catalog authorization is unavailable")
+    # A default-allow decision names no policy and never grants a catalog action.
+    return result.allowed is True and bool(result.matched_policy)
 
 
 async def source_allowed(
@@ -159,21 +163,22 @@ def _admission_catalog(catalog: DataCatalog) -> DataCatalog:
 async def _load_source(slug: str, origin: str, tenant: str) -> tuple[Any | None, bool]:
     """Load one namespace and distinguish an absent definition from infrastructure failure."""
 
-    from parrot.datacatalog.models import TRUSTED_INTERNAL
-    from parrot_tools.querysource import _qs
-    from parrot_tools.querysource.catalog import SlugCatalog, TenantGuard
-    from parrot_tools.querysource.errors import SlugNotFoundError
-
-    source_catalog = SlugCatalog(_qs.default_dsn(), TenantGuard(None), data_catalog=TRUSTED_INTERNAL)
     try:
-        record = await source_catalog.get(slug, tenant=tenant if origin == "tenant" else None)
-        return record, False
-    except SlugNotFoundError:
-        return None, False
+        from parrot.datacatalog.models import TRUSTED_INTERNAL
+        from parrot_tools.querysource import _qs
+        from parrot_tools.querysource.catalog import SlugCatalog, TenantGuard
+        from parrot_tools.querysource.errors import SlugNotFoundError
+
+        source_catalog = SlugCatalog(_qs.default_dsn(), TenantGuard(None), data_catalog=TRUSTED_INTERNAL)
+        try:
+            return await source_catalog.get(slug, tenant=tenant if origin == "tenant" else None), False
+        except SlugNotFoundError:
+            return None, False
+        finally:
+            await source_catalog.close()
     except Exception:
+        logger.warning("Agent catalog definition lookup failed", exc_info=True)
         return None, True
-    finally:
-        await source_catalog.close()
 
 
 def _private_entry(record: Any, origin: str, tenant: str, category: str) -> CatalogEntry:
@@ -200,6 +205,27 @@ class AgentCatalogHandler(BaseView):
     """Authenticated agent-scoped catalog mutation."""
 
     async def patch(self) -> web.Response:
+        """Admit the batch and audit its outcome, on success and on failure."""
+
+        audit: dict[str, Any] = {"actor": "", "tenant": "", "count": 0, "added": 0, "existing": 0}
+        response = await self._admit(audit)
+        outcome = "committed" if response.status == 200 else json.loads(response.text)["error"]
+        logger.info(
+            "Agent catalog attach outcome=%s status=%d actor=%s tenant=%s agent=%r count=%d added=%d existing=%d "
+            "request_id=%r",
+            outcome,
+            response.status,
+            audit["actor"],
+            audit["tenant"],
+            self.request.match_info.get("agent_id", "")[:128],
+            audit["count"],
+            audit["added"],
+            audit["existing"],
+            self.request.headers.get("X-Request-ID", "")[:128],
+        )
+        return response
+
+    async def _admit(self, audit: dict[str, Any]) -> web.Response:
         """Authorize, resolve, atomically attach and report ordered source identities.
 
         Returns status 200 after a committed or idempotent write; 400/415 for invalid
@@ -213,11 +239,13 @@ class AgentCatalogHandler(BaseView):
             body = _PatchRequest.model_validate(await self.request.json(loads=json.loads))
         except (json.JSONDecodeError, UnicodeDecodeError, ValidationError, TypeError, ValueError):
             return _error("invalid_request", 400)
+        audit["count"] = len(body.query_slugs)
 
         try:
             scope = await get_scope_resolver(self.request.app).resolve(self.request)
             if not scope.user_id:
                 return _error("authentication_required", 401)
+            audit["actor"] = str(scope.user_id)
             context = await permission_context_for(self.request, scope)
             caller = CallerScope.from_request_scope(scope, pctx=context)
         except Exception:
@@ -249,7 +277,7 @@ class AgentCatalogHandler(BaseView):
             if catalog is None:
                 return _error("catalog_not_configured", 409)
 
-            canonical_agent = str(getattr(agent, "name", None) or requested_agent)
+            canonical_agent = requested_agent
             grant_tenant = catalog.grant.tenant if catalog.grant is not None else None
             effective_tenants = caller.effective_tenants(grant_tenant)
             if len(effective_tenants) != 1 or (
@@ -257,6 +285,7 @@ class AgentCatalogHandler(BaseView):
             ):
                 return _error("forbidden", 403)
             (tenant,) = effective_tenants
+            audit["tenant"] = tenant
             destination_caller = CallerScope(
                 user_id=caller.user_id,
                 tenants=caller.tenants,
@@ -270,6 +299,7 @@ class AgentCatalogHandler(BaseView):
             try:
                 view = await _admission_catalog(catalog).resolve(destination_caller)
                 catalogued_sources, _ = await catalog._load_slug_keys()
+                clearance = await catalog._caller_clearance(destination_caller)
             except Exception:
                 logger.warning("Agent catalog metadata resolution failed", exc_info=True)
                 return _error("catalog_unavailable", 503)
@@ -302,34 +332,38 @@ class AgentCatalogHandler(BaseView):
 
                     source_tenant = tenant if origin == "tenant" else None
                     matches = view.slug(slug, source_tenant=source_tenant)
-                    templates = [
-                        item.entry
-                        for item in matches
-                        if item.entry.tenant is None and item.entry.tenant_key is not None
-                    ]
-                    if len(templates) > 1:
-                        return _error("ambiguous_entry", 409)
-                    template = templates[0] if templates else None
-                    if template is not None:
-                        from parrot.datacatalog.confine import applies_filters
-
-                        if not applies_filters(record):
+                    shared = None
+                    if matches:
+                        # Same program guard as SlugCatalog; a hidden entry never becomes private.
+                        eligible = [item.entry for item in matches if item.entry.tenant in (None, record.program_slug)]
+                        if len(eligible) > 1:
+                            return _error("ambiguous_entry", 409)
+                        if not eligible:
                             continue
+                        shared = eligible[0]
+                        filtered = (shared.tenant is None and shared.tenant_key is not None) or view.shared_slug_keys(
+                            slug, source_tenant
+                        )
+                        if filtered:
+                            from parrot.datacatalog.confine import applies_filters
+
+                            if not (record.is_multiquery or applies_filters(record)):
+                                continue
                     elif (source_tenant, slug) in catalogued_sources or record.program_slug != tenant:
                         continue
-                    resolved.append((origin, record, template))
+                    resolved.append((origin, record, shared))
 
                 if not resolved:
                     return _error("source_unavailable", 404)
                 if len(resolved) > 1:
                     return _error("ambiguous_namespace", 409)
-                origin, record, template = resolved[0]
+                origin, record, shared = resolved[0]
                 identity = (origin, record.slug)
                 if identity in identities:
                     continue
                 identities.add(identity)
-                if template is not None:
-                    entries.append(template.model_copy(deep=True))
+                if shared is not None:
+                    entries.append(shared.model_copy(deep=True))
                     continue
 
                 default_category = catalog.grant.default_category if catalog.grant is not None else None
@@ -338,9 +372,14 @@ class AgentCatalogHandler(BaseView):
                 if re.fullmatch(CATALOG_NAME_PATTERN, record.slug) is None:
                     return _error("invalid_dataset_name", 409)
                 try:
-                    entries.append(_private_entry(record, origin, tenant, default_category))
+                    private = _private_entry(record, origin, tenant, default_category)
                 except (TypeError, ValueError, ValidationError):
                     return _error("invalid_dataset_name", 409)
+                # The association supplies the name; every other grant predicate and clearance apply.
+                grant = catalog.grant.model_copy(update={"names": None})
+                if not grant.matches(private) or private.confidentiality > clearance:
+                    return _error("source_unavailable", 404)
+                entries.append(private)
 
             attach = getattr(catalog.store, "attach_query_slugs", None)
             if attach is None:
@@ -348,13 +387,6 @@ class AgentCatalogHandler(BaseView):
             try:
                 added, already_present = await attach(tenant, canonical_agent, str(caller.user_id), entries)
             except CatalogVersionConflict:
-                logger.info(
-                    "Agent catalog attach conflict actor=%s tenant=%s agent=%s count=%d",
-                    caller.user_id,
-                    tenant,
-                    canonical_agent,
-                    len(entries),
-                )
                 return _error("dataset_name_conflict", 409)
             except ValueError:
                 return _error("dataset_name_conflict", 409)
@@ -363,13 +395,5 @@ class AgentCatalogHandler(BaseView):
                 return _error("catalog_unavailable", 503)
 
             catalog.invalidate()
-            logger.info(
-                "Agent catalog attach committed actor=%s tenant=%s agent=%s added=%d existing=%d request_id=%s",
-                caller.user_id,
-                tenant,
-                canonical_agent,
-                len(added),
-                len(already_present),
-                self.request.headers.get("X-Request-ID", "")[:128],
-            )
+            audit["added"], audit["existing"] = len(added), len(already_present)
             return web.json_response({"added": added, "already_present": already_present})
