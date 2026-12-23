@@ -96,7 +96,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -106,8 +106,9 @@
       "parallelism_notes": "TASK-6754 supplies the composite source key, name constraint and reference lifecycle.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6757-catalog-association-store.md"
+      "completed_at": "2026-12-23T00:52:33+00:00",
+      "file": "sdd/tasks/completed/TASK-6757-catalog-association-store.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6758",

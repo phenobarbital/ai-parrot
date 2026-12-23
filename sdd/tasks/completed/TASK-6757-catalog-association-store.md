@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6754
@@ -97,4 +97,16 @@ Extend PgCatalogStore with the two batch operations from the specification. Veri
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6757
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: cb8c5dc6e9bafbedb3a8c6ab50c9796b2293a534
+- Closed at (UTC): 2026-12-23T00:52:33+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | PostgreSQL persistence, competition and rollback :: command=pytest packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py :: prerequisite=ephemeral PostgreSQL |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 187s · Tokens: 144409 total |
