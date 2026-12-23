@@ -105,16 +105,12 @@ async def source_allowed(
     if len(tenants) != 1:
         raise RuntimeError("Catalog destination tenant is unavailable")
     (tenant,) = tenants
-    source_name = (
-        f"query_slug:{_resource_component(origin)}:{_resource_component(slug)}"
-    )
+    source_name = f"query_slug:{_resource_component(origin)}:{_resource_component(slug)}"
     if not _policy_allowed(caller, "source", source_name, "source:read"):
         return False
     if not attach:
         return True
-    attachment_name = (
-        f"{source_name}:to:{_resource_component(tenant)}:{_resource_component(agent_id)}"
-    )
+    attachment_name = f"{source_name}:to:{_resource_component(tenant)}:{_resource_component(agent_id)}"
     return _policy_allowed(caller, "source", attachment_name, "source:catalog:attach")
 
 
@@ -256,9 +252,8 @@ class AgentCatalogHandler(BaseView):
             canonical_agent = str(getattr(agent, "name", None) or requested_agent)
             grant_tenant = catalog.grant.tenant if catalog.grant is not None else None
             effective_tenants = caller.effective_tenants(grant_tenant)
-            if (
-                len(effective_tenants) != 1
-                or (grant_tenant is not None and caller.active_tenant not in (None, grant_tenant))
+            if len(effective_tenants) != 1 or (
+                grant_tenant is not None and caller.active_tenant not in (None, grant_tenant)
             ):
                 return _error("forbidden", 403)
             (tenant,) = effective_tenants
