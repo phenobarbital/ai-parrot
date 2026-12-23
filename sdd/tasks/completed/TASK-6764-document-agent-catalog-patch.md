@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6754, TASK-6755, TASK-6756, TASK-6757, TASK-6758, TASK-6759, TASK-6760, TASK-6761, TASK-6762, TASK-6763
@@ -102,4 +102,15 @@ Update the existing operator guide following sdd/templates/techwiki-page.md. Ver
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6764
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: 69673f1fc1e237c2becc7705c690d670d4aa0c05
+- Closed at (UTC): 2026-12-23T01:57:46+00:00
+- Fix commits: 2d29e871e706f09c59fc46001192386285ac9154
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 166s · Tokens: 127578 |
