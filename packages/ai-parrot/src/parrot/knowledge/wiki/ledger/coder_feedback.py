@@ -376,7 +376,10 @@ class CoderFeedbackStore:
             if state is not None and (state.started_id is not None or state.terminal_id is not None):
                 raise UtilityCallError("already_started", "utility call action already has a receipt")
             event = _utility_call_event(
-                start.subject(), f"{start.operation}:started", start.model_dump_json(), start.feature,
+                start.subject(),
+                f"{start.operation}:started",
+                start.model_dump_json(),
+                start.feature,
                 start.execution_id,
             )
             event_id = await self._append_utility_event(event)
