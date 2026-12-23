@@ -1055,8 +1055,12 @@ async def test_auth_sdk_native_login() -> None:
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-async def test_auth_sdk_navigator_htmlcontent_session() -> None:
-    """Reuse the host's session when ready() precedes HtmlContent's trailing boot script."""
+@pytest.mark.parametrize("host_agent_origin", ["https://agents.example.test", "https://default-agents.example.test"])
+async def test_auth_sdk_navigator_htmlcontent_session(host_agent_origin: str) -> None:
+    """Reuse the host's session when ready() precedes HtmlContent's trailing boot script.
+
+    The agent host declared by the report is used even when the host replies with another one.
+    """
     _require_build()
     parent_origin = "https://navigator.example.test"
     api_origin = "https://api.example.test"
@@ -1083,7 +1087,7 @@ async def test_auth_sdk_navigator_htmlcontent_session() -> None:
             frame.contentWindow.postMessage({{
               type: "navigator:auth:token", v: 1, nonce: msg.nonce, token_type: "Bearer",
               token: "fixture-session", expires_at: null, api_base: "{api_origin}",
-              agent: {{name: "analyst", api_base: "{agent_origin}"}}
+              agent: {{name: "analyst", api_base: "{host_agent_origin}"}}
             }}, "*");
           }});
         </script>

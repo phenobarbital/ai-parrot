@@ -53,6 +53,9 @@ describe("Auth config", () => {
 		expect(resolved.loginBase).toBe("https://login.example.com");
 		expect(resolved.authBase).toBe(API);
 		expect(resolved.agentApiBase).toBe(API);
+		expect(resolved.agentApiBaseDeclared).toBe(false);
+		const ownAgent = resolveAuthConfig({ apiBase: API, agentApiBase: "https://agent.example.com" }, defaults);
+		expect(ownAgent).toMatchObject({ agentApiBase: "https://agent.example.com", agentApiBaseDeclared: true });
 		expect(resolved.standaloneDevice).toEqual({ clientId: "explicit-client", scope: "read profile" });
 
 		const fromServer = resolveAuthConfig({ apiBase: API }, defaults);
