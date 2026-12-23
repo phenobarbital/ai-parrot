@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedbackReceipt, CoderFeedbackStore
+from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedbackReceipt, CoderFeedbackStore, UtilityCandidate
 from parrot.knowledge.wiki.ledger.events import InsightRecordedPayload, LedgerEvent
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.memory.dynamics.models import CheckedPattern
@@ -144,21 +144,17 @@ class CoderReviewStore:
                     mean_feedback_tokens=sum(review.feedback_tokens for review in reviews) / len(reviews),
                 )
             )
-        candidate_groups: dict[str, dict[str, set[str]]] = {}
+        candidate_groups: dict[str, list[UtilityCandidate]] = {}
         for candidate in CoderFeedbackStore(self.log)._read_candidates().values():
-            group = candidate_groups.setdefault(candidate.action, {"self": set(), "fallback": set()})
-            group[candidate.origin].add(candidate.feature)
+            candidate_groups.setdefault(candidate.action, []).append(candidate)
         utility_candidates = [
             UtilityCandidateMetrics(
                 action=action,
-                self_count=len(counts["self"]),
-                fallback_count=len(counts["fallback"]),
-                distinct_feature_count=len(counts["self"] | counts["fallback"]),
+                self_count=sum(candidate.origin == "self" for candidate in candidates),
+                fallback_count=sum(candidate.origin == "fallback" for candidate in candidates),
+                distinct_feature_count=len({candidate.feature for candidate in candidates}),
             )
-            for action, counts in sorted(
-                candidate_groups.items(),
-                key=lambda item: (-(len(item[1]["self"]) + len(item[1]["fallback"])), item[0]),
-            )
+            for action, candidates in sorted(candidate_groups.items(), key=lambda item: (-len(item[1]), item[0]))
         ]
         return CoderReviewReport(rows=rows, utility_candidates=utility_candidates)
 
