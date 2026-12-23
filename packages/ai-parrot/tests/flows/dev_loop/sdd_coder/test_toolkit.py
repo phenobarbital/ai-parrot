@@ -1187,10 +1187,10 @@ def test_utility_client_is_the_exact_identity_without_retries_or_fallback(monkey
     _FakeFactory.calls = []
     monkeypatch.setattr(engine_module, "LLMFactory", _FakeFactory)
 
-    engine_module._create_utility_client("nova", _MODEL)
+    engine_module._create_utility_client("google-compat", _MODEL)
 
     model_string, kwargs = _FakeFactory.calls[0]
-    assert model_string == f"nova:{_MODEL}"
+    assert model_string == f"google-compat:{_MODEL}"
     assert kwargs["fallback_model"] is None
     assert kwargs["retry_policy"] == {"max_attempts": 1}
     assert kwargs["model_args"] == {"temperature": 0.0, "max_tokens": engine_module._UTILITY_MAX_OUTPUT_TOKENS}
@@ -1639,3 +1639,54 @@ def test_bare_provider_tokens_never_reach_the_provider(token: str) -> None:
     with pytest.raises(engine_module._UtilityFallback) as error:
         engine_module._screen_utility_log(f"1 failed\nremote rejected {token}\n")
     assert error.value.reason == "unsafe_input"
+
+
+@pytest.mark.parametrize("backend", ["nova", "google-compat", "zai"])
+async def test_utility_client_makes_one_transport_attempt(monkeypatch, backend: str) -> None:
+    import httpx
+    import openai._base_client as openai_transport
+    from parrot import conf
+
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "ZAI_API_KEY"):
+        monkeypatch.setenv(name, "offline-test-key")
+    monkeypatch.setattr(conf, "AWS_NOVA_API_KEY", "offline-test-key", raising=False)
+    monkeypatch.setattr(conf, "DEV_LOOP_NOVA_MANTLE_REGION", "us-east-1", raising=False)
+    attempts: list[str] = []
+
+    def patch(library) -> None:
+        def unavailable(request):
+            attempts.append(str(request.url))
+            return library.Response(503, json={"error": "unavailable"}, request=request)
+
+        async def async_send(self, request, **kwargs):
+            return unavailable(request)
+
+        monkeypatch.setattr(library.AsyncClient, "send", async_send)
+        monkeypatch.setattr(library.Client, "send", lambda self, request, **kwargs: unavailable(request))
+
+    patch(httpx)
+    patch(openai_transport.httpx2)  # the OpenAI SDK ships its own transport library
+    client = engine_module._create_utility_client(backend, _MODEL)
+
+    with pytest.raises(Exception):
+        async with engine_module._utility_session(client):  # exactly how the engine calls it
+            await client.ask(prompt="p", model=_MODEL, max_tokens=16, history=None, use_tools=False)
+
+    assert len(attempts) == 1
+
+
+def test_nvidia_cannot_serve_a_one_attempt_utility_call() -> None:
+    with pytest.raises(ValueError):
+        engine_module._create_utility_client("nvidia", _MODEL)
+
+
+def test_failures_body_quoting_none_is_accepted_for_a_failed_run() -> None:
+    log = engine_module._ValidationLogInput(
+        text="test_a.py::test_one asserted None == 1\n1 failed", exit_code=1, outcome="failed"
+    )
+    reply = (
+        "Result:\n1 failed\nFailures:\ntest_a.py::test_one asserted None == 1\n"
+        "Evidence:\ntest_a.py::test_one\n1 failed"
+    )
+
+    assert engine_module._validate_utility_output(reply, log) == reply

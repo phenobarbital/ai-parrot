@@ -666,7 +666,9 @@ _UTILITY_TEST_COUNT_RE = re.compile(
     r"\b\d+\s+(?:passed|failed|failures?|errors?|skipped|xfailed|xpassed|tests?)\b", re.IGNORECASE
 )
 _UTILITY_SUCCESS_RE = re.compile(r"\b(?:pass(?:ed)?|success(?:ful)?|ok)\b", re.IGNORECASE)
-_UTILITY_NO_FAILURES_RE = re.compile(r"\b(?:no|zero|0)\s+(?:test\s+)?failures?\b|\bnone\b", re.IGNORECASE)
+_UTILITY_NO_FAILURES_RE = re.compile(
+    r"\b(?:no|zero|0)\s+(?:test\s+)?failures?\b|\A\s*(?:[-*]\s*)?none\b[.\s]*\Z", re.IGNORECASE
+)
 #: A mention of an actual failure ("1 failed"), not a denial of one ("0 failed", "no failures").
 _UTILITY_FAILURE_RE = re.compile(
     r"(?<!\b0 )(?<!\bno )(?<!\bzero )\b(?:fail(?:ed|s|ures?|ing)?|errors?|timed[ _]out|cancelled)\b", re.IGNORECASE
@@ -874,13 +876,39 @@ def _validate_utility_output(text: str, source: _ValidationLogInput) -> str:
 
 
 def _create_utility_client(backend: str, model: str) -> Any:
-    """Create the exact roster identity with provider retries and model fallback disabled."""
-    return LLMFactory.create(
-        f"{backend}:{model}",
-        model_args={"temperature": 0.0, "max_tokens": _UTILITY_MAX_OUTPUT_TOKENS},
-        fallback_model=None,
-        retry_policy={"max_attempts": 1},
-    )
+    """Create the exact roster identity with one transport attempt and no model fallback.
+
+    Raises:
+        ValueError: when the backend's client cannot be limited to one attempt.
+    """
+    if backend == "nvidia":
+        raise ValueError("the nvidia client retries on its own; it cannot serve a one-attempt utility call")
+    model_args: Dict[str, Any] = {"temperature": 0.0, "max_tokens": _UTILITY_MAX_OUTPUT_TOKENS}
+    options: Dict[str, Any] = {"fallback_model": None, "retry_policy": {"max_attempts": 1}}
+    if backend == "nova":
+        # LLMFactory resolves ``nova:`` to the Converse client, which ignores ``retry_policy`` and signs with
+        # other credentials than the ones the roster probes. Use the coder lane's mantle endpoint instead.
+        from parrot.clients.amazon.nova.mantle import BedrockMantleClient  # noqa: PLC0415 -- optional provider
+        from parrot.flows.dev_loop.dispatchers.nova import NovaCodeDispatcher  # noqa: PLC0415
+        from parrot.flows.dev_loop.models.nova import FIXED_TEMPERATURE_MODELS, bare_model_id  # noqa: PLC0415
+
+        if bare_model_id(model) in FIXED_TEMPERATURE_MODELS:
+            del model_args["temperature"]
+        return BedrockMantleClient(
+            model=model,
+            api_key=NovaCodeDispatcher._resolve_bedrock_api_key(),
+            base_url=NovaCodeDispatcher._resolve_base_url(model),
+            **model_args,
+            **options,
+        )
+    if backend == "zai":
+        options["max_retries"] = 0  # the SDK retries on its own unless told otherwise
+    return LLMFactory.create(f"{backend}:{model}", model_args=model_args, **options)
+
+
+def _utility_session(client: Any) -> Any:
+    """Enter the client's context: a parrot client builds its SDK transport there, and sends nothing without it."""
+    return client if hasattr(client, "__aenter__") else contextlib.nullcontext()
 
 
 def _price_utility_rows(calculator: CostCalculator, rows: Sequence[UtilityUsageRow]) -> int:
@@ -4344,15 +4372,16 @@ class SddCoderEngine:
 
                 try:
                     async with asyncio.timeout(_UTILITY_TIMEOUT_SECONDS):
-                        response = await client.ask(
-                            prompt=prompt,
-                            model=model,
-                            max_tokens=_UTILITY_MAX_OUTPUT_TOKENS,
-                            temperature=0.0,
-                            system_prompt=_UTILITY_SYSTEM_PROMPT,
-                            history=None,
-                            use_tools=False,
-                        )
+                        async with _utility_session(client):
+                            response = await client.ask(
+                                prompt=prompt,
+                                model=model,
+                                max_tokens=_UTILITY_MAX_OUTPUT_TOKENS,
+                                temperature=0.0,
+                                system_prompt=_UTILITY_SYSTEM_PROMPT,
+                                history=None,
+                                use_tools=False,
+                            )
                 except TimeoutError:
                     return await fallback("timeout", backend=backend, model=model)
                 except asyncio.CancelledError:

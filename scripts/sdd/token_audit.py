@@ -393,7 +393,7 @@ def cmd_trend(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argpar
 
 def cmd_feature(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argparse.Namespace) -> None:
     feature = args.feature.upper()
-    selected = [r for r in rows if r["feat"] == feature]
+    selected = [r for r in rows if r["feat"] == feature and not (args.main_only and r["sidechain"])]
     if not selected:
         sys.exit(f"no responses attributed to {feature}")
     turns = len(selected)
@@ -405,6 +405,8 @@ def cmd_feature(rows: list[dict[str, Any]], sessions: dict[str, Any], args: argp
     print(f"  context read   {ctx:,} tok  ({ctx // turns:,}/turn)")
     print(f"  output         {out:,} tok  ({out // turns:,}/turn)")
     print(f"  modelled cost  ${usd:,.2f}  (${usd / turns:.3f}/turn)")
+    for label, key in (("input", "input"), ("cache read", "cr"), ("cache write", "cw5"), ("cache write 1h", "cw1")):
+        print(f"  {label:<14} {sum(r[key] for r in selected):,} tok")
     models: dict[str, float] = collections.defaultdict(float)
     for row in selected:
         models[row["model"]] += row["cost"]
@@ -515,6 +517,7 @@ def main() -> None:
     sub.add_parser("trend", help="per-turn economics by week")
     one = sub.add_parser("feature", help="detail for one feature")
     one.add_argument("feature")
+    one.add_argument("--main-only", action="store_true", help="exclude coder subagents (worker spend)")
     base = sub.add_parser("baseline", help="write the measured budget for paid log condensation (host only)")
     base.add_argument("feature")
     for name in ("baseline", "overhead", "fallback"):

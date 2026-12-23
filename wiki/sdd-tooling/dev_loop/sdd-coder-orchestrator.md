@@ -169,12 +169,14 @@ The gate works as follows:
   input, 1,500 output tokens at the seat's price, plus the priced `overhead` and `fallback`.
 - Reservations accumulate per feature across every accepted attempt. Actual usage does not release them. When the
   next reservation would exceed the allowance, the call returns `budget_unverified` and sends nothing.
-- Only the `nova`, `nvidia`, `google-compat` and `zai` backends have prices. A missing baseline, a non-comparable
+- Only the `nova`, `google-compat` and `zai` backends can serve a utility call; the `nvidia` client retries on its
+  own, so it is skipped. A missing baseline, a non-comparable
   baseline, an unpriced backend, a missing token count or an unpriced rate also returns `budget_unverified`.
 
 To compare cost for a feature:
 
-1. Read the worker's Sonnet input, output and cache tokens with `python scripts/sdd/token_audit.py feature FEAT-<n>`.
+1. Read the worker's Sonnet input, output and cache tokens with `python scripts/sdd/token_audit.py feature FEAT-<n> --main-only`,
+   which leaves coder subagents out.
    Use `python scripts/sdd/token_audit.py features` for the spend across features.
 2. Read `utility_calls` from the feedback report, described below. Each row shows the known token sums and the
    count of calls whose tokens are missing.
