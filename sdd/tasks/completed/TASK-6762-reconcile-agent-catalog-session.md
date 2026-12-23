@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6758, TASK-6760, TASK-6761
@@ -119,4 +119,15 @@ Build each catalog session from the canonical agent, fresh caller scope and curr
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6762
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: b308db618864230345c88e2cd0db9a23f75052bd
+- Closed at (UTC): 2026-12-23T01:30:06+00:00
+- Fix commits: 8c36a150d6bee1a170f0c21da3c2690fdf3397c4
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 456s · Tokens: n/a |
