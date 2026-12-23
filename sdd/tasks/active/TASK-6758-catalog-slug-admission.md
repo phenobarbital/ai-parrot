@@ -39,6 +39,30 @@ Use the imports in the handler skeleton, verified in parrot/handlers/datacatalog
 - `packages/ai-parrot-server/src/parrot/handlers/caller_context.py:29` — `async def permission_context_for(request: web.Request, scope: RequestScope) -> PermissionContext | None:`
 - `packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py:207` — `async def get(self, slug: str, *, tenant: str | None = None) -> SlugRecord:`
 
+### Facts verified during orchestration (answers to the first attempt's STOP)
+
+- **Agent tenant pin** is `CatalogGrant.tenant` on the agent's catalog grant (`DataCatalog.grant.tenant`,
+  `parrot/datacatalog/models.py` `CatalogGrant.matches` docstring). The bot object has no other tenant attribute.
+  `grant.tenant is None` means unpinned. A pin that differs from the caller's active member tenant, or not exactly one
+  effective tenant (`CallerScope.effective_tenants(grant_tenant)`), is a destination denial (403). This matches
+  `DataCatalog.resolve_for_agent` from TASK-6760.
+- **Order**: `agent:catalog:write` is checked first. An authorized caller whose agent has no catalog (including an
+  unknown agent) gets 409 `catalog_not_configured`.
+- **Global template with enforced destination filtering** is an existing active `query_slug` catalog entry with
+  `tenant is None` and `tenant_key` set whose `(source_tenant, payload.slug)` is the candidate
+  (`DataCatalog._load_slug_keys` / `CatalogView.shared_slug_keys`). Such an entry is an eligible shared entry, so it is
+  attached by its UUID and never copied into a private descriptor.
+- **Program ownership** is `SlugRecord.program_slug == <destination tenant>` (same comparison as
+  `parrot_tools/querysource/catalog.py`, `resolved.entry.tenant == record.program_slug`).
+- **Evaluator dependency** for `source_allowed` (frozen signature): a module-level `ContextVar` in
+  `agent_catalog.py`, bound per request by a small public helper and reset afterwards. An unbound or raising
+  evaluator raises (503), never returns `False`. TASK-6762 reuses the same helper on the read path, so export it.
+- **Attach resource**: `check_access(ctx, "source", "query_slug:<origin>:<slug>[:to:<tenant>:<agent>]", action)`;
+  agent write is `check_access(ctx, "agent", agent_id, "agent:catalog:write", env)`. Require an explicit positive
+  policy match.
+- The handler's HTTP tests are written by TASK-6763; this task's validation command stays as listed. Verify your own
+  behaviour with a throwaway test under `$TMPDIR` that is not committed.
+
 ### Does NOT Exist
 
 AgentCatalogHandler and source_allowed in the new server module is absent on the verified base (3488383616).
