@@ -525,9 +525,7 @@ class LedgerIntegrator:
                 marker = root / _DEFERRED_DIR / f"{feature_id}.json"
                 if _intent_path(root, "group", feature_id).exists() or marker.exists():
                     continue
-                _write_intent(
-                    marker, {"event_id": event.event_id, "identity": feature_id, "issue_id": event.subject}
-                )
+                _write_intent(marker, {"event_id": event.event_id, "identity": feature_id, "issue_id": event.subject})
                 intents.append(marker)
                 continue
             intents += _write_group_intent(root, feature_id, event.event_id, config)
