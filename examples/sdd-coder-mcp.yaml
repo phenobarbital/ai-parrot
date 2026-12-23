@@ -62,6 +62,18 @@ toolkits:
       #   them as backend `native`). nova, grok and claude-code ignore it with a WARNING; a value the backend
       #   does not accept is skipped with a WARNING.
       #   Adding `effort` to strong_models changes policy_sha256 once (cached evidence is recomputed).
+      # Optional per-seat scheduling weight (commented; shipped behaviour is unchanged).
+      #   `weight: <n>` is a non-negative integer, default 1: the seat's relative share of admitted
+      #   attempts inside its ring (strong seats and plain seats rotate separately). To give the
+      #   expensive kimi-k3 one strong attempt for every three of gpt-5.6-sol:
+      #     - {label: gpt-5.6-sol, kind: mcp, backend: codex, model: gpt-5.6-sol, weight: 3}
+      #     - {label: kimi-k3,     kind: mcp, backend: nova,  model: us.moonshotai.kimi-k3, weight: 1}
+      #   (every other strong seat has its own weight too, 1 when omitted).
+      #   `weight: 0` keeps the seat as a last resort: it serves only when no healthy eligible seat
+      #   with a positive weight remains (suspended, probe-failed or already tried). A positive seat
+      #   that is merely busy still counts: the retry waits, or the plan defers the task.
+      #   A parallel chunk never repeats a seat, so shares hold over many attempts, not per chunk.
+      #   Changing a weight changes the roster: executions already open cannot be reopened.
       roster:
         - {label: qwen,        kind: mcp,    backend: nova,          model: qwen.qwen3-coder-next}
         - {label: ergo,        kind: mcp,    backend: nova,          model: us.amazon.ergo-1.0}
