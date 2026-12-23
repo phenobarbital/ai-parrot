@@ -27,6 +27,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     CoderPlanRequestArgs,
     CoderPrepareNativeArgs,
     CoderReadArtifactArgs,
+    CoderRecordCandidateArgs,
     CoderRecordFeedbackArgs,
     CoderRecordNativeObservationArgs,
     CoderRecordReviewArgs,
@@ -107,6 +108,7 @@ class SddCoderToolkit(AbstractToolkit):
         # `coder_wait` or `coder_status` referenced in `compact` response_mode.
         "coder_read_artifact": CoderReadArtifactArgs,
         "coder_cleanup": CoderCleanupArgs,
+        "coder_record_candidate": CoderRecordCandidateArgs,
         "coder_record_feedback": CoderRecordFeedbackArgs,
         "coder_record_review": CoderRecordReviewArgs,
         # FEAT-584 M2/R3: worker-reported native observation (no acceptance, no release).
@@ -385,6 +387,27 @@ class SddCoderToolkit(AbstractToolkit):
         """
         return await self._run(
             "coder_merge", self._engine.merge(feature, worktree, task_id, execution_id=execution_id), exclusive=True
+        )
+
+    async def coder_record_candidate(
+        self,
+        feature: str,
+        worktree: str,
+        execution_id: str,
+        action_id: str,
+        action: str,
+        origin: Literal["self", "fallback"],
+    ) -> CoderResult:
+        """Record one worker-performed non-code action as a utility candidate.
+
+        Supply a worker-generated execution UUID and one worker-generated action UUID per action. ``action`` is a
+        short lowercase slug naming the action, and ``origin`` must be ``self`` for local work or ``fallback`` when
+        local work replaced a utility operation. The engine preserves durable receipts and scoped errors.
+        """
+        return await self._run(
+            "coder_record_candidate",
+            self._engine.record_candidate(feature, worktree, execution_id, action_id, action, origin),
+            exclusive=True,
         )
 
     async def coder_record_feedback(
