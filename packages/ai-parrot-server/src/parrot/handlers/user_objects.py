@@ -863,7 +863,13 @@ class UserObjectsHandler:
         """Bind fresh reader checks to the protected association entries in one session manager."""
         if caller is None or not agent_id:
             return
+        # Only what the catalog sync registered: a failed entry, or a user's own dataset under
+        # the same name, has nothing to guard and must not fail the request.
+        applied = getattr(dataset_manager, "_catalog_applied", {})
         for descriptor in descriptors:
+            entry = dataset_manager._datasets.get(descriptor.name)
+            if descriptor.name not in applied or entry is None or not entry.protected:
+                continue
             association = (getattr(descriptor, "metadata", None) or {}).get("catalog_association")
             association_id = association.get("association_id") if isinstance(association, Mapping) else None
             if not association_id:
