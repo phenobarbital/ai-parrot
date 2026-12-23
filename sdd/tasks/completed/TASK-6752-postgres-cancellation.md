@@ -155,3 +155,12 @@ Extend the following regression modules through the normal entry points.
 - Fix commit 4f257decdd1c340a6fdc41bf0f820e8f851cfa73: a failed recipe DDL now leaves the store not ready (feedback coder-feedback:3a4c357ffd25ac92669f8788).
 - More unprotected callers (issue:8107b7fa6636). pg: `handlers/studio/storage/repositories.py` `_exec` (execute), `planogram/migration_runner.py` (execute), `networkninja.py` (queryrow). Configurable driver (query): `dataset_manager/sources/sql.py`, `sources/table.py`, `spatial/compiler.py`, `databasequery/tool.py`, `parrot_tools/db.py`, `querytoolkit.py`.
 - Still open: issue:6b02dc96ef9e, issue:3b716eb23068, issue:2a739a9701df.
+
+**Post-completion ledger fixes (commits 04cc915a9e, a5c0f6f0fa; supersede the statements above).**
+- Integrity violations are now reported, and `PgRecipeStore.save`, the durable checkpoint store and the security
+  report store raise on a failed write.
+- The listed unprotected callers are routed through the adapters, except `scheduler/base.py` (PR #2477,
+  `issue:2a6be232824b`).
+- Deploy note: `CREATE UNIQUE INDEX` over existing duplicate rows (`data_catalog`, `metric_definitions`) now fails
+  schema setup instead of passing silently.
+- Not reviewed independently: a5c0f6f0fa. Not run against a real database.
