@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 
 TERMINAL = frozenset({"closed", "superseded"})
 _TASK_ORIGIN_RE = re.compile(r"^(?:task|review):(TASK-\d+)$")
+# Deliberately outside the intent prefix: a deferred group is not yet an intent.
+_DEFERRED_DIR = "sdd/state/jira-auto-deferred"
 _SNAPSHOT_REL_PATH = "sdd/ledger/issues.jsonl"
 
 
@@ -275,6 +277,30 @@ def _index_task_ids(root: Path) -> dict[str, set[str]]:
     return features
 
 
+def _ownership_blocks(feature_id: str, unresolved: set[str], indexed: dict[str, set[str]]) -> bool:
+    """Return whether an earlier opening of unknown owner could belong to ``feature_id``."""
+    # The feature's own index is what rules an unknown task out.
+    return bool(unresolved) and (feature_id not in indexed or bool(unresolved & indexed[feature_id]))
+
+
+def _write_group_intent(root: Path, feature_id: str, event_id: str, config: Any) -> list[Path]:
+    """Create the group Bug intent unless it exists; return the created path, if any."""
+    path = _intent_path(root, "group", feature_id)
+    if path.exists():
+        return []
+    _write_intent(
+        path,
+        {
+            "event_id": event_id,
+            "identity": feature_id,
+            "issue_type": config.jira.bug_issue_type,
+            "namespace": "group",
+            "project": config.jira.project,
+        },
+    )
+    return [path]
+
+
 def _snapshot_openings(root: Path) -> list[dict[str, Any]]:
     """Return the pre-delivery snapshot rows, which may predate the event log; raise ``ValueError`` if unreadable."""
     rows: list[dict[str, Any]] = []
@@ -435,10 +461,11 @@ class LedgerIntegrator:
             added: Events this delivery appends, in delivery order.
 
         Returns:
-            Only the intent files created by this attempt.
+            The intent and deferral files this attempt created or removed.
         """
         openings = [event for event in added if event.kind == "issue.opened"]
-        if not any(event.payload.get("jira_auto_eligible") is True for event in openings):
+        deferred = sorted((root / _DEFERRED_DIR).glob("*.json"))
+        if not deferred and not any(event.payload.get("jira_auto_eligible") is True for event in openings):
             return []
         try:
             primary = _primary_checkout(root)
@@ -473,7 +500,7 @@ class LedgerIntegrator:
         seen: set[str] = set()
         members: set[str] = set()
         unresolved: set[str] = set()
-        intents: list[Path] = []
+        intents = self._retry_deferred(root, deferred, prior, rows, indexed, config)
         for position, row in enumerate(rows):
             if row["issue_id"] in seen:
                 continue
@@ -493,25 +520,74 @@ class LedgerIntegrator:
             event = openings[position - len(history)]
             if event.payload.get("jira_auto_eligible") is not True:
                 continue
-            # An unknown owner could be this feature unless the feature's own index rules it out.
-            if unresolved and (feature_id not in indexed or unresolved & indexed[feature_id]):
+            if _ownership_blocks(feature_id, unresolved, indexed):
                 self.logger.warning("Jira group %s deferred: earlier issue ownership is unresolved", feature_id)
+                marker = root / _DEFERRED_DIR / f"{feature_id}.json"
+                if _intent_path(root, "group", feature_id).exists() or marker.exists():
+                    continue
+                _write_intent(
+                    marker, {"event_id": event.event_id, "identity": feature_id, "issue_id": event.subject}
+                )
+                intents.append(marker)
                 continue
-            path = _intent_path(root, "group", feature_id)
-            if path.exists():
-                continue
-            _write_intent(
-                path,
-                {
-                    "event_id": event.event_id,
-                    "identity": feature_id,
-                    "issue_type": config.jira.bug_issue_type,
-                    "namespace": "group",
-                    "project": config.jira.project,
-                },
-            )
-            intents.append(path)
+            intents += _write_group_intent(root, feature_id, event.event_id, config)
         return intents
+
+    def _retry_deferred(
+        self,
+        root: Path,
+        markers: Sequence[Path],
+        prior: Sequence[LedgerEvent],
+        rows: Sequence[dict[str, Any]],
+        indexed: dict[str, set[str]],
+        config: Any,
+    ) -> list[Path]:
+        """Re-evaluate deferred groups against what is now known about the openings before each one.
+
+        Args:
+            root: Fresh destination checkout.
+            markers: Deferral files present in it.
+            prior: Complete destination history before this batch.
+            rows: Enriched opening rows of the snapshot, the history and this batch.
+            indexed: Task IDs listed by each feature's per-spec index.
+            config: Loaded SDD configuration with Jira settings.
+
+        Returns:
+            The intent files created and the deferral files removed.
+        """
+        opened = [event for event in prior if event.kind == "issue.opened"]
+        positions = {event.event_id: position for position, event in enumerate(opened)}
+        logged = {event.subject for event in opened}
+        by_issue: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            by_issue.setdefault(row["issue_id"], row)
+        changed: list[Path] = []
+        for marker in markers:
+            try:
+                data = json.loads(marker.read_text(encoding="utf-8"))
+                feature_id, issue_id, event_id = data["identity"], data["issue_id"], data["event_id"]
+                position = positions[event_id]
+            except (OSError, ValueError, KeyError, TypeError):
+                self.logger.warning("Deferred Jira group %s cannot be re-evaluated", marker.name)
+                continue
+            # Snapshot-only rows predate the event log; logged ones count only when opened earlier.
+            earlier = {subject for subject in by_issue if subject not in logged}
+            earlier |= {event.subject for event in opened[:position]}
+            earlier.discard(issue_id)
+            if not any(by_issue[subject]["feature_id"] == feature_id for subject in earlier):
+                unresolved = {
+                    origin.group(1)
+                    for subject in earlier
+                    if by_issue[subject]["feature_id"] is None
+                    and (origin := _TASK_ORIGIN_RE.fullmatch(str(by_issue[subject]["discovered_from"])))
+                }
+                if _ownership_blocks(feature_id, unresolved, indexed):
+                    continue
+                changed += _write_group_intent(root, feature_id, event_id, config)
+            # Either the intent now exists or an earlier member proved the group is not new.
+            marker.unlink()
+            changed.append(marker)
+        return changed
 
     async def _remove_if_clean(self, path: Path) -> str | None:
         """Remove one owned worktree only after proving it has no uncommitted changes."""
@@ -686,6 +762,9 @@ class LedgerIntegrator:
                 hashes_match = True
                 for path in staged:
                     tree_hash = await _git("rev-parse", f"HEAD:{path}", cwd=tmp)
+                    if not (tmp / path).exists():  # a settled deferral: it must be gone from the commit too
+                        hashes_match = hashes_match and tree_hash.returncode != 0
+                        continue
                     disk_hash = await _git("hash-object", str(tmp / path), cwd=tmp)
                     hashes_match = (
                         hashes_match

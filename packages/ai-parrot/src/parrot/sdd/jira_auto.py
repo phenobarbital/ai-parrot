@@ -157,7 +157,31 @@ def _has_historical_source(root: Path, source: Path) -> bool:
     blob = _git(root, "hash-object", source.as_posix()).strip()
     if not blob:
         raise RuntimeError("cannot inspect published history: Git did not hash the source")
-    return bool(_git(root, "log", "--all", "--format=%H", f"--find-object={blob}").strip())
+    if _git(root, "log", "--all", "--format=%H", f"--find-object={blob}").strip():
+        return True
+    return _is_uncommitted_rename(root, source)
+
+
+def _is_uncommitted_rename(root: Path, source: Path) -> bool:
+    """Return whether ``source`` is an edited rename of a spec or brief in ``HEAD``, using a scratch index."""
+    if not _git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False).strip():
+        return False
+    areas = [
+        area
+        for area in ("sdd/specs", "sdd/briefs")
+        if (root / area).is_dir() or _git(root, "ls-tree", "HEAD", "--", area).strip()
+    ]
+    with tempfile.TemporaryDirectory(prefix="jira-auto-") as temporary:
+        environment = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
+        _git(root, "read-tree", "HEAD", env_extra=environment)
+        _git(root, "add", "-A", "--", *areas, env_extra=environment)
+        changes = _git(root, "diff", "--cached", "-M", "--name-status", "HEAD", "--", *areas, env_extra=environment)
+    for line in changes.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 3 and fields[0].startswith("R") and fields[2] == source.as_posix():
+            logger.warning("No Jira ticket for %s: it renames %s", source, fields[1])
+            return True
+    return False
 
 
 def _intent_path(root: Path, namespace: str, identity: str) -> Path:
@@ -190,6 +214,40 @@ def _write_intent(path: Path, intent: dict[str, str]) -> None:
         raise
 
 
+async def _group_features(primary: Path, issue_ids: set[str]) -> list[str]:
+    """Return the feature groups owning ``issue_ids`` according to the shared ledger."""
+    # Imported here: the ledger service is only needed by repair briefs.
+    from parrot.knowledge.wiki.ledger.service import LedgerService
+
+    service = LedgerService.from_dir(primary / ".parrot" / "ledger")
+    rows = await service.list_issues(statuses=("open", "claimed", "closed", "superseded"))
+    return sorted({row["feature_id"] for row in rows if row["issue_id"] in issue_ids and row.get("feature_id")})
+
+
+def _reference_group_bugs(root: Path, primary: Path, source: Path, config: object) -> None:
+    """Record the confirmed group Bug keys of a repair brief under its frontmatter."""
+    meta = parse_brief(root / source, config=config)  # type: ignore[arg-type]
+    issue_ids = {*meta.ledger_issues, *([meta.ledger_issue] if meta.ledger_issue else [])}
+    path = root / source
+    text = path.read_text(encoding="utf-8")
+    end = text.find("\n---", 4) if text.startswith("---\n") else -1
+    if not issue_ids or end < 0 or "\n**Jira group**:" in text:
+        return
+    tip = _fetch_receipt_tip(root)
+    keys: list[str] = []
+    for feature_id in asyncio.run(_group_features(primary, issue_ids)):
+        if not _IDENTITY_RE.fullmatch(feature_id):
+            continue
+        receipt = _read_receipt(root, tip, {"namespace": "group", "identity": feature_id})
+        if receipt and receipt.get("status") == "confirmed" and _JIRA_KEY_RE.fullmatch(receipt.get("key", "")):
+            keys.append(receipt["key"])
+    if not keys:
+        logger.warning("No confirmed group Bug to reference from %s", source)
+        return
+    cut = end + len("\n---")
+    path.write_text(f"{text[:cut]}\n\n**Jira group**: {', '.join(keys)}{text[cut:]}", encoding="utf-8")
+
+
 def prepare(root: Path, source: Path, *, work_kind: Literal["feature", "enhancement", "hotfix"]) -> Path | None:
     """Write an eligible new artifact intent in the publishing worktree. Return its path."""
     primary = _primary_checkout(root)
@@ -201,6 +259,9 @@ def prepare(root: Path, source: Path, *, work_kind: Literal["feature", "enhancem
     relative_source = _relative_source(root, source)
     namespace, identity, adopted_key = _source_details(root, relative_source, config)
     if namespace == "ledger":
+        # A repair never creates a ticket: it names the Bug(s) of its issues' groups.
+        if not _has_historical_source(root, relative_source):
+            _reference_group_bugs(root, primary, relative_source, config)
         return None
     path = _intent_path(root, namespace, identity)
     if path.exists():
@@ -439,10 +500,10 @@ def _push_link(root: Path, ref: str, intent: dict[str, str], key: str) -> bool:
     source = intent.get("source", "")
     for _ in range(_MAX_CAS_ATTEMPTS):
         tip = _published_tip(root, ref)
-        current = _git(root, "show", f"{tip}:{source}", check=False)
-        if not current:
-            logger.warning("Jira %s is confirmed but source %s is absent from %s", key, source, ref)
-            return False
+        if not _git(root, "ls-tree", tip, "--", source).strip():
+            logger.warning("Jira %s is confirmed; source %s is gone from %s, so it stays unlinked", key, source, ref)
+            return True
+        current = _git(root, "show", f"{tip}:{source}")
         linked = _linked_source(current, intent["namespace"], key)
         if linked is None:
             logger.warning("Jira %s is confirmed but source %s contains conflicting metadata", key, source)
@@ -565,7 +626,8 @@ async def _dispatch_intent(
                 logger.warning("Jira project %s rejected issue type %s", intent["project"], intent["issue_type"])
             else:
                 logger.warning(
-                    "Jira create outcome is uncertain for %s/%s; reconciliation is required",
+                    "Jira create outcome is uncertain for %s/%s; check Jira, then run "
+                    "parrot.sdd.jira_auto reconcile",
                     intent["namespace"],
                     intent["identity"],
                 )
@@ -608,8 +670,41 @@ async def dispatch(root: Path, ref: str, *, identity: str | None = None) -> int:
     return 1 if pending else 0
 
 
+def reconcile(root: Path, namespace: str, identity: str, *, key: str | None = None) -> int:
+    """Settle one uncertain ``sending`` claim after an operator has checked Jira.
+
+    Args:
+        root: Publishing checkout.
+        namespace: Intent namespace (``spec``, ``brief`` or ``group``).
+        identity: Intent identity within the namespace.
+        key: The ticket that exists for this claim; ``None`` releases the claim so dispatch may create one.
+
+    Returns:
+        ``0`` when the receipt was updated, ``1`` when there is no ``sending`` claim to settle.
+    """
+    if not _IDENTITY_RE.fullmatch(namespace) or not _IDENTITY_RE.fullmatch(identity):
+        raise ValueError(f"unsafe Jira intent identity: {namespace!r}/{identity!r}")
+    if key is not None and not _JIRA_KEY_RE.fullmatch(key):
+        raise ValueError(f"invalid Jira key: {key!r}")
+    intent = {"namespace": namespace, "identity": identity}
+    for _ in range(_MAX_CAS_ATTEMPTS):
+        tip = _fetch_receipt_tip(root)
+        receipt = _read_receipt(root, tip, intent)
+        if not receipt or receipt.get("status") != "sending":
+            logger.warning("No uncertain Jira claim for %s/%s", namespace, identity)
+            return 1
+        if key is None:
+            settled = {**receipt, "status": "rejected", "detail": "released by operator"}
+        else:
+            settled = {**receipt, "status": "confirmed", "key": key}
+        if _write_receipt(root, tip, intent, settled):
+            return 0
+    logger.warning("Jira receipt contention did not settle for %s/%s", namespace, identity)
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run prepare or dispatch in the publishing checkout."""
+    """Run prepare, dispatch or reconcile in the publishing checkout."""
     parser = argparse.ArgumentParser(prog="python -m parrot.sdd.jira_auto")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare")
@@ -618,6 +713,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     dispatch_parser = commands.add_parser("dispatch")
     dispatch_parser.add_argument("--ref", required=True)
     dispatch_parser.add_argument("--identity")
+    reconcile_parser = commands.add_parser(
+        "reconcile",
+        help="settle an uncertain claim; check Jira first and make sure no dispatch is running",
+    )
+    reconcile_parser.add_argument("--namespace", required=True, choices=("spec", "brief", "group"))
+    reconcile_parser.add_argument("--identity", required=True)
+    outcome = reconcile_parser.add_mutually_exclusive_group(required=True)
+    outcome.add_argument("--key", help="the ticket that was created for this claim")
+    outcome.add_argument("--release", action="store_true", help="Jira has no ticket: allow dispatch to create it")
     arguments = parser.parse_args(argv)
     root = Path.cwd()
     try:
@@ -626,6 +730,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if path is not None:
                 sys.stdout.write(f"{path}\n")
             return 0
+        if arguments.command == "reconcile":
+            status = reconcile(root, arguments.namespace, arguments.identity, key=arguments.key)
+            if status == 0:
+                sys.stdout.write("confirmed; run dispatch to link\n" if arguments.key else "released\n")
+            return status
         status = asyncio.run(dispatch(root, arguments.ref, identity=arguments.identity))
         sys.stdout.write("handled\n" if status == 0 else "pending\n")
         return status

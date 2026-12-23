@@ -1261,3 +1261,44 @@ def test_finish_comment_caps_long_reason() -> None:
     assert len(comment) <= 32000
     assert "[… truncated]" in comment
     assert comment.endswith("Resolved by: commit:abc\nClosed by: agent:x")
+
+
+async def test_deferred_group_is_created_once_ownership_is_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group deferred for an unknown earlier owner gets its Bug on a later delivery, once."""
+    origin, first, _ = _jira_delivery_repositories(tmp_path)
+    jira = FakeJira()
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.integration._sandboxed", lambda: False)
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda _settings: jira)
+    service = _delivery_service(first)
+
+    async def _deliver() -> None:
+        outbox, batch = await _sealed_delivery(first)
+        assert (await LedgerIntegrator(first, outbox).integrate(batch)).status == "delivered"
+
+    def _shared_files(prefix: str) -> list[str]:
+        return _repository_git(origin, "ls-tree", "-r", "--name-only", "refs/heads/dev", "--", prefix).splitlines()
+
+    await _open(service, "unknown owner", "task:TASK-9999")
+    await _open(service, "new group", "spec:FEAT-1700")
+    await _deliver()
+    assert jira.calls == []
+    assert _shared_files("sdd/state/jira-auto-deferred") == ["sdd/state/jira-auto-deferred/FEAT-1700.json"]
+
+    # The feature's own index appears and does not list the unknown task.
+    _repository_git(first, "pull", "--ff-only", "origin", "dev")
+    index = first / "sdd" / "tasks" / "index" / "feat-1700.json"
+    index.write_text(json.dumps({"feature_id": "FEAT-1700", "tasks": [{"id": "TASK-1700"}]}), encoding="utf-8")
+    _repository_git(first, "add", "sdd/tasks/index")
+    _repository_git(first, "commit", "-m", "add task index")
+    _repository_git(first, "push", "origin", "dev")
+
+    await _open(service, "unrelated", "direct:note")
+    await _deliver()
+    await _open(service, "another", "direct:note-two")
+    await _deliver()
+
+    assert [call[0] for call in jira.calls].count("create") == 1
+    assert _shared_files("sdd/state/jira-auto-deferred") == []
+    assert _shared_files("sdd/state/jira-auto/group") == ["sdd/state/jira-auto/group/FEAT-1700.json"]

@@ -10,7 +10,16 @@ from typing import Any
 
 import pytest
 
-from parrot.sdd.jira_auto import _linked_source, _normalize_remote, JiraAutoConfigError, dispatch, prepare
+from parrot.knowledge.wiki.ledger.service import LedgerService
+from parrot.sdd.jira_auto import (
+    JiraAutoConfigError,
+    _linked_source,
+    _normalize_remote,
+    _write_receipt,
+    dispatch,
+    prepare,
+    reconcile,
+)
 
 
 class RecordingWriter:
@@ -444,3 +453,82 @@ async def test_dispatch_retries_rejected_type_and_skips_stale_mapping_for_confir
     config_path.write_text(json.dumps(config), encoding="utf-8")
     assert await dispatch(worktree, "feature") == 0
     assert len(writer.created) == 1
+
+
+def test_prepare_repair_brief_references_group_bug(tmp_path: Path) -> None:
+    """A ledger repair brief names its group's confirmed Bug and creates no intent of its own."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    service = LedgerService.from_dir(primary / ".parrot" / "ledger")
+    issue_id = asyncio.run(
+        service.open_issue(
+            title="defect",
+            body="body",
+            kind="bug",
+            severity="minor",
+            discovered_from="spec:FEAT-77",
+            about=[],
+            actor="agent:test",
+        )
+    )
+    receipt = {"identity": "FEAT-77", "key": "NAV-9", "namespace": "group", "status": "confirmed"}
+    assert _write_receipt(worktree, None, {"identity": "FEAT-77", "namespace": "group"}, receipt)
+    brief = _brief(worktree, "repair-brief", "ledger", issue_id)
+    brief.write_text(brief.read_text(encoding="utf-8").replace("issue:abcdef123456", issue_id), encoding="utf-8")
+
+    assert prepare(worktree, brief, work_kind="hotfix") is None
+    assert prepare(worktree, brief, work_kind="hotfix") is None
+    assert brief.read_text(encoding="utf-8").count("**Jira group**: NAV-9") == 1
+    assert not (worktree / "sdd" / "state" / "jira-auto").exists()
+
+
+def test_prepare_rejects_edited_uncommitted_rename(tmp_path: Path) -> None:
+    """Renaming and editing a published spec in one step does not make it new."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    original = _spec(worktree, "old-name")
+    original.write_text(original.read_text(encoding="utf-8") + "body line\n" * 20, encoding="utf-8")
+    _git(worktree, "add", original.relative_to(worktree).as_posix())
+    _git(worktree, "commit", "-m", "original source")
+    renamed = original.with_name("new-name.spec.md")
+    original.rename(renamed)
+    renamed.write_text(renamed.read_text(encoding="utf-8") + "one more line\n", encoding="utf-8")
+
+    assert prepare(worktree, renamed, work_kind="feature") is None
+    assert not _git(worktree, "diff", "--cached", "--name-only")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_settles_confirmed_intent_whose_source_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted source cannot keep a confirmed intent pending forever."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    _publish_intent(worktree)
+    _git(worktree, "rm", "sdd/specs/dispatch-me.spec.md")
+    _git(worktree, "commit", "-m", "drop source")
+    _git(worktree, "push", "origin", "feature")
+    writer = RecordingWriter()
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda settings: writer)
+
+    assert await dispatch(worktree, "feature") == 0
+    assert await dispatch(worktree, "feature") == 0
+    assert len(writer.created) == 1
+
+
+@pytest.mark.parametrize(
+    ("key", "status"),
+    [("NAV-5", "confirmed"), (None, "rejected")],
+)
+def test_reconcile_settles_only_uncertain_claims(tmp_path: Path, key: str | None, status: str) -> None:
+    """An operator confirms or releases a ``sending`` claim and cannot touch any other state."""
+    _, worktree = _repo(tmp_path)
+    intent = {"identity": "stuck", "namespace": "spec"}
+    assert reconcile(worktree, "spec", "stuck", key=key) == 1
+    claim = {**intent, "claim_id": "abc", "status": "sending"}
+    assert _write_receipt(worktree, None, intent, claim)
+
+    assert reconcile(worktree, "spec", "stuck", key=key) == 0
+    assert _remote_json(worktree, "sdd-jira-receipts", "receipts/spec/stuck.json")["status"] == status
+    assert reconcile(worktree, "spec", "stuck", key=key) == 1
