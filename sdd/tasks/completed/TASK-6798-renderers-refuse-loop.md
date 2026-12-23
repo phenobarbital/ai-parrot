@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6790
@@ -218,4 +218,8 @@ def ensure_repeat_supported(form: FormSchema, renderer: str) -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `ensure_repeat_supported` in `renderers/base.py`, called first by HTML5, A2UI, Adaptive Card (`render` and `render_section`, which Teams inherits), PDF, Telegram and audio.
+
+- Validation: `test_repeat_refusal.py` and the renderer suites in the task passed (196). Lint pass clean; `ruff check` on the touched files is clean (`xforms.py`, untouched, has an older C420).
+- Seen failing first: the 10 refusal cases.
+- Reuse: R7 — the error is a `ValueError`, which `api/render.py` already maps to 400.
