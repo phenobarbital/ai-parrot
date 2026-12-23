@@ -1,4 +1,3 @@
-from __future__ import annotations
 from typing import Optional, Dict, Union, List, Any, TYPE_CHECKING
 from datetime import datetime
 import json
@@ -7,6 +6,8 @@ from navconfig import BASE_DIR
 from asyncdb import AsyncDB
 from asyncdb.models import Model, Field as ModelField
 from parrot._imports import lazy_import
+from parrot.interfaces.database import postgres_query
+from parrot.models.asyncdb import isolate_row_state
 from ..abstract import AbstractTool
 
 
@@ -107,7 +108,7 @@ class ProductInfoTool(AbstractTool):
 
         query = query_file.read_text()
         async with await db.connection() as conn:  # noqa
-            product_data, error = await conn.query(query, model)
+            product_data, error = await postgres_query(conn, query, model)
             if error:
                 raise RuntimeError(f"Database query failed: {error}")
             if not product_data:
@@ -170,10 +171,10 @@ class ProductListTool(AbstractTool):
         async with await db.connection() as conn:  # noqa
             if models:
                 # Execute with models parameter
-                products, error = await conn.query(query, models)
+                products, error = await postgres_query(conn, query, models)
             else:
                 # Execute without parameters
-                products, error = await conn.query(query)
+                products, error = await postgres_query(conn, query)
 
             if error:
                 raise RuntimeError(f"Database query failed: {error}")
@@ -183,6 +184,7 @@ class ProductListTool(AbstractTool):
             return products
 
 
+@isolate_row_state
 class ProductResponse(Model):
     """
     ProductResponse is a model that defines the structure of the response for Product agents.

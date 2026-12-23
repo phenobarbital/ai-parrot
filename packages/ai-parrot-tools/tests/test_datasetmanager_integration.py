@@ -24,6 +24,7 @@ def _make_asyncdb_mock(result_df: pd.DataFrame, errors=None):
     """Build a fully-mocked AsyncDB instance that returns result_df on query()."""
     mock_conn = MagicMock()
     mock_conn.output_format = MagicMock()
+    mock_conn.get_connection = None
     mock_conn.query = AsyncMock(return_value=(result_df, errors))
     mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
     mock_conn.__aexit__ = AsyncMock(return_value=False)
@@ -669,6 +670,7 @@ class TestPermanentFilterIntegration:
         result_df = pd.DataFrame({"id": [1, 2], "region": ["US", "US"]})
 
         mock_qs_instance = MagicMock()
+        mock_qs_instance.get_connection = None
         mock_qs_instance.query = AsyncMock(return_value=(result_df, None))
 
         with patch(

@@ -15,6 +15,7 @@ from asyncdb import AsyncDB
 from parrot.auth.context import _pctx_var
 from parrot.datacatalog.caller import bind_caller
 from parrot.datacatalog.models import CatalogAccessDenied, TRUSTED_INTERNAL
+from parrot.interfaces.database import driver_query
 from parrot.security import QueryLanguage, QueryValidator
 from parrot.tools.databasequery.base import add_row_limit as _add_row_limit_free
 from parrot.tools.databasequery.sources import normalize_driver
@@ -512,9 +513,9 @@ class DatabaseQueryTool(AbstractTool):
                         else:
                             modified_query = query_obj
 
-                    result, errors = await asyncio.wait_for(conn.query(modified_query), timeout=timeout)
+                    result, errors = await asyncio.wait_for(driver_query(conn, driver, modified_query), timeout=timeout)
                 else:
-                    result, errors = await asyncio.wait_for(conn.query(modified_query), timeout=timeout)
+                    result, errors = await asyncio.wait_for(driver_query(conn, driver, modified_query), timeout=timeout)
 
                 # Handle "Empty Data" error from asyncdb's pandas serializer
                 # This is NOT a real error for Elasticsearch/OpenSearch - it just means

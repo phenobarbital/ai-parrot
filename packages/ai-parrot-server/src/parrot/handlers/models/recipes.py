@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from asyncdb import AsyncDB
 from parrot.conf import default_dsn
+from parrot.interfaces.database import postgres_ddl, postgres_execute
 from parrot.outputs.a2ui.recipes.models import InfographicRecipe
 from parrot.outputs.a2ui.recipes.store import (
     AbstractRecipeStore,
@@ -164,7 +165,11 @@ class PgRecipeStore(AbstractRecipeStore):
         async with await db.connection() as conn:
             for stmt in _ddl_statements(self.schema):
                 try:
-                    await conn.execute(stmt)
+                    result = await postgres_ddl(conn, stmt)
+                    # execute reports ordinary errors in the tuple; raise so readiness stays false.
+                    if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
+                        error = result[1]
+                        raise error if isinstance(error, Exception) else RuntimeError(str(error))
                 except Exception as exc:
                     if "already exists" in str(exc).lower():
                         self.logger.debug("infographic_recipes DDL race tolerated: %s", exc)
@@ -193,7 +198,8 @@ class PgRecipeStore(AbstractRecipeStore):
             # pre-serializing here double-encodes the payload into a jsonb
             # *string scalar* (verified live: a subsequent `jsonb_set` on such
             # a row fails with "cannot set path in scalar").
-            await conn.execute(
+            result = await postgres_execute(
+                conn,
                 _insert_sql(self.schema),
                 recipe.name,
                 owner,
@@ -202,6 +208,9 @@ class PgRecipeStore(AbstractRecipeStore):
                 recipe.description,
                 recipe.model_dump(mode="json"),
             )
+            # execute reports ordinary errors in the tuple; a failed write must not look like a success.
+            if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
+                raise RuntimeError(f"Saving recipe {recipe.name!r} failed: {result[1]}")
 
     async def get(self, name: str, owner: Optional[str] = None) -> InfographicRecipe:
         """Load a recipe by name (and owner scope).

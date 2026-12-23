@@ -10,6 +10,7 @@ from typing import Any, AsyncIterator
 
 from asyncdb import AsyncDB
 from parrot.conf import CREW_DEFINITION_PG_DSN
+from parrot.interfaces.database import postgres_ddl
 from pydantic import BaseModel
 
 from .definition_codec import crew_definition_from_dict, crew_definition_to_document
@@ -105,9 +106,9 @@ _LIST_ALL_ROWS_SQL = f"SELECT {_ROW_COLUMNS} FROM {TABLE} ORDER BY tenant, name"
 _LIST_TENANT_ROWS_SQL = f"SELECT {_ROW_COLUMNS} FROM {TABLE} WHERE tenant = $1 ORDER BY name"
 
 
-async def _execute(conn: Any, statement: str, *args: Any) -> None:
-    """Execute a statement and raise errors returned as adapter values."""
-    result = await conn.execute(statement, *args)
+async def _execute(conn: Any, statement: str) -> None:
+    """Execute idempotent DDL and raise errors returned as adapter values."""
+    result = await postgres_ddl(conn, statement)
     if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
         error = result[1]
         raise error if isinstance(error, Exception) else RuntimeError(str(error))

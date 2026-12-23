@@ -29,6 +29,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
+from parrot.interfaces.database import driver_query
+
 if TYPE_CHECKING:
     from .contracts import DatasetSpatialProfile, SpatialFilterSpec
 
@@ -604,7 +606,7 @@ class SpatialCompiler:
 
             # Run COUNT(*) first if we have a count query (for true total_count)
             if compiled.count_sql:
-                count_result, count_errors = await conn.query(compiled.count_sql)
+                count_result, count_errors = await driver_query(conn, source.driver, compiled.count_sql)
                 if count_errors:
                     logger.warning(
                         "SpatialCompiler: count query failed for '%s': %s — "
@@ -616,7 +618,7 @@ class SpatialCompiler:
                     if isinstance(count_result, _pd.DataFrame) and not count_result.empty:
                         true_count = int(count_result.iloc[0]["__count__"])
 
-            result, errors = await conn.query(compiled.sql)
+            result, errors = await driver_query(conn, source.driver, compiled.sql)
 
             if errors:
                 raise RuntimeError(

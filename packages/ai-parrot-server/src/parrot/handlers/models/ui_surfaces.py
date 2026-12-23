@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 from asyncdb import AsyncDB
 from parrot.conf import default_dsn
+from parrot.interfaces.database import postgres_ddl
 from parrot.outputs.a2ui.linked import has_data_sources
 from pydantic import BaseModel, Field
 
@@ -435,9 +436,9 @@ def _require_uuid(value: Any) -> uuid.UUID:
     return parsed
 
 
-async def _exec(conn: Any, sql: str, *args: Any) -> None:
+async def _exec(conn: Any, sql: str) -> None:
     """``conn.execute`` that raises on error instead of returning it."""
-    result = await conn.execute(sql, *args)
+    result = await postgres_ddl(conn, sql)
     if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
         error = result[1]
         raise error if isinstance(error, Exception) else RuntimeError(str(error))

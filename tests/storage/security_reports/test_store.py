@@ -91,6 +91,7 @@ class TestSaveReportUnit:
         fm.create_file = AsyncMock(return_value=True)
 
         mock_conn = AsyncMock()
+        mock_conn.get_connection = None
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=None)
         mock_conn.execute = AsyncMock(return_value=None)
@@ -120,6 +121,7 @@ class TestSaveReportUnit:
         fm.create_file = AsyncMock(return_value=True)
 
         mock_conn = AsyncMock()
+        mock_conn.get_connection = None
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=None)
         mock_conn.execute = AsyncMock(return_value=None)
@@ -143,6 +145,7 @@ class TestSaveReportUnit:
         fm.upload_file = AsyncMock(return_value=MagicMock())
 
         mock_conn = AsyncMock()
+        mock_conn.get_connection = None
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=None)
         mock_conn.execute = AsyncMock(return_value=None)
@@ -164,9 +167,10 @@ class TestQueryNoImplicitSince:
         """query(ReportFilter()) must NOT add a since clause."""
         fm = MagicMock()
         mock_conn = AsyncMock()
+        mock_conn.get_connection = None
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=None)
-        mock_conn.fetch = AsyncMock(return_value=[])
+        mock_conn.fetch_all = AsyncMock(return_value=[])
 
         with patch("parrot.storage.security_reports.store.AsyncDB", create=True) as mock_db_cls:
             mock_db = MagicMock()
@@ -177,7 +181,7 @@ class TestQueryNoImplicitSince:
             await store.query(ReportFilter(limit=10))
 
         # The SQL passed to fetch must NOT contain a WHERE clause with produced_at
-        call_args = mock_conn.fetch.call_args
+        call_args = mock_conn.fetch_all.call_args
         sql = call_args.args[0] if call_args.args else ""
         # No implicit time filter — the WHERE clause should be empty or absent
         # (if clauses is empty, "where" is "")
@@ -191,6 +195,7 @@ class TestBootstrapSchema:
         """bootstrap_schema() executes the schema.sql DDL."""
         fm = MagicMock()
         mock_conn = AsyncMock()
+        mock_conn.get_connection = None
         mock_conn.__aenter__ = AsyncMock(return_value=mock_conn)
         mock_conn.__aexit__ = AsyncMock(return_value=None)
         mock_conn.execute = AsyncMock(return_value=None)

@@ -5,16 +5,169 @@ Supports PostgreSQL (pg) and BigQuery with driver-aware SQL generation,
 prepared statement caching, and object serialization (datamodel / pydantic).
 """
 from __future__ import annotations
+import asyncio
 import warnings
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 from asyncdb import AsyncDB  # asyncdb[default] is in core deps
+from asyncpg.exceptions import (
+    DuplicateTableError,
+    ForeignKeyViolationError,
+    InvalidSQLStatementNameError,
+    NotNullViolationError,
+    PostgresError,
+    PostgresSyntaxError,
+    QueryCanceledError,
+    UndefinedColumnError,
+    UndefinedTableError,
+    UniqueViolationError,
+)
 from navconfig.logging import logging
 from parrot._imports import lazy_import  # noqa: F401 — available for lazy querysource/bigquery imports
 
 
 logger = logging.getLogger("DBInterface")
+
+_PG_DRIVERS = frozenset({"pg", "postgres", "postgresql"})
+
+
+def _postgres_native_connection(conn: Any) -> Any | None:
+    """Return the native connection owned by an acquired asyncdb pg wrapper."""
+    get_connection = getattr(conn, "get_connection", None)
+    return get_connection() if callable(get_connection) else None
+
+
+async def _postgres_output(conn: Any, result: Any, error: Any) -> Any:
+    """Serialize a native result with the acquired wrapper's configured format.
+
+    asyncdb keeps the formatter chosen by ``output_format()`` in ``_serializer`` (``output`` when the
+    format is native), so both are honoured.
+    """
+    serializer = getattr(conn, "__dict__", {}).get("_serializer") or getattr(conn, "output", None)
+    if callable(serializer):
+        return await serializer(result, error)
+    return [result, error]
+
+
+async def postgres_execute(conn: Any, sentence: str, *args: Any, **kwargs: Any) -> Any:
+    """Execute on an acquired pg connection without suppressing cancellation signals.
+
+    The installed asyncdb pg wrapper returns from ``finally`` and can therefore
+    suppress task cancellation, PostgreSQL ``QueryCanceledError`` and integrity
+    violations.  Its native asyncpg connection does not.  Running on that same
+    connection keeps the active transaction and registered codecs, while routing
+    the result back through the wrapper's formatter preserves the result shape.
+
+    Fakes and non-pg-compatible wrappers without ``get_connection`` retain the
+    existing ``conn.execute`` path.
+
+    Args:
+        conn: Acquired asyncdb connection wrapper.
+        sentence: SQL statement.
+        *args: Positional statement parameters.
+        **kwargs: Extra arguments for the driver, such as ``timeout``.
+
+    Returns:
+        The ``[result, error]`` pair (or formatted result) the wrapper would return.  Integrity
+        violations are reported in ``error`` as the asyncpg exception.
+
+    Raises:
+        QueryCanceledError: PostgreSQL cancelled the statement.
+        asyncio.TimeoutError: The client-side ``timeout`` expired.
+    """
+    native = _postgres_native_connection(conn)
+    if native is None:
+        return await conn.execute(sentence, *args, **kwargs)
+
+    try:
+        result = await native.execute(sentence, *args, **kwargs)
+    except (QueryCanceledError, asyncio.TimeoutError):
+        raise
+    except (UniqueViolationError, ForeignKeyViolationError, NotNullViolationError) as exc:
+        logger.warning("AsyncPg: %s", exc)
+        return await _postgres_output(conn, None, exc)
+    except (InvalidSQLStatementNameError, PostgresSyntaxError, UndefinedColumnError, UndefinedTableError) as exc:
+        return await _postgres_output(conn, None, exc)
+    except DuplicateTableError as exc:
+        return await _postgres_output(conn, None, f"Duplicated table: {exc}")
+    except PostgresError as exc:
+        return await _postgres_output(conn, None, f"Postgres Error: {exc}")
+    except Exception as exc:
+        return await _postgres_output(conn, None, f"Error on Execute: {exc}")
+    return await _postgres_output(conn, result, None)
+
+
+async def postgres_ddl(conn: Any, sentence: str) -> Any:
+    """Run idempotent DDL outside a transaction, tolerating the concurrent-creation race.
+
+    Two workers running ``CREATE ... IF NOT EXISTS`` at once can make the loser fail with a unique
+    violation on a system catalog.  The winner has committed by then, so one retry is a no-op.
+
+    Args:
+        conn: Acquired asyncdb connection wrapper.
+        sentence: Idempotent DDL statement.
+
+    Returns:
+        The result of ``postgres_execute``.
+    """
+    outcome = await postgres_execute(conn, sentence)
+    if isinstance(outcome, (list, tuple)) and len(outcome) == 2 and isinstance(outcome[1], UniqueViolationError):
+        outcome = await postgres_execute(conn, sentence)
+    return outcome
+
+
+async def driver_query(conn: Any, driver: str, sentence: Any, *args: Any, **kwargs: Any) -> Any:
+    """Query through ``postgres_query`` for pg drivers and ``conn.query`` for every other driver.
+
+    Args:
+        conn: Acquired asyncdb connection wrapper.
+        driver: asyncdb driver name of ``conn``.
+        sentence: Statement to run.
+        *args: Positional statement parameters.
+        **kwargs: Extra arguments for the driver.
+
+    Returns:
+        The ``[result, error]`` pair (or formatted result) of the query.
+    """
+    if driver in _PG_DRIVERS:
+        return await postgres_query(conn, sentence, *args, **kwargs)
+    return await conn.query(sentence, *args, **kwargs)
+
+
+async def postgres_query(conn: Any, sentence: str, *args: Any, **kwargs: Any) -> Any:
+    """Query on an acquired pg connection without suppressing cancellation signals.
+
+    Args:
+        conn: Acquired asyncdb connection wrapper.
+        sentence: SQL statement.
+        *args: Positional statement parameters.
+        **kwargs: Extra arguments for the driver, such as ``timeout``.
+
+    Returns:
+        The ``[result, error]`` pair (or formatted result) the wrapper would return.
+
+    Raises:
+        QueryCanceledError: PostgreSQL cancelled the statement.
+        asyncio.TimeoutError: The client-side ``timeout`` expired.
+    """
+    native = _postgres_native_connection(conn)
+    if native is None:
+        return await conn.query(sentence, *args, **kwargs)
+
+    try:
+        result = await native.fetch(sentence, *args, **kwargs)
+    except (QueryCanceledError, asyncio.TimeoutError):
+        raise
+    except RuntimeError as exc:
+        return await _postgres_output(conn, None, f"Query Error: {exc}")
+    except (InvalidSQLStatementNameError, PostgresSyntaxError, UndefinedColumnError, UndefinedTableError) as exc:
+        return await _postgres_output(conn, None, f"Sentence Error: {exc}")
+    except PostgresError as exc:
+        return await _postgres_output(conn, None, f"Postgres Error: {exc}")
+    except Exception as exc:
+        return await _postgres_output(conn, None, f"Error on Query: {exc}")
+    return await _postgres_output(conn, result, None)
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +324,10 @@ class DBInterface:
         """
         db = self.get_driver(driver, dsn=dsn)
         async with await db.connection() as conn:  # pylint: disable=E1101
-            result = await conn.execute(sentence, *args, **kwargs)
+            if driver == "pg":
+                result = await postgres_execute(conn, sentence, *args, **kwargs)
+            else:
+                result = await conn.execute(sentence, *args, **kwargs)
             return result
 
     # -----------------------------------------------------------------
@@ -315,7 +471,15 @@ class DBInterface:
         logger.debug("insert: %s  values=%s", sql, values)
 
         try:
-            return await self.execute(sql, *values, driver=driver, dsn=dsn)
+            outcome = await self.execute(sql, *values, driver=driver, dsn=dsn)
+            if (
+                isinstance(outcome, (list, tuple))
+                and len(outcome) == 2
+                and isinstance(outcome[1], UniqueViolationError)
+            ):
+                logger.warning("Insert skipped – record already exists in %s.%s: %s", schema, table, outcome[1])
+                return None
+            return outcome
         except Exception as exc:
             exc_str = str(exc).lower()
             if "unique" in exc_str or "duplicate" in exc_str or "already exists" in exc_str:

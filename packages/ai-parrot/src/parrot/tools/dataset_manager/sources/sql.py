@@ -15,7 +15,7 @@ import pandas as pd
 from asyncdb import AsyncDB  # asyncdb[default] is in core deps
 from parrot._imports import lazy_import
 
-from parrot.interfaces.database import get_default_credentials
+from parrot.interfaces.database import driver_query, get_default_credentials
 from .base import DataSource
 from .table import _normalize_driver, _resolve_credentials
 
@@ -213,7 +213,7 @@ class SQLQuerySource(DataSource):
                 db = AsyncDB(self.driver, params=credentials)
             async with await db.connection() as conn:
                 conn.output_format('pandas')
-                result, errors = await conn.query(final_sql)
+                result, errors = await driver_query(conn, self.driver, final_sql)
 
             if errors:
                 raise RuntimeError(f"SQLQuerySource query failed: {errors}")
