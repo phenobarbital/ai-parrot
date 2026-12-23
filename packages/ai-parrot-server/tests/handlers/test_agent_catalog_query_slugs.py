@@ -616,9 +616,7 @@ async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
         assert "total 7" in str(await tool._execute(run))
 
         # In-process namespaces cannot be revoked, so the frame is never bound there.
-        inline = PythonPandasTool(
-            dataset_manager=manager, execution_mode="inprocess", **_temp_repl_dirs(monkeypatch)
-        )
+        inline = PythonPandasTool(dataset_manager=manager, execution_mode="inprocess", **_temp_repl_dirs(monkeypatch))
         assert "gone" in str(await inline._execute(run))
 
         state["permitted"] = False
