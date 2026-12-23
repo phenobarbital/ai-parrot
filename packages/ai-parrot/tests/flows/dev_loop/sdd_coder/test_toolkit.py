@@ -1636,14 +1636,15 @@ async def test_condense_pre_execute_rejects_malformed_scope(condense_env) -> Non
     ["ghp_" + "A1b2" * 9, "sk-ant-api03-" + "x9" * 30, "nvapi-" + "Zz9" * 12],
 )
 def test_bare_provider_tokens_never_reach_the_provider(token: str) -> None:
-    with pytest.raises(engine_module._UtilityFallback) as error:
-        engine_module._screen_utility_log(f"1 failed\nremote rejected {token}\n")
-    assert error.value.reason == "unsafe_input"
+    screened = engine_module._screen_utility_log(f"1 failed\nremote rejected {token}\n")
+
+    assert token not in screened
+    assert "[REDACTED]" in screened
 
 
 @pytest.mark.parametrize("backend", ["nova", "google-compat", "zai"])
 async def test_utility_client_makes_one_transport_attempt(monkeypatch, backend: str) -> None:
-    import httpx
+    import httpx  # noqa: TID251 -- intercepts the SDK transport to count attempts; sends nothing
     import openai._base_client as openai_transport
     from parrot import conf
 

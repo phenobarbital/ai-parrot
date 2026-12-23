@@ -197,7 +197,7 @@ from parrot.observability.cost.calculator import CostCalculator
 from parrot.observability.recorders.spec_usage import SPEC_USAGE_SUBDIR, SpecUsageRecorder, read_spec_usage
 from parrot.observability.recorders.subscriber import UsageRecordingSubscriber
 from parrot.security.prompt_injection import PromptInjectionDetector, ThreatLevel
-from parrot.security.redaction import redact_text
+from parrot.security.redaction import PROVIDER_TOKEN_RE, redact_text
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     ModelKey,
@@ -653,11 +653,6 @@ _UTILITY_PRICING_PROVIDERS = {"nova": "aws.bedrock", "nvidia": "nvidia", "google
 _UTILITY_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]")
 _UTILITY_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
 _UTILITY_URL_CREDENTIALS_RE = re.compile(r"://[^/\s:@]{0,256}:[^/\s@]{1,256}@")
-#: Bare provider tokens the shared redactor does not recognise without a `NAME=` label.
-_UTILITY_BARE_TOKEN_RE = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}"
-    r"|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|nvapi-[A-Za-z0-9_-]{20,})"
-)
 _UTILITY_SECTION_RE = re.compile(r"^(Result|Failures|Evidence):[ \t]*$", re.MULTILINE)
 _UTILITY_TEST_ID_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+/)*test_[A-Za-z0-9_.-]+\.py" r"(?:::[A-Za-z0-9_.\[\]-]+)+(?![A-Za-z0-9_.-])"
@@ -758,7 +753,6 @@ def _screen_utility_log(raw: str) -> str:
         or _UTILITY_CONTROL_CHARS_RE.search(text)
         or _UTILITY_PRIVATE_KEY_RE.search(text)
         or _UTILITY_URL_CREDENTIALS_RE.search(text)
-        or _UTILITY_BARE_TOKEN_RE.search(text)
         or any(t["level"] == ThreatLevel.CRITICAL for t in PromptInjectionDetector().detect_threats(text))
     ):
         raise _UtilityFallback("unsafe_input")
@@ -827,7 +821,7 @@ def _validate_utility_output(text: str, source: _ValidationLogInput) -> str:
     if (
         _UTILITY_PRIVATE_KEY_RE.search(checked)
         or _UTILITY_URL_CREDENTIALS_RE.search(checked)
-        or _UTILITY_BARE_TOKEN_RE.search(checked)
+        or PROVIDER_TOKEN_RE.search(checked)
         or _UTILITY_UNSAFE_OUTPUT_RE.search(checked)
         or any(
             threat["level"] in (ThreatLevel.HIGH, ThreatLevel.CRITICAL)
@@ -5415,7 +5409,21 @@ class SddCoderEngine:
                 # Bounded: only recent attempts are ever reviewed, so drop the oldest entry.
                 self._review_checks.pop(next(iter(self._review_checks)))
             self._review_checks[self._attempt_uid_for(task.task_id, branch)] = (review_execution_id, passed_check_ids)
-        return TaskResult(task_id=task.task_id, outcome="merged", branch=branch, worktree_path=path, lint=lint_report)
+        # A declared file with no diff may be a delivery gap (a salvage or a read-only seat path); the
+        # reviewer decides, because a task can also declare a file that needed no change.
+        untouched = [p for p in expected if p not in changed] if changed else []
+        return TaskResult(
+            task_id=task.task_id,
+            outcome="merged",
+            branch=branch,
+            worktree_path=path,
+            lint=lint_report,
+            diagnostics=(
+                f"declared_files_unchanged: {', '.join(untouched)}; confirm the task needed no change there"
+                if untouched
+                else ""
+            ),
+        )
 
     @staticmethod
     def _parse_worker_id(key: str) -> Tuple[str, int, str]:

@@ -185,3 +185,28 @@ class TestScrubSeamInAbstractTool:
         result = await tool.execute()
         assert "my_secret_token" not in str(result.result)
         assert "plain" in str(result.result)
+
+
+# Built from parts so secret scanners do not flag the fixtures.
+_BARE_TOKENS = [
+    prefix + "A1b2C3d4" * 5
+    for prefix in ("ghp_", "github_pat_", "sk-ant-", "sk-proj-", "xoxb-", "AIza", "nvapi-")
+]
+
+
+@pytest.mark.parametrize("token", _BARE_TOKENS)
+def test_bare_provider_token_is_redacted_without_a_label(scrubber, token):
+    from parrot.security.redaction import redact_text
+
+    text = f"request failed for {token} while calling the API"
+
+    assert token not in redact_text(text)
+    assert token not in scrubber.scrub(text)
+
+
+def test_hyphenated_words_are_not_mistaken_for_provider_tokens():
+    from parrot.security.redaction import redact_text
+
+    text = "see task-6784-condensation-execution-and-risk-assessment-notes"
+
+    assert redact_text(text) == text

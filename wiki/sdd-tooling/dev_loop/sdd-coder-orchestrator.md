@@ -200,7 +200,7 @@ a paid retry after a failed call cannot be assumed cost-neutral.
 |---|---|
 | `log_unavailable` | The validation is unfinished, has no registered log, or fails the hash check. |
 | `log_too_small` / `log_too_large` | The log is under 8,000 or over 64,000 characters. |
-| `unsafe_input` | Blank text, control characters, key material, URL credentials, bare provider tokens or a critical injection match. Refused before provider access. |
+| `unsafe_input` | Blank text, control characters, key material, URL credentials or a critical injection match. Refused before provider access. |
 | `unavailable` | No free, healthy, exact cheap MCP seat was admitted. |
 | `budget_unverified` | No comparable baseline, an unpriced backend, or an exhausted allowance. |
 | `timeout` | The 30-second deadline passed. |
@@ -216,7 +216,7 @@ persistence fails, the tool surfaces `evidence_persistence_failed`, and the work
 
 The worker never reads the log for the model and never resends it. The engine reads the registered log itself.
 
-- **Before the call**, the engine applies `redact_text` from `parrot.security.redaction`. It then refuses blank text,
+- **Before the call**, the engine applies `redact_text` from `parrot.security.redaction`, which also masks bare provider tokens. It then refuses blank text,
   control characters, private-key blocks, URL credentials, bare provider tokens and critical prompt-injection
   matches. The refusal reason is `unsafe_input`. The log is framed as inert data between `VALIDATION_LOG` markers.
 - **After the call**, the output is refused as `invalid_output` when it contains key material, URL credentials or
