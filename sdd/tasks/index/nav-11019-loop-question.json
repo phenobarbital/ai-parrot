@@ -198,7 +198,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -209,8 +209,9 @@
       "parallelism_notes": "uses find_count_field from TASK-6791 (core/resolution.py); edits services/validators.py after TASK-6795",
       "assigned_to": null,
       "started_at": "2026-12-23T04:15:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6796-loop-schema-checks.md"
+      "completed_at": "2026-12-23T04:33:31+00:00",
+      "file": "sdd/tasks/completed/TASK-6796-loop-schema-checks.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6797",

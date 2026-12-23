@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6791, TASK-6795
@@ -209,4 +209,10 @@ A root rule that points into a Loop is already refused as an unknown field. Keep
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented: `_field_rule_errors` and `_cycle_errors` extracted in their own commit (with the current messages pinned by a test written first), then `_validate_repeat_rules`, the cycle search over Loop children, and the refusal of a Loop inside a plain ARRAY.
+
+- Validation: `test_rule_validation.py`, `test_validator_trace_form.py`, `test_edit_toolkit_rules.py` passed. Lint pass clean.
+- Seen failing first: 13 of the new cases.
+- Addition to the blueprint: conditions in `groups` of a child are checked too. `validate_rules` only reads the flat list, so a grouped condition into another Loop would have passed (AC9). Root fields keep today's behaviour.
+- A driver inside a root GROUP counts as a root field (its answer is a root key); "not a root field" means inside a repeated entry.
+- Open product point: a child's `post_depends` (show/hide/require) on a field outside its entry is accepted and silently has no effect.
