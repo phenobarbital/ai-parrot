@@ -13,6 +13,7 @@ and filled in by TASK-3121 — the signatures below are final.
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import hashlib
 import json
@@ -20,6 +21,7 @@ import logging
 import os
 import posixpath
 import re
+import stat
 import time
 import typing
 import uuid
@@ -37,10 +39,12 @@ from typing import (
     List,
     Literal,
     Optional,
+    Sequence,
     Set,
     Tuple,
 )
 
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 if TYPE_CHECKING:
@@ -53,6 +57,8 @@ from parrot.knowledge.wiki.ledger.coder_feedback import (
     CoderFeedbackStore,
     UtilityCandidate,
     UtilityCandidateError,
+    UtilityCallError,
+    UtilityReservation,
 )
 from parrot.knowledge.wiki.ledger.coder_reviews import (
     CoderReview,
@@ -180,8 +186,11 @@ from parrot.flows.dev_loop.sdd_coder.telemetry import (
 from parrot.core.events.lifecycle import EventRegistry, get_global_registry
 from parrot.observability.attribution import UsageAttribution
 from parrot.observability.context import usage_attribution
+from parrot.observability.cost.calculator import CostCalculator
 from parrot.observability.recorders.spec_usage import SPEC_USAGE_SUBDIR, SpecUsageRecorder, read_spec_usage
 from parrot.observability.recorders.subscriber import UsageRecordingSubscriber
+from parrot.security.prompt_injection import PromptInjectionDetector, ThreatLevel
+from parrot.security.redaction import redact_text
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
     ModelKey,
@@ -619,6 +628,205 @@ class _Resume:
     attempts: Tuple[AttemptRecord, ...]
     tried: FrozenSet[str]
     escalated_from: str
+
+
+# FEAT-1048 M2: bounds of the one closed utility operation (spec §3, §8).
+_UTILITY_MIN_LOG_CHARS = 8_000
+_UTILITY_MAX_LOG_CHARS = 64_000
+_UTILITY_MAX_OUTPUT_TOKENS = 1_500
+#: Upper bound for the request framing the provider adds around the system and user text.
+_UTILITY_REQUEST_MARGIN_TOKENS = 1_024
+_UTILITY_READ_CHUNK_BYTES = 65_536
+_UTILITY_MAX_BASELINE_BYTES = 1_048_576
+#: Engine-owned measurements live at `<durable root>/utility-baselines/<feature_id>.json`.
+_UTILITY_BASELINE_DIR = "utility-baselines"
+_UTILITY_FEATURE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+#: Seat backend -> pricing table. A backend absent here cannot be priced, so it is never paid for.
+_UTILITY_PRICING_PROVIDERS = {"nova": "aws.bedrock", "nvidia": "nvidia", "google-compat": "google", "zai": "zai"}
+_UTILITY_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]")
+_UTILITY_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
+_UTILITY_URL_CREDENTIALS_RE = re.compile(r"://[^/\s:@]{0,256}:[^/\s@]{1,256}@")
+
+
+class _UtilityFallback(Exception):
+    """A scoped condensation skip: `reason` is the terminal fallback code; no provider call may follow."""
+
+    def __init__(self, reason: str) -> None:
+        """Bind the bounded reason code. No log content is ever carried."""
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class _ValidationLogInput:
+    """A bounded, redacted and screened validation log with its authoritative exit status."""
+
+    text: str
+    exit_code: Optional[int]
+    outcome: Optional[str]
+
+
+class _UtilityUsageRow(BaseModel):
+    """Measured token categories of one provider/model; `None` marks an incomplete measurement.
+
+    For ``anthropic`` rows `input_tokens` is the uncached input as that API reports it; every other
+    provider reports an input that already includes cache reads.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["worker", "coder_subagent"]
+    provider: str = Field(min_length=1, max_length=80)
+    model: str = Field(min_length=1, max_length=160)
+    input_tokens: Optional[int] = Field(default=None, ge=0)
+    output_tokens: Optional[int] = Field(default=None, ge=0)
+    cache_read_tokens: Optional[int] = Field(default=None, ge=0)
+    cache_creation_tokens: Optional[int] = Field(default=None, ge=0)
+
+
+class _UtilityBaseline(BaseModel):
+    """Measured usage that funds paid condensation for one feature.
+
+    `baseline` is the local worker usage that delegation avoids, `overhead` the worst-case worker usage
+    of delegating one action and `fallback` the full local work when the call fails. Only ``worker`` rows
+    count. Stored costs are not accepted: every row is repriced.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal[1]
+    feature: str
+    comparable: bool = Field(strict=True)
+    baseline: List[_UtilityUsageRow]
+    overhead: List[_UtilityUsageRow]
+    fallback: List[_UtilityUsageRow]
+
+
+def _read_utility_log(path: Path, expected_sha256: str) -> str:
+    """Decode a registered log incrementally, never holding more than the accepted size plus one chunk.
+
+    Raises:
+        _UtilityFallback: ``log_unavailable``, ``log_too_small``, ``log_too_large`` or ``unsafe_input``.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    digest = hashlib.sha256()
+    parts: List[str] = []
+    count = 0
+    try:
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise _UtilityFallback("log_unavailable")
+            while True:
+                chunk = handle.read(_UTILITY_READ_CHUNK_BYTES)
+                digest.update(chunk)
+                piece = decoder.decode(chunk, final=not chunk)
+                count += len(piece)
+                if count > _UTILITY_MAX_LOG_CHARS:
+                    raise _UtilityFallback("log_too_large")
+                parts.append(piece)
+                if not chunk:
+                    break
+    except UnicodeDecodeError:
+        raise _UtilityFallback("unsafe_input") from None
+    except OSError:
+        raise _UtilityFallback("log_unavailable") from None
+    if digest.hexdigest() != expected_sha256:
+        raise _UtilityFallback("log_unavailable")
+    if count < _UTILITY_MIN_LOG_CHARS:
+        raise _UtilityFallback("log_too_small")
+    return "".join(parts)
+
+
+def _screen_utility_log(raw: str) -> str:
+    """Redact an in-bounds log and reject what must not reach a provider.
+
+    Raises:
+        _UtilityFallback: ``unsafe_input`` for blank text, binary control characters, key material,
+            URL credentials or a direct instruction override.
+    """
+    text = redact_text(raw)
+    if (
+        not text.strip()
+        or _UTILITY_CONTROL_CHARS_RE.search(text)
+        or _UTILITY_PRIVATE_KEY_RE.search(text)
+        or _UTILITY_URL_CREDENTIALS_RE.search(text)
+        or any(t["level"] == ThreatLevel.CRITICAL for t in PromptInjectionDetector().detect_threats(text))
+    ):
+        raise _UtilityFallback("unsafe_input")
+    return text
+
+
+def _price_utility_rows(calculator: CostCalculator, rows: Sequence[_UtilityUsageRow]) -> int:
+    """Reprice the worker rows in micro-USD.
+
+    Raises:
+        _UtilityFallback: ``budget_unverified`` without worker rows, or on any missing category or rate.
+    """
+    total = 0
+    worker_rows = [row for row in rows if row.role == "worker"]
+    if not worker_rows:
+        raise _UtilityFallback("budget_unverified")
+    for row in worker_rows:
+        counts = (row.input_tokens, row.output_tokens, row.cache_read_tokens, row.cache_creation_tokens)
+        if any(value is None for value in counts):
+            raise _UtilityFallback("budget_unverified")
+        input_tokens, output_tokens, cache_read, cache_creation = counts
+        if row.provider == "anthropic":
+            input_tokens += cache_read  # the calculator expects cache reads inside the input total
+        elif cache_read > input_tokens:
+            raise _UtilityFallback("budget_unverified")
+        priced = calculator.price_call(
+            provider=row.provider,
+            model=row.model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cache_read,
+            cache_creation_tokens=cache_creation,
+        )
+        if not priced.priced or priced.usd is None:
+            raise _UtilityFallback("budget_unverified")
+        total += round(priced.usd * 1_000_000)
+    return total
+
+
+def _price_utility_exposure(
+    durable_root: Path, feature_id: str, backend: str, model: str, request: str
+) -> Tuple[int, int]:
+    """Return ``(worst-case exposure, measured allowance)`` in micro-USD for one paid attempt.
+
+    The exposure is the request at one token per UTF-8 byte, the capped output, the measured worker
+    overhead and the full local fallback.
+
+    Raises:
+        _UtilityFallback: ``budget_unverified`` whenever a measurement, bound or rate is missing.
+    """
+    provider = _UTILITY_PRICING_PROVIDERS.get(backend)
+    if provider is None or not _UTILITY_FEATURE_ID_RE.match(feature_id):
+        raise _UtilityFallback("budget_unverified")
+    try:
+        with open(durable_root / _UTILITY_BASELINE_DIR / f"{feature_id}.json", "rb") as handle:
+            payload = handle.read(_UTILITY_MAX_BASELINE_BYTES + 1)
+        if len(payload) > _UTILITY_MAX_BASELINE_BYTES:
+            raise _UtilityFallback("budget_unverified")
+        record = _UtilityBaseline.model_validate_json(payload)
+    except (OSError, ValueError):
+        raise _UtilityFallback("budget_unverified") from None
+    if record.feature != feature_id or not record.comparable:
+        raise _UtilityFallback("budget_unverified")
+
+    calculator = CostCalculator()
+    allowance = _price_utility_rows(calculator, record.baseline)
+    local = _price_utility_rows(calculator, record.overhead) + _price_utility_rows(calculator, record.fallback)
+    call = calculator.price_call(
+        provider=provider,
+        model=model,
+        input_tokens=len(request.encode("utf-8")) + _UTILITY_REQUEST_MARGIN_TOKENS,
+        output_tokens=_UTILITY_MAX_OUTPUT_TOKENS,
+    )
+    if not call.priced or call.usd is None:
+        raise _UtilityFallback("budget_unverified")
+    return max(1, round(call.usd * 1_000_000) + local), allowance
 
 
 class SddCoderEngine:
@@ -3716,6 +3924,83 @@ class SddCoderEngine:
             raise CoderFailure(exc.code, str(exc)) from exc
         except (OSError, ValueError) as exc:
             raise CoderFailure("evidence_persistence_failed", "utility candidate ledger is unavailable") from exc
+
+    async def _preflight_validation_log(
+        self, ctx: _FeatureCtx, execution_id: str, bg_handle: str
+    ) -> _ValidationLogInput:
+        """Resolve an owned, finished `coder_run_validation` handle to its bounded, screened log.
+
+        Ownership and registry checks are those of `bg_status`; the only file read is the registered log
+        confined under the durable evidence root. No provider is touched.
+
+        Raises:
+            CoderFailure: the ownership and handle codes of `_require_execution_owns` and `bg_status`.
+            _UtilityFallback: ``log_unavailable``, ``log_too_small``, ``log_too_large`` or ``unsafe_input``.
+        """
+        self._require_execution_owns(ctx, execution_id)
+        if not bg_handle:
+            raise CoderFailure("background_not_found", "no background handle was supplied")
+        status = await self.bg_status(execution_id, bg_handle, tail_bytes=0)
+        registry = self._background_registry
+        if status.source != "background-registry:validation" or status.state != "finished" or status.log_ref is None:
+            raise _UtilityFallback("log_unavailable")
+        try:
+            path, _size = await asyncio.to_thread(
+                registry._resolve_confined_log_path, registry.store.root / status.log_ref.relative_path, 0
+            )
+        except (OSError, ValueError):
+            raise _UtilityFallback("log_unavailable") from None
+        raw = await asyncio.to_thread(_read_utility_log, path, status.log_ref.sha256)
+        text = await asyncio.to_thread(_screen_utility_log, raw)
+        return _ValidationLogInput(text=text, exit_code=status.exit_code, outcome=status.outcome)
+
+    async def _reserve_utility_budget(
+        self, ctx: _FeatureCtx, execution_id: str, action_id: str, backend: str, model: str, request: str
+    ) -> None:
+        """Debit one paid attempt's worst-case exposure from the feature's measured savings.
+
+        Call it immediately before the attempt and BEFORE `start_utility_call`: the ledger refuses a
+        reservation for an action that already has a receipt. Spent and outstanding reservations are
+        summed by the ledger, so competing requests cannot reserve the same savings.
+
+        Args:
+            ctx: The resolved feature context that `execution_id` owns.
+            execution_id: The owning execution.
+            action_id: Worker-generated UUID of the action.
+            backend: Exact backend of the selected utility seat.
+            model: Exact model of the selected utility seat.
+            request: The complete system and user text that will be sent.
+
+        Raises:
+            CoderFailure: foreign or unknown execution, or ``evidence_persistence_failed``.
+            _UtilityFallback: ``budget_unverified`` or ``already_started``.
+        """
+        self._require_execution_owns(ctx, execution_id)
+        if self._evidence_store is None:
+            raise _UtilityFallback("budget_unverified")
+        feature_id = self._executions[execution_id].feature_id
+        exposure, allowance = await asyncio.to_thread(
+            _price_utility_exposure, self._evidence_store.root, feature_id, backend, model, request
+        )
+        try:
+            reservation = UtilityReservation(
+                feature=feature_id,
+                execution_id=execution_id,
+                action_id=action_id,
+                exposure_microusd=exposure,
+                allowance_microusd=allowance,
+            )
+            store = await asyncio.to_thread(CoderFeedbackStore.from_root, Path(ctx.worktree))
+            await store.reserve_utility_exposure(reservation)
+        except PydanticValidationError as exc:
+            errors = exc.errors(include_url=False, include_context=False, include_input=False)
+            raise CoderFailure("evidence_invalid", "reservation failed schema validation", errors=errors) from exc
+        except UtilityCallError as exc:
+            if exc.code in ("budget_unverified", "already_started"):
+                raise _UtilityFallback(exc.code) from exc
+            raise CoderFailure(exc.code, str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise CoderFailure("evidence_persistence_failed", "utility call ledger is unavailable") from exc
 
     async def _feedback_for(self, ctx: _FeatureCtx, task: PlannedTask, backend: str, model: str) -> str:
         """Refresh preventive feedback before each dispatch, including retries."""
