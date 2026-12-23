@@ -169,11 +169,11 @@ parrot sdd task graph <wt>/sdd/briefs/<slug>.index.json
 Stage only the generated brief, task files, per-brief index and the returned Jira intent path (if any) in `<wt>`,
 then commit and set the branch's upstream to itself:
 
-On first publication, run `python -m parrot.sdd.jira_auto prepare "$brief" --work-kind hotfix` from the brief
+On first publication, run `parrot sdd jira prepare "$brief" --work-kind hotfix` from the brief
 worktree using the actual brief path. Pass through Jira-source and ledger-source metadata for adoption or group
 references. Capture stdout as a single optional path while leaving diagnostics visible; if it is returned, stage
 exactly that path with the existing artifacts. A configuration error reports the setting but does not prevent
-publication of the source. After a successful push, run `python -m parrot.sdd.jira_auto dispatch --ref
+publication of the source. After a successful push, run `parrot sdd jira dispatch --ref
 "$published_branch"` in the same checkout, then fast-forward it with `git -C <wt> pull --ff-only origin <branch>` because dispatch may push a metadata commit. Report pending/conflict status with that retry command and continue the
 existing handoff. A failed push stops before dispatch. Edits to existing artifacts skip prepare and may drain
 already-published intents after a successful push.
@@ -181,7 +181,7 @@ already-published intents after a successful push.
 ```bash
 # Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
 brief="sdd/briefs/<slug>.brief.md"   # relative to <wt>
-intent="$(cd <wt> && python -m parrot.sdd.jira_auto prepare "$brief" --work-kind hotfix)" || {
+intent="$(cd <wt> && parrot sdd jira prepare "$brief" --work-kind hotfix)" || {
   echo "⚠️  Jira intent preparation failed; preserve source publication and inspect the reported setting."
   intent=""
 }
@@ -192,8 +192,8 @@ fi
 git -C <wt> commit -m "sdd: add brief for <KEY> — <slug>"
 published_branch="<branch>"
 if git -C <wt> push -u origin "$published_branch"; then
-  if ! (cd <wt> && python -m parrot.sdd.jira_auto dispatch --ref "$published_branch"); then
-    echo "⚠️  Jira publication is pending/conflicted. Retry: python -m parrot.sdd.jira_auto dispatch --ref \"$published_branch\""
+  if ! (cd <wt> && parrot sdd jira dispatch --ref "$published_branch"); then
+    echo "⚠️  Jira publication is pending/conflicted. Retry: parrot sdd jira dispatch --ref \"$published_branch\""
   fi
   # dispatch may push a metadata commit to the branch: fast-forward before any later push
   git -C <wt> pull --ff-only origin "$published_branch" || echo "⚠️  Fast-forward failed; run git -C <wt> pull --ff-only origin \"$published_branch\" before the next push."
