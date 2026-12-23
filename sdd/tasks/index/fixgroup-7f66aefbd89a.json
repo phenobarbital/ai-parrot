@@ -116,7 +116,7 @@
       "started_at": null,
       "completed_at": "2026-12-23T16:49:52+00:00",
       "file": "sdd/tasks/completed/TASK-6807-task-graph-lint-finalize-placeholder.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6808",
