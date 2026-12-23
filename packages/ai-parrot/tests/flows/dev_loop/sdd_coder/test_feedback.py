@@ -4,6 +4,8 @@ from pathlib import Path
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
+import uuid
 import warnings
 from unittest.mock import AsyncMock
 
@@ -14,13 +16,21 @@ from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.evidence import EvidenceConflictError
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
 from parrot.flows.dev_loop.sdd_coder.optimization_models import ReviewArtifact
+from parrot.flows.dev_loop.sdd_coder.roster import RosterProbe
 from parrot.flows.dev_loop.sdd_coder.telemetry import AttemptUsageRow, feature_file_name, read_attempt_usage
-from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback, CoderFeedbackStore
+from parrot.knowledge.wiki.ledger.coder_feedback import (
+    UTILITY_CANDIDATE_CATEGORY,
+    CoderFeedback,
+    CoderFeedbackStore,
+    UtilityCandidate,
+    UtilityCandidateError,
+)
 from parrot.knowledge.wiki.ledger.events import LedgerEvent
 from parrot.knowledge.wiki.ledger.coder_reviews import CoderReview, CoderReviewMeasurement, CoderReviewStore
-from parrot.knowledge.wiki.ledger.log import LedgerLog
+from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.store import estimate_tokens
 
+from .conftest import FEATURE_BRANCH, _run_git
 from .test_engine_dispatch import fake_builder_factory
 
 
@@ -1212,3 +1222,353 @@ async def test_record_tools_store_a_valid_payload_through_mcp_adapter(
 
     report = await toolkit._engine.feedback_report("demo", str(worktree))
     assert report.rows[0].reviewed_tasks == 1
+
+# --- Candidate-only rollout and ledger isolation (FEAT-1048 TASK-6780) -----------------------------------------
+
+
+def _uuid(n: int) -> str:
+    """Deterministic canonical UUID so every fixture identity is reproducible."""
+    return str(uuid.UUID(int=n))
+
+
+def _candidate(**overrides: object) -> UtilityCandidate:
+    """Build one valid utility candidate; overrides exercise individual fields."""
+    data: dict[str, object] = dict(
+        feature="demo",
+        execution_id=_uuid(1),
+        action_id=_uuid(2),
+        action="lint_fix",
+        origin="self",
+    )
+    data.update(overrides)
+    return UtilityCandidate.model_validate(data)
+
+
+def _raw_candidate_event(subject: str, fact: str) -> LedgerEvent:
+    """Write a raw candidate-category row, as a corrupt or foreign writer would."""
+    payload = dict(
+        title="raw",
+        category=UTILITY_CANDIDATE_CATEGORY,
+        fact=fact,
+        derived_from=f"execution:{_uuid(1)}",
+        about=["feature:demo"],
+    )
+    return LedgerEvent(kind="insight.recorded", subject=subject, actor="agent:sdd-worker", payload=payload)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"extra": "x"},
+        {"execution_id": "not-a-uuid"},
+        {"execution_id": ""},
+        {"action_id": "12345"},
+        {"action": "Lint Fix"},
+        {"action": "lint fix"},
+        {"action": "1lint"},
+        {"action": ""},
+        {"action": "a" * 49},
+        {"origin": "primary"},
+        {"feature": "../demo"},
+        {"feature": "demo/../x"},
+        {"feature": ""},
+        {"feature": "x" * 121},
+    ],
+)
+def test_utility_candidate_rejects_extras_and_malformed_fields(override: dict) -> None:
+    """Every candidate field is validated; an unknown key or a malformed identifier is refused."""
+    with pytest.raises(ValidationError):
+        _candidate(**override)
+
+
+def test_utility_candidate_accepts_longest_action_and_canonicalizes_uuid_spelling() -> None:
+    """Boundary values are accepted; the UUID spelling never changes identity."""
+    upper = _uuid(1).upper()
+    candidate = _candidate(execution_id=upper, action="a" * 48)
+    assert candidate.execution_id == _uuid(1)
+    assert candidate.subject() == _candidate().subject()
+    assert _candidate(action=" lint_fix ").action == "lint_fix"
+
+
+async def test_candidate_identical_retry_returns_same_receipt_without_new_event(store: CoderFeedbackStore) -> None:
+    """An identical retry replays the first receipt and appends nothing new."""
+    candidate = _candidate()
+    first = await store.record_candidate(candidate)
+    second = await store.record_candidate(_candidate(execution_id=_uuid(1).upper()))
+    assert first.feedback_id == second.feedback_id == candidate.subject()
+    rows = [event for event, _ in store.log.iter_events() if event.payload.get("category") == UTILITY_CANDIDATE_CATEGORY]
+    assert len(rows) == 1
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"action": "run_tests"}, {"origin": "fallback"}, {"feature": "other"}],
+)
+async def test_candidate_reused_action_id_with_other_content_is_a_conflict(
+    store: CoderFeedbackStore, override: dict
+) -> None:
+    """The feature is not part of the key, so a reused action ID with any other content conflicts."""
+    await store.record_candidate(_candidate())
+    with pytest.raises(UtilityCandidateError) as info:
+        await store.record_candidate(_candidate(**override))
+    assert info.value.code == "observation_conflict"
+    assert len(store._read_candidates()) == 1
+
+
+async def test_candidate_first_valid_occurrence_wins_on_replay(store: CoderFeedbackStore) -> None:
+    """A later row with the same subject but other content is ignored by replay."""
+    first = _candidate()
+    await append_durably(store.log, _raw_candidate_event(first.subject(), first.model_dump_json()))
+    later = first.model_copy(update={"action": "run_tests"})
+    await append_durably(store.log, _raw_candidate_event(first.subject(), later.model_dump_json()))
+    assert store._read_candidates() == {first.subject(): first}
+
+
+async def test_corrupt_and_mismatched_candidate_rows_are_skipped_without_leaking_content(
+    store: CoderFeedbackStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Malformed and mismatched rows are dropped; warnings name only the event and never the stored fact."""
+    valid = _candidate()
+    await store.record_candidate(valid)
+    secret = "SECRET-PAYLOAD-7f3a"
+    await append_durably(store.log, _raw_candidate_event("utility-candidate:corrupt", "{not json " + secret))
+    await append_durably(store.log, _raw_candidate_event("utility-candidate:wrong", valid.model_dump_json()))
+    with caplog.at_level(logging.WARNING):
+        records = store._read_candidates()
+    assert list(records.values()) == [valid]
+    assert "invalid utility candidate row" in caplog.text
+    assert "mismatched subject" in caplog.text
+    assert secret not in caplog.text
+    assert valid.model_dump_json() not in caplog.text
+
+
+async def test_candidate_append_failure_is_scoped_and_writes_nothing(
+    store: CoderFeedbackStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed append surfaces as evidence_persistence_failed and leaves no partial row."""
+
+    async def fail(log: LedgerLog, event: LedgerEvent) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.coder_feedback.append_durably", fail)
+    with pytest.raises(UtilityCandidateError) as info:
+        await store.record_candidate(_candidate())
+    assert info.value.code == "evidence_persistence_failed"
+    assert store._read_candidates() == {}
+
+
+async def test_candidate_read_failure_is_never_an_empty_report(
+    store: CoderFeedbackStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable ledger fails both the write and the report; it is not reported as zero candidates."""
+
+    def unreadable(self: CoderFeedbackStore) -> dict:
+        raise OSError("ledger unreadable")
+
+    monkeypatch.setattr(CoderFeedbackStore, "_read_candidates", unreadable)
+    with pytest.raises(UtilityCandidateError) as info:
+        await store.record_candidate(_candidate())
+    assert info.value.code == "evidence_persistence_failed"
+    with pytest.raises(OSError):
+        await CoderReviewStore(store.log).report()
+
+
+async def test_fresh_ledger_reports_missing_candidates_as_empty_lists_not_errors(store: CoderFeedbackStore) -> None:
+    """A readable ledger with no candidates is an honest empty report with the limitation text intact."""
+    report = await CoderReviewStore(store.log).report()
+    assert report.utility_candidates == []
+    assert report.rows == []
+    assert "Only recorded completed reviews are counted" in report.limitation
+
+
+async def test_candidate_frequencies_sort_by_count_then_action_and_count_features(store: CoderFeedbackStore) -> None:
+    """Ordering is by descending frequency, then action name, never by insertion order."""
+    rows = [
+        ("zeta_action", "self", "f3"),
+        ("lint_fix", "self", "f1"),
+        ("lint_fix", "fallback", "f1"),
+        ("run_tests", "self", "f1"),
+        ("lint_fix", "self", "f2"),
+        ("alpha_action", "self", "f3"),
+        ("run_tests", "self", "f2"),
+    ]
+    for n, (action, origin, feature) in enumerate(rows, start=1):
+        await store.record_candidate(
+            _candidate(feature=feature, execution_id=_uuid(100 + n), action_id=_uuid(200 + n), action=action, origin=origin)
+        )
+    report = await CoderReviewStore(store.log).report()
+    observed = [(m.action, m.self_count, m.fallback_count, m.distinct_feature_count) for m in report.utility_candidates]
+    assert observed == [
+        ("lint_fix", 2, 1, 2),
+        ("run_tests", 2, 0, 2),
+        ("alpha_action", 1, 0, 1),
+        ("zeta_action", 1, 0, 1),
+    ]
+
+
+async def test_candidates_leave_review_rows_and_defect_denominators_unchanged(store: CoderFeedbackStore) -> None:
+    """Candidate counts are a separate measure: defects and review rows keep their own denominators."""
+    reviews = CoderReviewStore(store.log)
+    review = CoderReviewMeasurement(
+        task_id="TASK-0001",
+        attempt_uid="a",
+        backend="nova",
+        model="qwen",
+        fix_commits=["b" * 40],
+        review_evidence="review R1 completed",
+        exposure="without_feedback",
+        feedback_tokens=0,
+    )
+    await reviews.record(review)
+    await store.record(feedback())
+    before = (await CoderReviewStore(store.log).report()).rows
+    await store.record_candidate(_candidate())
+    await store.record_candidate(_candidate(action_id=_uuid(3), action="run_tests", origin="fallback"))
+    report = await CoderReviewStore(store.log).report()
+    assert report.rows == before
+    assert report.rows[0].reviewed_tasks == 1 and report.rows[0].correction_commits == 1
+    assert sum(m.self_count + m.fallback_count for m in report.utility_candidates) == 2
+
+
+async def test_candidate_only_rollout_makes_no_provider_calls(
+    git_sandbox_feature: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recording and reporting candidates reaches no provider: any smoke or model call is a failure."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    provider_calls: list[tuple[str, str]] = []
+
+    async def forbidden_smoke(seat: RosterSeat, model: str) -> bool:
+        provider_calls.append((seat.label, model))
+        raise AssertionError("provider access is forbidden in the candidate-only rollout")
+
+    probe = RosterProbe(smoke=forbidden_smoke, which=lambda b: "/usr/bin/" + b, config_getter=lambda k, f=None: "x")
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=probe, worktree_base_path=str(base_path))
+    execution_id = _uuid(50)
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    provider_calls.clear()
+    await engine.record_candidate("demo", str(worktree), execution_id, _uuid(51), "lint_fix", "self")
+    await engine.record_candidate("demo", str(worktree), execution_id, _uuid(52), "run_tests", "fallback")
+    report = await engine.feedback_report("demo", str(worktree))
+    assert provider_calls == []
+    assert [m.action for m in report.utility_candidates] == ["lint_fix", "run_tests"]
+
+
+async def test_two_worktrees_share_one_candidate_ledger_and_reject_foreign_scope(
+    git_sandbox_feature: tuple, noop_probe: object
+) -> None:
+    """Two worktrees of one repository share one ledger; each execution is bound to its own worktree."""
+    worktree_a, branch, base_path, _index = git_sandbox_feature
+    worktree_b = base_path / "second-worktree"
+    await _run_git("worktree", "add", "-b", "feat-second-worktree", str(worktree_b), branch, cwd=worktree_a)
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    exec_a, exec_b = _uuid(60), _uuid(61)
+    await engine.begin_execution("demo", str(worktree_a), exec_a)
+    await engine.begin_execution("demo", str(worktree_b), exec_b)
+
+    first = await engine.record_candidate("demo", str(worktree_a), exec_a, _uuid(62), "lint_fix", "self")
+    await engine.record_candidate("demo", str(worktree_b), exec_b, _uuid(63), "lint_fix", "fallback")
+
+    with pytest.raises(CoderFailure) as foreign:
+        await engine.record_candidate("demo", str(worktree_b), exec_a, _uuid(64), "lint_fix", "self")
+    assert foreign.value.code == "execution_scope_mismatch"
+    with pytest.raises(CoderFailure) as unknown:
+        await engine.record_candidate("demo", str(worktree_a), _uuid(99), _uuid(65), "lint_fix", "self")
+    assert unknown.value.code == "execution_not_found"
+
+    retry = await engine.record_candidate("demo", str(worktree_a), exec_a, _uuid(62), "lint_fix", "self")
+    assert retry.feedback_id == first.feedback_id
+    with pytest.raises(CoderFailure) as conflict:
+        await engine.record_candidate("demo", str(worktree_a), exec_a, _uuid(62), "run_tests", "self")
+    assert conflict.value.code == "observation_conflict"
+
+    for path in (worktree_a, worktree_b):
+        report = await engine.feedback_report("demo", str(path))
+        observed = [(m.action, m.self_count, m.fallback_count) for m in report.utility_candidates]
+        assert observed == [("lint_fix", 1, 1)]
+
+
+async def test_candidate_identity_survives_engine_restart_without_duplicates(
+    git_sandbox_feature: tuple, noop_probe: object
+) -> None:
+    """A restarted engine that resumes the execution replays the identical receipt, not a second row."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    execution_id = _uuid(70)
+    first_engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    await first_engine.begin_execution("demo", str(worktree), execution_id)
+    first = await first_engine.record_candidate("demo", str(worktree), execution_id, _uuid(71), "lint_fix", "self")
+
+    restarted = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    await restarted.begin_execution("demo", str(worktree), execution_id)
+    again = await restarted.record_candidate("demo", str(worktree), execution_id, _uuid(71), "lint_fix", "self")
+    assert again.feedback_id == first.feedback_id
+    report = await restarted.feedback_report("demo", str(worktree))
+    assert [(m.action, m.self_count) for m in report.utility_candidates] == [("lint_fix", 1)]
+
+
+@pytest.mark.parametrize(
+    ("action", "origin"),
+    [("Bad Action", "self"), ("lint_fix", "primary"), ("", "self")],
+)
+async def test_engine_rejects_invalid_candidate_without_echoing_the_value(
+    git_sandbox_feature: tuple, noop_probe: object, action: str, origin: str
+) -> None:
+    """Schema failures are evidence_invalid, and the rejected free text never appears in the error."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = _uuid(80)
+    await engine.begin_execution("demo", str(worktree), execution_id)
+    with pytest.raises(CoderFailure) as info:
+        await engine.record_candidate("demo", str(worktree), execution_id, _uuid(81), action, origin)
+    assert info.value.code == "evidence_invalid"
+    assert info.value.details["errors"]
+    assert info.value.message == "candidate failed schema validation"
+    assert action not in repr(info.value.details) or not action
+    report = await engine.feedback_report("demo", str(worktree))
+    assert report.utility_candidates == []
+
+
+async def test_engine_append_failure_maps_to_evidence_persistence_failed(
+    git_sandbox_feature: tuple, noop_probe: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ledger append failure is a scoped engine failure, not a silent success."""
+    worktree, _branch, base_path, _index = git_sandbox_feature
+    roster = RosterConfig(seats=[RosterSeat(label="h", kind="native")], feedback={"enabled": False})
+    engine = SddCoderEngine(roster=roster, probe=noop_probe, worktree_base_path=str(base_path))
+    execution_id = _uuid(90)
+    await engine.begin_execution("demo", str(worktree), execution_id)
+
+    async def fail(log: LedgerLog, event: LedgerEvent) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.coder_feedback.append_durably", fail)
+    with pytest.raises(CoderFailure) as info:
+        await engine.record_candidate("demo", str(worktree), execution_id, _uuid(91), "lint_fix", "self")
+    assert info.value.code == "evidence_persistence_failed"
+
+
+def _candidate_paragraph(text: str) -> str:
+    """Extract the candidate-recording instruction and collapse wrapping, so variants compare on content."""
+    start = text.index("generate one new worker-owned UUID")
+    end = text.index("or model calls.", start) + len("or model calls.")
+    return " ".join(text[start:end].split())
+
+
+def test_worker_instruction_variants_agree_on_candidate_recording() -> None:
+    """Every packaged sdd-worker variant carries the same candidate-only instruction and call signature."""
+    assets = Path(__file__).parents[4] / "src" / "parrot" / "sdd" / "_assets"
+    variants = {
+        "claude": assets / "claude" / "agents" / "sdd-worker.md",
+        "agents": assets / "agents" / "agents" / "sdd-worker" / "agent.md",
+        "codex": assets / "codex" / "agents" / "sdd-worker.toml",
+    }
+    paragraphs = {}
+    for name, path in variants.items():
+        text = path.read_text(encoding="utf-8")
+        assert 'coder_record_candidate(feature, worktree, execution_id, action_id, action, origin="self")' in text, name
+        paragraphs[name] = _candidate_paragraph(text)
+        assert "makes no provider or model calls." in paragraphs[name], name
+    assert len(set(paragraphs.values())) == 1
