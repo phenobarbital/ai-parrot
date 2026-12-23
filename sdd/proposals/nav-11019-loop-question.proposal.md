@@ -229,6 +229,10 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
   *Resolves claims*: C7
 - [x] **The Array submit defect: separate hotfix or here?** — *Resolved*: Here. It is repaired completely as part of this feature, with no separate hotfix.
   *Resolves claims*: C6
+- [x] **What does the server check in each entry?** — *Resolved*: The same as in the rest of the form: required, type, minimum and maximum, skipping questions hidden in that entry. It rejects a number that does not match the entries, and each error names its entry. Forms that already use Array are listed before the release.
+  *Resolves claims*: C2
+- [x] **How are entries kept apart?** — *Resolved*: Each entry holds its own answers, errors and conditions. Ordinary groups outside a Loop keep working as today.
+  *Resolves claims*: C6
 - [x] **Two additions shown in the mock** — *Resolved*: Approved: a configurable maximum of entries, and Remove also lowers the number when the loop is driven by a number.
   *Resolves claims*: C6
 

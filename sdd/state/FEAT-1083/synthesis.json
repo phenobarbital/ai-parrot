@@ -577,6 +577,20 @@
       ]
     },
     {
+      "question": "What does the server check in each entry?",
+      "user_answer": "The same as in the rest of the form: required, type, minimum and maximum, skipping questions hidden in that entry. It rejects a number that does not match the entries, and each error names its entry. Forms that already use Array are listed before the release.",
+      "resolves": [
+        "C2"
+      ]
+    },
+    {
+      "question": "How are entries kept apart?",
+      "user_answer": "Each entry holds its own answers, errors and conditions. Ordinary groups outside a Loop keep working as today.",
+      "resolves": [
+        "C6"
+      ]
+    },
+    {
       "question": "Two additions shown in the mock",
       "user_answer": "Approved: a configurable maximum of entries, and Remove also lowers the number when the loop is driven by a number.",
       "resolves": [
