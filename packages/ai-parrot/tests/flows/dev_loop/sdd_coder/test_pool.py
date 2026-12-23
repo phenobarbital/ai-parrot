@@ -589,8 +589,11 @@ async def test_is_dispatchable_counts_busy_but_not_suspended_seats(
     assert pool.is_dispatchable(nomodel) is False, "a seat with no model identity can never be admitted"
 
 
-async def test_strong_rotation_advances_on_admission(mock_suspension_store: Mock) -> None:
-    """Repeated planning, standard admissions and gaps in the roster do not skew strong turns."""
+@pytest.mark.parametrize(("execution_id", "order"), [(EXEC_A, ("sol", "sonnet")), (EXEC_B, ("sonnet", "sol"))])
+async def test_strong_rotation_advances_on_admission(
+    mock_suspension_store: Mock, execution_id: str, order: tuple[str, str]
+) -> None:
+    """The execution seeds the strong ring; only admissions advance it, including across resume."""
     seats = [
         RosterSeat(
             label=name,
@@ -609,7 +612,7 @@ async def test_strong_rotation_advances_on_admission(mock_suspension_store: Mock
             ]
         },
     )
-    pool = make_pool(EXEC_A, roster, seats, mock_suspension_store)
+    pool = make_pool(execution_id, roster, seats, mock_suspension_store)
     wave = [TaskRef(id=f"TASK-{i}", status="pending") for i in range(6)]
     allowed = {task.id: {"sonnet", "sol"} for task in wave}
 
@@ -619,7 +622,11 @@ async def test_strong_rotation_advances_on_admission(mock_suspension_store: Mock
         chunks = assigner.assign(tasks, {}, eligible_labels=allowed)
         return [task.seat_label for chunk in chunks for task in chunk.tasks]
 
-    expected = ["sonnet", "sol"] * 3
+    expected = list(order) * 3
+    assigner = pool.assigner()
+    assert assigner is not None
+    standard = assigner.assign(wave[:1], {}, eligible_labels={wave[0].id: {"haiku", "terra", "luna"}})
+    assert standard[0].tasks[0].seat_label == "haiku"
     assert projection(wave) == expected
     for task, winner in zip(wave, expected, strict=True):
         for _ in range(2):
@@ -630,7 +637,7 @@ async def test_strong_rotation_advances_on_admission(mock_suspension_store: Mock
         await pool.release(reservation)
         await pool.release(await pool.admit("standard", ModelKey(backend="native", model="haiku")))
         pool = ExecutionPool(
-            execution_id=EXEC_A,
+            execution_id=execution_id,
             feature_id="FEAT-559",
             worktree_path="/test/path",
             roster=roster,
