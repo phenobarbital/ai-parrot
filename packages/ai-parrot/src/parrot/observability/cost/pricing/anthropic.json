@@ -156,6 +156,12 @@
       "cached_input_per_1m": 0.2,
       "cache_creation_per_1m": 5.0
     },
+    "claude-sonnet-5": {
+      "input_per_1m": 2.0,
+      "output_per_1m": 10.0,
+      "cached_input_per_1m": 0.2,
+      "cache_creation_per_1m": 2.5
+    },
     "claude-sonnet-5-5": {
       "input_per_1m": 2.0,
       "output_per_1m": 10.0,

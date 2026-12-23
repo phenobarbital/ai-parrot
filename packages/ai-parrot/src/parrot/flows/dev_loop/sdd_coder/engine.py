@@ -44,7 +44,6 @@ from typing import (
     Tuple,
 )
 
-from pydantic import BaseModel, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 if TYPE_CHECKING:
@@ -185,6 +184,11 @@ from parrot.flows.dev_loop.sdd_coder.telemetry import (
     build_attempt_row,
     read_attempt_usage,
     resolve_durable_root,
+)
+from parrot.flows.dev_loop.sdd_coder.utility_baseline import (
+    UtilityBaseline,
+    UtilityUsageRow,
+    resolve_utility_baseline_dir,
 )
 from parrot.core.events.lifecycle import EventRegistry, get_global_registry
 from parrot.observability.attribution import UsageAttribution
@@ -643,8 +647,6 @@ _UTILITY_TIMEOUT_SECONDS = 30
 _UTILITY_REQUEST_MARGIN_TOKENS = 1_024
 _UTILITY_READ_CHUNK_BYTES = 65_536
 _UTILITY_MAX_BASELINE_BYTES = 1_048_576
-#: Engine-owned measurements live at `<durable root>/utility-baselines/<feature_id>.json`.
-_UTILITY_BASELINE_DIR = "utility-baselines"
 _UTILITY_FEATURE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 #: Seat backend -> pricing table. A backend absent here cannot be priced, so it is never paid for.
 _UTILITY_PRICING_PROVIDERS = {"nova": "aws.bedrock", "nvidia": "nvidia", "google-compat": "google", "zai": "zai"}
@@ -698,42 +700,6 @@ class _ValidationLogInput:
     text: str
     exit_code: Optional[int]
     outcome: Optional[str]
-
-
-class _UtilityUsageRow(BaseModel):
-    """Measured token categories of one provider/model; `None` marks an incomplete measurement.
-
-    For ``anthropic`` rows `input_tokens` is the uncached input as that API reports it; every other
-    provider reports an input that already includes cache reads.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    role: Literal["worker", "coder_subagent"]
-    provider: str = Field(min_length=1, max_length=80)
-    model: str = Field(min_length=1, max_length=160)
-    input_tokens: Optional[int] = Field(default=None, ge=0)
-    output_tokens: Optional[int] = Field(default=None, ge=0)
-    cache_read_tokens: Optional[int] = Field(default=None, ge=0)
-    cache_creation_tokens: Optional[int] = Field(default=None, ge=0)
-
-
-class _UtilityBaseline(BaseModel):
-    """Measured usage that funds paid condensation for one feature.
-
-    `baseline` is the local worker usage that delegation avoids, `overhead` the worst-case worker usage
-    of delegating one action and `fallback` the full local work when the call fails. Only ``worker`` rows
-    count. Stored costs are not accepted: every row is repriced.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    schema_version: Literal[1]
-    feature: str
-    comparable: bool = Field(strict=True)
-    baseline: List[_UtilityUsageRow]
-    overhead: List[_UtilityUsageRow]
-    fallback: List[_UtilityUsageRow]
 
 
 def _read_utility_log(path: Path, expected_sha256: str) -> str:
@@ -910,7 +876,7 @@ def _create_utility_client(backend: str, model: str) -> Any:
     )
 
 
-def _price_utility_rows(calculator: CostCalculator, rows: Sequence[_UtilityUsageRow]) -> int:
+def _price_utility_rows(calculator: CostCalculator, rows: Sequence[UtilityUsageRow]) -> int:
     """Reprice the worker rows in micro-USD.
 
     Raises:
@@ -944,7 +910,7 @@ def _price_utility_rows(calculator: CostCalculator, rows: Sequence[_UtilityUsage
 
 
 def _price_utility_exposure(
-    durable_root: Path, feature_id: str, backend: str, model: str, request: str
+    baseline_dir: Path, feature_id: str, backend: str, model: str, request: str
 ) -> Tuple[int, int]:
     """Return ``(worst-case exposure, measured allowance)`` in micro-USD for one paid attempt.
 
@@ -958,11 +924,11 @@ def _price_utility_exposure(
     if provider is None or not _UTILITY_FEATURE_ID_RE.match(feature_id):
         raise _UtilityFallback("budget_unverified")
     try:
-        with open(durable_root / _UTILITY_BASELINE_DIR / f"{feature_id}.json", "rb") as handle:
+        with open(baseline_dir / f"{feature_id}.json", "rb") as handle:
             payload = handle.read(_UTILITY_MAX_BASELINE_BYTES + 1)
         if len(payload) > _UTILITY_MAX_BASELINE_BYTES:
             raise _UtilityFallback("budget_unverified")
-        record = _UtilityBaseline.model_validate_json(payload)
+        record = UtilityBaseline.model_validate_json(payload)
     except (OSError, ValueError):
         raise _UtilityFallback("budget_unverified") from None
     if record.feature != feature_id or not record.comparable:
@@ -1169,6 +1135,8 @@ class SddCoderEngine:
         durable_root = self._resolve_durable_root(
             effective_dir, strict=effective_dir is not None or bool(conf.DEV_LOOP_CODER_TELEMETRY)
         )
+        # FEAT-1048: spend allowance, read only from a folder the worker sandbox cannot write.
+        self._utility_baseline_dir: Optional[Path] = resolve_utility_baseline_dir(self._base_path)
         # FEAT-1039: private holds + snapshots of unaccepted attempts, beside (never inside) any worktree.
         self._recovery = RecoveryStore(durable_root)
         # attempt_uid -> what `capture_attempt` needs to inspect that attempt later.
@@ -4133,11 +4101,11 @@ class SddCoderEngine:
             _UtilityFallback: ``budget_unverified`` or ``already_started``.
         """
         self._require_execution_owns(ctx, execution_id)
-        if self._evidence_store is None:
+        if self._utility_baseline_dir is None:
             raise _UtilityFallback("budget_unverified")
         feature_id = self._executions[execution_id].feature_id
         exposure, allowance = await asyncio.to_thread(
-            _price_utility_exposure, self._evidence_store.root, feature_id, backend, model, request
+            _price_utility_exposure, self._utility_baseline_dir, feature_id, backend, model, request
         )
         try:
             reservation = UtilityReservation(
