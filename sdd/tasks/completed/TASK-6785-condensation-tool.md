@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1048 - SDD worker utility seat and candidate recording
 **Spec**: `sdd/specs/sdd-coder-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6775, TASK-6778, TASK-6784
@@ -101,4 +101,16 @@ Read the spec and dependency contracts before editing. Record actual verificatio
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6785
+- Feature: sdd-coder-utility-seat
+- Implementation SHA: 55896fe4dd7e536769e6d258ea48131cfd356679
+- Closed at (UTC): 2026-12-23T13:36:36+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review_notes | Expected tool name added in dcb0757e9f with user approval. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 249s · Tokens: n/a |

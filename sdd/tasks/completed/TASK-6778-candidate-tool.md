@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1048 - SDD worker utility seat and candidate recording
 **Spec**: `sdd/specs/sdd-coder-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6775, TASK-6777
@@ -101,4 +101,16 @@ Read the spec and dependency contracts before editing. Record actual verificatio
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6778
+- Feature: sdd-coder-utility-seat
+- Implementation SHA: 98730b7b04d7b5e117bd923fafb8c1f388a14605
+- Closed at (UTC): 2026-12-23T13:24:59+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review_notes | Attempt 3 carries the adopted attempt-2 diff (gpt-5.6-sol). Attempts 1-2 failed only on the pinned tool list, fixed in f8b97161d0 with user approval. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 3 · Duration: n/a · Tokens: 73522 |

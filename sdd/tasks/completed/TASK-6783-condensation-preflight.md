@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1048 - SDD worker utility seat and candidate recording
 **Spec**: `sdd/specs/sdd-coder-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6777, TASK-6781
@@ -108,4 +108,16 @@ Read the spec and dependency contracts before editing. Record actual verificatio
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6783
+- Feature: sdd-coder-utility-seat
+- Implementation SHA: 807bc5710e5d67601688aa304f8fde030947158d
+- Closed at (UTC): 2026-12-23T01:30:06+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| review_notes | No producer yet for utility-baselines/<feature>.json: paid attempts return budget_unverified |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 211s · Tokens: 185941 total |

@@ -951,6 +951,33 @@ class CoderResolveRecoveryArgs(CoderPrepareNativeArgs):
     resolution: RecoveryResolution
 
 
+class CoderRecordCandidateArgs(CoderPlanArgs):
+    """Record a scoped local worker action."""
+
+    action_id: str
+    action: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    origin: Literal["self", "fallback"]
+
+    @field_validator("action_id")
+    @classmethod
+    def _action_uuid(cls, value: str) -> str:
+        """Normalize the action identifier for replay."""
+        return str(UUID(value))
+
+
+class CoderCondenseValidationArgs(CoderPlanArgs):
+    """Request condensation for a registered validation handle."""
+
+    action_id: str
+    bg_handle: str = Field(min_length=1)
+
+    @field_validator("action_id")
+    @classmethod
+    def _action_uuid(cls, value: str) -> str:
+        """Normalize the action identifier for replay."""
+        return str(UUID(value))
+
+
 class CoderRecordFeedbackArgs(CoderPlanArgs):
     """Record a worker-confirmed correction from a known coder attempt."""
 
