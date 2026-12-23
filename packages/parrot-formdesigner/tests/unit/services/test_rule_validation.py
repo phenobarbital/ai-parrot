@@ -427,9 +427,7 @@ def _show_when(field_id: str) -> DependencyRule:
 
 
 def _loop(field_id: str, *children: FormField, driver: str | None = "n", **kwargs) -> FormField:
-    template = FormField(
-        field_id=f"{field_id}_row", field_type=FieldType.GROUP, label="Row", children=list(children)
-    )
+    template = FormField(field_id=f"{field_id}_row", field_type=FieldType.GROUP, label="Row", children=list(children))
     repeat = RepeatConfig(mode="number", count_field_id=driver) if driver else RepeatConfig()
     return FormField(
         field_id=field_id, field_type=FieldType.ARRAY, label=field_id, item_template=template, repeat=repeat, **kwargs
@@ -463,8 +461,11 @@ def test_check_schema_valid_loop() -> None:
             "Field 'sales': repeat count field 'n' must be of type integer (got 'text')",
         ),
         (
-            [_field("n", FieldType.INTEGER), _loop("other", _field("m", FieldType.INTEGER)),
-             _loop("sales", _field("item"), driver="m")],
+            [
+                _field("n", FieldType.INTEGER),
+                _loop("other", _field("m", FieldType.INTEGER)),
+                _loop("sales", _field("item"), driver="m"),
+            ],
             "Field 'sales': repeat count field 'm' must not be inside a repeated entry",
         ),
         (
@@ -496,22 +497,40 @@ def test_check_schema_driver(fields: list[FormField], message: str) -> None:
             "Field 'x': depends_on condition references field 'late' which is declared at the same position or later",
         ),
         (
-            [_field("x", post_depends=[PostDependency(target="y", effect="show")]),
-             _field("y", post_depends=[PostDependency(target="x", effect="show")])],
+            [
+                _field("x", post_depends=[PostDependency(target="y", effect="show")]),
+                _field("y", post_depends=[PostDependency(target="x", effect="show")]),
+            ],
             [],
             "Circular dependency detected: x -> y -> x",
         ),
         (
-            [_field("x", depends_on=DependencyRule(
-                conditions=[], operations=[DependencyOperation(op="copy", operands=["x"], target="y")])),
-             _field("y")],
+            [
+                _field(
+                    "x",
+                    depends_on=DependencyRule(
+                        conditions=[], operations=[DependencyOperation(op="copy", operands=["x"], target="y")]
+                    ),
+                ),
+                _field("y"),
+            ],
             [],
             "Field 'x': calculations are not supported inside a repeated entry",
         ),
         (
-            [_field("x", post_depends=[PostDependency(target="y", effect="set", operation=DependencyOperation(
-                op="copy", operands=["x"], target="y"))]),
-             _field("y")],
+            [
+                _field(
+                    "x",
+                    post_depends=[
+                        PostDependency(
+                            target="y",
+                            effect="set",
+                            operation=DependencyOperation(op="copy", operands=["x"], target="y"),
+                        )
+                    ],
+                ),
+                _field("y"),
+            ],
             [],
             "Field 'x': calculations are not supported inside a repeated entry",
         ),
@@ -549,7 +568,10 @@ def test_check_schema_root_rule_into_a_loop_is_unknown() -> None:
 
 def test_check_schema_loop_in_plain_array() -> None:
     template = FormField(
-        field_id="outer_row", field_type=FieldType.GROUP, label="Row", children=[_loop("inner", _field("a"), driver=None)]
+        field_id="outer_row",
+        field_type=FieldType.GROUP,
+        label="Row",
+        children=[_loop("inner", _field("a"), driver=None)],
     )
     outer = FormField(field_id="outer", field_type=FieldType.ARRAY, label="Outer", item_template=template)
 
