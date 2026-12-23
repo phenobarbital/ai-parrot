@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1048 - SDD worker utility seat and candidate recording
 **Spec**: `sdd/specs/sdd-coder-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6778
@@ -178,4 +178,16 @@ Read the spec and dependency contracts before editing. Record actual verificatio
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6779
+- Feature: sdd-coder-utility-seat
+- Implementation SHA: aa24adc2b93dcf4e13d4cc0aa661202a89672370
+- Closed at (UTC): 2026-12-23T14:21:05+00:00
+- Fix commits: 4271135c3c76a466ffda97430523cdf41ad1870b
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_notes | Host-applied .claude/agents/sdd-worker.md in 1319fef62d (copied by the user), cmp parity verified, 255 contract tests passed. |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 3 · Duration: 909s · Tokens: n/a |
