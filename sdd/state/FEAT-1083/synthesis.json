@@ -402,8 +402,8 @@
         "if_not_built": "repetitions stay inside one JSON value"
       },
       {
-        "item": "Loop sheet in the XLSX export (fieldsync)",
-        "role": "one row per entry with the submission columns repeated",
+        "item": "Loop rows in the CSV and XLSX exports (fieldsync)",
+        "role": "one row per entry in the same table, with an entry number column per Loop",
         "if_not_built": "reports show JSON in a cell"
       }
     ]
@@ -448,7 +448,7 @@
     },
     {
       "id": "C5",
-      "statement": "Exports need a new sheet; a loop would be JSON in one cell today",
+      "statement": "Exports must write one row per entry; a loop would be JSON in one cell today",
       "evidence": [
         "F008"
       ],
@@ -497,17 +497,6 @@
   "truncated": false,
   "unknowns": [
     {
-      "question": "CSV has no sheets: what does a CSV export contain for a form with a Loop?",
-      "owner": "Juan",
-      "resolves": [
-        "C5"
-      ],
-      "plausible_answers": [
-        "a) the main CSV as today plus a second CSV per Loop, in one ZIP (recommended)",
-        "b) XLSX only for Loops, the CSV keeps JSON in the cell"
-      ]
-    },
-    {
       "question": "Is RepeatConfig on FormField acceptable, or should the block live elsewhere?",
       "owner": "formdesigner maintainer",
       "resolves": [
@@ -543,7 +532,7 @@
     },
     {
       "question": "How does the report look?",
-      "user_answer": "Option A: one row per repetition, in its own sheet. The main sheet keeps one row per submission.",
+      "user_answer": "One table, the same in Excel and CSV, with one row per entry. No extra sheet and no ZIP. Submission data (id, rep, store, dates) is repeated in every row; answers outside the Loop appear only in the first row of the submission, so totals are not inflated. This replaces the separate sheet chosen earlier the same day.",
       "resolves": [
         "C5"
       ]

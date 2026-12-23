@@ -129,7 +129,7 @@ A Loop is a container: a set of questions that the rep answers several times in 
 - **"Loop" in the designer palette and its settings (navigator-svelte)** — children editor inside the Loop, the two modes, entry name, maximum. *If not built*: the form author cannot create one.
 - **Loop screen for the rep (navigator-svelte)** — one numbered card per entry, Add response, Remove, and the "Choose which to delete" dialog. *If not built*: the rep cannot fill it in.
 - **`entry_number` on `form_data` and `form_data_revisions` (fieldsync)** — nullable; migration, provisioning and submit mapping. *If not built*: repetitions stay inside one JSON value.
-- **Loop sheet in the XLSX export (fieldsync)** — one row per entry with the submission columns repeated. *If not built*: reports show JSON in a cell.
+- **Loop rows in the CSV and XLSX exports (fieldsync)** — one row per entry in the same table, with an entry number column per Loop. *If not built*: reports show JSON in a cell.
 
 ### What Changes
 
@@ -153,6 +153,7 @@ Mock: `artifacts/nav-11019-loop/loop-mock.html` in fieldsync (local file, not co
 | Numbering | Entries are always 1..N; removing one renumbers the rest |
 | Conditions | Evaluated inside each entry |
 | Submit | Blocked while any visible required question of any entry is empty |
+| Report | One table in Excel and CSV, one row per entry (example below) |
 | Photos | Shown in their entry, counted, downloadable, and kept on a revision |
 | Server | Rejects invalid entries, and a number that does not match the entries |
 
@@ -165,6 +166,20 @@ Example of `form_data` for two sales:
 | value | 1 | 249 |
 | item | 2 | Ink bottle 522 |
 | value | 2 | 18 |
+
+Example of the export, the same in Excel and CSV:
+
+| submission | rep | store | How many sales? | Sale # | Item | Value |
+|---|---|---|---|---|---|---|
+| 101 | Ana | Store 5 | 2 | 1 | Printer | 249 |
+| 101 | Ana | Store 5 | | 2 | Ink | 18 |
+| 102 | Luis | Store 8 | 1 | 1 | Paper | 12 |
+
+- With two Loops in one form, each has its own columns and its own rows; the columns of the other stay empty.
+- A submission without entries keeps one row.
+- Forms without a Loop are exported exactly as today. The JSON export keeps the nested answer.
+
+The mock shows the report as a separate sheet; that part is superseded by this table.
 
 ### What's Untouched (Non-Goals)
 
@@ -184,6 +199,7 @@ Example of `form_data` for two sales:
 
 ### Integration Risks
 
+- **Rows are no longer submissions.** In the export of a form with a Loop, counting rows counts entries, and filtering by an answer outside the Loop shows only the first row of each submission. Accepted by the product owner. *Evidence*: F008
 - **Release order.** formdesigner, then fieldsync, then navigator-svelte. Out of order, saving a Loop fails. *Evidence*: F002
 - **Validating rows changes existing Array fields.** Forms that already use Array could start rejecting data that passed before. Mitigation: list those forms before the release. *Evidence*: F003
 - **Two rule engines.** Web and server can disagree. Mitigation: shared test cases for the row scope. *Evidence*: F004
@@ -199,7 +215,7 @@ Example of `form_data` for two sales:
 | C2 | The server accepts invalid rows today | F003 | high | reproduced on two versions |
 | C3 | Conditions are not evaluated per row on either side | F004 | high | server read, web reproduced |
 | C4 | form_data can hold one row per question and entry without changing its key | F007 | medium | true for the shape FieldSync creates; adopted tenants must be checked in the catalog |
-| C5 | Exports need a new sheet; a loop would be JSON in one cell today | F008 | high | direct read |
+| C5 | Exports must write one row per entry; a loop would be JSON in one cell today | F008 | high | direct read |
 | C6 | The web app needs row-scoped state, errors and rules | F005, F006 | high | three defects reproduced |
 | C7 | Photos in a row are not counted, cannot be linked, and depend on photo_uuid to survive a revision | F009 | high | count and restoration reproduced; link format read |
 | C8 | Survey blocks are imported as normal sections | F010 | high | direct read |
@@ -219,7 +235,7 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
   *Resolves claims*: C6
 - [x] **How are the answers stored in form_data?** — *Resolved*: One row per question and per repetition, with a new entry_number column. Normal questions leave it empty.
   *Resolves claims*: C4
-- [x] **How does the report look?** — *Resolved*: Option A: one row per repetition, in its own sheet. The main sheet keeps one row per submission.
+- [x] **How does the report look?** — *Resolved*: One table, the same in Excel and CSV, with one row per entry. No extra sheet and no ZIP. Submission data (id, rep, store, dates) is repeated in every row; answers outside the Loop appear only in the first row of the submission, so totals are not inflated. This replaces the separate sheet chosen earlier the same day.
   *Resolves claims*: C5
 - [x] **Import Network Ninja survey blocks?** — *Resolved*: Out of scope for now.
   *Resolves claims*: C8
@@ -238,9 +254,7 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
 
 ### Unresolved
 
-- [ ] **CSV has no sheets: what does a CSV export contain for a form with a Loop?** — *Owner*: Juan
-  *Blocks claims*: C5
-  *Plausible answers*: a) the main CSV as today plus a second CSV per Loop, in one ZIP (recommended) · b) XLSX only for Loops, the CSV keeps JSON in the cell
+
 - [ ] **Is `RepeatConfig` on `FormField` acceptable, or should the block live elsewhere?** — *Owner*: formdesigner maintainer
   *Blocks claims*: C9
   *Plausible answers*: a) typed key on `FormField` (recommended: validated, and its reference can be resolved to a uid) · b) a key in `meta` (no release dependency, but nothing validates it)
@@ -261,7 +275,7 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
 - [x] R1 Repo reuse: `iter_identity_slots` already walks rows (F009).
 - [ ] R2 No new endpoint is expected. The spec must check whether the export and submit handlers it touches are plain handlers.
 - [x] R3 `app.py` is not touched.
-- [ ] R4 To verify in the spec: `services.py` in reporting is already over the 500-line budget, so the Loop sheet goes in its own module.
+- [ ] R4 To verify in the spec: `services.py` in reporting is already over the 500-line budget, so the row expansion goes in its own module.
 - [x] R5 Mapping and export stay in services; no SQL in views.
 - [ ] R6 To verify in the implementation: submit tests with `make_mocked_request`.
 
