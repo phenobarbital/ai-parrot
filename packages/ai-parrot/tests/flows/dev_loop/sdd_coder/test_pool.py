@@ -1,8 +1,10 @@
 """Tests for the ExecutionPool runtime (FEAT-559 M2)."""
 
 import asyncio
+import random
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 from parrot.flows.dev_loop.sdd_coder.models import (
@@ -10,7 +12,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     RosterSeat,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityPolicy
-from parrot.flows.dev_loop.sdd_coder.pool import ExecutionPool, SeatBusyError
+from parrot.flows.dev_loop.sdd_coder.pool import ExecutionPool, SeatBusyError, roster_fingerprint
 from parrot.flows.dev_loop.task_scheduler import TaskRef
 from parrot.knowledge.wiki.ledger.coder_suspensions import (
     CoderSuspensionStore,
@@ -646,3 +648,140 @@ async def test_strong_rotation_advances_on_admission(
             initial_exclusions=[],
             rotation_anchors=pool.snapshot().rotation_anchors,
         )
+
+
+def _weighted_pool(store: Mock, weights: dict, execution_id: str = EXEC_A, strong: bool = False, **kwargs):
+    """A pool of MCP codex seats with the given label -> weight, all strong or all plain."""
+    seats = [RosterSeat(label=name, backend="codex", model=name, weight=w) for name, w in weights.items()]
+    models = [{"canonical_model": n, "backend": "codex", "model": n} for n in weights] if strong else []
+    roster = RosterConfig(seats=seats, complexity={"strong_models": models})
+    return ExecutionPool(
+        execution_id=execution_id,
+        feature_id="FEAT-559",
+        worktree_path="/test/path",
+        roster=roster,
+        seats=seats,
+        suspension_store=store,
+        initial_exclusions=[],
+        **kwargs,
+    )
+
+
+def _projected(pool: ExecutionPool) -> str:
+    assigner = pool.assigner()
+    assert assigner is not None
+    return assigner.assign([TaskRef(id="TASK-1", status="pending")], {})[0].tasks[0].seat_label
+
+
+async def _admit_next(pool: ExecutionPool) -> str:
+    label = _projected(pool)
+    await pool.release(await pool.admit("TASK-1", ModelKey(backend="codex", model=label)))
+    return label
+
+
+async def test_weighted_share_planning_and_failed_admission_keep_the_cursor(mock_suspension_store: Mock) -> None:
+    pool = _weighted_pool(mock_suspension_store, {"a": 3, "b": 1})
+    picked = []
+    for _ in range(8):
+        assert _projected(pool) == _projected(pool)
+        with pytest.raises(ValueError):
+            await pool.admit("TASK-1", ModelKey(backend="codex", model="missing"))
+        picked.append(await _admit_next(pool))
+    assert picked == ["a", "a", "a", "b"] * 2
+
+
+@pytest.mark.parametrize("weights", [{"a": 3, "b": 1}, {"a": 1, "b": 1, "c": 1}])
+async def test_reopen_mid_share_continues_the_sequence(mock_suspension_store: Mock, weights: dict) -> None:
+    whole = _weighted_pool(mock_suspension_store, weights, strong=True)
+    expected = [await _admit_next(whole) for _ in range(12)]
+    pool = _weighted_pool(mock_suspension_store, weights, strong=True)
+    picked = []
+    for _ in range(12):
+        picked.append(await _admit_next(pool))
+        saved = pool.snapshot()
+        pool = _weighted_pool(
+            mock_suspension_store,
+            weights,
+            strong=True,
+            rotation_anchors=saved.rotation_anchors,
+            rotation_phase=saved.rotation_phase,
+        )
+    assert picked == expected
+
+
+async def test_label_only_and_changed_label_snapshots_restore(mock_suspension_store: Mock) -> None:
+    weights = {"a": 1, "b": 1, "c": 1}
+    legacy = _weighted_pool(mock_suspension_store, weights, strong=True, rotation_anchors=["a"])
+    assert await _admit_next(legacy) == "b"
+    changed = _weighted_pool(
+        mock_suspension_store, {"a": 3, "b": 1}, rotation_anchors=["gone"], rotation_phase={"gone": 2, "a": 99}
+    )
+    assert await _admit_next(changed) in {"a", "b"}
+
+
+async def test_uuid_seed_follows_weights(mock_suspension_store: Mock) -> None:
+    rng = random.Random(7)
+    firsts = [
+        _projected(
+            _weighted_pool(mock_suspension_store, {"a": 3, "b": 1}, str(UUID(int=rng.getrandbits(128))), strong=True)
+        )
+        for _ in range(2000)
+    ]
+    assert 0.72 < firsts.count("a") / len(firsts) < 0.78
+
+
+async def test_standard_admissions_keep_the_strong_phase(mock_suspension_store: Mock) -> None:
+    seats = [
+        RosterSeat(label="a", backend="codex", model="a", weight=3),
+        RosterSeat(label="b", backend="codex", model="b"),
+        RosterSeat(label="p", backend="codex", model="p", weight=2),
+    ]
+    roster = RosterConfig(
+        seats=seats,
+        complexity={"strong_models": [{"canonical_model": n, "backend": "codex", "model": n} for n in ("a", "b")]},
+    )
+    pool = make_pool(EXEC_A, roster, seats, mock_suspension_store)
+    picked = []
+    for _ in range(4):
+        picked.append((await pool.select_free_seat(kind="mcp", tried_seats=set(), eligible_labels={"a", "b"})).label)
+        await pool.release(await pool.admit("T", ModelKey(backend="codex", model=picked[-1])))
+        await pool.release(await pool.admit("S", ModelKey(backend="codex", model="p")))
+    assert picked.count("a") == 3 and picked.count("b") == 1
+
+
+@pytest.mark.parametrize("kind", ["mcp", "native"])
+async def test_busy_positive_never_spills_onto_zero_weight(mock_suspension_store: Mock, kind: str) -> None:
+    backend = None if kind == "native" else "codex"
+    seats = [
+        RosterSeat(label=name, kind=kind, backend=backend, model=name, weight=w)
+        for name, w in (("zero", 0), ("pos", 1))
+    ]
+    pool = make_pool(EXEC_A, RosterConfig(seats=seats), seats, mock_suspension_store)
+    key = ModelKey(backend=backend or "native", model="pos")
+    held = await pool.admit("T", key)
+    assert await pool.select_free_seat(kind=kind, tried_seats=set()) is None
+    assigner = pool.assigner()
+    assert assigner is not None and assigner.placeable_labels(None) == set()
+    assert assigner.placeable_labels({"zero"}) == {"zero"}
+    assert (await pool.select_free_seat(kind=kind, tried_seats={"pos"})).label == "zero"
+    assert (await pool.select_free_seat(kind=kind, tried_seats=set(), eligible_labels={"zero"})).label == "zero"
+
+    waiter = asyncio.create_task(pool.select_free_seat(kind=kind, tried_seats=set(), wait=True))
+    await asyncio.sleep(0)
+    assert not waiter.done()
+    await pool.release(held)
+    assert (await asyncio.wait_for(waiter, 1)).label == "pos"
+
+    await pool.suspend(suspension_for(EXEC_A, key))
+    assert (await pool.select_free_seat(kind=kind, tried_seats=set())).label == "zero"
+    assert pool.assigner().placeable_labels(None) == {"zero"}
+
+
+def test_seat_views_report_weight_and_default_keeps_the_fingerprint() -> None:
+    plain = RosterConfig(seats=[RosterSeat(label="a", backend="codex", model="a")])
+    explicit = RosterConfig(seats=[RosterSeat(label="a", backend="codex", model="a", weight=1)])
+    heavy = RosterConfig(seats=[RosterSeat(label="a", backend="codex", model="a", weight=3)])
+    assert roster_fingerprint(plain) == roster_fingerprint(explicit) != roster_fingerprint(heavy)
+    for roster, weight in ((plain, 1), (explicit, 1), (heavy, 3)):
+        pool = make_pool(EXEC_A, roster, list(roster.seats), Mock(spec=CoderSuspensionStore))
+        assert pool.view().seats[0].weight == weight
