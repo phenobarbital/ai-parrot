@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
-from typing import List
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, Field
 
@@ -27,6 +28,169 @@ PROTECTED_SDD_PREFIXES: tuple[str, ...] = ("sdd/tasks/", "sdd/ledger/")
 def is_protected_sdd_path(path: str) -> bool:
     """True when `path` lives under a `PROTECTED_SDD_PREFIXES` prefix (task files, per-spec index, id ledger, issue snapshots)."""
     return path.startswith(PROTECTED_SDD_PREFIXES)
+
+
+#: Placeholder token for numbered migrations (e.g., ``migrations/<NNN>_name.sql``).
+PATH_PLACEHOLDER_TOKEN: str = "<NNN>"
+
+
+def has_path_placeholder(path: str) -> bool:
+    """Return True when ``path`` contains the literal ``<NNN>`` token."""
+    return PATH_PLACEHOLDER_TOKEN in path
+
+
+def validate_path_placeholder(path: str) -> Optional[str]:
+    """Validate ``<NNN>`` placement: allowed at most once, in the file name only.
+
+    Returns:
+        ``None`` when valid (including paths without ``<NNN>``), else an error message.
+    """
+    if PATH_PLACEHOLDER_TOKEN not in path:
+        return None
+    parent, filename = posixpath.split(path)
+    # Reject <NNN> in directory components
+    if PATH_PLACEHOLDER_TOKEN in parent:
+        return f"<NNN> in directory component: {parent}"
+    # Reject multiple <NNN> tokens in filename
+    if filename.count(PATH_PLACEHOLDER_TOKEN) > 1:
+        return f"multiple <NNN> tokens in filename: {filename}"
+    return None
+
+
+def _compile_placeholder(declared: str) -> Optional[Tuple[str, re.Pattern[str]]]:
+    """Compile a valid placeholder declaration into ``(parent_dir, filename_pattern)``, or ``None``."""
+    if not has_path_placeholder(declared):
+        return None
+    if validate_path_placeholder(declared) is not None:
+        return None
+    parent, filename = posixpath.split(declared)
+    # Split filename around <NNN>
+    parts = filename.split(PATH_PLACEHOLDER_TOKEN, 1)
+    before, after = parts[0], parts[1]
+    # Escape literal parts and build pattern matching [0-9]+ with re.ASCII
+    pattern_str = "^" + re.escape(before) + r"[0-9]+" + re.escape(after) + "$"
+    pattern = re.compile(pattern_str, re.ASCII)
+    return parent, pattern
+
+
+def matches_declared_path(declared: str, candidate: str) -> bool:
+    """Return True when concrete ``candidate`` matches ``declared``."""
+    compiled = _compile_placeholder(declared)
+    if compiled is None:
+        # Exact match for non-placeholder declarations
+        return declared == candidate
+    parent, pattern = compiled
+    cand_parent, cand_filename = posixpath.split(candidate)
+    # Parent directories must match exactly
+    if parent != cand_parent:
+        return False
+    # Filename must match the pattern (ASCII digits only)
+    return pattern.fullmatch(cand_filename) is not None
+
+
+def _candidate_matches_pattern(candidate: str, parent: str, pattern: re.Pattern[str]) -> bool:
+    """Check if a candidate path matches a placeholder pattern."""
+    cand_parent, cand_filename = posixpath.split(candidate)
+    if parent != cand_parent:
+        return False
+    return pattern.fullmatch(cand_filename) is not None
+
+
+def _find_augmenting_path(
+    placeholder_idx: int,
+    placeholder_patterns: List[Tuple[str, re.Pattern[str]]],
+    remaining_candidates: List[str],
+    candidate_matches: List[Optional[int]],
+    seen: List[bool],
+) -> bool:
+    """DFS to find augmenting path for bipartite matching (placeholder -> candidate)."""
+    for cand_idx, matched_placeholder in enumerate(candidate_matches):
+        # Check if this candidate matches the current placeholder pattern
+        parent, pattern = placeholder_patterns[placeholder_idx]
+        if not _candidate_matches_pattern(remaining_candidates[cand_idx], parent, pattern):
+            continue
+        # Try to match this candidate
+        if matched_placeholder is None:
+            # Candidate is free, match it
+            candidate_matches[cand_idx] = placeholder_idx
+            return True
+        if seen[matched_placeholder]:
+            continue
+        seen[matched_placeholder] = True
+        # Try to reassign the placeholder currently matched to this candidate
+        if _find_augmenting_path(
+            matched_placeholder, placeholder_patterns, remaining_candidates, candidate_matches, seen
+        ):
+            candidate_matches[cand_idx] = placeholder_idx
+            return True
+    return False
+
+
+def match_declared_paths(expected: Sequence[str], candidates: Sequence[str]) -> Dict[str, str]:
+    """Match unique ``candidates`` against ``expected`` (exact wins; 1-to-1 per placeholder)."""
+    # Partition into exact and placeholder declarations
+    exact_decls: List[str] = []
+    placeholder_decls: List[str] = []
+    for path in expected:
+        if has_path_placeholder(path) and validate_path_placeholder(path) is None:
+            placeholder_decls.append(path)
+        else:
+            exact_decls.append(path)
+
+    # Build result: map matched candidate -> declaration
+    matched: Dict[str, str] = {}
+    used_candidates: set[str] = set()
+
+    # Exact matches first (AC 4: exact wins over placeholder)
+    for decl in exact_decls:
+        for cand in candidates:
+            if cand in used_candidates:
+                continue
+            if matches_declared_path(decl, cand):
+                matched[cand] = decl
+                used_candidates.add(cand)
+                break
+
+    # Build placeholder patterns
+    placeholder_patterns: List[Tuple[str, re.Pattern[str]]] = []
+    for decl in placeholder_decls:
+        compiled = _compile_placeholder(decl)
+        if compiled:
+            placeholder_patterns.append(compiled)
+
+    # Get remaining unmatched candidates
+    remaining_candidates = [c for c in candidates if c not in used_candidates]
+
+    # 1-to-1 matching using augmenting path algorithm (AC 3: each placeholder matches at most one)
+    # candidate_matches[i] = index of placeholder matched to remaining_candidates[i], or None
+    candidate_matches: List[Optional[int]] = [None] * len(remaining_candidates)
+
+    for p_idx in range(len(placeholder_patterns)):
+        seen = [False] * len(placeholder_patterns)
+        _find_augmenting_path(p_idx, placeholder_patterns, remaining_candidates, candidate_matches, seen)
+
+    # Build matches from candidate_matches
+    for cand_idx, p_idx in enumerate(candidate_matches):
+        if p_idx is not None:
+            cand = remaining_candidates[cand_idx]
+            decl = placeholder_decls[p_idx]
+            matched[cand] = decl
+
+    return matched
+
+
+def partition_declared_paths(declared: Sequence[str]) -> Tuple[List[str], List[str]]:
+    """Split ``declared`` into ``(exact_paths, placeholder_paths)`` preserving order."""
+    exact: List[str] = []
+    placeholders: List[str] = []
+    for path in declared:
+        (placeholders if has_path_placeholder(path) else exact).append(path)
+    return exact, placeholders
+
+
+def is_declared_path(path: str, declared: Sequence[str]) -> bool:
+    """Return True when concrete ``path`` matches any entry in ``declared``."""
+    return any(matches_declared_path(entry, path) for entry in declared)
 
 
 class FidelityReport(BaseModel):
@@ -68,17 +232,21 @@ def parse_task_files(task_md: str) -> List[str]:
 
 
 def check_fidelity(expected: List[str], changed: List[str]) -> FidelityReport:
-    """ok ⇔ changed ⊆ expected, and no changed `sdd/` path is undeclared or protected, and no agent configuration.
+    """ok ⇔ changed matches expected (exact-first, 1-to-1 per `<NNN>`), and no protected sdd/ or agent config.
 
     A path under `sdd/` that the task itself declares (e.g. `sdd/WORKFLOW.md`,
     `sdd/templates/*.md`) is a normal deliverable (FEAT-597 AC4). Paths under
     `PROTECTED_SDD_PREFIXES` are orchestrator-owned state and fail even when
     declared (AC5). The same holds for host-applied agent configuration under
     `.claude/` (`is_protected_agent_config`): declaring it never lets a coder change it.
+
+    `<NNN>` placeholders match ASCII digit sequences only (e.g., `migrations/<NNN>_name.sql`
+    matches `migrations/201_name.sql`). Exact declarations match first and never consume
+    placeholder slots. Each placeholder matches at most one changed file (1-to-1).
     """
-    exp = set(expected)
-    unexpected = [p for p in changed if p not in exp]
-    sdd_touched = [p for p in changed if p.startswith("sdd/") and (p not in exp or is_protected_sdd_path(p))]
+    matched = match_declared_paths(expected, changed)
+    unexpected = [p for p in changed if p not in matched]
+    sdd_touched = [p for p in changed if p.startswith("sdd/") and (p not in matched or is_protected_sdd_path(p))]
     host_protected = [p for p in changed if is_protected_agent_config(p)]
     return FidelityReport(
         ok=not unexpected and not sdd_touched and not host_protected,
