@@ -117,7 +117,7 @@
       "feature": "sdd-coder-utility-seat",
       "feature_id": "FEAT-1048",
       "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -128,8 +128,9 @@
       "parallelism_notes": "TASK-6775 supplies candidate request schema. TASK-6777 supplies scoped record_candidate engine entry point.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:56:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6778-candidate-tool.md"
+      "completed_at": "2026-12-23T13:24:59+00:00",
+      "file": "sdd/tasks/completed/TASK-6778-candidate-tool.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6779",
