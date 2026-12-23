@@ -13,7 +13,12 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine, _UtilityFallback, _price_utility_exposure
+from parrot.flows.dev_loop.sdd_coder.engine import (
+    CoderFailure,
+    SddCoderEngine,
+    _UtilityFallback,
+    _price_utility_exposure,
+)
 from parrot.flows.dev_loop.sdd_coder.evidence import EvidenceConflictError
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
 from parrot.flows.dev_loop.sdd_coder.optimization_models import ReviewArtifact
@@ -1752,7 +1757,10 @@ async def test_competing_utility_reservations_debit_one_feature_once(store: Code
     competing_log = LedgerLog(store.log.path + ".competing")
     stores = [CoderFeedbackStore(competing_log), CoderFeedbackStore(competing_log)]
     results = await asyncio.gather(
-        *(store_item.reserve_utility_exposure(_reservation(action_id=_uuid(410 + index))) for index, store_item in enumerate(stores)),
+        *(
+            store_item.reserve_utility_exposure(_reservation(action_id=_uuid(410 + index)))
+            for index, store_item in enumerate(stores)
+        ),
         return_exceptions=True,
     )
     assert sum(not isinstance(result, Exception) for result in results) == 1
@@ -1819,9 +1827,7 @@ def test_priced_baseline_uses_worker_categories_once_and_blocks_unknown_measurem
     baseline_dir = tmp_path / "baselines"
     baseline_dir.mkdir()
     _write_baseline(baseline_dir / "FEAT-1048.json")
-    exposure, allowance = _price_utility_exposure(
-        baseline_dir, "FEAT-1048", "nova", "zai.glm-4.7-flash", "abc"
-    )
+    exposure, allowance = _price_utility_exposure(baseline_dir, "FEAT-1048", "nova", "zai.glm-4.7-flash", "abc")
 
     calculator = CostCalculator()
     expected_allowance = round(
