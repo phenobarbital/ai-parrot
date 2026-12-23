@@ -9,6 +9,35 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.1.3] — 2026-12-23 — SDD coder utility seat, automatic Jira tickets, auth SDK fixes
+
+### Added
+- **SDD coder utility seat** (FEAT-1048, `ai-parrot`): the worker records the non-code actions it performs
+  (`coder_record_candidate`) and can condense a long validation log on a cheap MCP seat
+  (`coder_condense_validation`), only when a measured cost baseline exists. See
+  `wiki/sdd-tooling/dev_loop/sdd-coder-orchestrator.md`.
+- **Automatic Jira tickets for new SDD work** (FEAT-1081): in Jira-configured repositories, new specs, hotfix briefs
+  and ledger feature groups get one ticket each. **On by default**, with a repository switch; no historical import.
+  Adds `parrot sdd jira`. See `wiki/sdd-tooling/sdd/ledger-jira-sync.md`.
+- **AgentTalk SDK** (`ai-parrot-server`): `listQuerySlugs()` lists the literal `ParrotAuth.query` / `TrocAuth.query`
+  slugs in a report's inline scripts.
+- `<NNN>` migration placeholder in task file lists, accepted by the fidelity gate (FEAT-1085).
+- Pricing for `claude-sonnet-5` and `claude-sonnet-5-6`.
+
+### Changed
+- SDD coder seats rotate by weight, and the first strong seat varies between executions.
+
+### Fixed
+- Auth SDK: an explicit `data-agent-api-base` on an embedded report now wins over the agent host sent by the parent.
+  Navigator's agent-host allowlist does not apply to it, so declare only hosts you trust with the user's token.
+- Telegram: the permission context now carries the Telegram user id as `channel_user_id`.
+- Redaction masks unlabelled GitHub, `sk-`, Slack, Google and NVIDIA tokens.
+- SDD coder: large validation verdicts are read in full, and an unreadable one is reported as an engine error
+  instead of a test failure (FEAT-1084).
+- SDD worker: startup metadata reads are no longer blocked by the pre-engine gate.
+
+---
+
 ## [3.1.2] — 2026-12-22 — AgentTalk Insights and infographic panels, scheduler ownership
 
 ### Added
