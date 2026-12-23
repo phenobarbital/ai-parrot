@@ -1,0 +1,374 @@
+{
+  "feature": "sdd-coder-utility-seat",
+  "feature_id": "FEAT-1048",
+  "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-23T00:51:26+00:00",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_feedback.py",
+          "packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:39fb6f72b76a8b52e43208a9ac9aca8012a0b2b46affc890186f7a18229cf4f0"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6774",
+      "slug": "candidate-ledger",
+      "title": "Persist and replay utility candidates",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent changes to packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py; uses existing repository contracts.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6774-candidate-ledger.md"
+    },
+    {
+      "id": "TASK-6775",
+      "slug": "utility-request-schemas",
+      "title": "Define strict request schemas for both utility tools",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Independent changes to packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py; uses existing repository contracts.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6775-utility-request-schemas.md"
+    },
+    {
+      "id": "TASK-6776",
+      "slug": "candidate-frequency-report",
+      "title": "Report candidate frequencies across worktrees",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6774"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6774 supplies UtilityCandidate and its validated replay.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6776-candidate-frequency-report.md"
+    },
+    {
+      "id": "TASK-6777",
+      "slug": "candidate-engine",
+      "title": "Bind candidate writes to the owning execution",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6774"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6774 supplies CoderFeedbackStore.record_candidate and UtilityCandidate.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6777-candidate-engine.md"
+    },
+    {
+      "id": "TASK-6778",
+      "slug": "candidate-tool",
+      "title": "Expose candidate recording over MCP",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6775",
+        "TASK-6777"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6775 supplies candidate request schema. TASK-6777 supplies scoped record_candidate engine entry point.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6778-candidate-tool.md"
+    },
+    {
+      "id": "TASK-6779",
+      "slug": "candidate-worker",
+      "title": "Record local actions in worker instructions",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6778"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6778 supplies coder_record_candidate tool signature.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6779-candidate-worker.md"
+    },
+    {
+      "id": "TASK-6780",
+      "slug": "candidate-regressions",
+      "title": "Verify candidate-only rollout and ledger isolation",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6776",
+        "TASK-6778",
+        "TASK-6779"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6776 supplies typed frequency report. TASK-6778 supplies candidate MCP entry point. TASK-6779 supplies candidate-only worker instructions.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6780-candidate-regressions.md"
+    },
+    {
+      "id": "TASK-6781",
+      "slug": "utility-call-ledger",
+      "title": "Persist utility call starts and terminal receipts",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6774"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6774 supplies candidate ledger schema and shared serialization in coder_feedback.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6781-utility-call-ledger.md"
+    },
+    {
+      "id": "TASK-6782",
+      "slug": "utility-call-report",
+      "title": "Aggregate terminal utility calls and usage coverage",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6776",
+        "TASK-6781"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6776 supplies CoderReviewReport with candidate frequencies. TASK-6781 supplies UtilityCall terminal replay.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6782-utility-call-report.md"
+    },
+    {
+      "id": "TASK-6783",
+      "slug": "condensation-preflight",
+      "title": "Bound validation inputs and price feature exposure",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6777",
+        "TASK-6781"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6777 supplies execution ownership binding in engine.py. TASK-6781 supplies durable start and shared feature reservation.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6783-condensation-preflight.md"
+    },
+    {
+      "id": "TASK-6784",
+      "slug": "condensation-execution",
+      "title": "Run and check one bounded condensation attempt",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6783",
+        "TASK-6781"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6783 supplies owned log, pricing checks and atomic admission helpers. TASK-6781 supplies started and terminal receipts.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6784-condensation-execution.md"
+    },
+    {
+      "id": "TASK-6785",
+      "slug": "condensation-tool",
+      "title": "Expose handle-only condensation over MCP",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6775",
+        "TASK-6778",
+        "TASK-6784"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6775 supplies condensation request schema. TASK-6778 supplies existing candidate registration in toolkit.py. TASK-6784 supplies condensation engine entry point.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6785-condensation-tool.md"
+    },
+    {
+      "id": "TASK-6786",
+      "slug": "condensation-worker",
+      "title": "Wire validation fallback in all worker prompts",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6779",
+        "TASK-6785"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6779 supplies candidate instructions in the same seven assets. TASK-6785 supplies coder_condense_validation outcome contract.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6786-condensation-worker.md"
+    },
+    {
+      "id": "TASK-6787",
+      "slug": "utility-accounting-tests",
+      "title": "Verify call receipts and priced baseline comparisons",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6780",
+        "TASK-6782",
+        "TASK-6783"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6780 supplies shared candidate fixtures and test_feedback.py. TASK-6782 supplies typed utility call summaries. TASK-6783 supplies feature reservation and observability cost checks.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6787-utility-accounting-tests.md"
+    },
+    {
+      "id": "TASK-6788",
+      "slug": "condensation-round-trip-tests",
+      "title": "Exercise utility MCP and worker fallback end to end",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "high",
+      "effort": "M",
+      "depends_on": [
+        "TASK-6785",
+        "TASK-6786"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6785 supplies public MCP schemas and envelopes. TASK-6786 supplies worker rules and allowlist changes.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6788-condensation-round-trip-tests.md"
+    },
+    {
+      "id": "TASK-6789",
+      "slug": "utility-seat-documentation",
+      "title": "Documentation — SDD coder orchestrator",
+      "feature": "sdd-coder-utility-seat",
+      "feature_id": "FEAT-1048",
+      "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [
+        "TASK-6774",
+        "TASK-6775",
+        "TASK-6776",
+        "TASK-6777",
+        "TASK-6778",
+        "TASK-6781",
+        "TASK-6782",
+        "TASK-6783",
+        "TASK-6784",
+        "TASK-6785",
+        "TASK-6786",
+        "TASK-6787",
+        "TASK-6788"
+      ],
+      "parallel": true,
+      "parallelism_notes": "TASK-6774 supplies UtilityCandidate. TASK-6775 supplies scoped request fields. TASK-6776 supplies utility_candidates. TASK-6777 supplies scope errors. TASK-6778 supplies coder_record_candidate. TASK-6781 supplies UtilityCall receipts. TASK-6782 supplies utility_calls. TASK-6783 supplies budget_unverified and log limits. TASK-6784 supplies condensation result and fallback reasons. TASK-6785 supplies coder_condense_validation. TASK-6786 supplies worker fallback procedure. TASK-6787 supplies verified baseline comparison. TASK-6788 supplies verified MCP round trip.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6789-utility-seat-documentation.md"
+    }
+  ]
+}
