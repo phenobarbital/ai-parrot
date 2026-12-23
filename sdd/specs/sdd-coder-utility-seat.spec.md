@@ -178,6 +178,7 @@ async def coder_condense_validation(self, feature: str, worktree: str, execution
 tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_feedback.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py
+markers: none
 
 ### Test Data / Fixtures
 
