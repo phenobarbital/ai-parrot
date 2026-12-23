@@ -176,6 +176,7 @@ already-published intents after a successful push.
 
 ```bash
 # Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
+brief="sdd/briefs/<slug>.brief.md"   # relative to <wt>
 intent="$(cd <wt> && python -m parrot.sdd.jira_auto prepare "$brief" --work-kind hotfix)" || {
   echo "⚠️  Jira intent preparation failed; preserve source publication and inspect the reported setting."
   intent=""

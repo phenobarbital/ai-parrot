@@ -753,6 +753,8 @@ On first publication of a new spec, keep the direct or intake work kind before f
 git reset HEAD
 
 # Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
+spec="sdd/specs/<feature-name>.spec.md"
+work_kind="feature"   # "enhancement" only when explicitly classified
 intent="$(python -m parrot.sdd.jira_auto prepare "$spec" --work-kind "$work_kind")" || {
   echo "⚠️  Jira intent preparation failed; preserve source publication and inspect the reported setting."
   intent=""
@@ -809,7 +811,7 @@ fi
 
 # 3. Verify ONLY those paths are staged
 git diff --cached --name-only
-# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/<FEAT-ID>/design_research/*] [+ sdd/state/<FEAT-ID>/intake/*]
+# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/<FEAT-ID>/design_research/*] [+ sdd/state/<FEAT-ID>/intake/*] [+ sdd/state/jira-auto/spec/<feature-name>.json]
 # If ANY other files appear, run "git reset HEAD" and start over
 
 # 4. Commit
