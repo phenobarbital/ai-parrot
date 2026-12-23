@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6791, TASK-6793, TASK-6794
@@ -238,4 +238,9 @@ Import `entry_validation` inside the methods, as `validate` already does with `R
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: rows of an ARRAY are validated after the field's own checks, count compared with the driving question, Loop `required` rules, `field.entries` in the trace.
+
+- Validation: services tests, `test_relational_forms.py`, `test_submission_mapper.py`, `tests/formdesigner` and `tests/unit/core` passed (1952). Lint pass clean.
+- Seen failing first: 16 of the new tests; the rest of the new cases are guards for behaviour that must not change.
+- **Behaviour change (approved in the spec):** plain `ARRAY` rows are validated now.
+- Open product point: the count uses the same coercion as the stored driving answer, so a JSON float `2.7` on the INTEGER question is read (and stored) as 2.

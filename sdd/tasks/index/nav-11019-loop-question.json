@@ -175,7 +175,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -187,8 +187,9 @@
       "parallelism_notes": "uses find_count_field from TASK-6791 (core/resolution.py); uses CheckId.FIELD_ENTRIES from TASK-6793 (core/audit_trail.py); uses EntryValidator from TASK-6794 and edits the same file (services/validators.py)",
       "assigned_to": null,
       "started_at": "2026-12-23T04:15:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6795-validate-entries-on-submit.md"
+      "completed_at": "2026-12-23T04:31:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6795-validate-entries-on-submit.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6796",
