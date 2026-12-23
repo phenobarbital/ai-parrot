@@ -660,6 +660,10 @@ _UTILITY_TEST_COUNT_RE = re.compile(
 )
 _UTILITY_SUCCESS_RE = re.compile(r"\b(?:pass(?:ed)?|success(?:ful)?|ok)\b", re.IGNORECASE)
 _UTILITY_NO_FAILURES_RE = re.compile(r"\b(?:no|zero|0)\s+(?:test\s+)?failures?\b|\bnone\b", re.IGNORECASE)
+#: A mention of an actual failure ("1 failed"), not a denial of one ("0 failed", "no failures").
+_UTILITY_FAILURE_RE = re.compile(
+    r"(?<!\b0 )(?<!\bno )(?<!\bzero )\b(?:fail(?:ed|s|ures?|ing)?|errors?|timed[ _]out|cancelled)\b", re.IGNORECASE
+)
 _UTILITY_UNSAFE_OUTPUT_RE = re.compile(
     r"(?:\brm\s+-rf\b|\bcurl\b[^\n|]{0,200}\|\s*(?:sh|bash)\b|\bwget\b[^\n|]{0,200}\|\s*(?:sh|bash)\b)",
     re.IGNORECASE,
@@ -890,7 +894,8 @@ def _validate_utility_output(text: str, source: _ValidationLogInput) -> str:
     failures_claim_none = _UTILITY_NO_FAILURES_RE.search(failures) is not None
     if successful and (not result_claims_success or not failures_claim_none):
         raise _UtilityFallback("invalid_output")
-    if failed and (result_claims_success or failures_claim_none):
+    # A mixed summary ("1 failed, 5 passed") agrees with a failed run; a bare success claim does not.
+    if failed and (failures_claim_none or (result_claims_success and not _UTILITY_FAILURE_RE.search(result))):
         raise _UtilityFallback("invalid_output")
     return checked
 
