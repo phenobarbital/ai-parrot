@@ -88,9 +88,7 @@ def matches_declared_path(declared: str, candidate: str) -> bool:
     return pattern.fullmatch(cand_filename) is not None
 
 
-def _candidate_matches_pattern(
-    candidate: str, parent: str, pattern: re.Pattern[str]
-) -> bool:
+def _candidate_matches_pattern(candidate: str, parent: str, pattern: re.Pattern[str]) -> bool:
     """Check if a candidate path matches a placeholder pattern."""
     cand_parent, cand_filename = posixpath.split(candidate)
     if parent != cand_parent:
