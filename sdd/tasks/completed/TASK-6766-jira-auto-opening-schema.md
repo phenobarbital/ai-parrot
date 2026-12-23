@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1081 - Automatic Jira tickets for new SDD work
 **Spec**: `sdd/specs/sdd-jira-auto-create.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -88,4 +88,15 @@ Verify omitted, true and explicit false separately. Preserve all unrelated field
 
 ## Completion Note
 
-Record verification results and any deviations at completion.
+
+- Task: TASK-6766
+- Feature: sdd-jira-auto-create
+- Implementation SHA: e60f483e17cc9c764833c094174d73c23f412fc2
+- Closed at (UTC): 2026-12-23T00:47:50+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a |
