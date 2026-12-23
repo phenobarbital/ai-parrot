@@ -184,7 +184,7 @@ stay with the thinking model — eligibility never delegates a design choice.
    - exit 0 pass/skipped · 1 conflict · 2 invalid · 3 incomplete/stale/missing
    - refuse `**Status**: approved` on any non-zero exit; `skipped` proceeds
 11. Commit:
-   - on first publication, before staging, run `python -m parrot.sdd.jira_auto prepare "$spec" --work-kind "$work_kind"` and capture its optional stdout path as `$intent` (a configuration error reports the setting and keeps source publication); stage exactly `"$intent"` with the spec when a path is returned
+   - on first publication, before staging, run `parrot sdd jira prepare "$spec" --work-kind "$work_kind"` and capture its optional stdout path as `$intent` (a configuration error reports the setting and keeps source publication); stage exactly `"$intent"` with the spec when a path is returned
    - preserve unrelated staging; stop before committing if it is outside this run's scope
    - stage `sdd/specs/<feature-slug>.spec.md`, only this run's promoted artifacts and the returned Jira intent path, if any
    - promote design research into `sdd/state/<FEAT-ID>/design_research/`
@@ -197,7 +197,7 @@ stay with the thinking model — eligibility never delegates a design choice.
    - publish the base branch: `git pull --no-rebase --no-edit origin <base_branch> && git push origin <base_branch>`
      — worktrees are created from `origin/<base_branch>`, so an unpushed spec is invisible to the
      next implementation run; on failure never force, stop and print that exact command
-   - after a successful push run `python -m parrot.sdd.jira_auto dispatch --ref "$published_branch"` in the same checkout, then `git pull --ff-only origin "$published_branch"`; report pending/conflict status with the retry command and continue the handoff. A failed push stops before dispatch
+   - after a successful push run `parrot sdd jira dispatch --ref "$published_branch"` in the same checkout, then `git pull --ff-only origin "$published_branch"`; report pending/conflict status with the retry command and continue the handoff. A failed push stops before dispatch
 
 ## Output
 

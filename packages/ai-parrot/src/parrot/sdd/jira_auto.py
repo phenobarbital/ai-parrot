@@ -651,7 +651,7 @@ async def _dispatch_intent(
             else:
                 logger.warning(
                     "Jira create outcome is uncertain for %s/%s; check Jira, then run "
-                    "parrot.sdd.jira_auto reconcile",
+                    "`parrot sdd jira reconcile`",
                     intent["namespace"],
                     intent["identity"],
                 )
@@ -729,7 +729,7 @@ def reconcile(root: Path, namespace: str, identity: str, *, key: str | None = No
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run prepare, dispatch or reconcile in the publishing checkout."""
-    parser = argparse.ArgumentParser(prog="python -m parrot.sdd.jira_auto")
+    parser = argparse.ArgumentParser(prog="parrot sdd jira")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare")
     prepare_parser.add_argument("source", type=Path)

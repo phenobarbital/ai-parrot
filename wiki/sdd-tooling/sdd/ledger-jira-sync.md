@@ -191,13 +191,13 @@ wikitoolkit ledger jira push --close-only --issue <ledger_issue>
 The authoring procedures call the publication entry point; you can run the same steps by hand. From the publishing checkout, `prepare` runs before the initial commit and prints the intent path (or nothing when the source is not eligible). The intent is committed with the source:
 
 ```bash
-python -m parrot.sdd.jira_auto prepare sdd/specs/<slug>.spec.md --work-kind feature
+parrot sdd jira prepare sdd/specs/<slug>.spec.md --work-kind feature
 ```
 
 For an enhancement spec the work kind is `enhancement`; for a hotfix brief it is `hotfix`, and the source is the `.brief.md` file. After the push of `<branch>` succeeds, dispatch that published branch:
 
 ```bash
-python -m parrot.sdd.jira_auto dispatch --ref <branch>
+parrot sdd jira dispatch --ref <branch>
 ```
 
 Dispatch prints `handled` and exits `0` when nothing is pending, or prints `pending` and exits `1` when a ticket is still outstanding. The ticket key is recorded in the receipt, and the source gets a focused link commit (see Gotchas).
@@ -230,13 +230,13 @@ Each group intent lives at `sdd/state/jira-auto/group/<FEAT>.json` on the shared
 Any pending intent is retried by dispatching the published ref again. This is the retry command the authoring procedures print when dispatch reports `pending`:
 
 ```bash
-python -m parrot.sdd.jira_auto dispatch --ref dev
+parrot sdd jira dispatch --ref dev
 ```
 
 Retry only one source by passing its identity (the spec slug, the brief key, or the group FEAT id):
 
 ```bash
-python -m parrot.sdd.jira_auto dispatch --ref dev --identity FEAT-1201
+parrot sdd jira dispatch --ref dev --identity FEAT-1201
 ```
 
 Re-running dispatch never creates a second ticket for a source that already has a confirmed receipt. It only re-attempts the link commit, if that was what failed.
@@ -277,8 +277,8 @@ Find the row that matches what happened, then do the listed action.
 `reconcile` is the only way to settle an uncertain claim. It refuses (exit `1`) unless the receipt is `sending`, and it accepts exactly one of `--key` or `--release`. Run it only when no `dispatch` is running for that source, and only after you have checked Jira yourself. The two outcomes are:
 
 ```bash
-python -m parrot.sdd.jira_auto reconcile --namespace spec --identity <slug> --key NAV-1234
-python -m parrot.sdd.jira_auto reconcile --namespace spec --identity <slug> --release
+parrot sdd jira reconcile --namespace spec --identity <slug> --key NAV-1234
+parrot sdd jira reconcile --namespace spec --identity <slug> --release
 ```
 
 `--key` marks the claim `confirmed`; a following `dispatch` links the source. `--release` marks it `rejected` with `released by operator`, so the following `dispatch` may send a new create.
