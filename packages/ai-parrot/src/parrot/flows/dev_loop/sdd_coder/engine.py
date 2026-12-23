@@ -653,8 +653,7 @@ _UTILITY_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
 _UTILITY_URL_CREDENTIALS_RE = re.compile(r"://[^/\s:@]{0,256}:[^/\s@]{1,256}@")
 _UTILITY_SECTION_RE = re.compile(r"^(Result|Failures|Evidence):[ \t]*$", re.MULTILINE)
 _UTILITY_TEST_ID_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+/)*test_[A-Za-z0-9_.-]+\.py"
-    r"(?:::[A-Za-z0-9_.\[\]-]+)+(?![A-Za-z0-9_.-])"
+    r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+/)*test_[A-Za-z0-9_.-]+\.py" r"(?:::[A-Za-z0-9_.\[\]-]+)+(?![A-Za-z0-9_.-])"
 )
 _UTILITY_TEST_COUNT_RE = re.compile(
     r"\b\d+\s+(?:passed|failed|failures?|errors?|skipped|xfailed|xpassed|tests?)\b", re.IGNORECASE
@@ -4192,9 +4191,7 @@ class SddCoderEngine:
         except (OSError, ValueError) as exc:
             raise CoderFailure("evidence_persistence_failed", "utility call ledger is unavailable") from exc
 
-    async def _admit_utility_client(
-        self, pool: ExecutionPool, action_id: str
-    ) -> Optional[Tuple[RosterSeat, str, Any]]:
+    async def _admit_utility_client(self, pool: ExecutionPool, action_id: str) -> Optional[Tuple[RosterSeat, str, Any]]:
         """Admit the first exact, healthy, free MCP cheap identity in configured roster order.
 
         Unsupported client mappings are released and skipped before budget reservation or a provider call.
@@ -4380,9 +4377,7 @@ class SddCoderEngine:
                     return await fallback("timeout", backend=backend, model=model)
                 except asyncio.CancelledError:
                     try:
-                        await asyncio.shield(
-                            fallback("provider_error", backend=backend, model=model)
-                        )
+                        await asyncio.shield(fallback("provider_error", backend=backend, model=model))
                     except Exception:  # noqa: BLE001 -- cancellation must propagate after best-effort finalization
                         self.logger.warning("failed to finalize cancelled utility call", exc_info=True)
                     raise
@@ -4390,7 +4385,9 @@ class SddCoderEngine:
                     return await fallback("provider_error", backend=backend, model=model)
 
                 input_tokens, output_tokens = _utility_response_usage(response)
-                metadata = response.get("metadata", {}) if isinstance(response, dict) else getattr(response, "metadata", {})
+                metadata = (
+                    response.get("metadata", {}) if isinstance(response, dict) else getattr(response, "metadata", {})
+                )
                 actual_model = _utility_response_model(response)
                 if (
                     isinstance(metadata, dict)
