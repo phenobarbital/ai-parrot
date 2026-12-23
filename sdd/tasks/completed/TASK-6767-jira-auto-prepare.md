@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1081 - Automatic Jira tickets for new SDD work
 **Spec**: `sdd/specs/sdd-jira-auto-create.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6765
@@ -130,4 +130,16 @@ Exercise four default and overridden JiraSyncSettings type mappings through inte
 
 ## Completion Note
 
-Record verification results and any deviations at completion.
+
+- Task: TASK-6767
+- Feature: sdd-jira-auto-create
+- Implementation SHA: b8db5ce597cce59c2fcb59365f67f225515f4f30
+- Closed at (UTC): 2026-12-23T00:59:11+00:00
+- Fix commits: 2a217fc7b3d3c9ae5fc915d1cd794e0bef9d1c94
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:d95869bc880531acf21888eb |
+| seat_summary | Seat: gpt-5.6-terra · Backend: codex · Model: gpt-5.6-terra · Attempts: 1 · Duration: 484s · Tokens: n/a |
