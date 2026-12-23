@@ -2,13 +2,55 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from parrot.sdd.jira_auto import JiraAutoConfigError, prepare
+from parrot.sdd.jira_auto import JiraAutoConfigError, dispatch, prepare
+
+
+class RecordingWriter:
+    """Shared fake Jira writer with controllable search and response failures."""
+
+    def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
+        self.issues: dict[str, list[str]] = {}
+        self.lose_next_response = False
+        self.search_error = False
+
+    async def find_by_label(self, label: str) -> list[str]:
+        """Return recorded keys for ``label`` or raise the requested search failure."""
+        if self.search_error:
+            raise RuntimeError("search unavailable")
+        return list(self.issues.get(label, []))
+
+    async def create(
+        self, *, issue_type: str, summary: str, description: str, labels: list[str], parent_key: str | None
+    ) -> str:
+        """Record one POST, optionally losing its response after the issue exists."""
+        key = f"NAV-{len(self.created) + 1}"
+        call = {
+            "description": description,
+            "issue_type": issue_type,
+            "labels": labels,
+            "parent_key": parent_key,
+            "summary": summary,
+        }
+        self.created.append(call)
+        for label in labels:
+            self.issues.setdefault(label, []).append(key)
+        if self.lose_next_response:
+            self.lose_next_response = False
+            raise TimeoutError("response lost")
+        return key
+
+    async def finish(self, key: str, statuses: list[str], comment: str) -> str | None:
+        """Satisfy the writer protocol; automatic creation never calls this method."""
+        raise AssertionError("finish must not be called")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -44,6 +86,31 @@ def _configure(primary: Path, value: object = True) -> None:
     )
     (primary / ".parrot").mkdir(exist_ok=True)
     (primary / ".parrot" / "config.json").write_text(json.dumps({"sdd_jira_auto_create": value}), encoding="utf-8")
+
+
+def _clone(remote: Path, path: Path, branch: str) -> Path:
+    """Create and configure an independent clone of one published branch."""
+    _git(path.parent, "clone", "--branch", branch, str(remote), str(path))
+    _git(path, "config", "user.email", "test@example.invalid")
+    _git(path, "config", "user.name", "Test")
+    _configure(path)
+    return path
+
+
+def _publish_intent(worktree: Path, slug: str = "dispatch-me") -> None:
+    """Prepare, commit and publish one spec and its immutable intent."""
+    source = _spec(worktree, slug)
+    intent = prepare(worktree, source, work_kind="feature")
+    assert intent is not None
+    _git(worktree, "add", source.relative_to(worktree).as_posix(), intent.relative_to(worktree).as_posix())
+    _git(worktree, "commit", "-m", "publish intent")
+    _git(worktree, "push", "-u", "origin", "feature")
+
+
+def _remote_json(root: Path, branch: str, path: str) -> dict[str, str]:
+    """Read a JSON object from the current remote branch tip."""
+    _git(root, "fetch", "origin", f"refs/heads/{branch}")
+    return json.loads(_git(root, "show", f"FETCH_HEAD:{path}"))
 
 
 def _spec(worktree: Path, slug: str, *, jira: str | None = None) -> Path:
@@ -204,3 +271,121 @@ def test_prepare_adopts_jira_briefs_and_skips_ledger_repairs(tmp_path: Path) -> 
     assert json.loads(jira_intent.read_text(encoding="utf-8"))["adopted_key"] == "NAV-77"
     repair = _brief(worktree, "repair-brief", "ledger", "issue:abcdef123456")
     assert prepare(worktree, repair, work_kind="hotfix") is None
+
+
+@pytest.mark.asyncio
+async def test_dispatch_ambiguous(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lose a POST response and verify search-only recovery from another clone."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    _publish_intent(worktree)
+    second = _clone(tmp_path / "remote.git", tmp_path / "second", "feature")
+    writer = RecordingWriter()
+    writer.lose_next_response = True
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda settings: writer)
+
+    assert await dispatch(worktree, "feature") == 1
+    assert len(writer.created) == 1
+    sending = _remote_json(worktree, "sdd-jira-receipts", "receipts/spec/dispatch-me.json")
+    assert sending["status"] == "sending"
+    assert "key" not in sending
+
+    assert await dispatch(second, "feature") == 0
+    assert len(writer.created) == 1
+    confirmed = _remote_json(second, "sdd-jira-receipts", "receipts/spec/dispatch-me.json")
+    assert confirmed["status"] == "confirmed"
+    assert confirmed["key"] == "NAV-1"
+    _git(second, "fetch", "origin", "refs/heads/feature")
+    linked_source = _git(second, "show", "FETCH_HEAD:sdd/specs/dispatch-me.spec.md")
+    assert "jira: NAV-1" in linked_source
+
+
+@pytest.mark.asyncio
+async def test_dispatch_racing_clones_create_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Independent publishers contend on the receipt CAS and never POST twice."""
+    primary, first = _repo(tmp_path)
+    _configure(primary)
+    _publish_intent(first, "racing")
+    second = _clone(tmp_path / "remote.git", tmp_path / "racing-second", "feature")
+    writer = RecordingWriter()
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda settings: writer)
+
+    await asyncio.gather(dispatch(first, "feature"), dispatch(second, "feature"))
+    assert len(writer.created) == 1
+    assert await dispatch(second, "feature", identity="racing") == 0
+    assert len(writer.created) == 1
+    receipt = _remote_json(second, "sdd-jira-receipts", "receipts/spec/racing.json")
+    assert receipt["status"] == "confirmed"
+    assert receipt["key"] == "NAV-1"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_failed_publication_and_search_never_post(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An absent source ref and an unavailable search both fail before Jira creation."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    writer = RecordingWriter()
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda settings: writer)
+
+    with pytest.raises(RuntimeError, match="cannot resolve published ref"):
+        await dispatch(worktree, "not-pushed")
+    assert writer.created == []
+
+    _publish_intent(worktree, "search-failure")
+    writer.search_error = True
+    assert await dispatch(worktree, "feature", identity="search-failure") == 1
+    assert writer.created == []
+    assert _git(worktree, "ls-remote", "--heads", "origin", "refs/heads/sdd-jira-receipts") == ""
+
+
+@pytest.mark.asyncio
+async def test_dispatch_multiple_matches_and_adopted_key_do_not_post(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ambiguous search is a conflict while an explicit Jira source is adopted directly."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    _publish_intent(worktree, "multiple")
+    writer = RecordingWriter()
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda settings: writer)
+    label = next(iter((await _labels_for_dispatch(worktree, writer, monkeypatch))))
+    writer.issues[label] = ["NAV-3", "NAV-4"]
+
+    assert await dispatch(worktree, "feature", identity="multiple") == 1
+    assert writer.created == []
+
+    adopted_source = _spec(worktree, "adopted", jira="NAV-88")
+    adopted_intent = prepare(worktree, adopted_source, work_kind="feature")
+    assert adopted_intent is not None
+    _git(
+        worktree,
+        "add",
+        adopted_source.relative_to(worktree).as_posix(),
+        adopted_intent.relative_to(worktree).as_posix(),
+    )
+    _git(worktree, "commit", "-m", "publish adopted intent")
+    _git(worktree, "push", "origin", "feature")
+    assert await dispatch(worktree, "feature", identity="adopted") == 0
+    assert writer.created == []
+    receipt = _remote_json(worktree, "sdd-jira-receipts", "receipts/spec/adopted.json")
+    assert receipt["key"] == "NAV-88"
+    assert receipt["status"] == "confirmed"
+
+
+async def _labels_for_dispatch(
+    root: Path, writer: RecordingWriter, monkeypatch: pytest.MonkeyPatch
+) -> list[str]:
+    """Capture the deterministic search label without permitting a create."""
+    labels: list[str] = []
+    original = writer.find_by_label
+
+    async def capture(label: str) -> list[str]:
+        labels.append(label)
+        raise RuntimeError("capture")
+
+    monkeypatch.setattr(writer, "find_by_label", capture)
+    assert await dispatch(root, "feature", identity="multiple") == 1
+    monkeypatch.setattr(writer, "find_by_label", original)
+    return labels

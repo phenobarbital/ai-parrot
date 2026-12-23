@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import argparse
+import asyncio
+import hashlib
 import json
+import logging
 import os
 import re
+import secrets
 import subprocess
+import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
+from parrot.knowledge.wiki.ledger.jira_export import JiraWriter, build_writer
 from parrot.sdd.config import load_sdd_config
 from parrot.sdd.scripts.brief_meta import parse_brief
 
@@ -17,20 +25,37 @@ _IDENTITY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _JIRA_KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+\Z")
 _SPEC_JIRA_RE = re.compile(r"^jira:[ \t]*[\"']?([^\s\"']+)", re.MULTILINE)
 _SPEC_JIRA_BODY_RE = re.compile(r"^\*\*Jira\*\*:[ \t]*\[?([A-Z][A-Z0-9]+-\d+)\b", re.MULTILINE)
+_RECEIPT_BRANCH = "sdd-jira-receipts"
+_INTENT_PREFIX = "sdd/state/jira-auto/"
+_MAX_CAS_ATTEMPTS = 5
+
+logger = logging.getLogger(__name__)
 
 
 class JiraAutoConfigError(ValueError):
     """The local automatic-Jira switch is missing or invalid."""
 
 
-def _git(root: Path, *args: str, check: bool = True) -> str:
+def _git(
+    root: Path,
+    *args: str,
+    check: bool = True,
+    env_extra: dict[str, str] | None = None,
+    stdin: str | None = None,
+) -> str:
     """Run Git in ``root`` and return stdout, rejecting incomplete history."""
+    environment = dict(os.environ)
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    if env_extra:
+        environment.update(env_extra)
     result = subprocess.run(
         ["git", *args],
         cwd=root,
         capture_output=True,
         text=True,
         check=False,
+        env=environment,
+        input=stdin,
     )
     if check and result.returncode:
         detail = result.stderr.strip() or result.stdout.strip() or "unknown Git error"
@@ -198,3 +223,380 @@ def prepare(root: Path, source: Path, *, work_kind: Literal["feature", "enhancem
         intent["adopted_key"] = adopted_key
     _write_intent(path, intent)
     return path
+
+
+def _published_tip(root: Path, ref: str) -> str:
+    """Fetch and return the immutable commit currently published at ``ref``."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", ref) or any(
+        token in ref for token in ("..", "//", "@{", ".lock")
+    ):
+        raise ValueError(f"invalid published ref: {ref!r}")
+    advertised = _git(root, "ls-remote", "--heads", "origin", f"refs/heads/{ref}", check=False).split()
+    if len(advertised) < 2 or advertised[1] != f"refs/heads/{ref}":
+        raise RuntimeError(f"cannot resolve published ref origin/{ref}")
+    tip = advertised[0]
+    if not re.fullmatch(r"[0-9a-f]{40,64}", tip):
+        raise RuntimeError(f"cannot resolve published ref origin/{ref}")
+    _git(root, "fetch", "--no-tags", "origin", tip)
+    return tip
+
+
+def _committed_intents(root: Path, tip: str, identity: str | None) -> list[tuple[str, dict[str, str], str]]:
+    """Read validated intents and source details from their immutable creation commits."""
+    paths = _git(root, "ls-tree", "-r", "--name-only", tip, "--", _INTENT_PREFIX).splitlines()
+    intents: list[tuple[str, dict[str, str], str]] = []
+    for path in sorted(paths):
+        if not path.startswith(_INTENT_PREFIX) or not path.endswith(".json"):
+            continue
+        try:
+            raw = json.loads(_git(root, "show", f"{tip}:{path}"))
+        except (json.JSONDecodeError, RuntimeError) as exc:
+            raise ValueError(f"invalid published Jira intent {path}") from exc
+        if not isinstance(raw, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in raw.items()):
+            raise ValueError(f"invalid published Jira intent {path}")
+        intent = dict(raw)
+        namespace = intent.get("namespace", "")
+        intent_identity = intent.get("identity", "")
+        expected = f"{_INTENT_PREFIX}{namespace}/{intent_identity}.json"
+        if path != expected or not _IDENTITY_RE.fullmatch(namespace) or not _IDENTITY_RE.fullmatch(intent_identity):
+            raise ValueError(f"unsafe published Jira intent {path}")
+        if identity is not None and intent_identity != identity:
+            continue
+        source = intent.get("source", "")
+        if namespace in {"spec", "brief"}:
+            source_path = Path(source)
+            if source_path.is_absolute() or ".." in source_path.parts or source_path.parts[:2] not in {
+                ("sdd", "specs"),
+                ("sdd", "briefs"),
+            }:
+                raise ValueError(f"unsafe source in published Jira intent {path}")
+        creation_lines = _git(root, "log", "--reverse", "--diff-filter=A", "--format=%H", tip, "--", path).splitlines()
+        if not creation_lines:
+            raise ValueError(f"published Jira intent has no creation commit: {path}")
+        creation_commit = creation_lines[0]
+        source_text = _git(root, "show", f"{creation_commit}:{source}") if source else ""
+        intents.append((path, intent, source_text))
+    return intents
+
+
+def _validate_intent(intent: dict[str, str], settings: object) -> None:
+    """Reject stale project/type mappings before a receipt claim is written."""
+    project = getattr(settings, "project", None)
+    if intent.get("project") != project:
+        raise ValueError(f"Jira auto intent targets project {intent.get('project')!r}, configured project is {project!r}")
+    allowed_types = {
+        getattr(settings, "feature_issue_type", None),
+        getattr(settings, "enhancement_issue_type", None),
+        getattr(settings, "hotfix_issue_type", None),
+        getattr(settings, "bug_issue_type", None),
+    }
+    if not intent.get("issue_type") or intent["issue_type"] not in allowed_types:
+        raise ValueError(f"Jira project {project} rejects unmapped issue type {intent.get('issue_type')!r}")
+    adopted_key = intent.get("adopted_key")
+    if adopted_key and not _JIRA_KEY_RE.fullmatch(adopted_key):
+        raise ValueError(f"invalid adopted Jira key for project {project}")
+
+
+def _remote_identity(root: Path) -> str:
+    """Return a stable, non-sensitive identifier for the repository remote."""
+    remote = _git(root, "remote", "get-url", "origin").strip()
+    if not remote:
+        raise RuntimeError("origin has no configured URL")
+    return hashlib.sha256(remote.encode("utf-8")).hexdigest()[:12]
+
+
+def _dedupe_label(root: Path, intent: dict[str, str], prefix: str) -> str:
+    """Build the repository-, namespace- and identity-scoped Jira label."""
+    identity_hash = hashlib.sha256(intent["identity"].encode("utf-8")).hexdigest()[:16]
+    return f"{prefix}-sdd-{_remote_identity(root)}-{intent['namespace']}-{identity_hash}"
+
+
+def _fetch_receipt_tip(root: Path) -> str | None:
+    """Fetch the receipt branch and return its current tip, or ``None`` before first use."""
+    advertised = _git(
+        root, "ls-remote", "--heads", "origin", f"refs/heads/{_RECEIPT_BRANCH}", check=False
+    ).split()
+    if len(advertised) < 2 or advertised[1] != f"refs/heads/{_RECEIPT_BRANCH}":
+        return None
+    tip = advertised[0]
+    if not re.fullmatch(r"[0-9a-f]{40,64}", tip):
+        raise RuntimeError("remote Jira receipt branch has an invalid tip")
+    _git(root, "fetch", "--no-tags", "origin", tip)
+    return tip
+
+
+def _receipt_path(intent: dict[str, str]) -> str:
+    """Return the journal path for one validated intent."""
+    return f"receipts/{intent['namespace']}/{intent['identity']}.json"
+
+
+def _read_receipt(root: Path, tip: str | None, intent: dict[str, str]) -> dict[str, str] | None:
+    """Read one receipt from a fetched journal tip."""
+    if tip is None:
+        return None
+    payload = _git(root, "show", f"{tip}:{_receipt_path(intent)}", check=False)
+    if not payload:
+        return None
+    try:
+        raw = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"invalid Jira receipt for {intent['namespace']}/{intent['identity']}") from exc
+    if not isinstance(raw, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in raw.items()):
+        raise RuntimeError(f"invalid Jira receipt for {intent['namespace']}/{intent['identity']}")
+    return dict(raw)
+
+
+def _build_commit(root: Path, parent: str | None, path: str, content: str, message: str) -> str:
+    """Build a one-path commit against ``parent`` without touching the checkout index."""
+    with tempfile.TemporaryDirectory(prefix="jira-auto-") as temporary:
+        environment = {"GIT_INDEX_FILE": str(Path(temporary) / "index")}
+        blob = _git(root, "hash-object", "-w", "--stdin", stdin=content).strip()
+        if parent is not None:
+            _git(root, "read-tree", parent, env_extra=environment)
+        _git(root, "update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env_extra=environment)
+        tree = _git(root, "write-tree", env_extra=environment).strip()
+        parent_args = ("-p", parent) if parent is not None else ()
+        return _git(root, "commit-tree", tree, *parent_args, "-m", message).strip()
+
+
+def _push_cas(root: Path, commit: str, branch: str, expected: str | None) -> bool:
+    """Push ``commit`` only when the remote branch still has the observed tip."""
+    lease = f"--force-with-lease=refs/heads/{branch}:{expected or ''}"
+    result = subprocess.run(
+        ["git", "push", "--porcelain", lease, "origin", f"{commit}:refs/heads/{branch}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    return result.returncode == 0
+
+
+def _write_receipt(root: Path, parent: str | None, intent: dict[str, str], receipt: dict[str, str]) -> bool:
+    """Compare-and-swap one sanitized receipt onto the shared journal branch."""
+    content = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+    commit = _build_commit(root, parent, _receipt_path(intent), content, "sdd: update Jira publication receipt")
+    return _push_cas(root, commit, _RECEIPT_BRANCH, parent)
+
+
+def _source_summary(intent: dict[str, str], source_text: str) -> tuple[str, str]:
+    """Extract a bounded title and concise description from immutable source text."""
+    title = intent["identity"]
+    for line in source_text.splitlines():
+        if line.startswith("# "):
+            title = line[2:].strip() or title
+            break
+    paragraphs = [part.strip().replace("\n", " ") for part in source_text.split("\n\n") if part.strip()]
+    prose = next((part for part in paragraphs if not part.startswith(("---", "#"))), "")
+    summary = f"[{intent['identity']}] {title}"[:255]
+    description = f"SDD {intent['namespace']}: {intent['identity']}\nSource: {intent.get('source', 'shared ledger')}"
+    if prose:
+        description = f"{description}\n\n{prose[:1000]}"
+    return summary, description
+
+
+def _linked_source(text: str, namespace: str, key: str) -> str | None:
+    """Return source text carrying ``key``, or ``None`` for conflicting metadata."""
+    field = "jira" if namespace == "spec" else "jira_issue_key"
+    pattern = re.compile(rf"^{field}:[ \t]*(.*)$", re.MULTILINE)
+    match = pattern.search(text)
+    if match:
+        current = match.group(1).strip().strip("\"'")
+        if current not in {"", "null", "~", key}:
+            return None
+        return text[: match.start()] + f"{field}: {key}" + text[match.end() :]
+    if not text.startswith("---\n"):
+        return None
+    return text[:4] + f"{field}: {key}\n" + text[4:]
+
+
+def _push_link(root: Path, ref: str, intent: dict[str, str], key: str) -> bool:
+    """Retry a focused metadata commit independently of Jira creation."""
+    if intent["namespace"] not in {"spec", "brief"}:
+        return True
+    source = intent.get("source", "")
+    for _ in range(_MAX_CAS_ATTEMPTS):
+        tip = _published_tip(root, ref)
+        current = _git(root, "show", f"{tip}:{source}", check=False)
+        if not current:
+            logger.warning("Jira %s is confirmed but source %s is absent from %s", key, source, ref)
+            return False
+        linked = _linked_source(current, intent["namespace"], key)
+        if linked is None:
+            logger.warning("Jira %s is confirmed but source %s contains conflicting metadata", key, source)
+            return False
+        if linked == current:
+            return True
+        commit = _build_commit(root, tip, source, linked, f"sdd: link {intent['identity']} to {key}")
+        if _push_cas(root, commit, ref, tip):
+            return True
+    logger.warning("Jira %s is confirmed but its source link is still pending", key)
+    return False
+
+
+async def _search(writer: JiraWriter, label: str, intent: dict[str, str]) -> tuple[str, str | None]:
+    """Search without converting errors or multiple matches into permission to create."""
+    try:
+        matches = await writer.find_by_label(label)
+    except Exception:  # noqa: BLE001 - transport/auth details must not enter receipts
+        logger.warning("Jira search failed for %s/%s", intent["namespace"], intent["identity"])
+        return "error", None
+    valid = [key for key in matches if _JIRA_KEY_RE.fullmatch(key)]
+    if len(matches) != len(valid) or len(valid) > 1:
+        logger.warning("Jira search is ambiguous for %s/%s", intent["namespace"], intent["identity"])
+        return "conflict", None
+    return ("found", valid[0]) if valid else ("empty", None)
+
+
+async def _dispatch_intent(
+    root: Path,
+    ref: str,
+    intent: dict[str, str],
+    source_text: str,
+    writer: JiraWriter,
+    label_prefix: str,
+) -> int:
+    """Claim, deliver, confirm and link one immutable intent."""
+    label = await asyncio.to_thread(_dedupe_label, root, intent, label_prefix)
+    claim_id = secrets.token_hex(12)
+    for _ in range(_MAX_CAS_ATTEMPTS):
+        tip = await asyncio.to_thread(_fetch_receipt_tip, root)
+        receipt = await asyncio.to_thread(_read_receipt, root, tip, intent)
+        if receipt and receipt.get("status") == "confirmed":
+            key = receipt.get("key", "")
+            if not _JIRA_KEY_RE.fullmatch(key):
+                logger.warning("Confirmed receipt contains an invalid key for %s/%s", intent["namespace"], intent["identity"])
+                return 1
+            return 0 if await asyncio.to_thread(_push_link, root, ref, intent, key) else 1
+        if receipt and receipt.get("status") in {"sending", "rejected"}:
+            search_status, key = await _search(writer, label, intent)
+            if search_status != "found" or key is None:
+                return 1
+            confirmed = {**receipt, "status": "confirmed", "key": key}
+            if await asyncio.to_thread(_write_receipt, root, tip, intent, confirmed):
+                return 0 if await asyncio.to_thread(_push_link, root, ref, intent, key) else 1
+            continue
+
+        adopted_key = intent.get("adopted_key")
+        if adopted_key:
+            confirmed = {
+                "identity": intent["identity"],
+                "key": adopted_key,
+                "namespace": intent["namespace"],
+                "status": "confirmed",
+            }
+            if await asyncio.to_thread(_write_receipt, root, tip, intent, confirmed):
+                return 0 if await asyncio.to_thread(_push_link, root, ref, intent, adopted_key) else 1
+            continue
+
+        search_status, key = await _search(writer, label, intent)
+        if search_status in {"error", "conflict"}:
+            return 1
+        if search_status == "found" and key is not None:
+            confirmed = {
+                "identity": intent["identity"],
+                "key": key,
+                "namespace": intent["namespace"],
+                "status": "confirmed",
+            }
+            if await asyncio.to_thread(_write_receipt, root, tip, intent, confirmed):
+                return 0 if await asyncio.to_thread(_push_link, root, ref, intent, key) else 1
+            continue
+
+        sending = {
+            "claim_id": claim_id,
+            "identity": intent["identity"],
+            "namespace": intent["namespace"],
+            "status": "sending",
+        }
+        if not await asyncio.to_thread(_write_receipt, root, tip, intent, sending):
+            continue
+        summary, description = _source_summary(intent, source_text)
+        try:
+            key = await writer.create(
+                issue_type=intent["issue_type"],
+                summary=summary,
+                description=description,
+                labels=[label],
+                parent_key=None,
+            )
+        except Exception as exc:  # noqa: BLE001 - distinguish a definitive Jira rejection from an uncertain write
+            if getattr(exc, "status_code", None) == 400:
+                latest = await asyncio.to_thread(_fetch_receipt_tip, root)
+                current = await asyncio.to_thread(_read_receipt, root, latest, intent)
+                if current and current.get("claim_id") == claim_id and current.get("status") == "sending":
+                    rejected = {**current, "status": "rejected", "detail": f"project {intent['project']} rejected type {intent['issue_type']}"}
+                    await asyncio.to_thread(_write_receipt, root, latest, intent, rejected)
+                logger.warning("Jira project %s rejected issue type %s", intent["project"], intent["issue_type"])
+            else:
+                logger.warning("Jira create outcome is uncertain for %s/%s; reconciliation is required", intent["namespace"], intent["identity"])
+            return 1
+        if not _JIRA_KEY_RE.fullmatch(key):
+            logger.warning("Jira returned an invalid key for %s/%s", intent["namespace"], intent["identity"])
+            return 1
+        latest = await asyncio.to_thread(_fetch_receipt_tip, root)
+        current = await asyncio.to_thread(_read_receipt, root, latest, intent)
+        if not current or current.get("claim_id") != claim_id or current.get("status") != "sending":
+            logger.warning("Jira %s was created but its sending claim changed", key)
+            return 1
+        confirmed = {**current, "status": "confirmed", "key": key}
+        if not await asyncio.to_thread(_write_receipt, root, latest, intent, confirmed):
+            logger.warning("Jira %s was created but confirmation is pending", key)
+            return 1
+        return 0 if await asyncio.to_thread(_push_link, root, ref, intent, key) else 1
+    logger.warning("Jira receipt contention did not settle for %s/%s", intent["namespace"], intent["identity"])
+    return 1
+
+
+async def dispatch(root: Path, ref: str, *, identity: str | None = None) -> int:
+    """Publish or reconcile eligible intents and return their recovery status."""
+    if identity is not None and not _IDENTITY_RE.fullmatch(identity):
+        raise ValueError(f"unsafe Jira intent identity: {identity!r}")
+    primary = await asyncio.to_thread(_primary_checkout, root)
+    if not await asyncio.to_thread(_enabled, primary):
+        return 0
+    tip = await asyncio.to_thread(_published_tip, root, ref)
+    config = await asyncio.to_thread(load_sdd_config, primary)
+    if config.issue_tracker != "jira" or config.jira is None:
+        return 0
+    intents = await asyncio.to_thread(_committed_intents, root, tip, identity)
+    for _, intent, _ in intents:
+        _validate_intent(intent, config.jira)
+    if not intents:
+        return 0
+    writer = await asyncio.to_thread(build_writer, config.jira)
+    pending = 0
+    for _, intent, source_text in intents:
+        pending |= await _dispatch_intent(root, ref, intent, source_text, writer, config.jira.label_prefix)
+    return 1 if pending else 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run prepare or dispatch in the publishing checkout."""
+    parser = argparse.ArgumentParser(prog="python -m parrot.sdd.jira_auto")
+    commands = parser.add_subparsers(dest="command", required=True)
+    prepare_parser = commands.add_parser("prepare")
+    prepare_parser.add_argument("source", type=Path)
+    prepare_parser.add_argument("--work-kind", required=True, choices=("feature", "enhancement", "hotfix"))
+    dispatch_parser = commands.add_parser("dispatch")
+    dispatch_parser.add_argument("--ref", required=True)
+    dispatch_parser.add_argument("--identity")
+    arguments = parser.parse_args(argv)
+    root = Path.cwd()
+    try:
+        if arguments.command == "prepare":
+            path = prepare(root, arguments.source, work_kind=arguments.work_kind)
+            if path is not None:
+                sys.stdout.write(f"{path}\n")
+            return 0
+        status = asyncio.run(dispatch(root, arguments.ref, identity=arguments.identity))
+        sys.stdout.write("handled\n" if status == 0 else "pending\n")
+        return status
+    except Exception as exc:  # noqa: BLE001 - CLI boundary reports diagnostics without a traceback or secret payload
+        logger.error("Jira automatic publication failed: %s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
