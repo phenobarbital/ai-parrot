@@ -39,9 +39,7 @@ def _configure(primary: Path, value: object = True) -> None:
     """Configure automatic Jira publication in the primary checkout."""
     (primary / "sdd").mkdir(exist_ok=True)
     (primary / "sdd" / "config.json").write_text(
-        json.dumps(
-            {"issue_tracker": "jira", "jira_host": "jira.example.invalid", "jira": {"project": "nav"}}
-        ),
+        json.dumps({"issue_tracker": "jira", "jira_host": "jira.example.invalid", "jira": {"project": "nav"}}),
         encoding="utf-8",
     )
     (primary / ".parrot").mkdir(exist_ok=True)

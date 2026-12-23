@@ -13,7 +13,6 @@ from typing import Literal
 from parrot.sdd.config import load_sdd_config
 from parrot.sdd.scripts.brief_meta import parse_brief
 
-
 _IDENTITY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _JIRA_KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+\Z")
 _SPEC_JIRA_RE = re.compile(r"^jira:\s*[\"']?([^\s\"']+)", re.MULTILINE)
