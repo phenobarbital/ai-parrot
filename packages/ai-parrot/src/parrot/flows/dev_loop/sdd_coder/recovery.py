@@ -25,6 +25,7 @@ import hashlib
 import json
 import logging
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -35,6 +36,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 
 from parrot.flows.dev_loop.procs import git_env
 from parrot.flows.dev_loop.sdd_coder.evidence import ATTEMPT_UID_PATTERN, ExecutionEvidenceStore
+from parrot.flows.dev_loop.sdd_coder.fidelity import match_declared_paths, partition_declared_paths
 from parrot.flows.dev_loop.sdd_coder.models import (
     RecoveryBlob,
     RecoveryExcluded,
@@ -176,6 +178,50 @@ def _stat_digest_sync(path: str, head: bytes, index: bytes, names: Set[str]) -> 
     return h.hexdigest()
 
 
+async def _ignored_declared(path: str, declared: Sequence[str]) -> List[str]:
+    """Ignored, untracked files matching ``declared`` — exact paths and ``<NNN>`` placeholders.
+
+    Exact paths are passed literally to ``git ls-files --others --ignored``; a placeholder
+    declaration (``migrations/<NNN>_init.sql``) never reaches git: only its concrete parent
+    directory (``.`` at the repo root) is queried, and the returned candidates are filtered
+    through ``match_declared_paths`` so each placeholder matches at most one file.
+
+    Args:
+        path: Attempt worktree to query.
+        declared: Repo-relative declared paths (already filtered by ``_safe_relpath``).
+
+    Returns:
+        Concrete repo-relative ignored paths matching ``declared``, in git's order.
+    """
+    exact, placeholders = partition_declared_paths(declared)
+    candidates: List[str] = []
+    if exact:
+        candidates.extend(
+            _split_nul(
+                await _git_bytes(
+                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *exact],
+                    path,
+                    env_extra=_LITERAL_PATHSPECS,
+                )
+            )
+        )
+    if placeholders:
+        dirs = sorted({posixpath.dirname(p) or "." for p in placeholders})
+        candidates.extend(
+            _split_nul(
+                await _git_bytes(
+                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *dirs],
+                    path,
+                    env_extra=_LITERAL_PATHSPECS,
+                )
+            )
+        )
+    if not candidates:
+        return []
+    matched = match_declared_paths(list(declared), list(dict.fromkeys(candidates)))
+    return [p for p in candidates if p in matched]
+
+
 async def _inventory(path: str, declared: Sequence[str]) -> str:
     """Digest of HEAD, the index and the stat of every changed/untracked/declared-ignored path."""
     try:
@@ -185,15 +231,7 @@ async def _inventory(path: str, declared: Sequence[str]) -> str:
     index = await _git_bytes(["ls-files", "-s", "-z"], path)
     names = set(_split_nul(await _git_bytes(["ls-files", "-z", "--modified", "--others", "--exclude-standard"], path)))
     if declared:
-        names.update(
-            _split_nul(
-                await _git_bytes(
-                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared],
-                    path,
-                    env_extra=_LITERAL_PATHSPECS,
-                )
-            )
-        )
+        names.update(await _ignored_declared(path, declared))
     return await asyncio.to_thread(_stat_digest_sync, path, head, index, names)
 
 
@@ -545,18 +583,11 @@ class RecoveryStore:
                 patch_data.append((layer, data))
 
         untracked = _split_nul(await _git_bytes(["ls-files", "-z", "--others", "--exclude-standard"], path))
-        ignored: List[str] = []
-        if declared:
-            ignored = _split_nul(
-                await _git_bytes(
-                    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", *declared],
-                    path,
-                    env_extra=_LITERAL_PATHSPECS,
-                )
-            )
-        declared_set = set(declared)
+        # `_ignored_declared` already filters through `match_declared_paths`, so every entry
+        # here is declared (exactly or through one `<NNN>` placeholder slot).
+        ignored: List[str] = await _ignored_declared(path, declared) if declared else []
         wanted: List[Tuple[RecoveryLayer, str]] = [("untracked", n) for n in untracked] + [
-            ("ignored", n) for n in ignored if n in declared_set
+            ("ignored", n) for n in ignored
         ]
 
         file_items: List[Tuple[RecoveryLayer, str, bytes, int, str]] = []
