@@ -16,6 +16,7 @@ from parrot.flows.dev_loop.sdd_coder.models import (
     CoderBgStatusArgs,
     CoderBgWaitArgs,
     CoderCleanupArgs,
+    CoderCondenseValidationArgs,
     CoderDeliveryReportArgs,
     CoderEndExecutionArgs,
     CoderError,
@@ -108,6 +109,7 @@ class SddCoderToolkit(AbstractToolkit):
         # `coder_wait` or `coder_status` referenced in `compact` response_mode.
         "coder_read_artifact": CoderReadArtifactArgs,
         "coder_cleanup": CoderCleanupArgs,
+        "coder_condense_validation": CoderCondenseValidationArgs,
         "coder_record_candidate": CoderRecordCandidateArgs,
         "coder_record_feedback": CoderRecordFeedbackArgs,
         "coder_record_review": CoderRecordReviewArgs,
@@ -408,6 +410,22 @@ class SddCoderToolkit(AbstractToolkit):
             "coder_record_candidate",
             self._engine.record_candidate(feature, worktree, execution_id, action_id, action, origin),
             exclusive=True,
+        )
+
+    async def coder_condense_validation(
+        self, feature: str, worktree: str, execution_id: str, action_id: str, bg_handle: str
+    ) -> CoderResult:
+        """Condense one owned validation log for easier reading without changing its authority.
+
+        Supply only worker-generated execution and action UUIDs plus the opaque handle returned by
+        ``coder_run_validation``. The engine resolves the registered log and controls the prompt, model, tools,
+        paths and log text. Checked text is only an aid for reading the authoritative validation evidence.
+        Scoped skips return ``status=ok`` with ``outcome=fallback``; invalid ownership or persistence failures
+        retain the existing error envelope.
+        """
+        return await self._run(
+            "coder_condense_validation",
+            self._engine.condense_validation(feature, worktree, execution_id, action_id, bg_handle),
         )
 
     async def coder_record_feedback(
