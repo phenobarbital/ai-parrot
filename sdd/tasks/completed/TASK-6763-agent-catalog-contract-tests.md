@@ -137,3 +137,5 @@ Exercise real aiohttp routing, policy evaluation, PostgreSQL transactions and ef
 | fix_commits | 0 |
 | host_deferred | PostgreSQL migration, atomicity and concurrency case :: command=pytest packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py :: prerequisite=disposable PostgreSQL via PARROT_TEST_PG_DSN |
 | seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (two gpt-5.6-luna attempts failed validation) · Duration: 1120s · Tokens: n/a |
+
+Host verification (/sdd-done, 2026-12-23): the deferred PostgreSQL check ran on the host at dd1e6b6c92 against the local dev database (PARROT_TEST_PG_DSN = querysource default_dsn), after applying data_catalog/002_agent_query_slugs.sql. test_agent_catalog_query_slugs.py: 3 passed, 0 skipped.

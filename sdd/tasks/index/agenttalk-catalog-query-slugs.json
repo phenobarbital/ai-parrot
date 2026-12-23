@@ -110,7 +110,7 @@
       "started_at": "2026-12-23T00:31:53+00:00",
       "completed_at": "2026-12-23T00:52:33+00:00",
       "file": "sdd/tasks/completed/TASK-6757-catalog-association-store.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6758",
@@ -239,7 +239,7 @@
       "started_at": "2026-12-23T00:31:53+00:00",
       "completed_at": "2026-12-23T01:52:55+00:00",
       "file": "sdd/tasks/completed/TASK-6763-agent-catalog-contract-tests.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6764",

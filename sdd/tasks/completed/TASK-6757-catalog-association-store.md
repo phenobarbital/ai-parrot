@@ -110,3 +110,5 @@ Extend PgCatalogStore with the two batch operations from the specification. Veri
 | fix_commits | 0 |
 | host_deferred | PostgreSQL persistence, competition and rollback :: command=pytest packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py :: prerequisite=ephemeral PostgreSQL |
 | seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 187s · Tokens: 144409 total |
+
+Host verification (/sdd-done, 2026-12-23): the deferred PostgreSQL check ran on the host at dd1e6b6c92 against the local dev database (PARROT_TEST_PG_DSN = querysource default_dsn), after applying data_catalog/002_agent_query_slugs.sql. test_agent_catalog_query_slugs.py: 3 passed, 0 skipped.
