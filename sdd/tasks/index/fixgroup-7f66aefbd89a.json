@@ -43,7 +43,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -51,8 +51,9 @@
       "parallelism_notes": "Root module in fidelity.py; no upstream dependencies and no shared files with TASK-6808.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6804-fidelity-placeholder-matcher.md"
+      "completed_at": "2026-12-23T16:40:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6804-fidelity-placeholder-matcher.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6805",

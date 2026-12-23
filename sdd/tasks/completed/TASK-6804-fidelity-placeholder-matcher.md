@@ -3,7 +3,7 @@
 **Feature**: FEAT-1085 — Fidelity Gate `<NNN>` Migration Placeholder Support
 **Spec**: `sdd/specs/fixgroup-7f66aefbd89a.spec.md`
 **Discovered-from**: `issue:4eb8fe5cb5db`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: none
@@ -246,4 +246,15 @@ def check_fidelity(expected: List[str], changed: List[str]) -> FidelityReport:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6804
+- Feature: fixgroup-7f66aefbd89a
+- Implementation SHA: 30c9eb47754f85852d3446107eef3bbf0620efb2
+- Closed at (UTC): 2026-12-23T16:40:40+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 1 · Duration: 175.55s · Tokens: 431686/9274 |
