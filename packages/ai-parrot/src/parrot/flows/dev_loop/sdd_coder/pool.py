@@ -11,8 +11,7 @@ import hashlib
 import logging
 from asyncio import Condition
 from datetime import datetime, timezone
-from itertools import chain
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import AbstractSet, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from uuid import UUID, uuid4
 
 from parrot.flows.dev_loop.sdd_coder.models import (
@@ -29,6 +28,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_models import ComplexityAssessme
 from parrot.flows.dev_loop.sdd_coder.roster import (
     ChunkAssigner,
     advance_reservation_ring,
+    reservation_order,
     eligible_seats,
     is_cheap_seat,
     is_strong_seat,
@@ -91,7 +91,9 @@ def roster_fingerprint(roster: RosterConfig) -> str:
     CURRENT roster's fingerprint to compare against an existing pool's, without
     constructing a throwaway `ExecutionPool` just to read the property.
     """
-    canonical = roster.model_dump_json()
+    # A default weight is left out so executions journaled before `weight` existed still reopen.
+    defaults = {index: {"weight"} for index, seat in enumerate(roster.seats) if seat.weight == 1}
+    canonical = roster.model_dump_json(exclude={"seats": defaults} if defaults else None)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
@@ -116,6 +118,7 @@ class ExecutionPool:
         initial_exclusions: List[ModelKey],
         inherited_records: Sequence[SuspensionRecord] = (),
         rotation_anchors: Sequence[str] = (),
+        rotation_phase: Optional[Mapping[str, int]] = None,
     ) -> None:
         """Initialize one execution's private pool.
 
@@ -132,6 +135,7 @@ class ExecutionPool:
                 execution's lifetime -- only `suspend()` adds further,
                 execution-local exclusions on top of these.
             rotation_anchors: Saved cursor labels when reopening this execution.
+            rotation_phase: Saved consumed weighted turns; ``None`` for a label-only snapshot.
             inherited_records: The durable `SuspensionRecord`s behind
                 `initial_exclusions` (FEAT-599 / FEAT-559 AC-12). Display and
                 attribution only: a key listed here but absent from
@@ -161,12 +165,19 @@ class ExecutionPool:
             [seat for seat in seats if is_strong_seat(seat, self._complexity) == strong] for strong in (False, True)
         ]
         # Spread first strong reservations across executions. Saved anchors take precedence on resume.
-        strong_ring = self._rings[1]
-        if strong_ring:
-            start = execution_uuid.int % len(strong_ring)
-            strong_ring[:] = strong_ring[start:] + strong_ring[:start]
+        # label -> turns consumed in the current weighted cycle; stays empty for all-one rings.
+        self._used: Dict[str, int] = {}
+        self._seed_strong_ring(execution_uuid, set(initial_exclusions))
+        if rotation_anchors or rotation_phase is not None:
+            self._used.clear()
         for label in rotation_anchors:
             advance_reservation_ring(self._rings, label)
+        weights = {seat.label: seat.weight for seat in seats}
+        for label, turns in (rotation_phase or {}).items():
+            # Labels that left the roster are dropped; a lowered weight caps the saved turns.
+            capped = min(turns, 2 * weights.get(label, 0))
+            if capped > 0:
+                self._used[label] = capped
         self._fallback_required = False
         self._fallback_reason = ""
         self._persistence_degraded = False
@@ -184,6 +195,7 @@ class ExecutionPool:
                 backend=seat.backend,
                 configured_model=seat.model,
                 resolved_key=key,
+                weight=seat.weight,
                 available=True,
                 suspended=suspended,
                 reason="inherited_suspension" if suspended else "",
@@ -194,6 +206,33 @@ class ExecutionPool:
         self._suspension_records: List[SuspensionRecord] = list(inherited_records)
         for record in self._suspension_records:
             self._attribute_seats(record, inherited=True)
+
+    def _seed_strong_ring(self, execution_uuid: UUID, excluded: Set[ModelKey]) -> None:
+        """Offset the first strong turn by the execution UUID, proportionally to seat weights.
+
+        Args:
+            execution_uuid: This execution's identity.
+            excluded: Models that cannot take a turn in this execution.
+        """
+        ring = self._rings[1]
+        if not ring:
+            return
+        live = [seat for seat in ring if effective_key(seat) not in excluded]
+        total = sum(seat.weight for seat in live)
+        if all(seat.weight == 1 for seat in ring) or not total:
+            start = execution_uuid.int % len(ring)
+        else:
+            offset = execution_uuid.int % total
+            for chosen in live:
+                if offset < chosen.weight:
+                    break
+                offset -= chosen.weight
+                if chosen.weight:
+                    self._used[chosen.label] = chosen.weight
+            if offset:
+                self._used[chosen.label] = offset
+            start = next(index for index, seat in enumerate(ring) if seat.label == chosen.label)
+        ring[:] = ring[start:] + ring[:start]
 
     def _attribute_seats(self, record: SuspensionRecord, *, inherited: bool) -> None:
         """Copy *record*'s attribution onto every seat view it blocks (FEAT-599 / FEAT-559 AC-12).
@@ -384,6 +423,7 @@ class ExecutionPool:
             worktree_path=self._worktree_path,
             roster_fingerprint=self._roster_fingerprint,
             rotation_anchors=[ring[-1].label for ring in self._rings if ring],
+            rotation_phase=dict(self._used),
             admitted_attempts={uid: task_id for uid, (task_id, _key) in self._admitted.items()},
             native_reservations={},
             outstanding_job_ids=[],
@@ -434,7 +474,8 @@ class ExecutionPool:
             attempt_uid = uuid4().hex
             self._admitted[attempt_uid] = (task_id, key)
             self._busy_seats.add(key)
-            advance_reservation_ring(self._rings, seat_view.label)
+            live = {seat.label for seat in self._seats if self.is_dispatchable(seat)}
+            advance_reservation_ring(self._rings, seat_view.label, self._used, live)
             seat_view.busy = True
             return attempt_uid
 
@@ -512,11 +553,16 @@ class ExecutionPool:
 
     def assigner(self) -> Optional[ChunkAssigner]:
         """Project the reservation rings onto a snapshot of currently free seats."""
-        rings = [
-            [seat for seat in ring if self.is_dispatchable(seat) and not self.is_busy(seat)] for ring in self._rings
-        ]
-        free = [seat for ring in rings for seat in ring]
-        return ChunkAssigner(free, reservation_rings=rings) if free else None
+        live = [seat for ring in self._rings for seat in ring if self.is_dispatchable(seat)]
+        free = [seat for seat in live if not self.is_busy(seat)]
+        if not free:
+            return None
+        return ChunkAssigner(
+            free,
+            reservation_rings=[list(ring) for ring in self._rings],
+            reservation_used=self._used,
+            live_labels={seat.label for seat in live},
+        )
 
     def is_exhausted(self) -> bool:
         """True when no seat remains that could ever be selected right now.
@@ -574,6 +620,8 @@ class ExecutionPool:
         tried_seats: Set[str],
         eligible_labels: Optional[Set[str]] = None,
         wait: bool = False,
+        busy_labels: AbstractSet[str] = frozenset(),
+        any_kind_positive: bool = False,
     ) -> Optional[RosterSeat]:
         """Pick a healthy, free, not-yet-tried seat of *kind* for a retry (FEAT-559 / FEAT-561).
 
@@ -591,11 +639,19 @@ class ExecutionPool:
         after this job's `coder_wait`, so waiting inside the job could park it
         until the wait timeout.
 
+        A zero-weight seat is returned only when no healthy, eligible, untried seat
+        of positive weight exists. This is decided before busy seats are left out,
+        so busy positive seats are waited for (or yield ``None``), never replaced
+        by a zero-weight one.
+
         Args:
             kind: ``"mcp"`` or ``"native"``.
             tried_seats: Labels already attempted for this task.
             eligible_labels: Optional restriction to the task's eligible label set.
             wait: Whether to wait for a busy-but-healthy candidate.
+            busy_labels: Seats to treat as busy although not reserved in this pool.
+            any_kind_positive: Count positive seats of every kind before allowing a
+                zero-weight one (placement of planned work, not a retry).
 
         Returns:
             A free, healthy `RosterSeat`, or ``None`` when the pool is closed /
@@ -606,19 +662,20 @@ class ExecutionPool:
             while True:
                 if self._status in ("closed", "recovery_required"):
                     return None
-                busy_healthy = False
-                for seat in chain.from_iterable(self._rings):
-                    if seat.kind != kind or seat.label in tried_seats:
-                        continue
-                    if eligible_labels is not None and seat.label not in eligible_labels:
-                        continue
-                    if not self.is_dispatchable(seat):
-                        continue
-                    key = effective_key(seat)
-                    if key in self._busy_seats:
-                        busy_healthy = True
-                        continue
-                    return seat
-                if not wait or not busy_healthy:
+                healthy = [
+                    seat
+                    for ring in self._rings
+                    for seat in reservation_order(ring, self._used)
+                    if seat.label not in tried_seats
+                    and (eligible_labels is None or seat.label in eligible_labels)
+                    and self.is_dispatchable(seat)
+                ]
+                candidates = [seat for seat in healthy if seat.kind == kind]
+                if any(seat.weight for seat in (healthy if any_kind_positive else candidates)):
+                    candidates = [seat for seat in candidates if seat.weight]
+                for seat in candidates:
+                    if seat.label not in busy_labels and not self.is_busy(seat):
+                        return seat
+                if not wait or not candidates:
                     return None
                 await self._condition.wait()

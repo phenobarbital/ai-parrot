@@ -1405,6 +1405,7 @@ class SddCoderEngine:
                     suspension_store=self._suspension_store,
                     initial_exclusions=combined_inherited,
                     rotation_anchors=durable_snapshot.rotation_anchors,
+                    rotation_phase=durable_snapshot.rotation_phase,
                     inherited_records=inherited_records,
                 )
 
@@ -2936,10 +2937,10 @@ class SddCoderEngine:
                         assessment,
                         pool,
                         execution_id,
-                        placeable=bool(allowed & assigner.seat_labels),
+                        placeable=bool(assigner.placeable_labels(allowed)),
                     )
                     allowed = allowed if routed is None else routed
-                labels = allowed & assigner.seat_labels
+                labels = assigner.placeable_labels(allowed)
                 busy = (
                     not labels
                     and execution_id is not None
@@ -3040,6 +3041,7 @@ class SddCoderEngine:
         blocked = sorted(set(pending) - {t.id for t in wave})
         orphans = await self._orphan_branches(ctx)
 
+        weights = {seat.label: seat.weight for seat in self.roster.seats}
         result = CoderPlan(
             feature_id=ctx.feature_id,
             feature=ctx.feature,
@@ -3048,7 +3050,10 @@ class SddCoderEngine:
             pending=pending,
             blocked=blocked,
             chunks=chunks,
-            roster=probe_results,
+            roster=[
+                row.model_copy(update={"weight": weights[row.label]}) if row.label in weights else row
+                for row in probe_results
+            ],
             orphan_branches=orphans,
             assessments=assessments,
             routing_blocks=routing_blocks,
@@ -5908,7 +5913,12 @@ class SddCoderEngine:
             # the task to a free eligible seat when one exists instead of launching on
             # a seat admission would reject.
             replacement = await pool.select_free_seat(
-                kind=seat.kind, tried_seats=set(taken), eligible_labels=eligible_labels, wait=False
+                kind=seat.kind,
+                tried_seats=set(),
+                eligible_labels=eligible_labels,
+                wait=False,
+                busy_labels=set(taken),
+                any_kind_positive=True,
             )
             if replacement is not None:
                 self.logger.info(
@@ -5920,7 +5930,12 @@ class SddCoderEngine:
                 return replacement
             return seat
         replacement = await pool.select_free_seat(
-            kind=seat.kind, tried_seats={seat.label, *taken}, eligible_labels=eligible_labels, wait=False
+            kind=seat.kind,
+            tried_seats=set(),
+            eligible_labels=eligible_labels,
+            wait=False,
+            busy_labels={seat.label, *taken},
+            any_kind_positive=True,
         )
         if replacement is None:
             # No free allowed seat: keep the planned seat so admission blocks only on
@@ -5959,9 +5974,11 @@ class SddCoderEngine:
         labels = {s.label for s in eligible_seats(assessment, pool.seats, self._policy(execution_id))}
         return await pool.select_free_seat(
             kind="mcp" if seat.kind == "native" else "native",
-            tried_seats=set(taken),
+            tried_seats=set(),
             eligible_labels=labels,
             wait=False,
+            busy_labels=set(taken),
+            any_kind_positive=True,
         )
 
     @staticmethod

@@ -1,0 +1,36 @@
+{
+  "feature": "sdd-coder-seat-weights",
+  "feature_id": "BRIEF-bf16284cadb3",
+  "spec": "sdd/briefs/sdd-coder-seat-weights.brief.md",
+  "type": "brief",
+  "base_branch": "dev",
+  "created_at": "2026-12-23",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "review_profile": "light",
+  "ledger_issues": [
+    "issue:bf16284cadb3"
+  ],
+  "claim_actor": "agent:sdd-brief",
+  "tasks": [
+    {
+      "id": "HOTFIX-bf16284cadb3-1",
+      "slug": "weight-eligible-seats",
+      "title": "Weight eligible seats across scheduling and resume",
+      "feature_id": "BRIEF-bf16284cadb3",
+      "feature": "sdd-coder-seat-weights",
+      "spec": "sdd/briefs/sdd-coder-seat-weights.brief.md",
+      "status": "done",
+      "priority": "medium",
+      "effort": "L",
+      "depends_on": [],
+      "parallel": false,
+      "parallelism_notes": "Planning and retries share mutable reservation and snapshot state.",
+      "assigned_to": null,
+      "started_at": "2026-12-23T15:53:58+00:00",
+      "completed_at": "2026-12-23T16:29:11+00:00",
+      "file": "sdd/briefs/sdd-coder-seat-weights/tasks/HOTFIX-bf16284cadb3-1-weight-eligible-seats.md"
+    }
+  ]
+}

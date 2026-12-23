@@ -840,3 +840,46 @@ def test_two_point_component_vetoes_cheap_seat_under_any_ceiling():
 
     assert labels(1) == ["cheap", "plain"]
     assert labels(2) == ["plain"]
+
+
+@pytest.mark.parametrize("weight", [-1, 1.5, 2.0])
+def test_weight_rejects_negative_and_fractional(weight):
+    with pytest.raises(ValueError):
+        RosterSeat(label="q", backend="nova", weight=weight)
+
+
+def _weighted(*weights):
+    return [RosterSeat(label=f"s{i}", backend="nova", model=f"m{i}", weight=w) for i, w in enumerate(weights)]
+
+
+def _labels(assigner, tasks, **kwargs):
+    return [t.seat_label for chunk in assigner.assign(_wave(tasks), {}, **kwargs) for t in chunk.tasks]
+
+
+def test_poolless_assigner_shares_by_weight_and_keeps_state():
+    assigner = ChunkAssigner(_weighted(3, 1))
+    picked = [_labels(assigner, 1)[0] for _ in range(8)]
+    assert picked == ["s0", "s0", "s0", "s1"] * 2
+
+
+def test_parallel_chunks_stay_distinct_and_hold_the_share():
+    assigner = ChunkAssigner(_weighted(3, 3, 3, 1))
+    chunks = [chunk for _ in range(100) for chunk in assigner.assign(_wave(3), {})]
+    assert all(len({t.seat_label for t in c.tasks}) == len(c.tasks) for c in chunks)
+    picked = [t.seat_label for c in chunks for t in c.tasks]
+    assert 28 <= picked.count("s3") <= 32
+
+
+def test_zero_weight_seat_is_only_a_fallback():
+    assigner = ChunkAssigner(_weighted(0, 1))
+    assert _labels(assigner, 4) == ["s1"] * 4
+    ids = [t.id for t in _wave(2)]
+    assert _labels(assigner, 2, eligible_labels={i: {"s0"} for i in ids}) == ["s0", "s0"]
+    # Zero weight beats a softer preference.
+    assert _labels(assigner, 2, preferred_labels={i: {"s0"} for i in ids}) == ["s1", "s1"]
+    assert assigner.retry_seat("x", set()).label == "s1"
+    assert assigner.retry_seat("s1", set()).label == "s0"
+
+
+def test_all_zero_roster_rotates_like_all_one():
+    assert _labels(ChunkAssigner(_weighted(0, 0, 0)), 7) == _labels(ChunkAssigner(_weighted(1, 1, 1)), 7)
