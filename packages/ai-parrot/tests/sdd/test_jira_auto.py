@@ -15,6 +15,7 @@ from parrot.sdd.jira_auto import (
     JiraAutoConfigError,
     _linked_source,
     _normalize_remote,
+    _source_summary,
     _write_receipt,
     dispatch,
     prepare,
@@ -451,6 +452,54 @@ async def test_dispatch_retries_rejected_type_and_skips_stale_mapping_for_confir
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config["jira"]["feature_issue_type"] = "Story"
     config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert await dispatch(worktree, "feature") == 0
+    assert len(writer.created) == 1
+
+
+def test_source_summary_skips_template_comments_and_metadata() -> None:
+    """YAML comments, HTML comments and metadata blocks never become the title or description."""
+    text = (
+        "---\n# SDD flow type and base branch.\ntype: feature\n---\n\n<!-- note -->\n# Feature Specification: Demo\n\n"
+        "**Feature ID**: FEAT-1\n**Date**: today\n\n---\n\n## 1. Motivation\n\n> Why does this exist?\n\n"
+        "### Problem Statement\n<!--\n# hidden\n-->\nPeople forget tickets.\n"
+    )
+
+    summary, description = _source_summary({"identity": "demo", "namespace": "spec"}, text)
+
+    assert summary == "[demo] Feature Specification: Demo"
+    assert description.endswith("\n\nPeople forget tickets.")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "error", "detail"),
+    [
+        (None, ValueError("Issue type 'Feature' is not valid"), "project NAV rejected type Feature"),
+        (403, RuntimeError("forbidden"), "not authorized to create in project NAV"),
+    ],
+)
+async def test_dispatch_records_refusal_before_write_as_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status_code: int | None, error: Exception, detail: str
+) -> None:
+    """A refusal that cannot have created a ticket leaves a retryable receipt."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    _publish_intent(worktree, "refused")
+    writer = RecordingWriter()
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda settings: writer)
+    original = writer.create
+    if status_code is not None:
+        error.status_code = status_code  # type: ignore[attr-defined]
+
+    async def refuse(**kwargs: object) -> str:
+        raise error
+
+    monkeypatch.setattr(writer, "create", refuse)
+    assert await dispatch(worktree, "feature") == 1
+    receipt = _remote_json(worktree, "sdd-jira-receipts", "receipts/spec/refused.json")
+    assert (receipt["status"], receipt["detail"]) == ("rejected", detail)
+
+    monkeypatch.setattr(writer, "create", original)
     assert await dispatch(worktree, "feature") == 0
     assert len(writer.created) == 1
 

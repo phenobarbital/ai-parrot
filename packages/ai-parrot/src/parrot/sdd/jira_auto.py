@@ -463,14 +463,32 @@ def _write_receipt(root: Path, parent: str | None, intent: dict[str, str], recei
 
 
 def _source_summary(intent: dict[str, str], source_text: str) -> tuple[str, str]:
-    """Extract a bounded title and concise description from immutable source text."""
-    title = intent["identity"]
-    for line in source_text.splitlines():
-        if line.startswith("# "):
-            title = line[2:].strip() or title
-            break
-    paragraphs = [part.strip().replace("\n", " ") for part in source_text.split("\n\n") if part.strip()]
-    prose = next((part for part in paragraphs if not part.startswith(("---", "#"))), "")
+    """Extract a bounded title and concise description from immutable source text.
+
+    Frontmatter (whose ``#`` lines are YAML comments) and HTML comments are ignored.
+    The description comes from the motivation or problem section when there is one.
+    """
+    block = _frontmatter(source_text)
+    body = source_text[len(block) + 8 :] if block else source_text
+    body = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    title = next((line[2:].strip() for line in body.splitlines() if line.startswith("# ") and line[2:].strip()), "")
+    title = title or intent["identity"]
+    paragraphs: list[tuple[bool, str]] = []
+    pending: list[str] = []
+    motivating = False
+    for line in [*body.splitlines(), ""]:
+        heading = line.startswith("#")
+        if line.strip() and not heading:
+            pending.append(line.strip())
+            continue
+        if pending:
+            paragraphs.append((motivating, " ".join(pending)))
+            pending = []
+        if heading:
+            motivating = "motivation" in line.lower() or "problem" in line.lower()
+    # Metadata blocks (``**Feature ID**: ...``), quoted guidance and rules are not prose.
+    usable = [(wanted, part) for wanted, part in paragraphs if not part.startswith(("**", ">", "---"))]
+    prose = next((part for wanted, part in usable if wanted), usable[0][1] if usable else "")
     summary = f"[{intent['identity']}] {title}"[:255]
     description = f"SDD {intent['namespace']}: {intent['identity']}\nSource: {intent.get('source', 'shared ledger')}"
     if prose:
@@ -613,17 +631,23 @@ async def _dispatch_intent(
                 parent_key=None,
             )
         except Exception as exc:  # noqa: BLE001 - distinguish a definitive Jira rejection from an uncertain write
-            if isinstance(exc, JiraSyncUnavailable) or getattr(exc, "status_code", None) == 400:
+            status_code = getattr(exc, "status_code", None)
+            # The toolkit refuses an unknown type or a bad template with ValueError before any POST.
+            # A JSON decode error is also a ValueError, but it happens after the request was sent.
+            refused = isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError)
+            unauthorized = isinstance(exc, JiraSyncUnavailable) or status_code == 403
+            if unauthorized or refused or status_code == 400:
+                detail = (
+                    f"not authorized to create in project {intent['project']}"
+                    if unauthorized
+                    else f"project {intent['project']} rejected type {intent['issue_type']}"
+                )
                 latest = await asyncio.to_thread(_fetch_receipt_tip, root)
                 current = await asyncio.to_thread(_read_receipt, root, latest, intent)
                 if current and current.get("claim_id") == claim_id and current.get("status") == "sending":
-                    rejected = {
-                        **current,
-                        "status": "rejected",
-                        "detail": f"project {intent['project']} rejected type {intent['issue_type']}",
-                    }
+                    rejected = {**current, "status": "rejected", "detail": detail}
                     await asyncio.to_thread(_write_receipt, root, latest, intent, rejected)
-                logger.warning("Jira project %s rejected issue type %s", intent["project"], intent["issue_type"])
+                logger.warning("Jira create refused: %s", detail)
             else:
                 logger.warning(
                     "Jira create outcome is uncertain for %s/%s; check Jira, then run "
