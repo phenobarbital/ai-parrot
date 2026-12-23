@@ -512,9 +512,14 @@ class FormValidator:
         try:
             return self._coerce_value(value, field)
         except (ValueError, TypeError):
-            if value == {} or (isinstance(value, str) and not value.strip()):
+            if self._is_blank_answer(value):
                 return None
             raise
+
+    @staticmethod
+    def _is_blank_answer(value: Any) -> bool:
+        """Whether ``value`` is what ``validate_field`` accepts as "not answered" for any type."""
+        return value is None or value == {} or (isinstance(value, str) and not value.strip())
 
     @staticmethod
     def _with_entry_bounds(field: FormField, *, drives_loop: bool) -> FormField:
@@ -559,7 +564,7 @@ class FormValidator:
         if not all(resolution.visible.get(f.field_id, True) for f in (field, driver)):
             return None
         value = answers.get(driver.field_id)
-        if value is None or (isinstance(value, str) and not value.strip()):
+        if self._is_blank_answer(value):
             return 0
         try:
             count = int(self._coerce_value(value, driver))

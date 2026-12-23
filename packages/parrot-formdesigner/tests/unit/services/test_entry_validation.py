@@ -474,8 +474,8 @@ async def test_count_keeps_a_stricter_minimum_and_other_numbers_stay_free() -> N
     assert result.errors == {"sales_count": ["sales_count must be at least 2.0"]}
 
 
-@pytest.mark.parametrize("blank", ["", "  "])
-async def test_blank_driving_answer_counts_as_zero(blank: str) -> None:
+@pytest.mark.parametrize("blank", [None, "", "  ", {}])
+async def test_blank_driving_answer_counts_as_zero(blank: object) -> None:
     form = _loop_form(_field("item"))
 
     assert (await FormValidator().validate(form, {"sales_count": blank, "sales": []})).is_valid

@@ -1,5 +1,7 @@
 """x-repeat in the JSON Schema output (FEAT-1083)."""
 
+import uuid
+
 import pytest
 from parrot_formdesigner.core import (
     FieldConstraints,
@@ -88,3 +90,19 @@ async def test_max_items_publishes_the_limit_the_server_applies(kwargs: dict, ex
     prop = (await JsonSchemaRenderer().render(form)).content["properties"]["sales"]
 
     assert prop.get("maxItems") == expected
+
+
+async def test_nested_array_does_not_publish_a_limit_the_server_does_not_apply() -> None:
+    lookup = FormField(field_id="lookup", field_type=FieldType.REMOTE_RESPONSE, label="Lookup")
+    inner = FormField(field_id="inner", field_type=FieldType.ARRAY, label="Inner", item_template=lookup)
+    row = FormField(field_id="row", field_type=FieldType.GROUP, label="Row", children=[inner])
+    outer = FormField(field_id="outer", field_type=FieldType.ARRAY, label="Outer", item_template=row)
+    direct = inner.model_copy(update={"field_id": "direct", "field_uid": uuid.uuid4()})
+    form = FormSchema(form_id="j", title="J", sections=[FormSection(section_id="s", fields=[outer])])
+    root = FormSchema(form_id="k", title="K", sections=[FormSection(section_id="s", fields=[direct])])
+
+    nested = (await JsonSchemaRenderer().render(form)).content["properties"]["outer"]["items"]["properties"]["inner"]
+    prop = (await JsonSchemaRenderer().render(root)).content["properties"]["direct"]
+
+    assert "maxItems" not in nested
+    assert prop["maxItems"] == 100

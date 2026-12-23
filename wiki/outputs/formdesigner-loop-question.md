@@ -27,7 +27,7 @@ A Loop is not a new field type. It is an `ARRAY` field whose `item_template` is 
 | `repeat.count_field_id` | field | The driving question. Required in `number` mode, refused in `button` mode |
 | `repeat.count_field_uid` | field | The same question by its stable identity; set by `resolve_rule_references` and used first |
 | `repeat.entry_label` | field | Name of one entry, e.g. "Sale". Falls back to the template's label |
-| `constraints.max_items` | field | Maximum number of entries; 100 when not set. It can be higher or lower |
+| `constraints.max_items` | field | Maximum number of entries; 100 when not set, or `min_items` if that is higher |
 
 `repeat` is accepted only on an `ARRAY` of `GROUP` with at least one child, without `relation`, and with no `ARRAY`
 anywhere inside the template (there is no Loop inside a Loop).
@@ -110,7 +110,7 @@ converted to their type, and an empty answer is omitted. An object or a list sen
 unknown-fields policy does not see them. Entries are checked only after the `ARRAY` passes its own checks, so
 `max_items` bounds the work.
 
-**Limit.** Without `max_items`, a Loop accepts 100 entries. So does a plain `ARRAY` whose rows hold a remote-response
+**Limit.** Without `max_items`, a Loop accepts 100 entries (or `min_items`, if that is higher). So does a plain `ARRAY` whose rows hold a remote-response
 question, because each row makes one outbound call. Any other `ARRAY` has no default limit.
 
 **Partial save.** Saving a draft does not check the entries, nor their number: a half-filled entry is normal there. The
