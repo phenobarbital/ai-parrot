@@ -4,7 +4,14 @@
   "hotfix_base": "main",
   "issue_tracker": "jira",
   "jira_host": "trocglobal.atlassian.net",
-  "jira": {"project": "NAV"},
+  "jira": {
+    "project": "NAV",
+    "feature_issue_type": "New Feature",
+    "enhancement_issue_type": "Improvement",
+    "hotfix_issue_type": "Bug",
+    "bug_issue_type": "Bug",
+    "task_issue_type": "Story"
+  },
   "reviewer": "codex",
   "test_command": null,
   "fix_max_workers": 5,
