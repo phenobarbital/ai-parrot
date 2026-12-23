@@ -3,7 +3,7 @@
 **Feature**: FEAT-1085 — Fidelity Gate `<NNN>` Migration Placeholder Support
 **Spec**: `sdd/specs/fixgroup-7f66aefbd89a.spec.md`
 **Discovered-from**: `issue:4eb8fe5cb5db`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -180,4 +180,13 @@ None — prose and packaged asset mirrors only.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented by the orchestrator (sequential-loop route) after two confirmed empty deliveries: both codex seats
+(gpt-5.6-terra, gpt-5.6-sol) had `.agents/` mounted read-only.
+
+- Added the `<NNN>` rules to the task template and the five `/sdd-task` instruction copies; non-protected mirrors are byte-identical.
+- `pytest packages/ai-parrot/tests/sdd/test_optional_command_refs.py`: 39 passed.
+- Host step pending: `.claude/commands/sdd-task.md` still differs from the packaged copy, so
+  `scripts/sdd/check_asset_sync.py` reports `diverged` until it is synced from the host (`parrot sdd install`).
+- Reuse Assessment | `<NNN>` guidance | existing template and `/sdd-task` sections | mirror drift
+- Decision | R6 | task anchors | edit at existing sites
+- Close | omitted: `.claude/` command | unverified: none | risk: asset-sync check red until the host sync

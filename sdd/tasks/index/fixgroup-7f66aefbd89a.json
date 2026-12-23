@@ -122,7 +122,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -130,8 +130,9 @@
       "parallelism_notes": "Prose-only update to sdd/templates/task.md, sdd-task instructions, and packaged _assets; independent of Python modules TASK-6804..TASK-6807.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6808-task-template-docs-placeholder.md"
+      "completed_at": "2026-12-23T16:44:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6808-task-template-docs-placeholder.md",
+      "verification": "verified"
     }
   ]
 }
