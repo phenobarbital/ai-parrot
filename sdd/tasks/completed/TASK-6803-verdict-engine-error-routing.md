@@ -3,7 +3,7 @@
 **Feature**: FEAT-1084 — Multi-Page Validation Verdict Reads and Engine-Error Classification
 **Spec**: `sdd/specs/fixgroup-5c4a2828388c.spec.md`
 **Discovered-from**: `issue:e72c6ce822a4`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: TASK-6802
@@ -216,10 +216,16 @@ from parrot.flows.dev_loop.test_scope.datatypes import AttemptContext, RunnerSum
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6803
+- Feature: fixgroup-5c4a2828388c
+- Implementation SHA: 0eb84465a0b2b39cd923932b15b348d12500765b
+- Closed at (UTC): 2026-12-23T16:38:05+00:00
+- Fix commits: none
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| reuse | Follows the existing blocked environment_error routing in engine.py; no new dependency |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 121.1s · Tokens: 609375/6138 |
