@@ -17,8 +17,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
-from parrot.knowledge.wiki.ledger.jira_export import JiraWriter, build_writer
-from parrot.sdd.config import load_sdd_config
+from parrot.knowledge.wiki.ledger.jira_export import JiraSyncUnavailable, JiraWriter, build_writer
+from parrot.sdd.config import JiraSyncSettings, load_sdd_config
 from parrot.sdd.scripts.brief_meta import parse_brief
 
 _IDENTITY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
@@ -286,7 +286,7 @@ def _committed_intents(root: Path, tip: str, identity: str | None) -> list[tuple
     return intents
 
 
-def _validate_intent(intent: dict[str, str], settings: object) -> None:
+def _validate_intent(intent: dict[str, str], settings: JiraSyncSettings) -> None:
     """Reject stale project/type mappings before a receipt claim is written."""
     project = getattr(settings, "project", None)
     if intent.get("project") != project:
@@ -306,12 +306,25 @@ def _validate_intent(intent: dict[str, str], settings: object) -> None:
         raise ValueError(f"invalid adopted Jira key for project {project}")
 
 
+def _normalize_remote(remote: str) -> str:
+    """Reduce SSH, scp-like and HTTPS spellings of one repository URL to ``host/path``."""
+    scp = re.fullmatch(r"(?:[^@/]+@)?([^/:]+):(?!//)(.+)", remote)
+    if scp:
+        host, path = scp.groups()
+    else:
+        url = re.fullmatch(r"[a-z+]+://(?:[^@/]+@)?([^/:]*)(?::\d+)?(/.*)", remote)
+        if not url:
+            return remote
+        host, path = url.groups()
+    return f"{host.lower()}/{path.strip('/').removesuffix('.git')}"
+
+
 def _remote_identity(root: Path) -> str:
     """Return a stable, non-sensitive identifier for the repository remote."""
     remote = _git(root, "remote", "get-url", "origin").strip()
     if not remote:
         raise RuntimeError("origin has no configured URL")
-    return hashlib.sha256(remote.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(_normalize_remote(remote).encode("utf-8")).hexdigest()[:12]
 
 
 def _dedupe_label(root: Path, intent: dict[str, str], prefix: str) -> str:
@@ -368,11 +381,10 @@ def _build_commit(root: Path, parent: str | None, path: str, content: str, messa
         return _git(root, "commit-tree", tree, *parent_args, "-m", message).strip()
 
 
-def _push_cas(root: Path, commit: str, branch: str, expected: str | None) -> bool:
-    """Push ``commit`` only when the remote branch still has the observed tip."""
-    lease = f"--force-with-lease=refs/heads/{branch}:{expected or ''}"
+def _push_cas(root: Path, commit: str, branch: str) -> bool:
+    """Push ``commit``, a child of the observed tip, as a fast-forward only compare-and-swap."""
     result = subprocess.run(
-        ["git", "push", "--porcelain", lease, "origin", f"{commit}:refs/heads/{branch}"],
+        ["git", "push", "--porcelain", "origin", f"{commit}:refs/heads/{branch}"],
         cwd=root,
         capture_output=True,
         text=True,
@@ -386,7 +398,7 @@ def _write_receipt(root: Path, parent: str | None, intent: dict[str, str], recei
     """Compare-and-swap one sanitized receipt onto the shared journal branch."""
     content = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
     commit = _build_commit(root, parent, _receipt_path(intent), content, "sdd: update Jira publication receipt")
-    return _push_cas(root, commit, _RECEIPT_BRANCH, parent)
+    return _push_cas(root, commit, _RECEIPT_BRANCH)
 
 
 def _source_summary(intent: dict[str, str], source_text: str) -> tuple[str, str]:
@@ -406,18 +418,18 @@ def _source_summary(intent: dict[str, str], source_text: str) -> tuple[str, str]
 
 
 def _linked_source(text: str, namespace: str, key: str) -> str | None:
-    """Return source text carrying ``key``, or ``None`` for conflicting metadata."""
+    """Return source text carrying ``key`` in its frontmatter, or ``None`` for conflicting metadata."""
     field = "jira" if namespace == "spec" else "jira_issue_key"
-    pattern = re.compile(rf"^{field}:[ \t]*(.*)$", re.MULTILINE)
-    match = pattern.search(text)
-    if match:
-        current = match.group(1).strip().strip("\"'")
-        if current not in {"", "null", "~", key}:
-            return None
-        return text[: match.start()] + f"{field}: {key}" + text[match.end() :]
-    if not text.startswith("---\n"):
+    end = text.find("\n---", 4) if text.startswith("---\n") else -1
+    if end < 0:
         return None
-    return text[:4] + f"{field}: {key}\n" + text[4:]
+    header, rest = text[:end], text[end:]
+    match = re.search(rf"^{field}:[ \t]*(.*)$", header, re.MULTILINE)
+    if match is None:
+        return f"{header[:4]}{field}: {key}\n{header[4:]}{rest}"
+    if match.group(1).strip().strip("\"'") not in {"", "null", "~", key}:
+        return None
+    return f"{header[: match.start()]}{field}: {key}{header[match.end() :]}{rest}"
 
 
 def _push_link(root: Path, ref: str, intent: dict[str, str], key: str) -> bool:
@@ -438,7 +450,7 @@ def _push_link(root: Path, ref: str, intent: dict[str, str], key: str) -> bool:
         if linked == current:
             return True
         commit = _build_commit(root, tip, source, linked, f"sdd: link {intent['identity']} to {key}")
-        if _push_cas(root, commit, ref, tip):
+        if _push_cas(root, commit, ref):
             return True
     logger.warning("Jira %s is confirmed but its source link is still pending", key)
     return False
@@ -464,10 +476,10 @@ async def _dispatch_intent(
     intent: dict[str, str],
     source_text: str,
     writer: JiraWriter,
-    label_prefix: str,
+    settings: JiraSyncSettings,
 ) -> int:
     """Claim, deliver, confirm and link one immutable intent."""
-    label = await asyncio.to_thread(_dedupe_label, root, intent, label_prefix)
+    label = await asyncio.to_thread(_dedupe_label, root, intent, settings.label_prefix)
     claim_id = secrets.token_hex(12)
     for _ in range(_MAX_CAS_ATTEMPTS):
         tip = await asyncio.to_thread(_fetch_receipt_tip, root)
@@ -480,7 +492,7 @@ async def _dispatch_intent(
                 )
                 return 1
             return 0 if await asyncio.to_thread(_push_link, root, ref, intent, key) else 1
-        if receipt and receipt.get("status") in {"sending", "rejected"}:
+        if receipt and receipt.get("status") == "sending":
             search_status, key = await _search(writer, label, intent)
             if search_status != "found" or key is None:
                 return 1
@@ -488,6 +500,13 @@ async def _dispatch_intent(
             if await asyncio.to_thread(_write_receipt, root, tip, intent, confirmed):
                 return 0 if await asyncio.to_thread(_push_link, root, ref, intent, key) else 1
             continue
+
+        # Validated only before a new claim: a changed mapping never affects already claimed work.
+        try:
+            _validate_intent(intent, settings)
+        except ValueError as exc:
+            logger.warning("Jira intent %s/%s is not dispatchable: %s", intent["namespace"], intent["identity"], exc)
+            return 1
 
         adopted_key = intent.get("adopted_key")
         if adopted_key:
@@ -533,7 +552,7 @@ async def _dispatch_intent(
                 parent_key=None,
             )
         except Exception as exc:  # noqa: BLE001 - distinguish a definitive Jira rejection from an uncertain write
-            if getattr(exc, "status_code", None) == 400:
+            if isinstance(exc, JiraSyncUnavailable) or getattr(exc, "status_code", None) == 400:
                 latest = await asyncio.to_thread(_fetch_receipt_tip, root)
                 current = await asyncio.to_thread(_read_receipt, root, latest, intent)
                 if current and current.get("claim_id") == claim_id and current.get("status") == "sending":
@@ -580,14 +599,12 @@ async def dispatch(root: Path, ref: str, *, identity: str | None = None) -> int:
     if config.issue_tracker != "jira" or config.jira is None:
         return 0
     intents = await asyncio.to_thread(_committed_intents, root, tip, identity)
-    for _, intent, _ in intents:
-        _validate_intent(intent, config.jira)
     if not intents:
         return 0
     writer = await asyncio.to_thread(build_writer, config.jira)
     pending = 0
     for _, intent, source_text in intents:
-        pending |= await _dispatch_intent(root, ref, intent, source_text, writer, config.jira.label_prefix)
+        pending |= await _dispatch_intent(root, ref, intent, source_text, writer, config.jira)
     return 1 if pending else 0
 
 

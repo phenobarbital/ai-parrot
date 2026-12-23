@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from parrot.sdd.jira_auto import JiraAutoConfigError, dispatch, prepare
+from parrot.sdd.jira_auto import _linked_source, _normalize_remote, JiraAutoConfigError, dispatch, prepare
 
 
 class RecordingWriter:
@@ -387,3 +387,60 @@ async def _labels_for_dispatch(root: Path, writer: RecordingWriter, monkeypatch:
     assert await dispatch(root, "feature", identity="multiple") == 1
     monkeypatch.setattr(writer, "find_by_label", original)
     return labels
+
+
+@pytest.mark.parametrize(
+    "remote",
+    [
+        "git@Example.com:org/repo.git",
+        "ssh://git@example.com:22/org/repo.git",
+        "https://token@example.com/org/repo",
+        "https://example.com/org/repo.git/",
+    ],
+)
+def test_remote_identity_ignores_url_spelling(remote: str) -> None:
+    """Every spelling of one repository yields the same dedupe identity."""
+    assert _normalize_remote(remote) == "example.com/org/repo"
+
+
+def test_link_only_edits_frontmatter() -> None:
+    """A ``jira:`` line in the document body is never rewritten."""
+    text = "---\ntype: feature\n---\n# T\n\n```yaml\njira:\n  project: NAV\n```\n"
+
+    linked = _linked_source(text, "spec", "NAV-9")
+
+    assert linked == text.replace("---\ntype", "---\njira: NAV-9\ntype")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_retries_rejected_type_and_skips_stale_mapping_for_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rejected create is retryable, and a later mapping change does not disturb confirmed work."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    _publish_intent(worktree, "rejected")
+    writer = RecordingWriter()
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda settings: writer)
+    original = writer.create
+
+    class Rejected(Exception):
+        status_code = 400
+
+    async def reject(**kwargs: object) -> str:
+        raise Rejected("type not allowed")
+
+    monkeypatch.setattr(writer, "create", reject)
+    assert await dispatch(worktree, "feature") == 1
+    assert _remote_json(worktree, "sdd-jira-receipts", "receipts/spec/rejected.json")["status"] == "rejected"
+
+    monkeypatch.setattr(writer, "create", original)
+    assert await dispatch(worktree, "feature") == 0
+    assert len(writer.created) == 1
+
+    config_path = primary / "sdd" / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["jira"]["feature_issue_type"] = "Story"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert await dispatch(worktree, "feature") == 0
+    assert len(writer.created) == 1
