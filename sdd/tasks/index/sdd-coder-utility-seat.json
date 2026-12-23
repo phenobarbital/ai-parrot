@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-23T00:51:26+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-23T15:30:17+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -360,7 +360,7 @@
       "feature": "sdd-coder-utility-seat",
       "feature_id": "FEAT-1048",
       "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -382,8 +382,9 @@
       "parallelism_notes": "TASK-6774 supplies UtilityCandidate. TASK-6775 supplies scoped request fields. TASK-6776 supplies utility_candidates. TASK-6777 supplies scope errors. TASK-6778 supplies coder_record_candidate. TASK-6781 supplies UtilityCall receipts. TASK-6782 supplies utility_calls. TASK-6783 supplies budget_unverified and log limits. TASK-6784 supplies condensation result and fallback reasons. TASK-6785 supplies coder_condense_validation. TASK-6786 supplies worker fallback procedure. TASK-6787 supplies verified baseline comparison. TASK-6788 supplies verified MCP round trip.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:56:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6789-utility-seat-documentation.md"
+      "completed_at": "2026-12-23T15:30:17+00:00",
+      "file": "sdd/tasks/completed/TASK-6789-utility-seat-documentation.md",
+      "verification": "verified"
     }
   ]
 }
