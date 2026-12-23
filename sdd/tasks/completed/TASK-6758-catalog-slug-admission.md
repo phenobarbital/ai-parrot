@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6755, TASK-6756, TASK-6757
@@ -133,4 +133,15 @@ Implement AgentCatalogHandler.patch and the request-scoped source_allowed decisi
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6758
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: 355b6263cca305b7044dfe68df0a6bdf7e4e17a6
+- Closed at (UTC): 2026-12-23T01:15:26+00:00
+- Fix commits: 80407710ca74c35d00103d7bf1c4f1596810a372
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 (haiku stopped, no delivery) · Duration: 481s · Tokens: n/a |

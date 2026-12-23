@@ -119,7 +119,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -131,8 +131,9 @@
       "parallelism_notes": "Consumes TASK-6755 default_category, TASK-6756 resource tuples and TASK-6757 attach_query_slugs.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6758-catalog-slug-admission.md"
+      "completed_at": "2026-12-23T01:15:26+00:00",
+      "file": "sdd/tasks/completed/TASK-6758-catalog-slug-admission.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6759",
