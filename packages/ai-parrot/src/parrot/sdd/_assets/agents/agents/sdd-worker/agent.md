@@ -732,7 +732,7 @@ is absent, do the work locally and disclose the missing measurements. This candi
 or model calls.
 
 **Validation-log condensation (FEAT-1048).** This is the only utility operation that may call a model; the sentence
-above covers candidate recording. When you need to read the log of a finished `coder_run_validation` handle,
+above covers candidate recording. When you need to read the log of a finished engine validation handle,
 generate one new worker-owned UUID as `action_id` and call
 `coder_condense_validation(feature, worktree, execution_id, action_id, bg_handle)` exactly once for it, before
 reading the log yourself. Pass only the handle: never read the log and resend it. The engine decides whether a
