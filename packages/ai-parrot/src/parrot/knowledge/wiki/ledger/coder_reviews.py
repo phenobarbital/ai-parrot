@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedbackReceipt
+from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedbackReceipt, CoderFeedbackStore
 from parrot.knowledge.wiki.ledger.events import InsightRecordedPayload, LedgerEvent
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.memory.dynamics.models import CheckedPattern
@@ -64,10 +64,20 @@ class CoderReviewMetrics(BaseModel):
     mean_feedback_tokens: float
 
 
+class UtilityCandidateMetrics(BaseModel):
+    """Frequency and feature coverage for one recorded utility action."""
+
+    action: str
+    self_count: int
+    fallback_count: int
+    distinct_feature_count: int
+
+
 class CoderReviewReport(BaseModel):
     """Measured review cohorts; missing historical data is never treated as zero."""
 
     rows: list[CoderReviewMetrics]
+    utility_candidates: list[UtilityCandidateMetrics] = Field(default_factory=list)
     limitation: str = (
         "Only recorded completed reviews are counted. without_feedback is an observed baseline, not inferred "
         "historical data. Cohorts can differ in task difficulty; these rates do not establish causality."
@@ -134,7 +144,23 @@ class CoderReviewStore:
                     mean_feedback_tokens=sum(review.feedback_tokens for review in reviews) / len(reviews),
                 )
             )
-        return CoderReviewReport(rows=rows)
+        candidate_groups: dict[str, dict[str, set[str]]] = {}
+        for candidate in CoderFeedbackStore(self.log)._read_candidates().values():
+            group = candidate_groups.setdefault(candidate.action, {"self": set(), "fallback": set()})
+            group[candidate.origin].add(candidate.feature)
+        utility_candidates = [
+            UtilityCandidateMetrics(
+                action=action,
+                self_count=len(counts["self"]),
+                fallback_count=len(counts["fallback"]),
+                distinct_feature_count=len(counts["self"] | counts["fallback"]),
+            )
+            for action, counts in sorted(
+                candidate_groups.items(),
+                key=lambda item: (-(len(item[1]["self"]) + len(item[1]["fallback"])), item[0]),
+            )
+        ]
+        return CoderReviewReport(rows=rows, utility_candidates=utility_candidates)
 
     async def report(self) -> CoderReviewReport:
         """Render rates off the event loop; retain history after lessons expire."""
