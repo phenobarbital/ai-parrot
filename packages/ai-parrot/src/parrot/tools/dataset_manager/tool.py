@@ -5144,8 +5144,7 @@ class DatasetManager(AbstractToolkit):
             result = [
                 item
                 for item in result
-                if (entry := self._datasets.get(item["name"])) is not None
-                and self._association_entry_visible(entry)
+                if (entry := self._datasets.get(item["name"])) is not None and self._association_entry_visible(entry)
             ]
         return result
 
