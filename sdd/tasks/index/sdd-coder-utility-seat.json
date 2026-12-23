@@ -160,7 +160,7 @@
       "feature": "sdd-coder-utility-seat",
       "feature_id": "FEAT-1048",
       "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -172,8 +172,9 @@
       "parallelism_notes": "TASK-6776 supplies typed frequency report. TASK-6778 supplies candidate MCP entry point. TASK-6779 supplies candidate-only worker instructions.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:56:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6780-candidate-regressions.md"
+      "completed_at": "2026-12-23T14:29:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6780-candidate-regressions.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6781",
