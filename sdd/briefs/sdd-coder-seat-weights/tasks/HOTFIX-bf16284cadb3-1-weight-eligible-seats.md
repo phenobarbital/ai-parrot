@@ -106,3 +106,25 @@
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_roster.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_pool.py -q`
 - `pytest packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_execution_pool_integration.py -q`
+
+## Completion Note
+
+Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: n/a · Tokens: n/a
+Verification: verified. Implementation merged in b17f7a7279; review fix 68b7638ade. Merge-tier validation exit 0 on 68b7638ade
+(on the pre-fix merge, the only failures were baseline reds).
+
+**Delivered.** `RosterSeat.weight` (default 1), per-ring weighted selection for planning, admission and both retry kinds,
+UUID-seeded strong start, saved rotation phase, weight in roster rows and seat views, commented kimi-k3 example.
+
+**Review fix.** A weighted cycle closed only when every healthy seat had spent its quota, so an ineligible or busy seat
+froze it and the others alternated 1:1. A cycle now closes once the ring took as many turns as its weights add up to.
+Feedback: coder-feedback:bb820637e93732b4ab308dc1.
+
+**Behaviour to know.** Retries apply the zero-weight rule per seat kind. Changing a weight changes the roster
+fingerprint, so open executions cannot reopen. Older code cannot read new snapshots.
+
+**Deferred.** issue:b43c4f59d5f0 (zero-weight wording), issue:19500be644f6 (filter written three times).
+
+Reuse Assessment | weighted rotation | fb885ab44f | roster.advance_reservation_ring, ChunkAssigner, ExecutionPool admit/select/snapshot, engine plan and busy-seat replacement; risks: all-one ordering, resume fingerprint.
+Decision | R6 | sdd_coder ring, retry and snapshot symbols | extended advance_reservation_ring and select_free_seat | R7 only for the small quota helper (reservation_order) and UUID seeding.
+Close | omitted: live pricing and spend caps (out of scope) | unverified: native retry through the public engine.retry path (tested at the pool selector) | residual risk: shares skew when eligibility filtering or distinct-seat chunks force off-turn picks.

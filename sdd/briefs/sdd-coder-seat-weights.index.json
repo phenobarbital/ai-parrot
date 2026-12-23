@@ -21,7 +21,7 @@
       "feature_id": "BRIEF-bf16284cadb3",
       "feature": "sdd-coder-seat-weights",
       "spec": "sdd/briefs/sdd-coder-seat-weights.brief.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "L",
       "depends_on": [],
@@ -29,7 +29,7 @@
       "parallelism_notes": "Planning and retries share mutable reservation and snapshot state.",
       "assigned_to": null,
       "started_at": "2026-12-23T15:53:58+00:00",
-      "completed_at": null,
+      "completed_at": "2026-12-23T16:29:11+00:00",
       "file": "sdd/briefs/sdd-coder-seat-weights/tasks/HOTFIX-bf16284cadb3-1-weight-eligible-seats.md"
     }
   ]
