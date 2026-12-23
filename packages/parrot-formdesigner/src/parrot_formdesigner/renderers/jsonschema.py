@@ -606,6 +606,8 @@ class JsonSchemaRenderer(AbstractFormRenderer):
         # ARRAY: items from item_template
         if ft == FieldType.ARRAY and field.item_template:
             prop["items"] = self._field_to_property(field.item_template, locale, prefilled)
+            if field.repeat is not None:
+                prop["x-repeat"] = field.repeat.model_dump(mode="json", exclude_none=True)
 
         # Pre-dependency rule (serialized including any operations)
         if field.depends_on:

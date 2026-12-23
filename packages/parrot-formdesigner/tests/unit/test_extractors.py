@@ -66,6 +66,41 @@ sections:
         assert schema.form_id == "test_form"
         assert len(schema.sections) == 1
 
+    def test_yaml_loop(self):
+        yaml_content = """
+form_id: sales
+title: Sales
+sections:
+  - section_id: main
+    fields:
+      - field_id: sales_count
+        field_type: integer
+        label: How many sales did you make?
+      - field_id: sales
+        field_type: array
+        label: Sales
+        repeat: {mode: number, count_field_id: sales_count, entry_label: Sale}
+        constraints: {max_items: 20}
+        item_template:
+          field_id: sale
+          field_type: group
+          label: Sale
+          children:
+            - {field_id: item, field_type: text, label: "Which item was sold?", required: true}
+            - {field_id: value, field_type: number, label: "Total sale value?", required: true}
+"""
+        extractor = YAMLExtractor()
+        count, sales = extractor.extract(yaml_content).sections[0].fields
+        assert sales.repeat.count_field_uid == count.field_uid
+        assert sales.repeat.entry_label == "Sale"
+
+        block = "repeat: {mode: number, count_field_id: sales_count, entry_label: Sale}"
+        button = extractor.extract(yaml_content.replace(block, "repeat: {}"))
+        assert button.sections[0].fields[1].repeat.mode == "button"
+
+        with pytest.raises(ValueError, match="requires count_field_id"):
+            extractor.extract(yaml_content.replace(block, "repeat: {mode: number}"))
+
 
 class TestJSONSchemaExtractor:
     def test_extract_from_json_schema(self):
