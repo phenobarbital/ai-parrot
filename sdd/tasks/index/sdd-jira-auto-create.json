@@ -139,7 +139,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -150,8 +150,9 @@
       "parallelism_notes": "TASK-6768 supplies dispatch and the shared intent/receipt format; TASK-6769 supplies opening events with origin-time eligibility",
       "assigned_to": null,
       "started_at": "2026-12-23T00:40:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6770-jira-auto-stage-groups.md"
+      "completed_at": "2026-12-23T01:23:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6770-jira-auto-stage-groups.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6771",
