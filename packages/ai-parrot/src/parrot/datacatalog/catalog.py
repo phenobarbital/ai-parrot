@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -29,7 +30,7 @@ from .models import (
     ResolvedEntry,
     physical_table_identity,
 )
-from .pg import PgCatalogStore
+from .pg import _ASSOCIATION_METADATA_KEY, PgCatalogStore
 from .store import CatalogStore
 
 _DRIVER_ALIASES = {
@@ -461,6 +462,128 @@ class DataCatalog:
         rows = await self._rows(effective_tenants, now)
         return await self._select_view(caller, rows, catalogued_slugs, shared_tables, effective_tenants)
 
+    async def resolve_for_agent(
+        self,
+        caller: CallerScope,
+        agent_id: str,
+        can_read: Callable[[CatalogEntry], Awaitable[bool]],
+    ) -> CatalogView:
+        """Resolve base plus currently permitted scoped sources for the active tenant.
+
+        Associations are read fresh on every call and never enter the shared caches or guard
+        inventory. They apply only to an authenticated caller with exactly one active member
+        tenant compatible with the grant pin, on a store that supports them. Any storage or
+        policy failure yields the base view, so earlier association data is never reused.
+
+        Args:
+            caller: The current reader.
+            agent_id: Canonical destination agent.
+            can_read: Request-bound source check; only ``True`` admits an entry. It owns source
+                permission and program ownership of the stored query definition.
+
+        Returns:
+            The base view, extended with the permitted associated entries.
+        """
+        base = self._without_association_provenance(await self.resolve(caller))
+        list_associations = getattr(self.store, "list_query_slugs", None)
+        grant_tenant = self.grant.tenant if self.grant is not None else None
+        tenants = caller.effective_tenants(grant_tenant)
+        if (
+            list_associations is None
+            or not agent_id
+            or caller.anonymous
+            or len(tenants) != 1
+            or (grant_tenant is not None and caller.active_tenant not in (None, grant_tenant))
+        ):
+            return base
+        (tenant,) = tenants
+        try:
+            entries = await list_associations(tenant, agent_id)
+            if not entries:
+                return base
+            # Confinement is read from the store: a cached template key can predate a change.
+            _, shared_tables = await self._load_slug_keys()
+            return await self._merge_associations(caller, tenant, base, entries, shared_tables, can_read)
+        except Exception as exc:  # noqa: BLE001 - associations fail closed to the base view
+            self.logger.warning("Catalog associations omitted: resolution failed (%s)", type(exc).__name__)
+            return base
+
+    @staticmethod
+    def _without_association_provenance(view: CatalogView) -> CatalogView:
+        """Drop the provenance key from base rows, so only a real association can carry it."""
+        entries = tuple(
+            (
+                item.model_copy(
+                    update={
+                        "entry": item.entry.model_copy(
+                            update={
+                                "metadata": {
+                                    key: value
+                                    for key, value in item.entry.metadata.items()
+                                    if key != _ASSOCIATION_METADATA_KEY
+                                }
+                            }
+                        )
+                    }
+                )
+                if _ASSOCIATION_METADATA_KEY in (item.entry.metadata or {})
+                else item
+            )
+            for item in view.entries
+        )
+        return CatalogView(entries, view._catalogued_slugs, view._shared_tables)
+
+    async def _merge_associations(
+        self,
+        caller: CallerScope,
+        tenant: str,
+        base: CatalogView,
+        entries: list[CatalogEntry],
+        shared_tables: frozenset[tuple[str, str | None, str, str]],
+        can_read: Callable[[CatalogEntry], Awaitable[bool]],
+    ) -> CatalogView:
+        """Add the associated entries this caller may read now; base entries are left untouched."""
+        # The association itself authorizes its name; every other grant predicate still applies.
+        grant = self.grant.model_copy(update={"names": None}) if self.grant is not None else None
+        clearance = await self._caller_clearance(caller)
+        # Template keys only ever add filters, so the union with the cached ones cannot widen access.
+        guards = CatalogView((), base._catalogued_slugs, base._shared_tables | shared_tables)
+        entry_ids = {item.entry.entry_id for item in base.entries if item.entry.entry_id is not None}
+        names = {item.exposed_name for item in base.entries}
+        added: list[ResolvedEntry] = []
+
+        for entry in entries:
+            if (
+                entry.payload.kind != "query_slug"
+                or not entry.is_active
+                or entry.tenant not in (None, tenant)
+                or entry.source_tenant not in (None, tenant)  # another program's store
+                or entry.confidentiality > clearance
+                or (grant is not None and not grant.matches(entry))
+                or entry.entry_id in entry_ids
+                or entry.name in names
+            ):
+                continue
+            try:
+                allowed = await can_read(entry.model_copy(deep=True))
+            except Exception as exc:  # noqa: BLE001 - an unavailable check grants nothing
+                self.logger.warning("Catalog association omitted: source check failed (%s)", type(exc).__name__)
+                continue
+            if allowed is not True:
+                continue
+            # A tenant-filtered source needs the destination tenant, or datasources() would skip it.
+            filtered = entry.tenant_key is not None or guards.shared_slug_keys(entry.payload.slug, entry.source_tenant)
+            resolved_tenant = tenant if entry.tenant is not None or filtered else None
+            added.append(
+                ResolvedEntry(entry=entry.model_copy(deep=True), tenant=resolved_tenant, exposed_name=entry.name)
+            )
+            names.add(entry.name)
+
+        if not added:
+            return base
+        merged = tuple(sorted((*base.entries, *added), key=lambda item: item.exposed_name))
+        return CatalogView(merged, guards._catalogued_slugs, guards._shared_tables)
+
     async def _resolve_fresh(self, caller: CallerScope) -> CatalogView:
         """Resolve the same view from uncached store reads for semantic checks.
 
@@ -823,6 +946,10 @@ class CatalogView:
             metadata["catalog_tenant"] = resolved.tenant
             metadata["catalog_source_tenant"] = entry.source_tenant
             metadata["catalog_filtered"] = bool(tenant_keys)
+            # Only the entry's own metadata is trusted for provenance, never the payload's.
+            metadata.pop(_ASSOCIATION_METADATA_KEY, None)
+            if _ASSOCIATION_METADATA_KEY in (entry.metadata or {}):
+                metadata[_ASSOCIATION_METADATA_KEY] = dict(entry.metadata[_ASSOCIATION_METADATA_KEY])
             updates["metadata"] = metadata
             datasources.append(payload.model_copy(deep=True, update=updates))
 
