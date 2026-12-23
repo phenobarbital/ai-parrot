@@ -1225,3 +1225,31 @@ async def test_engine_merge_forwards_execution_id_when_branch_lookup_misses(git_
     assert merged.outcome == "merged", merged.diagnostics
     assert gate_executions == [execution_id]
     await engine.end_execution(execution_id)
+
+
+@pytest.mark.parametrize("deliver_both", [False, True])
+async def test_engine_merge_names_declared_files_left_unchanged(git_sandbox_feature, noop_probe, deliver_both):
+    """A merge that leaves a declared file untouched says so; a complete delivery stays silent."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    await _declare_for_task_0002(
+        worktree, "| `pkg/t2.py` | CREATE | demo |", "| `pkg/extra.py` | CREATE | second deliverable |"
+    )
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "pkg" / "t2.py").write_text("# t2\n")
+    if deliver_both:
+        (path / "pkg" / "extra.py").write_text("# extra\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "merged", result.diagnostics
+    if deliver_both:
+        assert result.diagnostics == ""
+    else:
+        assert result.diagnostics.startswith("declared_files_unchanged: pkg/extra.py")

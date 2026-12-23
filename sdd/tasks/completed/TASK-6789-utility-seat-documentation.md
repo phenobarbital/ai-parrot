@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1048 - SDD worker utility seat and candidate recording
 **Spec**: `sdd/specs/sdd-coder-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6774, TASK-6775, TASK-6776, TASK-6777, TASK-6778, TASK-6781, TASK-6782, TASK-6783, TASK-6784, TASK-6785, TASK-6786, TASK-6787, TASK-6788
@@ -97,4 +97,15 @@ Read the spec and dependency contracts before editing. Record actual verificatio
 
 ## Completion Note
 
-Pending implementation.
+
+- Task: TASK-6789
+- Feature: sdd-coder-utility-seat
+- Implementation SHA: 5644346938861e05b746070cd7f18d9e8160bac5
+- Closed at (UTC): 2026-12-23T15:30:16+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 231s · Tokens: 151809 |

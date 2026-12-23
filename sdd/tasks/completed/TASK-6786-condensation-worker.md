@@ -1,33 +1,33 @@
-# TASK-6779: Record local actions in worker instructions
+# TASK-6786: Wire validation fallback in all worker prompts
 
 **Feature**: FEAT-1048 - SDD worker utility seat and candidate recording
 **Spec**: `sdd/specs/sdd-coder-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
-**Depends-on**: TASK-6778
+**Depends-on**: TASK-6779, TASK-6785
 **Assigned-to**: unassigned
 
 ## Context
 
-Add the candidate tool to each explicit allowlist that exists. In each worker prompt specify one worker-generated UUID per non-code action, one short action slug, and origin self for local work. See spec §3 and §5. TASK-6778 supplies coder_record_candidate tool signature.
+Add the new tool to existing explicit allowlists and wire the finished validation handle into all prompt variants. Start with recording alone until measured baseline savings are available. The worker must not read and resend a log to invoke the tool. See spec §3 and §5. TASK-6779 supplies candidate instructions in the same seven assets. TASK-6785 supplies coder_condense_validation outcome contract.
 
 ## Scope
 
-**Ladder**: M1 candidates · R7 · `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py:84`. Nothing covers it: Does NOT Exist `UtilityCandidate` (query: `rg UtilityCandidate packages/ai-parrot/src/parrot/flows/dev_loop packages/ai-parrot/src/parrot/knowledge/wiki/ledger` → 0 matches) · AC1–2 · typed events, tool, replay, worker instructions · 110
+**Ladder**: M2 condensation · R7 · `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:238`. Nothing covers it: Does NOT Exist `coder_condense_validation` (query: `rg coder_condense_validation packages/ai-parrot/src/parrot/flows/dev_loop packages/ai-parrot/src/parrot/knowledge/wiki/ledger` → 0 matches) · AC3–6 · bounded operation, reporting and worker rules · 155
 
-Deliver record local actions in worker instructions. Limit edits to the declared files.
+Deliver wire validation fallback in all worker prompts. Limit edits to the declared files.
 
 ## Files to Create / Modify
 
 | File | Action | Description |
 |---|---|---|
-| `.agents/agents/sdd-worker/agent.md` | MODIFY | Record local actions in worker instructions |
-| `.agent/agents/sdd-worker/agent.md` | MODIFY | Record local actions in worker instructions |
-| `.codex/agents/sdd-worker.toml` | MODIFY | Record local actions in worker instructions |
-| `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md` | MODIFY | Record local actions in worker instructions |
-| `packages/ai-parrot/src/parrot/sdd/_assets/agents/agents/sdd-worker/agent.md` | MODIFY | Record local actions in worker instructions |
-| `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml` | MODIFY | Record local actions in worker instructions |
+| `.agents/agents/sdd-worker/agent.md` | MODIFY | Wire validation fallback in all worker prompts |
+| `.agent/agents/sdd-worker/agent.md` | MODIFY | Wire validation fallback in all worker prompts |
+| `.codex/agents/sdd-worker.toml` | MODIFY | Wire validation fallback in all worker prompts |
+| `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md` | MODIFY | Wire validation fallback in all worker prompts |
+| `packages/ai-parrot/src/parrot/sdd/_assets/agents/agents/sdd-worker/agent.md` | MODIFY | Wire validation fallback in all worker prompts |
+| `packages/ai-parrot/src/parrot/sdd/_assets/codex/agents/sdd-worker.toml` | MODIFY | Wire validation fallback in all worker prompts |
 
 ## Codebase Contract (Anti-Hallucination)
 
@@ -46,7 +46,7 @@ Text-only edit. The worker consumes the registered tool names and scopes describ
 
 ### Does NOT Exist
 
-UtilityCandidate and coder_record_candidate are absent from the base implementation. Use the dependency contracts above for interfaces introduced by this feature.
+UtilityCall and coder_condense_validation are absent from the base implementation. Use the dependency contracts above for interfaces introduced by this feature.
 
 ## Complexity Contract
 
@@ -87,8 +87,8 @@ UtilityCandidate and coder_record_candidate are absent from the base implementat
 
 ### Steps (in order)
 
-1. Add the candidate tool to each explicit allowlist that exists. In each worker prompt specify one worker-generated UUID per non-code action, one short action slug, and origin self for local work.
-2. Exclude recording itself. If recording fails, disclose the gap and continue the feature. Without MCP do local work and disclose missing measurements. Keep the candidate-only rollout free of provider calls.
+1. Add the new tool to existing explicit allowlists and wire the finished validation handle into all prompt variants. Start with recording alone until measured baseline savings are available. The worker must not read and resend a log to invoke the tool.
+2. Use successful checked text only as a reading aid. On fallback or tool error do the work locally once and record one fallback candidate using the same action UUID. If MCP is absent continue locally and disclose the measurement gap. Keep retries, verification, merge and close with the worker and engine.
 
 ### `.agents/agents/sdd-worker/agent.md` (MODIFY)
 
@@ -156,13 +156,13 @@ At implementation, the host applies this task’s instruction and allowlist chan
 
 ### FILL IN checklist
 
-- [ ] All seven worker assets describe the same candidate semantics.
-- [ ] Bookkeeping and recording failures cannot recursively generate candidates or block completion.
+- [ ] Local and packaged instructions agree on both names, one-attempt behavior, action IDs and original evidence.
+- [ ] The operation list contains only log condensation pending evidence from two or three real features.
 
 ## Acceptance Criteria
 
-- [ ] All seven worker assets describe the same candidate semantics.
-- [ ] Bookkeeping and recording failures cannot recursively generate candidates or block completion.
+- [ ] Local and packaged instructions agree on both names, one-attempt behavior, action IDs and original evidence.
+- [ ] The operation list contains only log condensation pending evidence from two or three real features.
 
 ## Validation Commands
 
@@ -178,4 +178,13 @@ Read the spec and dependency contracts before editing. Record actual verificatio
 
 ## Completion Note
 
-Pending implementation.
+Implemented by the orchestrator (sdd-worker, claude-sonnet-5-6) after both codex attempts ended as empty
+deliveries: `.agents/` and `.codex/` are read-only for those seats (issue:38564036f855).
+
+- Commits: edd4a5001e (six declared assets), 1a42e34970 (review fix: the fallback loop section must not name
+  `coder_run_validation`), 42b25f357c (host-applied `.claude/agents/sdd-worker.md`, copied by the user).
+- Verification: `cmp` parity of the Claude asset and its packaged copy; 344 contract, toolkit and feedback tests
+  passed.
+- Reuse Assessment: validation-log condensation wiring; existing tool `coder_condense_validation`. Decision: R7,
+  prompt text only.
+- Close: no independent review of the prompt wording yet; it is covered by the feature code review.

@@ -39,6 +39,11 @@ _BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
 _AWS_ACCESS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 _LONG_HEX_RE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+#: Provider tokens recognisable by their prefix, so they need no `NAME=` label (GitHub, sk-, Slack, Google, NVIDIA).
+PROVIDER_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}"
+    r"|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|nvapi-[A-Za-z0-9_-]{20,})"
+)
 
 
 def looks_sensitive_key(key: Any) -> bool:
@@ -54,6 +59,7 @@ def redact_text(text: str) -> str:
     redacted = _JWT_RE.sub(REDACTION_MARKER, redacted)
     redacted = _AWS_ACCESS_KEY_RE.sub(REDACTION_MARKER, redacted)
     redacted = _LONG_HEX_RE.sub(REDACTION_MARKER, redacted)
+    redacted = PROVIDER_TOKEN_RE.sub(REDACTION_MARKER, redacted)
     return redacted
 
 
@@ -109,6 +115,7 @@ _REASON_TAG_MAP: list[tuple[str, re.Pattern]] = [
     (_REASON_DSN, _DSN_RE),
     (_REASON_JWT, _JWT_RE),
     (_REASON_CLOUD_KEY, _AWS_ACCESS_KEY_RE),
+    (_REASON_CLOUD_KEY, PROVIDER_TOKEN_RE),
     (_REASON_NET_TOPOLOGY, _NET_TOPOLOGY_RE),
 ]
 
