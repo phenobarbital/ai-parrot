@@ -1296,7 +1296,9 @@ async def test_candidate_identical_retry_returns_same_receipt_without_new_event(
     first = await store.record_candidate(candidate)
     second = await store.record_candidate(_candidate(execution_id=_uuid(1).upper()))
     assert first.feedback_id == second.feedback_id == candidate.subject()
-    rows = [event for event, _ in store.log.iter_events() if event.payload.get("category") == UTILITY_CANDIDATE_CATEGORY]
+    rows = [
+        event for event, _ in store.log.iter_events() if event.payload.get("category") == UTILITY_CANDIDATE_CATEGORY
+    ]
     assert len(rows) == 1
 
 
@@ -1394,7 +1396,9 @@ async def test_candidate_frequencies_sort_by_count_then_action_and_count_feature
     ]
     for n, (action, origin, feature) in enumerate(rows, start=1):
         await store.record_candidate(
-            _candidate(feature=feature, execution_id=_uuid(100 + n), action_id=_uuid(200 + n), action=action, origin=origin)
+            _candidate(
+                feature=feature, execution_id=_uuid(100 + n), action_id=_uuid(200 + n), action=action, origin=origin
+            )
         )
     report = await CoderReviewStore(store.log).report()
     observed = [(m.action, m.self_count, m.fallback_count, m.distinct_feature_count) for m in report.utility_candidates]
