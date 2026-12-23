@@ -28,6 +28,8 @@ EXPECTED_TOOLS = {
     "coder_record_feedback",
     "coder_record_review",
     "coder_feedback_report",
+    # FEAT-1048: utility seat candidate records.
+    "coder_record_candidate",
     # FEAT-559 M4: the three new execution lifecycle/suspension tools.
     "coder_begin_execution",
     "coder_end_execution",
