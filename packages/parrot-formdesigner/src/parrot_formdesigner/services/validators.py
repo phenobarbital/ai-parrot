@@ -388,33 +388,9 @@ class FormValidator:
             if field_errors:
                 errors[field.field_id] = field_errors
             else:
-                # For REMOTE_RESPONSE, use the resolved value stored by the validator
-                if field.field_type == FieldType.REMOTE_RESPONSE:
-                    resolved = getattr(field, "_resolved_remote_value", None)
-                    if resolved is not None:
-                        sanitized[field.field_id] = resolved
-                elif field.field_type == FieldType.REST:
-                    # REST field: the validator mutates the dict in-place (strips status).
-                    # Use the submitted dict directly (already coerced by _validate_rest_field).
-                    submitted = data.get(field.field_id)
-                    if submitted is not None:
-                        sanitized[field.field_id] = submitted
-                else:
-                    raw = data.get(field.field_id)
-                    if self._is_evidence_envelope_value(field, raw):
-                        envelope = (
-                            raw if isinstance(raw, VoiceEvidenceEnvelope) else VoiceEvidenceEnvelope.model_validate(raw)
-                        )
-                        scalar = self._coerce_value(envelope.answer, field)
-                        # An empty optional spoken answer is kept only when it references audio.
-                        if scalar is not None or envelope.blob_ref:
-                            sanitized[field.field_id] = envelope.model_copy(update={"answer": scalar}).model_dump(
-                                mode="json"
-                            )
-                    else:
-                        coerced = self._coerce_value(raw, field)
-                        if coerced is not None:
-                            sanitized[field.field_id] = coerced
+                value = self._sanitize_value(field, data.get(field.field_id))
+                if value is not None:
+                    sanitized[field.field_id] = value
 
         # FEAT-458 — payload-side diff, reported (not judged) into extra_data.
         #
@@ -460,6 +436,34 @@ class FormValidator:
             is_valid=result.is_valid,
         )
         return result
+
+    def _sanitize_value(self, field: FormField, raw: Any) -> Any | None:
+        """Return the value to store for an answer that passed ``validate_field``; ``None`` means omit it.
+
+        Call it right after validating ``raw``: a REMOTE_RESPONSE answer is read from the field itself.
+
+        Args:
+            field: The field that was answered.
+            raw: The submitted value.
+
+        Returns:
+            The sanitized value, or ``None``.
+        """
+        # For REMOTE_RESPONSE, use the resolved value stored by the validator
+        if field.field_type == FieldType.REMOTE_RESPONSE:
+            return getattr(field, "_resolved_remote_value", None)
+        if field.field_type == FieldType.REST:
+            # REST field: the validator mutates the dict in-place (strips status).
+            # Use the submitted dict directly (already coerced by _validate_rest_field).
+            return raw
+        if self._is_evidence_envelope_value(field, raw):
+            envelope = raw if isinstance(raw, VoiceEvidenceEnvelope) else VoiceEvidenceEnvelope.model_validate(raw)
+            scalar = self._coerce_value(envelope.answer, field)
+            # An empty optional spoken answer is kept only when it references audio.
+            if scalar is not None or envelope.blob_ref:
+                return envelope.model_copy(update={"answer": scalar}).model_dump(mode="json")
+            return None
+        return self._coerce_value(raw, field)
 
     async def validate_field(
         self,
