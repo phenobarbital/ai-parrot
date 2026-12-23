@@ -338,7 +338,7 @@
       "feature": "sdd-coder-utility-seat",
       "feature_id": "FEAT-1048",
       "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -349,8 +349,9 @@
       "parallelism_notes": "TASK-6785 supplies public MCP schemas and envelopes. TASK-6786 supplies worker rules and allowlist changes.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:56:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6788-condensation-round-trip-tests.md"
+      "completed_at": "2026-12-23T15:23:27+00:00",
+      "file": "sdd/tasks/completed/TASK-6788-condensation-round-trip-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6789",
