@@ -189,3 +189,108 @@ def test_has_validated_rows() -> None:
     assert not has_validated_rows(_field("a", FieldType.ARRAY, item_template=template, relation=embed))
     assert not has_validated_rows(_field("a", FieldType.ARRAY))
     assert not has_validated_rows(_field("a"))
+
+
+# ---------------------------------------------------------------------------
+# Through FormValidator.validate
+# ---------------------------------------------------------------------------
+
+
+def _sale(**overrides) -> dict:
+    return {"item": "Ink", "value": 5, **overrides}
+
+
+async def test_submit_checks_every_entry_and_sanitizes(loop_form: FormSchema) -> None:
+    data = {"sales_count": "2", "sales": [_sale(value="249"), _sale(value="abc")]}
+    result = await FormValidator().validate(loop_form, data)
+    assert list(result.errors) == ["sales[1].value"]
+
+    data["sales"][1]["value"] = "18"
+    result = await FormValidator().validate(loop_form, data)
+    assert result.errors == {}
+    assert [row["value"] for row in result.sanitized_data["sales"]] == [249.0, 18.0]
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        ({"sales_count": 3, "sales": [_sale()]}, "Sales: 3 entries expected, 1 received"),
+        ({"sales_count": 0, "sales": [_sale()]}, "Sales: 0 entries expected, 1 received"),
+        ({"sales": [_sale()]}, "Sales: 0 entries expected, 1 received"),
+        ({"sales_count": 2}, "Sales: 2 entries expected, 0 received"),
+        ({"sales_count": {"answer": "2", "blob_ref": "b"}, "sales": []}, "Sales: 2 entries expected, 0 received"),
+    ],
+)
+async def test_submit_count_mismatch(loop_form: FormSchema, data: dict, message: str) -> None:
+    result = await FormValidator().validate(loop_form, data)
+    assert result.errors == {"sales": [message]}
+
+
+@pytest.mark.parametrize("data", [{}, {"sales_count": 0}, {"sales_count": 0, "sales": []}])
+async def test_submit_zero_entries_of_a_required_loop(data: dict) -> None:
+    """In number mode the number decides, so ``required`` is not enforced."""
+    form = _loop_form(_field("item", required=True), required=True)
+    result = await FormValidator().validate(form, data)
+    assert result.errors == {}
+
+
+async def test_submit_bad_driver_reports_only_the_driver(loop_form: FormSchema) -> None:
+    result = await FormValidator().validate(loop_form, {"sales_count": "many", "sales": [_sale()]})
+    assert list(result.errors) == ["sales_count"]
+
+
+def _show_when_on() -> DependencyRule:
+    return DependencyRule(conditions=[FieldCondition(field_id="on", operator="eq", value="yes")], effect="show")
+
+
+@pytest.mark.parametrize("hidden", ["sales_count", "sales"])
+async def test_submit_hidden_driver_or_loop_is_not_counted(hidden: str) -> None:
+    form = _loop_form(_field("item", required=True))
+    count, sales = form.sections[0].fields
+    target = count if hidden == "sales_count" else sales
+    target.depends_on = _show_when_on()
+    form.sections[0].fields.insert(0, _field("on"))
+    resolve_rule_references(form)
+
+    result = await FormValidator().validate(form, {"on": "no", "sales_count": 3, "sales": [{}]})
+
+    # A hidden Loop requires nothing; a hidden driver leaves the Loop itself visible.
+    assert list(result.errors) == ([] if hidden == "sales" else ["sales[0].item"])
+
+
+async def test_submit_required_loop_in_button_mode() -> None:
+    form = _loop_form(_field("item"), repeat=RepeatConfig(), required=True)
+    assert list((await FormValidator().validate(form, {"sales": []})).errors) == ["sales"]
+    assert list((await FormValidator().validate(form, {})).errors) == ["sales"]
+
+    optional = _loop_form(_field("item"), repeat=RepeatConfig())
+    result = await FormValidator().validate(optional, {"sales": []})
+    assert result.errors == {}
+    assert result.sanitized_data["sales"] == []
+
+
+async def test_submit_loop_refuses_a_single_value(loop_form: FormSchema) -> None:
+    result = await FormValidator().validate(loop_form, {"sales_count": 1, "sales": "Printer"})
+    assert result.errors == {"sales": ["Sales must be a list of entries"]}
+
+
+async def test_submit_loop_max_items_skips_rows() -> None:
+    form = _loop_form(_field("item", required=True), constraints={"max_items": 1})
+    result = await FormValidator().validate(form, {"sales_count": 2, "sales": [{}, {}]})
+    assert list(result.errors) == ["sales"]
+
+
+def _names_form() -> FormSchema:
+    names = _field("names", FieldType.ARRAY, label="Names", item_template=_field("name", required=True))
+    return FormSchema(form_id="p", title="P", sections=[FormSection(section_id="s", fields=[names])])
+
+
+async def test_submit_plain_array_rows_validated() -> None:
+    result = await FormValidator().validate(_names_form(), {"names": ["", "ok"]})
+    assert list(result.errors) == ["names[0]"]
+
+
+async def test_submit_plain_array_still_wraps_a_single_value() -> None:
+    result = await FormValidator().validate(_names_form(), {"names": "solo"})
+    assert result.errors == {}
+    assert result.sanitized_data == {"names": ["solo"]}

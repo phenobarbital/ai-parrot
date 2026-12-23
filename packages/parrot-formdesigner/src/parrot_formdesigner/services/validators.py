@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from datetime import datetime
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
@@ -21,6 +21,7 @@ from ..core.file_envelope import PHOTO_UUID_PATTERN, UPLOAD_FIELD_TYPES
 from ..core._location_data import is_valid_iso_country_code
 from ..core.audit_trail import CheckId, CheckOutcome, SkipReason, ValidationTrace
 from ..core.constraints import ConditionOperator, DependencyOperation
+from ..core.resolution import find_count_field
 from ..core.schema import FormField, FormSchema, FormSection
 from ..core.types import FieldType, LocalizedString
 from ..core.voice_answer import VoiceAnswerEnvelope, VoiceEvidenceEnvelope, is_voice_envelope
@@ -29,6 +30,10 @@ from .auth_context import AuthContext
 from .remote_response_resolver import RemoteResponseResolver, RemoteResponseSpec
 from .unknown_fields import compute_extra_data
 from .validation_trace import ValidationTraceCollector, callable_identity, schema_fingerprint
+
+if TYPE_CHECKING:
+    from .entry_validation import EntriesResult
+    from .rule_evaluator import RuleResolution
 
 logger = logging.getLogger(__name__)
 
@@ -370,11 +375,17 @@ class FormValidator:
                 field.field_id, True
             )
             visible = resolution.visible.get(field.field_id, True)
+            raw = data.get(field.field_id)
+            if field.repeat is not None:
+                # The number decides in "number" mode, and 0 is a valid answer.
+                effective_required = effective_required and field.repeat.mode == "button"
+                if effective_required and raw == []:
+                    raw = None
             if trace is not None:
                 trace.record_resolution(field.field_id, visible=visible, required=effective_required)
-            field_errors = await self.validate_field(
+            field_errors = self._loop_shape_errors(field, raw, locale) or await self.validate_field(
                 field,
-                data.get(field.field_id),
+                raw,
                 all_data=scalar_data,
                 locale=locale,
                 auth_context=auth_context,
@@ -385,8 +396,29 @@ class FormValidator:
                 trace.record(
                     field.field_id, CheckId.FIELD_REQUIRED, CheckOutcome.SKIP, skip_reason=SkipReason.NOT_DISPLAYED
                 )
+            entries = None
+            if not field_errors:
+                # Rows are read only once the ARRAY passed its own checks, so max_items bounds the work.
+                entries = await self._validate_entries(
+                    form,
+                    field,
+                    scalar_data,
+                    resolution,
+                    visible=visible,
+                    locale=locale,
+                    auth_context=auth_context,
+                    location_vars=location_vars,
+                    visit_context=visit_context,
+                    trace=trace,
+                )
+            elif trace is not None:
+                self._skip_entries(field, trace, SkipReason.EARLY_RETURN)
             if field_errors:
                 errors[field.field_id] = field_errors
+            elif entries is not None and entries.errors:
+                errors.update(entries.errors)
+            elif entries is not None and not self._is_evidence_envelope_value(field, data.get(field.field_id)):
+                sanitized[field.field_id] = entries.entries
             else:
                 value = self._sanitize_value(field, data.get(field.field_id))
                 if value is not None:
@@ -464,6 +496,101 @@ class FormValidator:
                 return envelope.model_copy(update={"answer": scalar}).model_dump(mode="json")
             return None
         return self._coerce_value(raw, field)
+
+    @staticmethod
+    def _loop_shape_errors(field: FormField, raw: Any, locale: str) -> list[str]:
+        """A Loop only accepts a list. A plain ARRAY keeps wrapping a single value."""
+        if field.repeat is None or raw is None or isinstance(raw, list):
+            return []
+        return [f"{_resolve_localized(field.label, locale) or field.field_id} must be a list of entries"]
+
+    def _expected_entries(
+        self, form: FormSchema, field: FormField, answers: dict[str, Any], resolution: "RuleResolution"
+    ) -> int | None:
+        """How many entries the driving question asks for.
+
+        Args:
+            form: The form that owns ``field``.
+            field: The ``ARRAY`` being checked.
+            answers: Root answers with voice envelopes already unwrapped.
+            resolution: Rule resolution of the root fields.
+
+        Returns:
+            ``None`` when there is nothing to compare: no Loop driven by a number, a hidden Loop or driving
+            question, or a driving answer that is not a whole number (that question reports its own error).
+            0 when the driving question is unanswered.
+        """
+        driver = find_count_field(form, field)
+        if driver is None:
+            return None
+        if not all(resolution.visible.get(f.field_id, True) for f in (field, driver)):
+            return None
+        value = answers.get(driver.field_id)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 0
+        try:
+            return int(self._coerce_value(value, driver))
+        except (ValueError, TypeError):
+            return None
+
+    async def _validate_entries(
+        self,
+        form: FormSchema,
+        field: FormField,
+        answers: dict[str, Any],
+        resolution: "RuleResolution",
+        *,
+        visible: bool,
+        locale: str,
+        auth_context: AuthContext | None,
+        location_vars: dict[str, Any] | None,
+        visit_context: dict[str, Any] | None,
+        trace: ValidationTraceCollector | None,
+    ) -> "EntriesResult | None":
+        """Validate the rows of ``field``.
+
+        Returns:
+            The outcome of the rows, or ``None`` when ``field`` has no rows to validate.
+        """
+        from .entry_validation import EntryValidator, has_validated_rows  # noqa: PLC0415 — import cycle
+
+        if not has_validated_rows(field):
+            return None
+        value = answers.get(field.field_id)
+        expected = self._expected_entries(form, field, answers, resolution)
+        is_blank = value is None or (isinstance(value, str) and not value.strip())
+        if is_blank and not expected:
+            self._skip_entries(field, trace, SkipReason.EMPTY_OPTIONAL)
+            return None
+        result = await EntryValidator(self).validate(
+            form,
+            field,
+            [] if is_blank else self._coerce_value(value, field),
+            answers=answers,
+            visible=visible,
+            expected=expected,
+            locale=locale,
+            auth_context=auth_context,
+            location_vars=location_vars,
+            visit_context=visit_context,
+        )
+        if trace is not None:
+            first = next(iter(result.errors.values()), None)
+            trace.record(
+                field.field_id,
+                CheckId.FIELD_ENTRIES,
+                CheckOutcome.FAIL if first else CheckOutcome.PASS,
+                message=first[0] if first else None,
+            )
+        return result
+
+    @staticmethod
+    def _skip_entries(field: FormField, trace: ValidationTraceCollector | None, reason: SkipReason) -> None:
+        """Record that the rows of ``field`` were not reached."""
+        from .entry_validation import has_validated_rows  # noqa: PLC0415 — import cycle
+
+        if trace is not None and has_validated_rows(field):
+            trace.record(field.field_id, CheckId.FIELD_ENTRIES, CheckOutcome.SKIP, skip_reason=reason)
 
     async def validate_field(
         self,
