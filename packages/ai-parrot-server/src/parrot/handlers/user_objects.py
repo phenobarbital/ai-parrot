@@ -767,13 +767,16 @@ class UserObjectsHandler:
             if tenant is None:
                 return False
             with bind_source_evaluator(evaluator):
-                if await source_allowed(
-                    association_caller,
-                    origin,
-                    entry.payload.slug,
-                    agent_id=canonical_agent_id,
-                    attach=False,
-                ) is not True:
+                if (
+                    await source_allowed(
+                        association_caller,
+                        origin,
+                        entry.payload.slug,
+                        agent_id=canonical_agent_id,
+                        attach=False,
+                    )
+                    is not True
+                ):
                     return False
             record, failed = await _load_source(entry.payload.slug, source_kind, tenant)
             if failed or record is None:
@@ -785,9 +788,7 @@ class UserObjectsHandler:
             requires_confinement = entry.tenant_key is not None or bool(
                 catalog_keys.get(("query_slug", source_tenant, entry.payload.slug))
             )
-            return not requires_confinement or bool(
-                getattr(record, "is_multiquery", False) or applies_filters(record)
-            )
+            return not requires_confinement or bool(getattr(record, "is_multiquery", False) or applies_filters(record))
 
         resolve_started = time.perf_counter()
         try:
@@ -828,9 +829,7 @@ class UserObjectsHandler:
         return route_agent_id if isinstance(route_agent_id, str) and route_agent_id else fallback
 
     @staticmethod
-    def _narrow_association_caller(
-        caller: CallerScope, effective_tenants: frozenset[str]
-    ) -> Optional[CallerScope]:
+    def _narrow_association_caller(caller: CallerScope, effective_tenants: frozenset[str]) -> Optional[CallerScope]:
         """Return the single active membership required by the source authorization contract."""
         if len(effective_tenants) != 1:
             return None
