@@ -142,6 +142,12 @@ def _row_to_ref(row: dict) -> ReportRef:
     )
 
 
+def _raise_on_error(outcome: object) -> None:
+    """Raise when a write reports an error in its ``[result, error]`` pair."""
+    if isinstance(outcome, (list, tuple)) and len(outcome) == 2 and outcome[1]:
+        raise RuntimeError(f"Security report catalog write failed: {outcome[1]}")
+
+
 class PostgresS3SecurityReportStore:
     """Postgres (metadata) + S3/FileManager (content) catalog implementation.
 
@@ -231,7 +237,7 @@ class PostgresS3SecurityReportStore:
 
         try:
             async with await self._get_connection() as conn:
-                await postgres_execute(
+                outcome = await postgres_execute(
                     conn,
                     _INSERT_SQL,
                     ref.report_id,
@@ -250,6 +256,7 @@ class PostgresS3SecurityReportStore:
                     ref.parser_version,
                     ref.retention_class,
                 )
+                _raise_on_error(outcome)
         except Exception as exc:
             self.logger.error("Metadata insert failed (S3 object orphaned): %s", exc)
             raise
@@ -259,7 +266,7 @@ class PostgresS3SecurityReportStore:
         """Insert metadata only (content was already uploaded externally)."""
         await self._ensure_schema()
         async with await self._get_connection() as conn:
-            await postgres_execute(
+            outcome = await postgres_execute(
                 conn,
                 _INSERT_SQL,
                 ref.report_id,
@@ -278,6 +285,7 @@ class PostgresS3SecurityReportStore:
                 ref.parser_version,
                 ref.retention_class,
             )
+            _raise_on_error(outcome)
 
     async def query(self, filter: ReportFilter) -> list[ReportRef]:
         """Query the catalog.
@@ -353,10 +361,11 @@ class PostgresS3SecurityReportStore:
         # Delete S3 content first, then metadata row
         await self._fm.delete_file(ref.uri)
         async with await self._get_connection() as conn:
-            await postgres_execute(
+            outcome = await postgres_execute(
                 conn,
                 "DELETE FROM security_reports WHERE report_id = $1", report_id
             )
+            _raise_on_error(outcome)
 
     async def query_distinct_frameworks(self) -> list[str]:
         """Return distinct non-null framework values via SQL DISTINCT query."""

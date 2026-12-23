@@ -471,7 +471,15 @@ class DBInterface:
         logger.debug("insert: %s  values=%s", sql, values)
 
         try:
-            return await self.execute(sql, *values, driver=driver, dsn=dsn)
+            outcome = await self.execute(sql, *values, driver=driver, dsn=dsn)
+            if (
+                isinstance(outcome, (list, tuple))
+                and len(outcome) == 2
+                and isinstance(outcome[1], UniqueViolationError)
+            ):
+                logger.warning("Insert skipped – record already exists in %s.%s: %s", schema, table, outcome[1])
+                return None
+            return outcome
         except Exception as exc:
             exc_str = str(exc).lower()
             if "unique" in exc_str or "duplicate" in exc_str or "already exists" in exc_str:
