@@ -32,7 +32,7 @@ Removal, global publication, editing QuerySource definitions and an administrati
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:9cd7ddf4acf8ae934f28591866c5922f72e56d9d62cff76ca5fd1a7e2d0275e6 evaluation_digest=sha256:5ee294edb5a8ac7a4ebf43000282945155cdd31b6993348b2ce31df4aea261e3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d6b30e1a43c88a8a44f5575a8285f5ce3c4cbd303f247d44034213c28c63756e evaluation_digest=sha256:fa4a0d380f1f31156636d31a14b8bcbf3ca99ff98bcb50e016f50ac3d5fc8b94 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -118,7 +118,7 @@ Pass the application evaluator through a request-bound dependency to the checker
 
 ### Module 2: Association persistence
 
-- **Path**: `packages/ai-parrot/src/parrot/datacatalog/pg.py`, `packages/ai-parrot-server/src/parrot/server/migrations/providers.py`, `packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/002_agent_query_slugs.sql`, `packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/002_agent_query_slugs.check.sql`
+- **Path**: `packages/ai-parrot/src/parrot/datacatalog/pg.py`, `packages/ai-parrot-server/src/parrot/server/migrations/providers.py`, `packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/002_agent_query_slugs.sql`, `packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/002_agent_query_slugs.check.sql`, `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py`
 
 Extend the existing PgCatalogStore and migration provider. Use the same database identity as the target catalog. A store without this capability fails closed on write. Preserve existing base-only catalog reads on supported legacy stores. Interface skeleton (methods on PgCatalogStore):
 
@@ -157,7 +157,7 @@ Use the request’s canonical registry ID consistently for both writes and sessi
 
 Use the real aiohttp route with an authenticated fixture, a real policy evaluator loading narrowly scoped fixture rules, two agents and two tenant stores. Seed both namespaces with `visits` returning distinguishable rows. Submit the literal Verizon SDK-shaped body, open a fresh session and fetch the dataset by name. Verify origin, permanent filters and classification independently of HTTP status.
 
-Run the persistence tests against a migrated ephemeral PostgreSQL database. Use separate connections and synchronized overlapping batches (including reverse order), inject failure before commit, reopen the store after a process restart and check physical row counts and response order. Advance a second worker’s clock beyond its configured TTL. Test old database upgrade and repeated migration verification. Preserve the existing chat PATCH and catalog CRUD regression suites.
+Run the persistence tests against a migrated ephemeral PostgreSQL database. Use separate connections and synchronized overlapping batches (including reverse order), inject failure before commit, reopen the store after a process restart and check physical row counts and response order. Advance a second worker’s clock beyond its configured TTL. Verify the ordered 001_baseline.sql and 002_agent_query_slugs.sql inventory in test_migration_set_baseline and preserve the original baseline checks. Test old database upgrade and repeated migration verification with the existing migration-set target identity. Preserve the existing chat PATCH and catalog CRUD regression suites.
 
 ### Validation Contract
 
@@ -207,6 +207,7 @@ Verified against `122c8e546f`. CREATE rows are proposed paths.
 | `packages/ai-parrot/src/parrot/datacatalog/catalog.py` | MODIFY | `async def resolve(self, caller: CallerScope) -> CatalogView:` | `packages/ai-parrot/src/parrot/datacatalog/catalog.py:451` | 1 |
 | `packages/ai-parrot/src/parrot/datacatalog/models.py` | MODIFY | `def matches(self, entry: CatalogEntry) -> bool:` | `packages/ai-parrot/src/parrot/datacatalog/models.py:38` | 1 |
 | `packages/ai-parrot-server/src/parrot/server/migrations/providers.py` | MODIFY | `def data_catalog_set() -> MigrationSet:` | `packages/ai-parrot-server/src/parrot/server/migrations/providers.py:36` | 1 |
+| `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py` | MODIFY | `assert len(migrations) == 1` | `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py:42` | 1 |
 | `packages/ai-parrot-server/src/parrot/handlers/agent_catalog.py` | CREATE | — | — | — |
 | `policies/agent_catalog.yaml` | CREATE | — | — | — |
 | `packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/002_agent_query_slugs.sql` | CREATE | — | — | — |
@@ -223,7 +224,7 @@ Keep QuerySource metadata access lazy so an optional package failure cannot disa
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:9cd7ddf4acf8ae934f28591866c5922f72e56d9d62cff76ca5fd1a7e2d0275e6 evaluation_digest=sha256:5ee294edb5a8ac7a4ebf43000282945155cdd31b6993348b2ce31df4aea261e3 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:d6b30e1a43c88a8a44f5575a8285f5ce3c4cbd303f247d44034213c28c63756e evaluation_digest=sha256:fa4a0d380f1f31156636d31a14b8bcbf3ca99ff98bcb50e016f50ac3d5fc8b94 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -279,10 +280,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/agenttalk-catalog-query-slugs.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:5ee294edb5a8ac7a4ebf43000282945155cdd31b6993348b2ce31df4aea261e3",
+  "evaluation_digest": "sha256:fa4a0d380f1f31156636d31a14b8bcbf3ca99ff98bcb50e016f50ac3d5fc8b94",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:9cd7ddf4acf8ae934f28591866c5922f72e56d9d62cff76ca5fd1a7e2d0275e6",
+  "input_digest": "sha256:d6b30e1a43c88a8a44f5575a8285f5ce3c4cbd303f247d44034213c28c63756e",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
