@@ -294,3 +294,75 @@ async def test_submit_plain_array_still_wraps_a_single_value() -> None:
     result = await FormValidator().validate(_names_form(), {"names": "solo"})
     assert result.errors == {}
     assert result.sanitized_data == {"names": ["solo"]}
+
+
+async def test_undeclared_root_keys_do_not_reach_the_entries(monkeypatch) -> None:
+    """The work of one row must not grow with the size of the submitted body."""
+    from parrot_formdesigner.core import FormSection
+    from parrot_formdesigner.services import entry_validation
+
+    seen: list[set[str]] = []
+    real = entry_validation.entry_scope
+
+    def spy(questions, answers, values):
+        seen.append(set(answers))
+        return real(questions, answers, values)
+
+    monkeypatch.setattr(entry_validation, "entry_scope", spy)
+    names = FormField(
+        field_id="names",
+        field_type=FieldType.ARRAY,
+        label="Names",
+        item_template=FormField(field_id="who", field_type=FieldType.TEXT, label="Who"),
+    )
+    other = FormField(field_id="other", field_type=FieldType.TEXT, label="Other")
+    form = FormSchema(form_id="f", title="F", sections=[FormSection(section_id="s", fields=[other, names])])
+
+    result = await FormValidator().validate(form, {"other": "x", "names": ["a", "b"], "junk1": 1, "junk2": 2})
+
+    assert result.is_valid, result.errors
+    assert seen == [{"other", "names"}, {"other", "names"}]
+
+
+async def test_many_rows_let_other_tasks_run() -> None:
+    import asyncio
+
+    from parrot_formdesigner.core import FormSection
+
+    names = FormField(
+        field_id="names",
+        field_type=FieldType.ARRAY,
+        label="Names",
+        item_template=FormField(field_id="who", field_type=FieldType.TEXT, label="Who"),
+    )
+    form = FormSchema(form_id="f", title="F", sections=[FormSection(section_id="s", fields=[names])])
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0)
+            ticks += 1
+
+    ticker = asyncio.create_task(tick())
+    try:
+        await FormValidator().validate(form, {"names": ["a"] * 1000})
+    finally:
+        ticker.cancel()
+    assert ticks >= 5
+
+
+@pytest.mark.parametrize("field_type", [FieldType.NUMBER, FieldType.INTEGER])
+@pytest.mark.parametrize("value", [float("inf"), float("nan"), "1e999", "nan"])
+async def test_non_finite_numbers_are_an_error(field_type: FieldType, value: object) -> None:
+    from parrot_formdesigner.core import FormSection
+
+    qty = FormField(field_id="qty", field_type=field_type, label="Qty")
+    rows = FormField(field_id="rows", field_type=FieldType.ARRAY, label="Rows", item_template=qty)
+    root = FormField(field_id="total", field_type=field_type, label="Total")
+    form = FormSchema(form_id="f", title="F", sections=[FormSection(section_id="s", fields=[root, rows])])
+
+    result = await FormValidator().validate(form, {"total": value, "rows": [value]})
+
+    assert not result.is_valid
+    assert set(result.errors) == {"total", "rows[0]"}

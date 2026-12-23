@@ -117,7 +117,9 @@ still validated. An effect on a question outside the entry (`post_depends` with 
 - `operations`, or `post_depends` with `set`, `calc` or `reload_options`, inside an entry;
 - a Loop inside the template of a plain `ARRAY`.
 
-A rule outside a Loop cannot point into it.
+A flat condition outside a Loop cannot point into it. A grouped one is not checked and never matches.
+
+A rule on the template `GROUP` itself is not applied: put it on the Loop or on each question.
 
 **Plain `ARRAY` fields.** Their rows are validated too: a blank required row or a wrong type is rejected. A single
 value is still wrapped in a list. The rules inside their templates are not checked by `check_schema`. Relational

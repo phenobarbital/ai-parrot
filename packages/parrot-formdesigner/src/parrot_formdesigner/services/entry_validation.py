@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -11,6 +12,9 @@ from ..core.types import FieldType
 from .auth_context import AuthContext
 from .rule_evaluator import RuleEvaluator, entry_scope
 from .validators import FormValidator, _resolve_localized
+
+
+_ROWS_PER_YIELD = 100
 
 
 @dataclass
@@ -84,10 +88,15 @@ class EntryValidator:
         is_group = template.field_type == FieldType.GROUP
         questions = self._validator._collect_nested_fields(template) if is_group else [template]
         entry_name = self._entry_name(field, locale) or label
+        # Only declared answers: each row copies them, so undeclared keys of the body must not grow that work.
+        declared = {item.field_id for item in form.iter_fields_recursive()}
+        answers = {key: value for key, value in answers.items() if key in declared}
         errors: dict[str, list[str]] = {}
         entries: list[Any] = []
         # Entries and questions are validated one at a time: a REMOTE_RESPONSE answer is kept on the shared field.
         for index, row in enumerate(rows):
+            if index and index % _ROWS_PER_YIELD == 0:
+                await asyncio.sleep(0)
             key, who = f"{field.field_id}[{index}]", f"{entry_name} {index + 1}"
             if is_group and not isinstance(row, dict):
                 errors[key] = [f"{who} is not valid"]

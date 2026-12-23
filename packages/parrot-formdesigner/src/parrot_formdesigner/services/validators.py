@@ -9,6 +9,7 @@ Migrated and enhanced from parrot/integrations/msteams/dialogs/validator.py.
 
 import json
 import logging
+import math
 import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Callable
@@ -1194,11 +1195,15 @@ class FormValidator:
             return str(value).strip()
 
         elif ft in (FieldType.NUMBER, FieldType.INTEGER):
-            if isinstance(value, (int, float)):
-                return int(value) if ft == FieldType.INTEGER else value
             try:
-                s = str(value).strip()
-                return int(s) if ft == FieldType.INTEGER else float(s)
+                if isinstance(value, (int, float)):
+                    number = value
+                else:
+                    s = str(value).strip()
+                    number = int(s) if ft == FieldType.INTEGER else float(s)
+                if isinstance(number, float) and not math.isfinite(number):
+                    raise ValueError("not finite")
+                return int(number) if ft == FieldType.INTEGER else number
             except (ValueError, TypeError):
                 raise ValueError(f"'{value}' is not a valid number") from None
 

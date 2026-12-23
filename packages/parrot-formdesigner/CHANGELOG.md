@@ -23,7 +23,8 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
 
 - **The rows of every `ARRAY` are now validated (FEAT-1083)**, except relational `embed` arrays. A submission with a blank
   required row or a wrong type used to pass and is now rejected with keys like `names[0]`. Review forms with `ARRAY` fields
-  before upgrading.
+  before upgrading. In a row, a question of a nested `GROUP` is a key of the row itself, not of a nested object.
+  `NUMBER` and `INTEGER` answers that are not finite are rejected, at the root too.
 - HTML, A2UI, PDF, Adaptive Card, Teams, Telegram and audio refuse a form with a Loop.
 - **Rules — yes/no answers match legacy `"0"`/`"1"` values (NAV-10726)**: `RuleEvaluator`
   now compares an answer and a rule value as yes/no when either side is a boolean (`eq`, `neq`,
