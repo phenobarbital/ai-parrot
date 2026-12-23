@@ -10,7 +10,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedbackReceipt, CoderFeedbackStore, UtilityCandidate
+from parrot.knowledge.wiki.ledger.coder_feedback import (
+    CoderFeedbackReceipt,
+    CoderFeedbackStore,
+    UtilityCall,
+    UtilityCallError,
+    UtilityCandidate,
+)
 from parrot.knowledge.wiki.ledger.events import InsightRecordedPayload, LedgerEvent
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.memory.dynamics.models import CheckedPattern
@@ -73,15 +79,39 @@ class UtilityCandidateMetrics(BaseModel):
     distinct_feature_count: int
 
 
+class UtilityCallMetrics(BaseModel):
+    """Terminal utility calls of one operation, model, outcome and reason, with usage coverage.
+
+    Token sums include only calls that reported a count; the ``*_missing`` fields count the calls that did
+    not, so unknown usage is never read as a measured zero.
+    """
+
+    operation: str
+    model: str | None
+    outcome: str
+    reason: str | None
+    count: int
+    input_tokens_known: int
+    input_tokens_missing: int
+    output_tokens_known: int
+    output_tokens_missing: int
+
+
 class CoderReviewReport(BaseModel):
     """Measured review cohorts; missing historical data is never treated as zero."""
 
     rows: list[CoderReviewMetrics]
     utility_candidates: list[UtilityCandidateMetrics] = Field(default_factory=list)
+    utility_calls: list[UtilityCallMetrics] = Field(default_factory=list)
     limitation: str = (
         "Only recorded completed reviews are counted. without_feedback is an observed baseline, not inferred "
         "historical data. Cohorts can differ in task difficulty; these rates do not establish causality."
     )
+
+
+def _nullable_sort_key(value: str | None) -> tuple[bool, str]:
+    """Order present values before missing ones, then by text, so nullable dimensions sort stably."""
+    return (value is None, value or "")
 
 
 class CoderReviewStore:
@@ -106,6 +136,46 @@ class CoderReviewStore:
         )
         await append_durably(self.log, event)
         return CoderFeedbackReceipt(feedback_id=subject)
+
+    def _utility_call_metrics(self) -> list[UtilityCallMetrics]:
+        """Aggregate unique validated terminal utility calls; started receipts never count.
+
+        Replay surfaces ledger read failures as ``evidence_persistence_failed`` instead of an empty report.
+        """
+        try:
+            states = CoderFeedbackStore(self.log)._read_utility_calls()
+        except OSError as error:
+            raise UtilityCallError("evidence_persistence_failed", "utility call ledger could not be read") from error
+        groups: dict[tuple[str, str | None, str, str | None], list[UtilityCall]] = {}
+        for state in states.values():
+            call = state.terminal
+            if call is None:
+                continue
+            groups.setdefault((call.operation, call.model, call.outcome, call.reason), []).append(call)
+        rows = [
+            UtilityCallMetrics(
+                operation=operation,
+                model=model,
+                outcome=outcome,
+                reason=reason,
+                count=len(calls),
+                input_tokens_known=sum(call.input_tokens for call in calls if call.input_tokens is not None),
+                input_tokens_missing=sum(call.input_tokens is None for call in calls),
+                output_tokens_known=sum(call.output_tokens for call in calls if call.output_tokens is not None),
+                output_tokens_missing=sum(call.output_tokens is None for call in calls),
+            )
+            for (operation, model, outcome, reason), calls in groups.items()
+        ]
+        rows.sort(
+            key=lambda row: (
+                -row.count,
+                row.operation,
+                _nullable_sort_key(row.model),
+                row.outcome,
+                _nullable_sort_key(row.reason),
+            )
+        )
+        return rows
 
     def _report(self) -> CoderReviewReport:
         """Aggregate complete reviews, deduplicating attempts and fix SHAs."""
@@ -156,7 +226,9 @@ class CoderReviewStore:
             )
             for action, candidates in sorted(candidate_groups.items(), key=lambda item: (-len(item[1]), item[0]))
         ]
-        return CoderReviewReport(rows=rows, utility_candidates=utility_candidates)
+        return CoderReviewReport(
+            rows=rows, utility_candidates=utility_candidates, utility_calls=self._utility_call_metrics()
+        )
 
     async def report(self) -> CoderReviewReport:
         """Render rates off the event loop; retain history after lessons expire."""
