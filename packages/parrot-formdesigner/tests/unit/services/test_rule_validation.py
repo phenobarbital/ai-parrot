@@ -355,3 +355,61 @@ class TestCleanFormPassesValidate:
         )
         result = await validator.validate(form, {})
         assert "__rules__" in result.errors
+
+
+# ---------------------------------------------------------------------------
+# Messages of root rules (pinned before the FEAT-1083 extractions)
+# ---------------------------------------------------------------------------
+
+
+def _uid(number: int) -> uuid.UUID:
+    return uuid.UUID(int=number)
+
+
+def _every_broken_rule() -> FormSchema:
+    """One form that triggers every message of ``check_schema``; references are uids, so nothing is resolved."""
+
+    def ref(number: int, operator: str = "eq") -> FieldCondition:
+        return FieldCondition(field_uid=_uid(number), operator=operator, value="1")
+
+    def add(operand: int, target: int) -> DependencyOperation:
+        return DependencyOperation(op="add", operands=[str(_uid(operand))], target=str(_uid(target)))
+
+    fields = [
+        _field(
+            "a",
+            depends_on=DependencyRule(conditions=[ref(99), ref(2, "gt")], operations=[add(98, 97), add(2, 2)]),
+        ),
+        _field(
+            "b",
+            post_depends=[
+                PostDependency(target=str(_uid(96)), effect="show", conditions=[ref(95), ref(1, "lt")]),
+                PostDependency(target=str(_uid(1)), effect="set", operation=add(94, 93)),
+            ],
+        ),
+    ]
+    for number, field in enumerate(fields, start=1):
+        field.field_uid = _uid(number)
+    return FormSchema(form_id="broken", title="Broken", sections=[FormSection(section_id="s", fields=fields)])
+
+
+def test_check_schema_messages_unchanged() -> None:
+    unknown = {n: repr(str(_uid(n))) for n in range(93, 100)}
+
+    assert FormValidator().check_schema(_every_broken_rule()) == [
+        "Circular dependency detected: a -> b -> a",
+        f"Field 'a': depends_on condition references unknown field {unknown[99]}",
+        "Field 'a': depends_on condition references field 'b' which is declared at the same position or later"
+        " (pre-dependency must reference earlier fields)",
+        "Field 'a': depends_on uses numeric operator 'gt' on non-numeric field 'b' (type='text')",
+        f"Field 'a': operation 'add' references unknown operand field {unknown[98]}",
+        f"Field 'a': operation 'add' targets unknown field {unknown[97]}",
+        "Field 'a': arithmetic operation 'add' references non-numeric operand field 'b' (type='text')",
+        f"Field 'b': post_depends targets unknown field {unknown[96]}",
+        f"Field 'b': post_depends condition references unknown field {unknown[95]}",
+        "Field 'b': post_depends condition uses numeric operator 'lt' on non-numeric field 'a' (type='text')",
+        "Field 'b': post_depends targets field 'a' which is declared at the same position or earlier"
+        " (post-dependency must target a later field)",
+        f"Field 'b': operation 'add' references unknown operand field {unknown[94]}",
+        f"Field 'b': operation 'add' targets unknown field {unknown[93]}",
+    ]

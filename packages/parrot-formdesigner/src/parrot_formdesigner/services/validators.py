@@ -1958,84 +1958,102 @@ class FormValidator:
         field_order: dict[str, int] = {str(f.field_uid): i for i, f in enumerate(all_fields)}
 
         for field in all_fields:
-            fid = field.field_id
-            pos = field_order[str(field.field_uid)]
+            errors.extend(self._field_rule_errors(field, field_map, field_order))
 
-            # --- pre-dependency checks ---
-            if field.depends_on:
-                rule = field.depends_on
-                for cond in rule.conditions:
-                    # A condition with field_uid=None (source="field") means
-                    # an unresolved form reached validation — report it,
-                    # don't crash. Non-field sources (location_variable /
-                    # visit_context) also have no field_uid and fall through
-                    # the same "unknown" path (unchanged failure mode).
-                    ref = str(cond.field_uid) if cond.field_uid else ""
-                    if ref not in field_map:
-                        errors.append(f"Field '{fid}': depends_on condition references unknown" f" field {ref!r}")
-                        continue
+        return errors
 
-                    # Ordering: depends_on must reference earlier fields
-                    ref_field = field_map[ref]
-                    if field_order.get(ref, -1) >= pos:
-                        errors.append(
-                            f"Field '{fid}': depends_on condition references field"
-                            f" '{ref_field.field_id}' which is declared at the same"
-                            f" position or later (pre-dependency must reference"
-                            f" earlier fields)"
-                        )
+    def _field_rule_errors(
+        self, field: FormField, field_map: dict[str, FormField], field_order: dict[str, int]
+    ) -> list[str]:
+        """Rule-integrity errors of one field.
 
-                    # Operator/type compatibility
-                    if (
-                        cond.operator in self._NUMERIC_OPERATORS
-                        and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
-                    ):
-                        errors.append(
-                            f"Field '{fid}': depends_on uses numeric operator"
-                            f" '{cond.operator.value}' on non-numeric field"
-                            f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
-                        )
+        Args:
+            field: The field whose rules are checked.
+            field_map: The fields its rules may reference, keyed by ``field_uid`` string.
+            field_order: Declaration order of those fields.
 
-                # Operations on the rule
-                for op in rule.operations or []:
-                    errors.extend(self._validate_operation(op, fid, field_map, field_order, pos))
+        Returns:
+            List of error strings (empty when valid).
+        """
+        errors: list[str] = []
+        fid = field.field_id
+        pos = field_order[str(field.field_uid)]
 
-            # --- post-dependency checks ---
-            for post in field.post_depends or []:
-                target = post.target  # resolved field_uid string
-                if target not in field_map:
-                    errors.append(f"Field '{fid}': post_depends targets unknown field {target!r}")
-                else:
-                    # Ordering: post_depends.target must be declared later
-                    if field_order[target] <= pos:
-                        target_field = field_map[target]
-                        errors.append(
-                            f"Field '{fid}': post_depends targets field"
-                            f" '{target_field.field_id}' which is declared at the"
-                            f" same position or earlier (post-dependency must"
-                            f" target a later field)"
-                        )
+        # --- pre-dependency checks ---
+        if field.depends_on:
+            rule = field.depends_on
+            for cond in rule.conditions:
+                # A condition with field_uid=None (source="field") means
+                # an unresolved form reached validation — report it,
+                # don't crash. Non-field sources (location_variable /
+                # visit_context) also have no field_uid and fall through
+                # the same "unknown" path (unchanged failure mode).
+                ref = str(cond.field_uid) if cond.field_uid else ""
+                if ref not in field_map:
+                    errors.append(f"Field '{fid}': depends_on condition references unknown" f" field {ref!r}")
+                    continue
 
-                # Conditions on the post-dependency
-                for cond in post.conditions or []:
-                    ref = str(cond.field_uid) if cond.field_uid else ""
-                    if ref not in field_map:
-                        errors.append(f"Field '{fid}': post_depends condition references" f" unknown field {ref!r}")
-                        continue
-                    ref_field = field_map[ref]
-                    if (
-                        cond.operator in self._NUMERIC_OPERATORS
-                        and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
-                    ):
-                        errors.append(
-                            f"Field '{fid}': post_depends condition uses numeric"
-                            f" operator '{cond.operator.value}' on non-numeric field"
-                            f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
-                        )
+                # Ordering: depends_on must reference earlier fields
+                ref_field = field_map[ref]
+                if field_order.get(ref, -1) >= pos:
+                    errors.append(
+                        f"Field '{fid}': depends_on condition references field"
+                        f" '{ref_field.field_id}' which is declared at the same"
+                        f" position or later (pre-dependency must reference"
+                        f" earlier fields)"
+                    )
 
-                # Operation on the post-dependency
-                if post.operation:
-                    errors.extend(self._validate_operation(post.operation, fid, field_map, field_order, pos))
+                # Operator/type compatibility
+                if (
+                    cond.operator in self._NUMERIC_OPERATORS
+                    and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
+                ):
+                    errors.append(
+                        f"Field '{fid}': depends_on uses numeric operator"
+                        f" '{cond.operator.value}' on non-numeric field"
+                        f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
+                    )
+
+            # Operations on the rule
+            for op in rule.operations or []:
+                errors.extend(self._validate_operation(op, fid, field_map, field_order, pos))
+
+        # --- post-dependency checks ---
+        for post in field.post_depends or []:
+            target = post.target  # resolved field_uid string
+            if target not in field_map:
+                errors.append(f"Field '{fid}': post_depends targets unknown field {target!r}")
+            else:
+                # Ordering: post_depends.target must be declared later
+                if field_order[target] <= pos:
+                    target_field = field_map[target]
+                    errors.append(
+                        f"Field '{fid}': post_depends targets field"
+                        f" '{target_field.field_id}' which is declared at the"
+                        f" same position or earlier (post-dependency must"
+                        f" target a later field)"
+                    )
+
+            # Conditions on the post-dependency
+            for cond in post.conditions or []:
+                ref = str(cond.field_uid) if cond.field_uid else ""
+                if ref not in field_map:
+                    errors.append(f"Field '{fid}': post_depends condition references" f" unknown field {ref!r}")
+                    continue
+                ref_field = field_map[ref]
+                if (
+                    cond.operator in self._NUMERIC_OPERATORS
+                    and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
+                ):
+                    errors.append(
+                        f"Field '{fid}': post_depends condition uses numeric"
+                        f" operator '{cond.operator.value}' on non-numeric field"
+                        f" '{ref_field.field_id}' (type={ref_field.field_type.value!r})"
+                    )
+
+            # Operation on the post-dependency
+            if post.operation:
+                errors.extend(self._validate_operation(post.operation, fid, field_map, field_order, pos))
 
         return errors
 
@@ -2123,20 +2141,22 @@ class FormValidator:
         Returns:
             List of error messages describing detected cycles.
         """
-        # Build field map and dependency graph
         all_fields: list[FormField] = []
         for section in form.sections:
             all_fields.extend(self._collect_fields(section))
+        return self._cycle_errors(all_fields)
 
+    def _cycle_errors(self, fields: list[FormField]) -> list[str]:
+        """Cycles of the dependency graph built from the rules of ``fields``."""
         # FEAT-393 (Module 4): graph is keyed by field_uid (str) — rule
         # references are resolved to field_uid at build time. field_map is
         # kept alongside purely to translate the UID chain back to
         # human-readable field_id names when reporting a cycle.
-        field_map: dict[str, FormField] = {str(f.field_uid): f for f in all_fields}
-        graph: dict[str, set[str]] = {str(f.field_uid): set() for f in all_fields}
+        field_map: dict[str, FormField] = {str(f.field_uid): f for f in fields}
+        graph: dict[str, set[str]] = {str(f.field_uid): set() for f in fields}
         known: set[str] = set(graph.keys())
 
-        for field in all_fields:
+        for field in fields:
             field_uid = str(field.field_uid)
 
             # Pre-dependency conditions: A -> condition.field_uid
