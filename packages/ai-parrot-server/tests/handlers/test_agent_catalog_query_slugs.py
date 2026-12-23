@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import tempfile
 import asyncio
 import json
 import os
@@ -205,14 +204,6 @@ def _app(
     app["abac"] = SimpleNamespace(_evaluator=evaluator)
     app.router.add_view("/api/v1/agents/{agent_id}/data-catalog/query-slugs", AgentCatalogHandler)
     return app
-
-
-def _temp_repl_dirs(monkeypatch: pytest.MonkeyPatch) -> dict:
-    """Keep REPL output inside a temporary static root (the checkout may be read-only)."""
-    root = Path(tempfile.mkdtemp()).resolve()
-    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", root)
-    monkeypatch.setenv("STATIC_DIR", str(root))  # the REPL worker is a separate process
-    return {"static_dir": root, "report_dir": root / "reports"}
 
 
 @pytest.mark.asyncio
@@ -498,8 +489,12 @@ async def test_atomic_associations(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Exercise fresh and warm session managers after permission, ownership, grant, and clearance changes."""
+    # All pools in this test, including their background workers, share one static root.
+    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", tmp_path)
+    monkeypatch.setenv("STATIC_DIR", str(tmp_path))
+    repl_dirs = {"static_dir": tmp_path, "report_dir": tmp_path / "reports"}
     store = _AssociationStore()
     base = await store.save(_entry("base_report", tenant="verizon", source_tenant="verizon"))
     associated = _entry(
@@ -570,7 +565,7 @@ async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
             assert "restricted_report" not in manager.get_active_dataframes()
             assert manager.get_dataset_entry("restricted_report") is not None
 
-        tool = PythonPandasTool(dataset_manager=manager, **_temp_repl_dirs(monkeypatch))
+        tool = PythonPandasTool(dataset_manager=manager, **repl_dirs)
         manager.set_on_change(tool.sync_from_manager)
         manager.set_repl_locals_getter(tool.snapshot)
         run = (
@@ -616,7 +611,7 @@ async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
         assert "total 7" in str(await tool._execute(run))
 
         # In-process namespaces cannot be revoked, so the frame is never bound there.
-        inline = PythonPandasTool(dataset_manager=manager, execution_mode="inprocess", **_temp_repl_dirs(monkeypatch))
+        inline = PythonPandasTool(dataset_manager=manager, execution_mode="inprocess", **repl_dirs)
         assert "gone" in str(await inline._execute(run))
 
         state["permitted"] = False
