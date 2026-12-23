@@ -4476,7 +4476,7 @@ class DatasetManager(AbstractToolkit):
         return {
             name: entry.df
             for name, entry in self._datasets.items()
-            if not entry._governed() and not entry._association_guarded() and entry.is_active and entry.loaded
+            if not entry._governed() and entry.is_active and entry.loaded
         }
 
     async def get_active_dataframes_lazy(self) -> Dict[str, pd.DataFrame]:
@@ -4509,7 +4509,7 @@ class DatasetManager(AbstractToolkit):
         """Get a dataset entry by name or alias."""
         resolved = self._resolve_name(name)
         entry = self._datasets.get(resolved)
-        if entry is not None and entry._association_guarded():
+        if entry is not None and entry._association_hidden():
             return None
         return entry
 
@@ -4523,7 +4523,7 @@ class DatasetManager(AbstractToolkit):
         alias_map = self._get_alias_map()
         result = {}
         for name, entry in self._datasets.items():
-            if entry._association_guarded() or not entry.loaded:
+            if not entry.loaded:
                 continue
             df = entry.df
             result[name] = {
@@ -5207,7 +5207,7 @@ class DatasetManager(AbstractToolkit):
         """
         lines = []
         for name, entry in self._datasets.items():
-            if entry._association_guarded() or not entry.is_active or not self._semantic_name_visible(name):
+            if entry._association_hidden() or not entry.is_active or not self._semantic_name_visible(name):
                 continue
             desc = entry.description or "(no description)"
             lines.append(f"- **{name}**: {desc}")

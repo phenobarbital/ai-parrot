@@ -1106,6 +1106,56 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
                 }
             return result
 
+    @staticmethod
+    def _associated_bindings(manager: Any, *, readable: bool = False) -> Dict[str, Any]:
+        """Return the association identity of each guarded dataset, optionally only the readable frames."""
+        datasets = getattr(manager, "_datasets", None)
+        if not isinstance(datasets, dict):
+            return {}
+        return {
+            name: entry._association_binding
+            for name, entry in datasets.items()
+            if entry._association_guarded() and (not readable or entry.loaded)
+        }
+
+    async def _execute_associated(self, code: str, debug: bool, **kwargs) -> Any:
+        """Run code over freshly authorized associated frames (FEAT-1082).
+
+        Frames are bound only after a current read check, and a worker that holds one the reader
+        may no longer read is replaced before (or, discarding the output, after) the code runs.
+        """
+        manager = self._dataset_manager
+
+        def failed(reason: str) -> Dict[str, Any]:
+            return {"status": "error", "result": f"ToolError: {reason}; output discarded", "error": reason}
+
+        def revoked(bound: Dict[str, Any]) -> bool:
+            readable = self._associated_bindings(manager, readable=True)
+            return any(readable.get(name) != binding for name, binding in bound.items())
+
+        lock = self.__dict__.setdefault("_associated_worker_lock", asyncio.Lock())
+        async with lock, manager._associated_operation():
+            seeded = self.__dict__.get("_associated_seeded", {})
+            if revoked(seeded):
+                if not await self._reset_semantic_worker():
+                    return failed("associated data worker reset failed")
+            else:
+                self._seed_semantic_dataframes()
+            self._associated_seeded = bound = self._associated_bindings(manager, readable=True)
+
+            try:
+                result = await self._execute_frames(code, debug=debug, **kwargs)
+            except BaseException:
+                self._drop_semantic_worker_references()
+                raise
+
+            await manager._revalidate_associated_entries()
+            if revoked(bound):
+                if await self._reset_semantic_worker():
+                    self._associated_seeded = self._associated_bindings(manager, readable=True)
+                return failed("associated data access changed during execution")
+            return result
+
     async def _execute(self, code: str, debug: bool = False, **kwargs) -> Any:
         """
         Execute Python code with DataFrame-specific enhancements.
@@ -1119,6 +1169,14 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
             # The caller's guards, approval and hooks already ran on this registered instance.
             return await session_tool._execute(code, debug=debug, **kwargs)
 
+        manager = self._dataset_manager
+        # Associated frames need a fresh read check around every execution (FEAT-1082).
+        if self.__dict__.get("_associated_seeded") or self._associated_bindings(manager):
+            return await self._execute_associated(code, debug=debug, **kwargs)
+        return await self._execute_frames(code, debug=debug, **kwargs)
+
+    async def _execute_frames(self, code: str, debug: bool = False, **kwargs) -> Any:
+        """Run code over the currently bound frames, with the DataFrame preview and audit block."""
         manager = self._dataset_manager
         # A revocation removes the binding but leaves its rows in the worker: stay on the guarded
         # path until that worker has been reset.

@@ -404,6 +404,10 @@ def _repl_access_revision(
     """Digest what authorizes a REPL turn, or return ``None`` when it cannot be read reliably."""
     if permission_context is None:
         return None
+    # FEAT-1082: associated frames are authorized per read; a worker kept between turns could outlive that.
+    datasets = getattr(dataset_manager, "_datasets", None)
+    if isinstance(datasets, dict) and any(entry._association_guarded() for entry in datasets.values()):
+        return None
     try:
         session = permission_context.session
         claims = session.metadata or {}

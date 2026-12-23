@@ -383,6 +383,11 @@ see these slugs. Use the data-catalog PATCH above for an agent-wide association.
 - **Isolation.** Rows are keyed by destination tenant and agent. Another tenant or agent does not see them, and its
   base visibility is unchanged.
 
+- **Analysis access.** A fetched associated frame reaches `python_repl_pandas` and infographic recipes only
+  through a freshly authorized operation. If access is revoked, the next execution replaces the REPL worker
+  (losing its variables), and such sessions never reuse a pooled worker between turns. Rows already shown in
+  an earlier answer cannot be withdrawn.
+
 #### Deployment verification and additive migration
 
 1. **Migrate first.** Apply `002_agent_query_slugs.sql`. It only creates `navigator.agent_catalog_query_slugs`,
