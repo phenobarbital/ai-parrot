@@ -21,6 +21,7 @@ from ..core import FormDialect
 from ..core.events import FormEventAbort, FormEventName
 
 from ..core.llm_validation import wire_report
+from ..core.repeat import RepeatNotSupportedError
 from ..core.resolution import find_field_by_uid
 from ..core.schema import FormField, FormSchema, RenderedForm
 from ..renderers.jsonschema import JsonSchemaRenderer
@@ -1152,9 +1153,12 @@ class FormAPIHandler:
                 return JSONResponse(exc.payload, status=exc.status)
             if dialect is FormDialect.A2UI:
                 locale = request.query.get("locale", "en")
-                envelopes, a2ui_rendered, a2ui_warnings = await render_a2ui_schema(
-                    form, locale=locale, overrides=resolution.schema_overrides
-                )
+                try:
+                    envelopes, a2ui_rendered, a2ui_warnings = await render_a2ui_schema(
+                        form, locale=locale, overrides=resolution.schema_overrides
+                    )
+                except RepeatNotSupportedError as exc:
+                    return JSONResponse({"error": str(exc)}, status=400)
                 if request.query.get("with_meta", "").lower() in ("1", "true", "yes"):
                     return web.json_response(
                         {

@@ -16,6 +16,7 @@ from html import escape
 
 from aiohttp import web
 
+from ..core.repeat import RepeatNotSupportedError
 from ..core.style import LayoutType, StyleSchema
 from ..renderers.html5 import HTML5Renderer
 from ..services.registry import FormRegistry
@@ -54,6 +55,16 @@ class FormPageHandler:
         self.schema_renderer = JsonSchemaRenderer()
         self.validator = validator or FormValidator()
         self.logger = logging.getLogger(__name__)
+
+    @staticmethod
+    def _not_supported(exc: RepeatNotSupportedError, prefix: str, tenant: str | None) -> web.Response:
+        """400 page for a form this channel cannot fill (FEAT-1083)."""
+        body = error_page(str(exc), prefix=prefix, tenant=tenant or "")
+        return web.Response(
+            text=page_shell("Not supported", body, prefix=prefix, tenant=tenant or ""),
+            status=400,
+            content_type="text/html",
+        )
 
     async def index(self, request: web.Request) -> web.Response:
         """GET / — Landing page with prompt input and DB form loader.
@@ -170,7 +181,10 @@ class FormPageHandler:
             layout = LayoutType.SINGLE_COLUMN
 
         style = StyleSchema(layout=layout)
-        rendered = await self.renderer.render(form, style=style)
+        try:
+            rendered = await self.renderer.render(form, style=style)
+        except RepeatNotSupportedError as exc:
+            return self._not_supported(exc, p, tenant)
         t = escape(tenant or "")
         fragment = rendered.content.replace(
             "<form ",
@@ -304,7 +318,10 @@ class FormPageHandler:
                 content_type="text/html",
             )
 
-        rendered = await self.renderer.render(form, prefilled=submission, errors=result.errors)
+        try:
+            rendered = await self.renderer.render(form, prefilled=submission, errors=result.errors)
+        except RepeatNotSupportedError as exc:
+            return self._not_supported(exc, p, tenant)
         fragment = rendered.content.replace(
             "<form ",
             f'<form action="{p}/{escape(tenant or "")}/forms/{escape(form_uid)}" method="post" ',

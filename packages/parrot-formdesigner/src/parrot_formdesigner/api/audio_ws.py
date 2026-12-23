@@ -87,6 +87,7 @@ from ..audio.recordings import delete_recording, store_recording
 from ..audio.segments import _SYNTH_LOCK, AudioSegmentCache
 from ..audio.session_store import AudioSnapshot, ResumeUnavailable, SnapshotConflict
 from ..audio.value_refiner import LLMValueRefiner, ValueRefiner
+from ..core.repeat import RepeatNotSupportedError
 from ..core.llm_validation import LLMValidationConfig, PlausibilityReport, wire_report
 from ..core.voice import resolve_voice_config
 from ..core.voice_answer import unwrap_voice
@@ -660,7 +661,12 @@ class AudioFormWSHandler:
 
         # Build manifest (the question cap is applied by the planner, not here).
         renderer = AudioFormRenderer(synthesizer=self.synthesizer)
-        questions = renderer.split_into_questions(form, locale=locale)
+        try:
+            questions = renderer.split_into_questions(form, locale=locale)
+        except RepeatNotSupportedError as exc:
+            await self._send_error(ws, "FORM_NOT_SUPPORTED", str(exc))
+            await ws.close(code=1008, message=b"form_not_supported")
+            return
 
         def _resolve_str(v: Any) -> str:
             if isinstance(v, str):
