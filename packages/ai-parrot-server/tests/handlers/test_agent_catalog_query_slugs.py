@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import tempfile
 import asyncio
 import json
 import os
@@ -31,7 +30,6 @@ from parrot.handlers.scope import RequestScope
 from parrot.handlers.user_objects import UserObjectsHandler
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.config import QuerySlugDatasource
-from parrot.tools.pythonpandas import PythonPandasTool
 from parrot_tools.querysource.catalog import SlugRecord
 
 _POLICY_FILE = Path(__file__).parents[4] / "policies" / "agent_catalog.yaml"
@@ -204,14 +202,6 @@ def _app(
     app["abac"] = SimpleNamespace(_evaluator=evaluator)
     app.router.add_view("/api/v1/agents/{agent_id}/data-catalog/query-slugs", AgentCatalogHandler)
     return app
-
-
-def _temp_repl_dirs(monkeypatch) -> dict:
-    """Keep REPL output inside a temporary static root (the checkout may be read-only)."""
-    root = Path(tempfile.mkdtemp()).resolve()
-    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", root)
-    monkeypatch.setenv("STATIC_DIR", str(root))  # the REPL worker is a separate process
-    return {"static_dir": root, "report_dir": root / "reports"}
 
 
 @pytest.mark.asyncio
@@ -563,25 +553,6 @@ async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
         frame = await manager.materialize("restricted_report")
         assert frame.to_dict("records") == [{"origin": "verizon", "value": 7}]
         assert manager._datasets["restricted_report"]._frame is frame
-        # Readable for analysis only inside a freshly authorized operation.
-        assert "restricted_report" not in manager.get_active_dataframes()
-        async with manager._associated_operation():
-            assert "restricted_report" in manager.get_active_dataframes()
-            assert "restricted_report" in manager.list_dataframes()
-            assert manager.get_dataset_entry("restricted_report") is not None
-
-        tool = PythonPandasTool(dataset_manager=manager, **_temp_repl_dirs(monkeypatch))
-        probe = (
-            "try:\n    print('total', int(restricted_report['value'].sum()))\nexcept NameError:\n    print('gone')"
-        )
-        assert "total 7" in str(await tool._execute(probe))
-        state["permitted"] = False
-        denied = str(await tool._execute(probe))
-        assert "gone" in denied and "total 7" not in denied
-        with pytest.raises(RuntimeError, match="not available"):
-            await manager.materialize("restricted_report", force_refresh=True)
-        state["permitted"] = True
-        await manager.materialize("restricted_report")
 
     warm_session: dict[str, Any] = {}
     warm = await configure(warm_session)

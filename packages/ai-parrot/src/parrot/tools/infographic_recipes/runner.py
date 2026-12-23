@@ -56,7 +56,6 @@ Slack public-URL lookup), not re-invented as a separate persist call.
 
 from __future__ import annotations
 
-import contextlib
 import inspect
 import logging
 import re
@@ -466,35 +465,30 @@ class RecipeRunner:
                         ) from exc
                 sql = substitute(ds.sql, resolved_params) if ds.sql else None
                 conditions = _substitute_value(ds.conditions, resolved_params) if ds.conditions is not None else None
-                # An associated dataset (FEAT-1082) is readable only inside a freshly authorized scope.
-                read_scope = getattr(self.dataset_manager, "_associated_operation", contextlib.nullcontext)
-                async with read_scope():
-                    result = await self.dataset_manager.fetch_dataset(
-                        ds.dataset, sql=sql, conditions=conditions, force_refresh=ds.force_refresh
+                result = await self.dataset_manager.fetch_dataset(
+                    ds.dataset, sql=sql, conditions=conditions, force_refresh=ds.force_refresh
+                )
+                if isinstance(result, dict) and result.get("error"):
+                    raise RecipeRunException(
+                        RecipeRunError(
+                            recipe=recipe.name,
+                            stage="data",
+                            dataset=ds.dataset,
+                            detail=str(result["error"]),
+                        )
                     )
-                    if isinstance(result, dict) and result.get("error"):
-                        raise RecipeRunException(
-                            RecipeRunError(
-                                recipe=recipe.name,
-                                stage="data",
-                                dataset=ds.dataset,
-                                detail=str(result["error"]),
-                            )
+                entry = self.dataset_manager.get_dataset_entry(ds.dataset)
+                if entry is None:
+                    available = [d.get("name") for d in await self.dataset_manager.list_datasets()]
+                    raise RecipeRunException(
+                        RecipeRunError(
+                            recipe=recipe.name,
+                            stage="data",
+                            dataset=ds.dataset,
+                            detail=(f"Dataset {ds.dataset!r} is not registered; " f"available datasets: {available!r}"),
                         )
-                    entry = self.dataset_manager.get_dataset_entry(ds.dataset)
-                    if entry is None:
-                        available = [d.get("name") for d in await self.dataset_manager.list_datasets()]
-                        raise RecipeRunException(
-                            RecipeRunError(
-                                recipe=recipe.name,
-                                stage="data",
-                                dataset=ds.dataset,
-                                detail=(
-                                    f"Dataset {ds.dataset!r} is not registered; " f"available datasets: {available!r}"
-                                ),
-                            )
-                        )
-                    frames[ds.alias] = entry.df
+                    )
+                frames[ds.alias] = entry.df
             return frames
         finally:
             _pctx_var.reset(token)
