@@ -24,7 +24,7 @@ description: |
 model: sonnet
 color: blue
 permissionMode: bypassPermissions
-tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_retry_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_candidate, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
+tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_retry_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_candidate, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-sdd-coder__coder_condense_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
 hooks:
   PreToolUse:
     - matcher: "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit"
@@ -779,6 +779,19 @@ short lowercase action slug. Do not record candidate bookkeeping or the recordin
 disclose the measurement gap and continue the feature; never let bookkeeping block completion. When the MCP server
 is absent, do the work locally and disclose the missing measurements. This candidate-only rollout makes no provider
 or model calls.
+
+**Validation-log condensation (FEAT-1048).** This is the only utility operation that may call a model; the sentence
+above covers candidate recording. When you need to read the log of a finished `coder_run_validation` handle,
+generate one new worker-owned UUID as `action_id` and call
+`coder_condense_validation(feature, worktree, execution_id, action_id, bg_handle)` exactly once for it, before
+reading the log yourself. Pass only the handle: never read the log and resend it. The engine decides whether a
+model may run; without a measured baseline it answers `outcome="fallback"` and spends nothing. On `outcome="ok"`
+use `text` only as a reading aid: the original log, outcome and exit code stay the evidence for every verdict. On
+`outcome="fallback"` or a tool error, read the log yourself once and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, "condense_validation_log", origin="fallback")`
+with the same `action_id`. Do not retry the condensation. Retries, verification, merge and close stay with you and
+the engine. When the MCP server is absent, continue locally and disclose the missing measurements. Condensation is
+the only listed operation until two or three real features provide evidence for another.
 
 ## Completion
 
