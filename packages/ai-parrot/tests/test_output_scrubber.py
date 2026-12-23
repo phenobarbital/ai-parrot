@@ -189,8 +189,7 @@ class TestScrubSeamInAbstractTool:
 
 # Built from parts so secret scanners do not flag the fixtures.
 _BARE_TOKENS = [
-    prefix + "A1b2C3d4" * 5
-    for prefix in ("ghp_", "github_pat_", "sk-ant-", "sk-proj-", "xoxb-", "AIza", "nvapi-")
+    prefix + "A1b2C3d4" * 5 for prefix in ("ghp_", "github_pat_", "sk-ant-", "sk-proj-", "xoxb-", "AIza", "nvapi-")
 ]
 
 
