@@ -65,6 +65,7 @@ CACHE = REPO / "artifacts" / "logs" / "token-audit"
 PRICES: dict[str, tuple[float, float, float, float, float]] = {
     "claude-opus-5": (5.00, 25.00, 6.25, 10.00, 0.50),
     "claude-opus-4-8": (5.00, 25.00, 6.25, 10.00, 0.50),
+    "claude-sonnet-5-6": (2.00, 10.00, 2.50, 4.00, 0.10),
     "claude-sonnet-5": (2.00, 10.00, 2.50, 4.00, 0.20),
     "claude-sonnet-4-6": (3.00, 15.00, 3.75, 6.00, 0.30),
     "claude-haiku-4-5": (1.00, 5.00, 1.25, 2.00, 0.10),

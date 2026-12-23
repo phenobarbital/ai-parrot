@@ -10,6 +10,7 @@ import pytest
 
 from parrot.flows.dev_loop.sdd_coder.engine import _price_utility_exposure, _UtilityFallback
 from parrot.flows.dev_loop.sdd_coder.utility_baseline import resolve_utility_baseline_dir
+from parrot.observability.cost.calculator import CostCalculator
 from scripts.sdd import token_audit
 
 
@@ -98,3 +99,17 @@ def test_missing_baseline_is_unverified(tmp_path: Path) -> None:
         _price_utility_exposure(tmp_path, "FEAT-1048", "nova", "zai.glm-4.7-flash", "log")
 
     assert error.value.reason == "budget_unverified"
+
+
+def test_worker_model_is_priced_by_both_tables() -> None:
+    priced = CostCalculator().price_call(
+        provider="anthropic",
+        model="claude-sonnet-5-6",
+        input_tokens=2_000_000,
+        output_tokens=1_000_000,
+        cached_input_tokens=1_000_000,
+    )
+
+    assert priced.usd == pytest.approx(12.1)
+    row = {"input": 1_000_000, "output": 1_000_000, "cw5": 0, "cw1": 0, "cr": 1_000_000}
+    assert token_audit.price("claude-sonnet-5-6", row) == pytest.approx(12.1)
