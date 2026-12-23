@@ -263,7 +263,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -273,8 +273,9 @@
       "parallelism_notes": "needs the renderers to raise through ensure_repeat_supported, from TASK-6798 (renderers/base.py)",
       "assigned_to": null,
       "started_at": "2026-12-23T04:15:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6799-callers-answer-refusal.md"
+      "completed_at": "2026-12-23T04:37:15+00:00",
+      "file": "sdd/tasks/completed/TASK-6799-callers-answer-refusal.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6800",

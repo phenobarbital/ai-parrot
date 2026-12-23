@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-6798
@@ -214,4 +214,9 @@ Catch the specific error only, and keep the `try` around the one call. `error_pa
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `RepeatNotSupportedError` is caught around the one call in `?dialect=a2ui`, the audio WebSocket, the HTML page (GET and POST), the Telegram WebApp page and the Telegram chat.
+
+- Validation: `test_repeat_refusal_callers.py`, `test_get_schema_dialect.py`, `test_telegram_router.py`, `tests/unit/ui`, `test_audio_ws_handler.py` passed (81). Lint pass and `ruff check` clean.
+- Seen failing first: the six callers. The `/render/<format>` cases already passed through TASK-6798 and the existing `ValueError` → 400 mapping.
+- The route key is `/render/html` (the spec writes `/render/html5`).
+- `error_page` escapes its message; the page tests assert it with a label containing `<...>`.
