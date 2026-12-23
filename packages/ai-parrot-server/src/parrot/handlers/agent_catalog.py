@@ -316,10 +316,13 @@ class AgentCatalogHandler(BaseView):
                         return _error("catalog_unavailable", 503)
                     if record is None:
                         continue
+                    # Policy resources name the canonical store; "public" is reserved for the public origin.
+                    if origin == "tenant" and tenant == "public":
+                        continue
                     try:
                         allowed = await source_allowed(
                             destination_caller,
-                            origin,
+                            tenant if origin == "tenant" else "public",
                             slug,
                             agent_id=canonical_agent,
                             attach=True,
