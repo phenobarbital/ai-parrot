@@ -586,9 +586,7 @@ def _topo_order(fields: list[FormField]) -> list[FormField]:
     return list(result_map.values())
 
 
-def entry_scope(
-    template_fields: list[FormField], answers: dict[str, Any], entry: dict[str, Any]
-) -> dict[str, Any]:
+def entry_scope(template_fields: list[FormField], answers: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
     """Return the answers one entry sees: the form's, then its own (FEAT-1083).
 
     A template key at the root is dropped, so a question left blank never reads a stray value. A key of ``entry``
