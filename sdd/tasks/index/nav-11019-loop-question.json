@@ -220,7 +220,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -231,8 +231,9 @@
       "parallelism_notes": "imports RepeatConfig from TASK-6790 (core/repeat.py); the YAML test needs resolve_rule_references to set count_field_uid, from TASK-6791 (core/resolution.py)",
       "assigned_to": null,
       "started_at": "2026-12-23T04:15:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6797-loop-jsonschema-yaml.md"
+      "completed_at": "2026-12-23T04:34:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6797-loop-jsonschema-yaml.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6798",
