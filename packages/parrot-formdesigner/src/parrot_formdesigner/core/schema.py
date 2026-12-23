@@ -9,7 +9,7 @@ abstraction layer.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, Union
@@ -17,7 +17,7 @@ from typing import Any, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .auth import AuthConfig
-from .constraints import DependencyRule, FieldConstraints, PostDependency
+from .constraints import DependencyOperation, DependencyRule, FieldCondition, FieldConstraints, PostDependency
 from .events import FormEventsConfig
 from .options import FieldOption, OptionsSource
 from .persistence import FormPersistenceConfig
@@ -733,7 +733,9 @@ def derive_stable_identities(schema: FormSchema, form_uid: uuid.UUID) -> None:
       every child, so no two forms can share one;
     * **deterministic** — the same (form_uid, local id) pair always produces
       the same uid, so the operation is idempotent and reproducible;
-    * **structure-preserving** — nothing but the uids changes.
+    * **structure-preserving** — nothing but the uids changes;
+    * **reference-preserving** — every rule and Loop reference to an old
+      ``field_uid`` follows it to the new one (FEAT-1083).
 
     Args:
         schema: The schema to rewrite. Mutated in place.
@@ -746,8 +748,58 @@ def derive_stable_identities(schema: FormSchema, form_uid: uuid.UUID) -> None:
         for item in section.fields:
             if isinstance(item, FormSubsection):
                 item.subsection_uid = uuid.uuid5(form_uid, f"subsection:{item.subsection_id}")
+    uids: dict[str, uuid.UUID] = {}
     for field in schema.iter_fields_recursive():
-        field.field_uid = uuid.uuid5(form_uid, f"field:{field.field_id}")
+        new_uid = uuid.uuid5(form_uid, f"field:{field.field_id}")
+        uids[str(field.field_uid)] = new_uid
+        field.field_uid = new_uid
+    _remap_references(schema, uids)
+
+
+def _remap_references(schema: FormSchema, uids: Mapping[str, uuid.UUID]) -> None:
+    """Make every ``field_uid`` reference follow its field, in place (FEAT-1083).
+
+    A reference that is not in ``uids`` is left as it is, so ``check_schema`` still reports it.
+
+    Args:
+        schema: The schema whose references are rewritten.
+        uids: New ``field_uid`` for each old one, keyed by the old uid as a string.
+    """
+
+    def _conditions(conditions: Iterable[FieldCondition] | None) -> None:
+        for cond in conditions or []:
+            if cond.field_uid is not None:
+                cond.field_uid = uids.get(str(cond.field_uid), cond.field_uid)
+
+    def _operation(operation: DependencyOperation) -> None:
+        operation.operands = [str(uids.get(ref, ref)) for ref in operation.operands]
+        operation.target = str(uids.get(operation.target, operation.target))
+
+    def _rule(rule: DependencyRule | None) -> None:
+        if rule is None:
+            return
+        _conditions(rule.conditions)
+        for group in rule.groups or []:
+            _conditions(group.conditions)
+        for operation in rule.operations or []:
+            _operation(operation)
+
+    for section in schema.sections:
+        _rule(section.depends_on)
+        for item in section.fields:
+            if isinstance(item, FormSubsection):
+                _rule(item.depends_on)
+
+    for field in schema.iter_fields_recursive():
+        _rule(field.depends_on)
+        for post in field.post_depends or []:
+            post.target = str(uids.get(post.target, post.target))
+            _conditions(post.conditions)
+            if post.operation:
+                _operation(post.operation)
+        if field.repeat is not None and field.repeat.count_field_uid is not None:
+            old_uid = field.repeat.count_field_uid
+            field.repeat.count_field_uid = uids.get(str(old_uid), old_uid)
 
 
 class RenderWarning(BaseModel):

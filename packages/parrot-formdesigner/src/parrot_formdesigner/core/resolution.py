@@ -119,6 +119,9 @@ def resolve_rule_references(form: FormSchema) -> FormSchema:
                     _uid_for(o, f.field_id, "post operation operand") for o in post.operation.operands
                 ]
                 post.operation.target = _uid_for(post.operation.target, f.field_id, "post operation target")
+        if f.repeat is not None and f.repeat.mode == "number":
+            reference = str(f.repeat.count_field_uid) if f.repeat.count_field_uid else (f.repeat.count_field_id or "")
+            f.repeat.count_field_uid = uuid.UUID(_uid_for(reference, f.field_id, "repeat count field"))
 
     # Section rules need resolving too. They were skipped here for as long as
     # nothing evaluated them; now that RuleEvaluator gates a section's fields
@@ -206,3 +209,25 @@ def resolve_answer(form: FormSchema, field_uid: uuid.UUID, answers: dict[str, An
     """
     found = find_field_by_uid(form, field_uid)
     return answers.get(found[0].field_id) if found else None
+
+
+def find_count_field(form: FormSchema, loop: FormField) -> FormField | None:
+    """Return the question that drives ``loop``, or ``None`` (FEAT-1083).
+
+    ``count_field_uid`` wins. ``count_field_id`` is the fallback for a form that was stored without
+    resolving its references.
+
+    Args:
+        form: The form that holds the Loop.
+        loop: The field carrying the ``repeat`` block.
+
+    Returns:
+        The driving question; ``None`` for a field without a driver and for an unknown reference.
+    """
+    repeat = loop.repeat
+    if repeat is None or repeat.mode != "number":
+        return None
+    if repeat.count_field_uid is not None:
+        found = find_field_by_uid(form, repeat.count_field_uid)
+        return found[0] if found else None
+    return next((f for f in form.iter_fields_recursive() if f.field_id == repeat.count_field_id), None)

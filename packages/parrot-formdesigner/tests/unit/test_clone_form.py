@@ -15,10 +15,20 @@ import uuid
 from datetime import UTC, datetime
 
 import pytest
+from parrot_formdesigner.core.constraints import (
+    DependencyOperation,
+    DependencyRule,
+    FieldCondition,
+    LogicGroup,
+    PostDependency,
+)
+from parrot_formdesigner.core.repeat import RepeatConfig
+from parrot_formdesigner.core.resolution import resolve_rule_references
 from parrot_formdesigner.core.schema import (
     FormField,
     FormSchema,
     FormSection,
+    FormSubsection,
     derive_stable_identities,
 )
 from parrot_formdesigner.core.types import FieldType
@@ -461,3 +471,91 @@ async def test_derive_stable_identities_is_idempotent(
     second = {f.field_id: f.field_uid for f in sample_form.iter_fields_recursive()}
 
     assert first == second
+
+
+# ---------------------------------------------------------------------------
+# References survive a clone (FEAT-1083)
+# ---------------------------------------------------------------------------
+
+
+def _text(field_id: str, **kwargs) -> FormField:
+    kwargs.setdefault("field_type", FieldType.TEXT)
+    return FormField(field_id=field_id, label=field_id, **kwargs)
+
+
+def _on_a() -> FieldCondition:
+    return FieldCondition(field_id="a", operator="eq", value="yes")
+
+
+def _copy_a_to_c() -> DependencyOperation:
+    return DependencyOperation(op="copy", operands=["a"], target="c")
+
+
+def _form_with_every_rule() -> FormSchema:
+    """One form holding every kind of field_uid reference."""
+    flat = _text("b", depends_on=DependencyRule(conditions=[_on_a()], effect="show", operations=[_copy_a_to_c()]))
+    grouped = _text(
+        "c", depends_on=DependencyRule(conditions=[], effect="show", groups=[LogicGroup(conditions=[_on_a()])])
+    )
+    source = _text(
+        "a",
+        post_depends=[PostDependency(target="c", effect="set", conditions=[_on_a()], operation=_copy_a_to_c())],
+    )
+    subsection = FormSubsection(
+        subsection_id="sub", fields=[_text("d")], depends_on=DependencyRule(conditions=[_on_a()], effect="show")
+    )
+    gated = FormSection(
+        section_id="s2",
+        fields=[_text("e")],
+        depends_on=DependencyRule(conditions=[_on_a()], effect="show", operations=[_copy_a_to_c()]),
+    )
+    form = FormSchema(
+        form_id="rules-form",
+        title="Rules",
+        sections=[FormSection(section_id="s1", fields=[source, flat, grouped, subsection]), gated],
+    )
+    return resolve_rule_references(form)
+
+
+def _uids(form: FormSchema) -> set[str]:
+    return {str(f.field_uid) for f in form.iter_fields_recursive()}
+
+
+async def test_clone_form_with_conditions() -> None:
+    """Every rule of the clone points at the clone's own fields (AC3)."""
+    source = _form_with_every_rule()
+    registry = FormRegistry(require_tenant=False)
+    await registry.register(source)
+    before = source.model_dump()
+
+    clone = await registry.clone_form(source.form_uid, "rules-clone")
+
+    dumped = str(clone.model_dump(mode="json"))
+    assert not [uid for uid in _uids(source) if uid in dumped]
+    resolve_rule_references(clone)  # every reference is known to the clone
+    assert source.model_dump() == before
+
+
+async def test_clone_form_with_loop() -> None:
+    """The clone of a Loop driven by a number follows its own driving question (AC3)."""
+    loop = _text(
+        "sales",
+        field_type=FieldType.ARRAY,
+        item_template=_text("sale", field_type=FieldType.GROUP, children=[_text("item")]),
+        repeat=RepeatConfig(mode="number", count_field_id="n"),
+    )
+    source = resolve_rule_references(
+        FormSchema(
+            form_id="loop-form",
+            title="Loop",
+            sections=[FormSection(section_id="s", fields=[_text("n", field_type=FieldType.INTEGER), loop])],
+        )
+    )
+    registry = FormRegistry(require_tenant=False)
+    await registry.register(source)
+
+    clone = await registry.clone_form(source.form_uid, "loop-clone")
+
+    count, cloned_loop = clone.sections[0].fields
+    assert cloned_loop.repeat.count_field_uid == count.field_uid
+    assert cloned_loop.repeat.count_field_uid != source.sections[0].fields[0].field_uid
