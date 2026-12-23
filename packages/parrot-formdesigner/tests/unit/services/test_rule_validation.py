@@ -14,7 +14,9 @@ from parrot_formdesigner.core import (
     FormSchema,
     FormSection,
     FormSubsection,
+    LogicGroup,
     PostDependency,
+    RepeatConfig,
     resolve_rule_references,
 )
 from parrot_formdesigner.services import FormValidator
@@ -413,3 +415,155 @@ def test_check_schema_messages_unchanged() -> None:
         f"Field 'b': operation 'add' references unknown operand field {unknown[94]}",
         f"Field 'b': operation 'add' targets unknown field {unknown[93]}",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Loop checks (FEAT-1083)
+# ---------------------------------------------------------------------------
+
+
+def _show_when(field_id: str) -> DependencyRule:
+    return DependencyRule(conditions=[FieldCondition(field_id=field_id, operator="eq", value="yes")], effect="show")
+
+
+def _loop(field_id: str, *children: FormField, driver: str | None = "n", **kwargs) -> FormField:
+    template = FormField(
+        field_id=f"{field_id}_row", field_type=FieldType.GROUP, label="Row", children=list(children)
+    )
+    repeat = RepeatConfig(mode="number", count_field_id=driver) if driver else RepeatConfig()
+    return FormField(
+        field_id=field_id, field_type=FieldType.ARRAY, label=field_id, item_template=template, repeat=repeat, **kwargs
+    )
+
+
+def _checked(*fields: FormField) -> list[str]:
+    form = _form(*fields)
+    return FormValidator().check_schema(form)
+
+
+def test_check_schema_valid_loop() -> None:
+    loop = _loop(
+        "sales",
+        _field("is_new"),
+        _field("name", depends_on=_show_when("is_new")),
+        _field("note", depends_on=_show_when("store")),
+    )
+    assert _checked(_field("store"), _field("n", FieldType.INTEGER), loop) == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (
+            [_loop("sales", _field("item"), driver="nope")],
+            "Field 'sales': repeat count field is unknown",
+        ),
+        (
+            [_field("n"), _loop("sales", _field("item"))],
+            "Field 'sales': repeat count field 'n' must be of type integer (got 'text')",
+        ),
+        (
+            [_field("n", FieldType.INTEGER), _loop("other", _field("m", FieldType.INTEGER)),
+             _loop("sales", _field("item"), driver="m")],
+            "Field 'sales': repeat count field 'm' must not be inside a repeated entry",
+        ),
+        (
+            [_loop("sales", _field("item")), _field("n", FieldType.INTEGER)],
+            "Field 'sales': repeat count field 'n' must be declared before the Loop",
+        ),
+    ],
+)
+def test_check_schema_driver(fields: list[FormField], message: str) -> None:
+    form = FormSchema(form_id="t", title="T", sections=[FormSection(section_id="s", fields=fields)])
+    if message.endswith("unknown"):
+        errors = FormValidator().check_schema(form)  # resolving would already refuse it
+    else:
+        errors = FormValidator().check_schema(resolve_rule_references(form))
+    assert errors == [message]
+
+
+@pytest.mark.parametrize(
+    ("children", "after", "message"),
+    [
+        (
+            [_field("x", depends_on=_show_when("y")), _field("y")],
+            [],
+            "Field 'x': depends_on condition references field 'y' which is declared at the same position or later",
+        ),
+        (
+            [_field("x", depends_on=_show_when("late"))],
+            [_field("late")],
+            "Field 'x': depends_on condition references field 'late' which is declared at the same position or later",
+        ),
+        (
+            [_field("x", post_depends=[PostDependency(target="y", effect="show")]),
+             _field("y", post_depends=[PostDependency(target="x", effect="show")])],
+            [],
+            "Circular dependency detected: x -> y -> x",
+        ),
+        (
+            [_field("x", depends_on=DependencyRule(
+                conditions=[], operations=[DependencyOperation(op="copy", operands=["x"], target="y")])),
+             _field("y")],
+            [],
+            "Field 'x': calculations are not supported inside a repeated entry",
+        ),
+        (
+            [_field("x", post_depends=[PostDependency(target="y", effect="set", operation=DependencyOperation(
+                op="copy", operands=["x"], target="y"))]),
+             _field("y")],
+            [],
+            "Field 'x': calculations are not supported inside a repeated entry",
+        ),
+        (
+            [_field("x", post_depends=[PostDependency(target="y", effect="reload_options")]), _field("y")],
+            [],
+            "Field 'x': calculations are not supported inside a repeated entry",
+        ),
+    ],
+)
+def test_check_schema_children_rules(children: list[FormField], after: list[FormField], message: str) -> None:
+    errors = _checked(_field("n", FieldType.INTEGER), _loop("sales", *children), *after)
+    assert any(error.startswith(message) for error in errors), errors
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_check_schema_rule_across_loops(grouped: bool) -> None:
+    rule = _show_when("item")
+    if grouped:
+        rule = DependencyRule(conditions=[], groups=[LogicGroup(conditions=rule.conditions)])
+    errors = _checked(
+        _field("n", FieldType.INTEGER),
+        _loop("first", _field("item")),
+        _loop("second", _field("x", depends_on=rule)),
+    )
+    assert any("'x': depends_on condition references unknown field" in error for error in errors), errors
+
+
+def test_check_schema_root_rule_into_a_loop_is_unknown() -> None:
+    errors = _checked(
+        _field("n", FieldType.INTEGER), _loop("sales", _field("item")), _field("z", depends_on=_show_when("item"))
+    )
+    assert any("'z': depends_on condition references unknown field" in error for error in errors), errors
+
+
+def test_check_schema_loop_in_plain_array() -> None:
+    template = FormField(
+        field_id="outer_row", field_type=FieldType.GROUP, label="Row", children=[_loop("inner", _field("a"), driver=None)]
+    )
+    outer = FormField(field_id="outer", field_type=FieldType.ARRAY, label="Outer", item_template=template)
+
+    assert _checked(outer) == ["Field 'inner': repeat is not supported inside another repeated entry"]
+
+
+def test_check_schema_plain_array_children_unchanged() -> None:
+    """A rule error blocks every submission, so existing ARRAY fields get no new one."""
+    template = FormField(
+        field_id="row",
+        field_type=FieldType.GROUP,
+        label="Row",
+        children=[_field("x", depends_on=_show_when("y")), _field("y")],
+    )
+    plain = FormField(field_id="plain", field_type=FieldType.ARRAY, label="Plain", item_template=template)
+
+    assert _checked(plain) == []

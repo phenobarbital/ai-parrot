@@ -1960,6 +1960,63 @@ class FormValidator:
         for field in all_fields:
             errors.extend(self._field_rule_errors(field, field_map, field_order))
 
+        root_ids = {field.field_id for field in all_fields}
+        for loop in (f for f in form.iter_fields_recursive() if f.repeat is not None):
+            if loop.field_id in root_ids:
+                errors.extend(self._validate_repeat_rules(form, loop, all_fields))
+            else:
+                errors.append(f"Field '{loop.field_id}': repeat is not supported inside another repeated entry")
+
+        return errors
+
+    def _validate_repeat_rules(self, form: FormSchema, loop: FormField, root_fields: list[FormField]) -> list[str]:
+        """Errors of a Loop: its driving question and the rules of its own questions (FEAT-1083).
+
+        Args:
+            form: The form that owns the Loop.
+            loop: A root field with a ``repeat`` block.
+            root_fields: The fields answered at the root, in declaration order.
+
+        Returns:
+            List of error strings (empty when valid).
+        """
+        errors: list[str] = []
+        prefix = f"Field '{loop.field_id}': repeat"
+        root_ids = [field.field_id for field in root_fields]
+        position = root_ids.index(loop.field_id)
+
+        if loop.repeat.mode == "number":
+            driver = find_count_field(form, loop)
+            if driver is None:
+                errors.append(f"{prefix} count field is unknown")
+            elif driver.field_id not in root_ids:
+                errors.append(f"{prefix} count field '{driver.field_id}' must not be inside a repeated entry")
+            elif driver.field_type != FieldType.INTEGER:
+                errors.append(
+                    f"{prefix} count field '{driver.field_id}' must be of type integer"
+                    f" (got {driver.field_type.value!r})"
+                )
+            elif root_ids.index(driver.field_id) >= position:
+                errors.append(f"{prefix} count field '{driver.field_id}' must be declared before the Loop")
+
+        # The questions of an entry count as declared right after their Loop, and see no other Loop's questions.
+        children = self._collect_nested_fields(loop.item_template)
+        fields = [*root_fields[: position + 1], *children, *root_fields[position + 1 :]]
+        field_map = {str(f.field_uid): f for f in fields}
+        field_order = {str(f.field_uid): i for i, f in enumerate(fields)}
+        for child in children:
+            rule = child.depends_on
+            checked = child
+            if rule is not None and rule.groups:
+                # A grouped condition can point into another Loop just like a flat one.
+                conditions = [*rule.conditions, *(c for group in rule.groups for c in group.conditions)]
+                checked = child.model_copy(update={"depends_on": rule.model_copy(update={"conditions": conditions})})
+            errors.extend(self._field_rule_errors(checked, field_map, field_order))
+            calculates = (rule is not None and rule.operations) or any(
+                post.effect in ("set", "calc", "reload_options") for post in child.post_depends or []
+            )
+            if calculates:
+                errors.append(f"Field '{child.field_id}': calculations are not supported inside a repeated entry")
         return errors
 
     def _field_rule_errors(
@@ -2138,10 +2195,22 @@ class FormValidator:
         all_fields: list[FormField] = []
         for section in form.sections:
             all_fields.extend(self._collect_fields(section))
-        return self._cycle_errors(all_fields)
+        cycles = self._cycle_errors(all_fields)
+        for loop in (f for f in all_fields if f.repeat is not None):
+            children = self._collect_nested_fields(loop.item_template)
+            cycles.extend(self._cycle_errors([*all_fields, *children], only={str(c.field_uid) for c in children}))
+        return cycles
 
-    def _cycle_errors(self, fields: list[FormField]) -> list[str]:
-        """Cycles of the dependency graph built from the rules of ``fields``."""
+    def _cycle_errors(self, fields: list[FormField], *, only: set[str] | None = None) -> list[str]:
+        """Cycles of the dependency graph built from the rules of ``fields``.
+
+        Args:
+            fields: The nodes of the graph.
+            only: When given, report only the cycles that include one of these ``field_uid`` strings.
+
+        Returns:
+            List of error messages describing detected cycles.
+        """
         # FEAT-393 (Module 4): graph is keyed by field_uid (str) — rule
         # references are resolved to field_uid at build time. field_map is
         # kept alongside purely to translate the UID chain back to
@@ -2191,6 +2260,8 @@ class FormValidator:
                     # Found a cycle
                     cycle_start = path.index(neighbor)
                     cycle = path[cycle_start:] + [neighbor]
+                    if only is not None and only.isdisjoint(cycle):
+                        continue
                     cycle_field_ids = [field_map[uid].field_id for uid in cycle]
                     cycles.append(f"Circular dependency detected: {' -> '.join(cycle_field_ids)}")
                 elif state.get(neighbor) == UNVISITED:
