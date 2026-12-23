@@ -12,6 +12,11 @@ the visible entries are the intersection of the agent's `CatalogGrant`, the call
 the caller's PBAC clearance, and active entries. `DataCatalog` returns a caller-specific view; it does
 not cache a caller's authorization result.
 
+Query-slug associations written through the agent-scoped PATCH (see [Add QuerySource slugs to an agent
+catalog](#add-querysource-slugs-to-an-agent-catalog)) are the one exception to that grant intersection: an
+authorized association supplements the grant's `names` allowlist for its own identity only. Every other grant
+predicate and the clearance still apply.
+
 The effective tenant set is the caller's memberships, narrowed by an active tenant or grant tenant. A
 tenant-specific entry shadows a global entry with the same name for that tenant. With several effective
 tenants, tenant-bound entries are exposed as `<tenant>.<name>`; tenant-agnostic global entries remain
@@ -240,6 +245,159 @@ Set the policy before configuration. Rotate the trusted entry revision whenever 
 The REST handler is available only after the FEAT-989 `RequestScope.tenants` prerequisite is deployed.
 That scope supplies the server's complete tenant set; a single active tenant may narrow access but never
 widen it.
+
+### Add QuerySource slugs to an agent catalog
+
+`PATCH /api/v1/agents/{agent_id}/data-catalog/query-slugs` persists QuerySource slugs as associations of one
+canonical agent in the caller's single active tenant, so future sessions of that agent resolve them. It is
+separate from the session-only chat PATCH (`PATCH /api/v1/agents/chat/{agent_id}`), which only affects the
+HTTP session that sent it. Removal, global publication and a UI are outside this release.
+
+#### Prerequisites and explicit editor grants
+
+- **Catalog configured.** The agent's `DatasetManager` must declare a `data_catalog`; otherwise the PATCH returns
+  409 `catalog_not_configured`. An uncataloged QuerySource definition also needs a `default_category` on that
+  grant, or the PATCH returns 409 `category_required`. A `tenant` pin is optional. The descriptor built for an
+  uncataloged definition has confidentiality INTERNAL (the floor), so the reader's clearance must be INTERNAL or
+  higher and the grant's other predicates must match it; otherwise the response is the opaque 404
+  `source_unavailable`.
+
+  ```yaml
+  dataset_manager:
+    data_catalog:
+      categories: [finance]
+      data_types: [fact]
+      default_category: finance
+      tenant: verizon
+  ```
+
+- **Explicit policy match only.** The caller needs a session (401 `authentication_required` without one) and a
+  positive explicit allow for `agent:catalog:write` on the canonical agent. A default-allow decision grants
+  nothing. A caller who has only chat or configuration permission gets 403 `forbidden`. The server checks the
+  policy before it probes any source, so the response does not reveal whether a slug exists.
+- **Per-source grants.** For each candidate source the caller needs `source:read` on
+  `source:query_slug:<origin>:<slug>` and `source:catalog:attach` on
+  `source:query_slug:<origin>:<slug>:to:<tenant>:<agent>`. `<origin>` is `public` or the canonical tenant store,
+  and each identifier is percent-encoded as one policy component. The attach grant is checked for each source
+  that is otherwise visible: if it is missing the source is treated as unavailable (404), not as a 403.
+- **Shipped example.** `policies/agent_catalog.yaml` grants the `verizon_catalog_editors` group the write on
+  `agent:verizon_analyst`, `source:read` on the public `verizon_visits_analysis_html` (also for
+  `verizon_catalog_readers`), and the attach on that source to `verizon:verizon_analyst`. Readers, who lack the
+  write, get 403. A deployment that loads `policies/*.yaml` picks this file up. Before enabling it, the deployment
+  owner must confirm the live `verizon_analyst` agent, its category, tenant, program and editor group (spec §8
+  open item). Keep each grant limited to identifiers the owner has confirmed; a different agent, tenant, group or
+  origin must not match.
+
+#### PATCH examples, ordered outcomes and namespace disambiguation
+
+The body is strict JSON (`Content-Type: application/json`) with one key, `query_slugs`. It takes 1 to 64 elements
+before deduplication. A string element is a case-sensitive identifier matching `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}`,
+used as given. An object element needs both `slug` and `namespace`, where `namespace` is exactly `public` or
+`tenant`. Extra fields, SQL, connection overrides and identity fields in the body are rejected with 400
+`invalid_request`. The identity comes from the authenticated session, never from the body.
+
+The SDK's `listQuerySlugs()` output can be sent verbatim:
+
+```bash
+# Authenticated editor session: send the signed-in user's session credentials as your deployment requires.
+curl -X PATCH "http://<host>/api/v1/agents/verizon_analyst/data-catalog/query-slugs" \
+  -H "Content-Type: application/json" \
+  -d '{"query_slugs":["verizon_visits_analysis_html",{"slug":"visits","namespace":"public"}]}'
+```
+
+The first successful write returns 200:
+
+```json
+{"added":["verizon_visits_analysis_html","visits"],"already_present":[]}
+```
+
+Sending the same body again is a retry. It runs the same checks and returns 200 with the sources in
+`already_present`, in first-input order:
+
+```json
+{"added":[],"already_present":["verizon_visits_analysis_html","visits"]}
+```
+
+Each canonical source appears once in one of the two partitions. A duplicate input in the same batch is not
+repeated. A batch is atomic: if any element is rejected, or if the transaction fails, nothing is written.
+
+**Namespace disambiguation.** A bare string checks the tenant and public stores independently.
+
+- If both stores resolve the slug, the response is 409 `ambiguous_namespace` and nothing is written. Retry with
+  an explicit selector, which consults only that namespace and never falls back:
+
+  ```json
+  {"query_slugs":[{"slug":"visits","namespace":"tenant"}]}
+  ```
+
+- An explicit selector that finds nothing attachable returns 404 `source_unavailable`.
+- A missing, hidden, inactive, unreadable or unattachable source returns the same 404 status and body, so
+  the response reveals nothing about existence. Retries get the same answer.
+- Several eligible shared catalog entries for one source return 409 `ambiguous_entry`. Choosing a namespace
+  does not fix this; the catalog duplicates must be resolved by the operator.
+
+**Other outcomes.**
+
+| HTTP | Code | When |
+|---|---|---|
+| 400 | `invalid_request` | Empty or oversized list, schema violation, extra field |
+| 401 | `authentication_required` | No authenticated session |
+| 403 | `forbidden` | No `agent:catalog:write`, or no single destination tenant matching the grant pin |
+| 409 | `catalog_not_configured` | The agent has no `data_catalog` |
+| 409 | `category_required` | An uncataloged definition and no `default_category` |
+| 409 | `invalid_dataset_name` | An uncataloged slug is not a valid dataset name |
+| 409 | `dataset_name_conflict` | The name is already used for this agent and tenant by a different source |
+| 415 | `unsupported_media_type` | Body is not `application/json` |
+| 503 | `catalog_unavailable` | Evaluator, caller resolution, definition lookup or storage unavailable |
+
+The 503 response covers a missing policy evaluator as well as an evaluator outage. Every outcome, success or
+failure, is audit-logged with the actor, destination tenant, counts and request ID; the log does not contain
+the slug text or the policy details.
+
+**Chat PATCH is session-only.** `PATCH /api/v1/agents/chat/{agent_id}` with
+`{"query_slugs":["verizon_visits_analysis_html"]}` adds the slugs to the HTTP session's dataset manager (bare
+strings or `{"slug", "name", "description"}` objects, at most 20). A body with only dataset-context keys uses
+the `agent:chat` action. Nothing is written to `navigator.agent_catalog_query_slugs`, so a new session does not
+see these slugs. Use the data-catalog PATCH above for an agent-wide association.
+
+#### Reader confinement, revocation and worker visibility
+
+- **Fresh reads.** Associations are read on every catalog resolution (`DataCatalog.resolve_for_agent`), scoped to
+  the canonical agent and the caller's active tenant. They are not cached and never join the shared snapshot or
+  the guard inventory.
+- **Checked on each resolution.** For each association the reader's view re-checks current `source:read` (no
+  attach check at read time), the source's current tenant program, confinement of tenant-filtered or
+  multi-query sources, and the reader's clearance and grant predicates. If any check fails or cannot run, that
+  association is omitted and the base entries are unchanged. Storage or policy failure falls back to the base view;
+  earlier association data is not reused.
+- **Names only, by identity.** The association supplements the grant's `names` allowlist for its own identity only.
+  Other grant predicates still intersect.
+- **Revocation.** Removing `source:read` or changing the source takes effect on the next resolution, which omits
+  the source from the view. The spec also requires that frames the session already loaded are dropped; that
+  behavior is covered by `test_reader_revocation` in `packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py`.
+- **Writer's worker.** After a commit the handler calls the local `DataCatalog.invalidate()`, so the writer sees
+  the association on its next resolution.
+- **Other workers.** Each worker reads the association on its own resolution, so another worker sees a new
+  association within the catalog TTL window (`DATA_CATALOG_TTL`, default 30 seconds). Writes do not invalidate
+  other workers' caches.
+- **Isolation.** Rows are keyed by destination tenant and agent. Another tenant or agent does not see them, and its
+  base visibility is unchanged.
+
+#### Deployment verification and additive migration
+
+1. **Migrate first.** Apply `002_agent_query_slugs.sql`. It only creates `navigator.agent_catalog_query_slugs`,
+   which references `navigator.data_catalog`; existing tables are not changed. This migration has not yet been run
+   against PostgreSQL, so rehearse it on a non-production database first. Then run its `002_agent_query_slugs.check.sql`
+   postcondition to verify the columns, constraints and cascading foreign key.
+2. **Readers, then grants.** Deploy workers that replay associations everywhere before enabling any
+   `agent:catalog:write` or attach grant. A worker without the reader does not replay associations.
+3. **Verify the live agent.** Confirm the agent name, category, tenant, program and editor group, then enable only
+   the narrow grants for those confirmed identifiers, testing them with the real policy loader.
+4. **Compare.** After one write, open a fresh session, fetch the dataset by name, and compare its rows,
+   origin and permanent filters with the direct host path before widening.
+
+To stop new writes, remove the `agent:catalog:write` grant. Stored associations are not deleted, but each one is
+omitted at read unless its reader still passes the checks above.
 
 ## Deployment and rollback
 
