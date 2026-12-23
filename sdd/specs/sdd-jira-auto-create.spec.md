@@ -12,7 +12,7 @@ docs:
 **Feature ID**: FEAT-1081
 **Date**: 2026-12-22
 **Author**: AI-Parrot maintainers
-**Status**: draft
+**Status**: approved
 **Target version**: next SDD release
 
 ## 1. Motivation & Business Requirements

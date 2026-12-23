@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-1048
 **Date**: 2026-12-19
 **Author**: Jesus Lara (with Codex)
-**Status**: draft
+**Status**: approved
 **Target version**: next release after 3.0.2 (unassigned)
 
 ## 1. Motivation & Business Requirements
