@@ -104,7 +104,7 @@ from parrot.flows.dev_loop.sdd_coder.fidelity import (
     parse_task_files,
 )
 from parrot.flows.dev_loop.test_scope.context import write_attempt_context
-from parrot.flows.dev_loop.test_scope.datatypes import AttemptContext, ValidationVerdict
+from parrot.flows.dev_loop.test_scope.datatypes import AttemptContext, RunnerSummary, ValidationVerdict
 from parrot.flows.dev_loop.sdd_coder.effort import (
     apply_effort_to_profile,
     resolve_native_effort,
@@ -152,6 +152,7 @@ from parrot.flows.dev_loop.sdd_coder.background import (
     BackgroundNotFoundError,
     BackgroundRegistry,
     ValidationSupervisor,
+    VerdictArtifactReadError,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     ComplexityAssessment,
@@ -2135,6 +2136,37 @@ class SddCoderEngine:
         """Return whether a runner could not start, which says nothing about the delivered code."""
         return any(runner.status == "environment_error" for runner in verdict.runners)
 
+    @staticmethod
+    def _is_gate_engine_error(verdict: ValidationVerdict) -> bool:
+        """Return whether a blocked verdict reflects an engine artifact/gate error rather than red tests."""
+        return any(runner.status == "engine_error" for runner in verdict.runners)
+
+    @staticmethod
+    def _gate_engine_error(note: str) -> ValidationVerdict:
+        """Build a blocked task-tier verdict for an internal engine error (e.g., verdict artifact read failure)."""
+        return ValidationVerdict(
+            schema=VERDICT_SCHEMA,
+            status="blocked",
+            tier="task",
+            runners=(
+                RunnerSummary(
+                    runner="engine",
+                    suite="verdict-artifact",
+                    tests=0,
+                    passed=0,
+                    failed=0,
+                    errors=0,
+                    skipped=0,
+                    cached=0,
+                    duration_s=0.0,
+                    exit_code=1,
+                    status="engine_error",
+                ),
+            ),
+            failures=(),
+            notes=(note,),
+        )
+
     async def _task_tier_gate(
         self,
         ctx: _FeatureCtx,
@@ -2203,6 +2235,12 @@ class SddCoderEngine:
             return verdict
         except asyncio.TimeoutError as exc:
             status, note = "timed_out", str(exc) or f"gate exceeded {timeout_s}s"
+        except VerdictArtifactReadError as exc:
+            # The engine wrote the verdict artifact itself, so a read/ceiling failure is an
+            # internal engine error -- never red tests, a seat failure, or a coder retry.
+            self.logger.exception("task-tier gate verdict artifact unreadable for %s on %s", task.task_id, branch)
+            self._gate_env_reruns[attempt_uid] = rerun + 1
+            return self._gate_engine_error(f"{type(exc).__name__}: {exc}")
         except Exception as exc:  # noqa: BLE001 -- a broken gate fails closed, never merges unvalidated
             self.logger.exception("task-tier gate errored for %s on %s", task.task_id, branch)
             status, note = "unavailable", f"{type(exc).__name__}: {exc}"
@@ -5332,7 +5370,9 @@ class SddCoderEngine:
         )
         if verdict.status != "passed":
             # A timed_out verdict keeps its repair path even when a runner also failed to start.
-            if verdict.status == "blocked" and self._runner_environment_error(verdict):
+            if verdict.status == "blocked" and (
+                self._runner_environment_error(verdict) or self._is_gate_engine_error(verdict)
+            ):
                 diagnostics = self._gate_diagnostics(verdict)
                 if verdict.failures and verdict.notes:
                     diagnostics = f"{diagnostics}; {'; '.join(verdict.notes)}"
