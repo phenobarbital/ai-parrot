@@ -372,14 +372,14 @@ see these slugs. Use the data-catalog PATCH above for an agent-wide association.
   earlier association data is not reused.
 - **Names only, by identity.** The association supplements the grant's `names` allowlist for its own identity only.
   Other grant predicates still intersect.
-- **Revocation.** Removing `source:read` or changing the source takes effect on the next resolution, which omits
-  the source from the view. The spec also requires that frames the session already loaded are dropped; that
-  behavior is covered by `test_reader_revocation` in `packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py`.
+- **Revocation.** Removing `source:read` or changing the source takes effect on the next resolution, which drops
+  the dataset and any frame already loaded from it out of the session's manager. Covered by
+  `test_reader_revocation` in `packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py`.
 - **Writer's worker.** After a commit the handler calls the local `DataCatalog.invalidate()`, so the writer sees
   the association on its next resolution.
-- **Other workers.** Each worker reads the association on its own resolution, so another worker sees a new
-  association within the catalog TTL window (`DATA_CATALOG_TTL`, default 30 seconds). Writes do not invalidate
-  other workers' caches.
+- **Other workers.** Associations are read fresh, so another worker sees a committed association on its next
+  resolution, without cross-worker signalling. The catalog TTL (`DATA_CATALOG_TTL`, default 30 seconds) bounds
+  only how soon a worker discovers changes to base catalog metadata.
 - **Isolation.** Rows are keyed by destination tenant and agent. Another tenant or agent does not see them, and its
   base visibility is unchanged.
 
