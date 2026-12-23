@@ -44,6 +44,7 @@ from ..bots.chatbot import Chatbot
 from ..bots.agent import BasicAgent
 from ..handlers.chat import ChatHandler, BotHandler
 from ..handlers.agent import AgentTalk
+from ..handlers.agent_catalog import AgentCatalogHandler
 from ..handlers.a2ui import A2UIHandler
 from ..handlers.connection_events import ConnectionEventsHandler
 from ..handlers.channel_links import ChannelLinksHandler
@@ -2905,6 +2906,8 @@ class BotManager:
         # Talk with agents:
         router.add_view("/api/v1/agents/chat/{agent_id}", AgentTalk)
         router.add_view("/api/v1/agents/chat/{agent_id}/{method_name}", AgentTalk)
+        # FEAT-1082: agent-scoped QuerySource catalog associations (PATCH).
+        router.add_view("/api/v1/agents/{agent_id}/data-catalog/query-slugs", AgentCatalogHandler)
         # A2UI Agent Functions runtime (FEAT-469 TASK-2573, spec §3 Module 6, G6) —
         # a DEDICATED endpoint for renderer->agent envelopes, deliberately NOT
         # routed through the AgentTalk POST above (spec §8). The literal
