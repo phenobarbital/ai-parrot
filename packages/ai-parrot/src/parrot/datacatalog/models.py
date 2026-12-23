@@ -34,6 +34,7 @@ class CatalogGrant(BaseModel):
     products: list[str] | None = None
     names: list[str] | None = None
     tenant: str | None = None
+    default_category: str | None = None
 
     def matches(self, entry: CatalogEntry) -> bool:
         """Check every configured filter against an entry.
