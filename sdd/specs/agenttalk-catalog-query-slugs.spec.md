@@ -12,7 +12,7 @@ docs:
 
 **Feature ID**: FEAT-1082
 **Date**: 2026-12-23
-**Status**: draft
+**Status**: approved
 **Author**: Codex
 **Source**: [Reviewed proposal](../proposals/agenttalk-catalog-query-slugs.proposal.md)
 
