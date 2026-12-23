@@ -73,14 +73,14 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6790-repeat-config-model.md"
     },
@@ -91,7 +91,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -100,7 +100,7 @@
       "parallel": true,
       "parallelism_notes": "reads FormField.repeat from TASK-6790 and edits the same file (core/schema.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6791-repeat-references-clone.md"
     },
@@ -111,14 +111,14 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "no dependency",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6792-rules-inside-an-entry.md"
     },
@@ -129,7 +129,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -138,7 +138,7 @@
       "parallel": true,
       "parallelism_notes": "reads FormField.repeat from TASK-6790 (core/schema.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6793-entries-check-and-fingerprint.md"
     },
@@ -149,7 +149,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -159,7 +159,7 @@
       "parallel": true,
       "parallelism_notes": "imports RepeatConfig from TASK-6790 (core/repeat.py); imports entry_scope and resolve_entry from TASK-6792 (services/rule_evaluator.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6794-entry-validator.md"
     },
@@ -170,7 +170,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -181,7 +181,7 @@
       "parallel": true,
       "parallelism_notes": "uses find_count_field from TASK-6791 (core/resolution.py); uses CheckId.FIELD_ENTRIES from TASK-6793 (core/audit_trail.py); uses EntryValidator from TASK-6794 and edits the same file (services/validators.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6795-validate-entries-on-submit.md"
     },
@@ -192,7 +192,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -202,7 +202,7 @@
       "parallel": true,
       "parallelism_notes": "uses find_count_field from TASK-6791 (core/resolution.py); edits services/validators.py after TASK-6795",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6796-loop-schema-checks.md"
     },
@@ -213,7 +213,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -223,7 +223,7 @@
       "parallel": true,
       "parallelism_notes": "imports RepeatConfig from TASK-6790 (core/repeat.py); the YAML test needs resolve_rule_references to set count_field_uid, from TASK-6791 (core/resolution.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6797-loop-jsonschema-yaml.md"
     },
@@ -234,7 +234,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -243,7 +243,7 @@
       "parallel": true,
       "parallelism_notes": "imports RepeatNotSupportedError from TASK-6790 (core/repeat.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6798-renderers-refuse-loop.md"
     },
@@ -254,7 +254,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -263,7 +263,7 @@
       "parallel": true,
       "parallelism_notes": "needs the renderers to raise through ensure_repeat_supported, from TASK-6798 (renderers/base.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6799-callers-answer-refusal.md"
     },
@@ -274,7 +274,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -284,7 +284,7 @@
       "parallel": true,
       "parallelism_notes": "exercises the validation connected in TASK-6795 and the schema checks of TASK-6796 (services/validators.py)",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6800-loop-end-to-end-changelog.md"
     },
@@ -295,7 +295,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -308,7 +308,7 @@
       "parallel": true,
       "parallelism_notes": "documents RepeatConfig from TASK-6790, the error keys from TASK-6795, the refused shapes from TASK-6796, x-repeat from TASK-6797 and the refusals from TASK-6799",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T04:15:03+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6801-loop-documentation.md"
     }
