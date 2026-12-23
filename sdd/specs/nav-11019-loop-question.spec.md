@@ -5,7 +5,7 @@ projects: [parrot-formdesigner]
 tags: [forms, loop, repeatable-group, formdesigner, fieldsync]
 docs:
   policy: required
-  pages: [wiki/outputs/formdesigner-loop-question.md]
+  pages: [wiki/outputs/formdesigner-loop-question.md, wiki/outputs/formdesigner-validation-audit-trail.md]
   api_modules: [parrot_formdesigner.core.repeat, parrot_formdesigner.services.entry_validation]
 ---
 
@@ -66,7 +66,7 @@ This spec covers **parrot-formdesigner only**. The web app (navigator-svelte) an
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:c562cb829726f652390078bfe98bd1e34069f26ca57d1fad695449d4a9f2c67c evaluation_digest=sha256:fd8e19c83b064ab0a48564592ec0ee89bbd8c5fb6b261c43668fca6e34ebc933 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2d90edb6565f54f43273262553de5db6750fa9d4cb99a17718461ffb90d0c084 evaluation_digest=sha256:cf4308b403936f959145ac19383b86bc8ee84f028e8f6f80c853dbbc0afd4f75 rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: none
 
@@ -286,7 +286,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 4: Entry validation
 
-- **Path**: `services/entry_validation.py` (new), `services/validators.py`, `core/audit_trail.py`, `services/validation_trace.py`
+- **Path**: `services/entry_validation.py` (new), `services/validators.py`, `core/audit_trail.py`, `services/validation_trace.py`, `wiki/outputs/formdesigner-validation-audit-trail.md`
 - **Responsibility**: validate and sanitize the rows of an `ARRAY`.
 - **Depends on**: M1, M2 (`find_count_field`), M3
 - **Interface Skeleton**:
@@ -366,6 +366,9 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
           """The graph search extracted from ``_detect_circular_dependencies`` (verified: services/validators.py:1975);
           also run on root fields plus the children of each Loop, reporting only cycles that include a child."""
   ```
+  `validate_rules` also refuses a Loop that sits inside the template of a plain `ARRAY`: that is a Loop inside a
+  repeated entry, and its rows would not be validated.
+
   A root rule that points into a Loop is already refused as an unknown field; that stays.
 
 ### Module 6: Input and output formats
@@ -383,7 +386,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ### Module 7: Channels that cannot fill a Loop
 
-- **Path**: `renderers/base.py`, `renderers/{html5,a2ui,adaptive_card,pdf,audio}.py`, `renderers/telegram/{renderer,router}.py`, `api/handlers.py`, `api/audio_ws.py`, `ui/handlers.py`
+- **Path**: `renderers/base.py`, `renderers/{html5,a2ui,adaptive_card,pdf,audio}.py`, `renderers/telegram/{renderer,router}.py`, `api/handlers.py`, `api/audio_ws.py`, `ui/{handlers,telegram}.py`
 - **Responsibility**: refuse with a clear message instead of showing a form nobody can submit.
 - **Depends on**: M1
 - **Interface Skeleton**:
@@ -402,7 +405,9 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
   | `render` of html5, a2ui, pdf, telegram; `render` and `render_section` of adaptive_card (Teams inherits both) | `api/render.py:233` already returns 400 |
   | `AudioFormRenderer.split_into_questions` | `api/audio_ws.py:663`: `_send_error(ws, "FORM_NOT_SUPPORTED", …)` and close |
   | — | `api/handlers.py:1155` (`?dialect=a2ui`): 400 with the message. The list at `:1017` already isolates one bad form |
-  | — | `ui/handlers.py:173` (HTML page): 400 page with the message |
+  | — | `ui/handlers.py:173` and `:307` (HTML page, and the page shown again with errors): 400 page with the message |
+  | — | `ui/telegram.py:65` (Telegram WebApp page): 400 with the message |
+  | — | `tools/voice_optimizer.py:145`: the error reaches the caller of the tool; no change |
   | — | `renderers/telegram/router.py:114`: sends the message to the chat |
 
   `xforms` and `jsonschema` are not touched: both can express a repetition.
@@ -441,6 +446,7 @@ Totals: 7 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | `test_fingerprint_scope` | M4 | changes with `repeat` or a template constraint; fixed value for a form without ARRAY |
 | `test_check_schema_driver` | M5 | missing, not INTEGER, inside a Loop, declared after |
 | `test_check_schema_children_rules` | M5 | later sibling, other Loop's child, cycle, `set`/`calc` refused; valid rules pass |
+| `test_check_schema_loop_in_plain_array` | M5 | a Loop inside the template of a plain ARRAY is refused |
 | `test_check_schema_messages_unchanged` | M5 | the errors of today's root rules are identical |
 | `test_jsonschema_emits_x_repeat` | M6 | present on a Loop, absent on a plain ARRAY |
 | `test_yaml_loop` | M6 | the §2 example loads resolved; a malformed block raises |
@@ -467,6 +473,9 @@ tests:
 - packages/parrot-formdesigner/tests/unit/services/test_validation_trace.py
 - packages/parrot-formdesigner/tests/unit/services/test_validator_trace_fields.py
 - packages/parrot-formdesigner/tests/unit/renderers/test_repeat_refusal.py
+- packages/parrot-formdesigner/tests/unit/renderers/test_jsonschema_repeat.py
+- packages/parrot-formdesigner/tests/unit/api/test_repeat_refusal_callers.py
+- packages/parrot-formdesigner/tests/unit/test_audit_trail_docs.py
 - packages/parrot-formdesigner/tests/unit/test_extractors.py
 - packages/parrot-formdesigner/tests/integration/test_loop_submit.py
 - packages/parrot-formdesigner/tests/integration/test_relational_forms.py
@@ -596,7 +605,6 @@ Verified against: `18af964415`
 | `core/audit_trail.py` | MODIFY | `    FIELD_REST = "field.rest"` | `audit_trail.py:46` | 1 |
 | `services/rule_evaluator.py` | MODIFY | `        all_fields = list(form.iter_all_fields())` | `rule_evaluator.py:637` | 1 |
 | `services/validators.py` | MODIFY | `            if field_errors:` | `validators.py:388` | 1 |
-| `services/validators.py` | MODIFY | `        checks.append((CheckId.FIELD_TYPE, f"type={field.field_type.value}"))` | `validators.py:873` | 1 |
 | `services/validators.py` | MODIFY | `    def validate_rules(self, form: FormSchema) -> list[str]:` | `validators.py:1794` | 1 |
 | `services/validators.py` | MODIFY | `    def _detect_circular_dependencies(self, form: FormSchema) -> list[str]:` | `validators.py:1975` | 1 |
 | `services/validation_trace.py` | MODIFY | `        "meta": _validation_meta(field.meta),` | `validation_trace.py:240` | 1 |
@@ -613,6 +621,9 @@ Verified against: `18af964415`
 | `api/audio_ws.py` | MODIFY | `        questions = renderer.split_into_questions(form, locale=locale)` | `audio_ws.py:663` | 1 |
 | `api/handlers.py` | MODIFY | `                envelopes, a2ui_rendered, a2ui_warnings = await render_a2ui_schema(` | `handlers.py:1155` | 1 |
 | `ui/handlers.py` | MODIFY | `        rendered = await self.renderer.render(form, style=style)` | `handlers.py:173` | 1 |
+| `ui/handlers.py` | MODIFY | `        rendered = await self.renderer.render(form, prefilled=submission, errors=result.errors)` | `handlers.py:307` | 1 |
+| `ui/telegram.py` | MODIFY | `        rendered = await self.renderer.render(form)` | `telegram.py:65` | 1 |
+| `wiki/outputs/formdesigner-validation-audit-trail.md` | MODIFY | ``| `field.rest` | Validates custom REST endpoint validator response`` | `:89` | 1 |
 | `CHANGELOG.md` (package root) | MODIFY | `## [Unreleased]` (the first one, followed by `### Added` and "Voice forms — barge-in") | `CHANGELOG.md:5` | 2 |
 
 ---
@@ -636,6 +647,9 @@ Verified against: `18af964415`
   forms with this one has the same problem, as with every key added before.
 - **`validate_field` mutates `field` for REMOTE_RESPONSE** (`_resolved_remote_value`). Sanitize each answer right after
   validating it; never validate entries concurrently.
+- **Two existing statements become false on purpose.** `test_excludes_array_item_template` (in `test_validation_trace.py`)
+  asserts that a template does not move the fingerprint "because the validator does not run them", and line 169 of the
+  audit-trail page says the same. Both are updated. `test_audit_trail_docs.py` requires every `CheckId` on that page.
 - **The clone fix also changes forms without Loops**: cloning a form with conditions goes from failing to working.
 - **A `field_uid` used as a dictionary key can be `str` or `UUID`.** Operands and targets are strings; conditions are UUIDs.
 - **Photos.** Formdesigner only has to keep the envelope and its position. Counting, links and revisions are in FieldSync's spec.
@@ -655,7 +669,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:c562cb829726f652390078bfe98bd1e34069f26ca57d1fad695449d4a9f2c67c evaluation_digest=sha256:fd8e19c83b064ab0a48564592ec0ee89bbd8c5fb6b261c43668fca6e34ebc933 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:2d90edb6565f54f43273262553de5db6750fa9d4cb99a17718461ffb90d0c084 evaluation_digest=sha256:cf4308b403936f959145ac19383b86bc8ee84f028e8f6f80c853dbbc0afd4f75 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -698,10 +712,10 @@ Coverage:
       "path": "/home/juanfran1512/Documents/navigator/.sdd-clones/nav11019-ai-parrot/sdd/specs/nav-11019-loop-question.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:fd8e19c83b064ab0a48564592ec0ee89bbd8c5fb6b261c43668fca6e34ebc933",
+  "evaluation_digest": "sha256:cf4308b403936f959145ac19383b86bc8ee84f028e8f6f80c853dbbc0afd4f75",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:c562cb829726f652390078bfe98bd1e34069f26ca57d1fad695449d4a9f2c67c",
+  "input_digest": "sha256:2d90edb6565f54f43273262553de5db6750fa9d4cb99a17718461ffb90d0c084",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -754,6 +768,7 @@ Summary: **9** confirmed · **2** rejected · **0** escalated.
 
 - **Policy**: `required`
 - **Pages**:
+  - `wiki/outputs/formdesigner-validation-audit-trail.md` — update: the `field.entries` check; item-template rules are validated now.
   - `wiki/outputs/formdesigner-loop-question.md` — create: how to declare a Loop, the answer format, the error keys, the count rule, what is refused, and the row validation of plain `ARRAY` fields.
 - **API modules**:
   - `parrot_formdesigner.core.repeat`
@@ -777,3 +792,4 @@ Summary: **9** confirmed · **2** rejected · **0** escalated.
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-22 | Juan (with Claude) | Initial draft |
+| 0.2 | 2026-12-23 | Juan (with Claude) | Found while decomposing: more callers of the refused renderers, a Loop inside a plain ARRAY, and the audit-trail page and test |
