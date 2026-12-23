@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-22T16:11:27.129Z",
-  "completed_at": null,
+  "completed_at": "2026-12-22T16:24:28+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -36,16 +36,17 @@
       "feature": "fixgroup-cff9057403a4",
       "feature_id": "FEAT-1080",
       "spec": "sdd/specs/fixgroup-cff9057403a4.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Owns the Vitest adapter and its temporary-worktree tests.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6753-partial-vitest-install.md"
+      "started_at": "2026-12-22T16:19:13+00:00",
+      "completed_at": "2026-12-22T16:24:28+00:00",
+      "file": "sdd/tasks/completed/TASK-6753-partial-vitest-install.md",
+      "verification": "verified"
     }
   ]
 }

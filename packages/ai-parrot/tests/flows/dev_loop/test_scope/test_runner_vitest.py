@@ -302,24 +302,117 @@ def test_vitest_option_values_are_not_file_operands(option: list[str]) -> None:
     assert ADAPTER.operands(["vitest", "run", "src/a.test.ts", *option]) == ["src/a.test.ts"]
 
 
-def test_vitest_installs_from_the_local_store_when_node_modules_is_missing(tmp_path: Path, monkeypatch) -> None:
-    """A fresh worktree with a lockfile installs offline, then runs the worktree binary."""
+def _fake_pnpm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> Path:
+    """Put a local fake ``pnpm`` first on PATH; it logs its arguments to the returned calls file, then runs ``body``."""
+    calls = tmp_path / "calls"
+    pnpm = tmp_path / "bin/pnpm"
+    pnpm.parent.mkdir(exist_ok=True)
+    pnpm.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n{body}')
+    pnpm.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{pnpm.parent}:/usr/bin:/bin")
+    return calls
+
+
+def _provisioning_body(calls: Path) -> str:
+    """Return a fake install body that creates a runner binary which records that it ran."""
+    return (
+        "mkdir -p node_modules/.bin\n"
+        f"printf '#!/bin/sh\\necho ran >> \"{calls}\"\\n' > node_modules/.bin/vitest\n"
+        "chmod +x node_modules/.bin/vitest\n"
+    )
+
+
+_INSTALL_CALL = "install --offline --frozen-lockfile --ignore-scripts"
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["node_modules_absent", "node_modules_partial"])
+def test_vitest_installs_from_the_local_store_when_node_modules_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, partial: bool
+) -> None:
+    """A worktree lacking the runner binary installs offline once, then runs the worktree binary.
+
+    Covers both a fresh worktree (no ``node_modules``) and a partial install that has ``node_modules`` but no
+    ``.bin/vitest``.
+    """
     worktree = tmp_path / "worktree"
     cwd = worktree / "packages/ui"
     cwd.mkdir(parents=True)
     (cwd / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
-    calls = tmp_path / "calls"
-    pnpm = tmp_path / "bin/pnpm"
-    pnpm.parent.mkdir()
-    pnpm.write_text(
-        f'#!/bin/sh\necho "$*" >> "{calls}"\nmkdir -p node_modules/.bin\n'
-        f"printf '#!/bin/sh\\necho ran >> \"{calls}\"\\n' > node_modules/.bin/vitest\n"
-        "chmod +x node_modules/.bin/vitest\n"
-    )
-    pnpm.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{pnpm.parent}:/usr/bin:/bin")
+    if partial:
+        (cwd / "node_modules/.bin").mkdir(parents=True)
+    calls = _fake_pnpm(tmp_path, monkeypatch, _provisioning_body(tmp_path / "calls"))
 
     result = subprocess.run(_scoped_invocation(worktree).argv, cwd=cwd, capture_output=True, text=True, check=False)
 
     assert result.returncode == 0, result.stderr
-    assert calls.read_text().splitlines() == ["install --offline --frozen-lockfile --ignore-scripts", "ran"]
+    assert calls.read_text().splitlines() == [_INSTALL_CALL, "ran"]
+
+
+def test_vitest_present_binary_skips_provisioning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An installed runner runs directly: no pnpm install, and the original argv is used."""
+    worktree = tmp_path / "worktree"
+    cwd = worktree / "packages/ui"
+    cwd.mkdir(parents=True)
+    (cwd / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    _fake_vitest(cwd / "node_modules/.bin/vitest", tmp_path / "ran")
+    calls = _fake_pnpm(tmp_path, monkeypatch, "exit 99\n")
+
+    invocation = _scoped_invocation(worktree)
+    result = subprocess.run(invocation.argv, cwd=cwd, capture_output=True, text=True, check=False)
+
+    assert invocation.argv[0] == str(cwd / "node_modules/.bin/vitest")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "ran").exists()
+    assert not calls.exists()
+
+
+def test_vitest_silent_install_failure_is_environment_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed offline install with no output still yields a bounded environment_error diagnostic."""
+    worktree = tmp_path / "worktree"
+    cwd = worktree / "packages/ui"
+    cwd.mkdir(parents=True)
+    (cwd / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    calls = _fake_pnpm(tmp_path, monkeypatch, "exit 1\n")
+
+    result = subprocess.run(_scoped_invocation(worktree).argv, cwd=cwd, capture_output=True, text=True, check=False)
+    report = ADAPTER.parse_report(
+        report_path=worktree / "vitest.xml",
+        exit_code=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert calls.read_text().splitlines() == [_INSTALL_CALL]
+    assert report.status == "environment_error"
+    assert "offline pnpm install failed" in report.diagnostic
+    assert len(report.diagnostic.splitlines()) <= 32
+
+
+def test_vitest_install_without_runner_binary_is_environment_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An install that succeeds but leaves no runner binary reports environment_error, not a test result."""
+    worktree = tmp_path / "worktree"
+    cwd = worktree / "packages/ui"
+    cwd.mkdir(parents=True)
+    (cwd / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n")
+    calls = _fake_pnpm(tmp_path, monkeypatch, "exit 0\n")
+
+    result = subprocess.run(_scoped_invocation(worktree).argv, cwd=cwd, capture_output=True, text=True, check=False)
+    report = ADAPTER.parse_report(
+        report_path=worktree / "vitest.xml",
+        exit_code=result.returncode,
+        stdout=result.stdout,
+        stderr=result.stderr,
+        duration_s=0.1,
+        timed_out=False,
+        suite="vitest:admin-ui",
+    )
+
+    assert result.returncode == 127
+    assert calls.read_text().splitlines() == [_INSTALL_CALL]
+    assert report.status == "environment_error"
+    assert "missing or not executable" in report.diagnostic
