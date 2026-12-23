@@ -137,7 +137,7 @@ class ExecutionPool:
                 attribution only: a key listed here but absent from
                 `initial_exclusions` is NOT excluded.
         """
-        UUID(execution_id)  # Raises ValueError if not a valid UUID string.
+        execution_uuid = UUID(execution_id)
 
         self._execution_id = execution_id
         self._feature_id = feature_id
@@ -160,6 +160,11 @@ class ExecutionPool:
         self._rings = [
             [seat for seat in seats if is_strong_seat(seat, self._complexity) == strong] for strong in (False, True)
         ]
+        # Spread first strong reservations across executions. Saved anchors take precedence on resume.
+        strong_ring = self._rings[1]
+        if strong_ring:
+            start = execution_uuid.int % len(strong_ring)
+            strong_ring[:] = strong_ring[start:] + strong_ring[:start]
         for label in rotation_anchors:
             advance_reservation_ring(self._rings, label)
         self._fallback_required = False
