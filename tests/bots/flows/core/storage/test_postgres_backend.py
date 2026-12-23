@@ -10,7 +10,9 @@ def mock_asyncdb(monkeypatch):
     """Patch asyncdb.AsyncDB with a recording pg mock."""
     conn = MagicMock()
     conn.connection = AsyncMock(return_value=conn)
-    conn.execute = AsyncMock(return_value=None)
+    conn.get_connection = None  # not a pg wrapper: the adapters use conn.execute / conn.query
+    conn.execute = AsyncMock(return_value=(None, None))
+    conn.query = AsyncMock(return_value=([], None))
     conn.close = AsyncMock(return_value=None)
     cls = MagicMock(return_value=conn)
     monkeypatch.setattr(
@@ -179,7 +181,7 @@ async def test_postgres_fetch_selects_by_execution_id(mock_asyncdb):
     """fetch() selects rows by execution_id and merges payload with columns."""
     from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-    mock_asyncdb.execute.return_value = [
+    mock_asyncdb.query.return_value = ([
         {
             "crew_name": "x",
             "method": "m",
@@ -189,7 +191,7 @@ async def test_postgres_fetch_selects_by_execution_id(mock_asyncdb):
             "timestamp": "2026-07-14T00:00:00+00:00",
             "payload": json.dumps({"output": "ok"}),
         }
-    ]
+    ], None)
     backend = PostgresResultStorage(dsn="postgres://x/y")
     docs = await backend.fetch("crew_executions", "E1")
 
@@ -197,7 +199,7 @@ async def test_postgres_fetch_selects_by_execution_id(mock_asyncdb):
     assert docs[0]["execution_id"] == "E1"
     assert docs[0]["output"] == "ok"
     select_call = next(
-        c for c in mock_asyncdb.execute.await_args_list if "SELECT" in c.args[0]
+        c for c in mock_asyncdb.query.await_args_list if "SELECT" in c.args[0]
     )
     assert "WHERE execution_id = $1" in select_call.args[0]
     assert select_call.args[1] == "E1"
@@ -208,7 +210,7 @@ async def test_postgres_fetch_returns_empty_on_no_match(mock_asyncdb):
     """fetch() returns [] when no rows match."""
     from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-    mock_asyncdb.execute.return_value = []
+    mock_asyncdb.query.return_value = ([], None)
     backend = PostgresResultStorage(dsn="postgres://x/y")
     docs = await backend.fetch("crew_executions", "unknown")
     assert docs == []
@@ -219,7 +221,7 @@ async def test_postgres_fetch_reraises_on_error(mock_asyncdb, caplog):
     """fetch() logs then re-raises on connection/query errors (unlike save())."""
     from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-    mock_asyncdb.execute.side_effect = RuntimeError("pg down")
+    mock_asyncdb.query.side_effect = RuntimeError("pg down")
     backend = PostgresResultStorage(dsn="postgres://x/y")
 
     with pytest.raises(RuntimeError):

@@ -6,6 +6,7 @@ import asyncio
 import uuid
 from typing import Any
 
+from asyncdb.drivers.pg import pg
 import pytest
 from asyncpg.exceptions import QueryCanceledError
 from parrot.conf import default_dsn
@@ -279,3 +280,67 @@ async def test_live_roundtrip() -> None:
     finally:
         await store.delete(metric_id, tenant=tenant)
     assert await store.get(metric_id, tenant=tenant) is None
+
+
+class _SlowNative:
+    """Native asyncpg stand-in behind the real asyncdb ``pg`` wrapper."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.started = asyncio.Event()
+
+    async def _run(self, *args: Any, **kwargs: Any) -> Any:
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+
+    fetchrow = fetchval = fetch = _run
+
+
+class _RealWrapperDB:
+    """``AsyncDB`` stand-in yielding a real ``pg`` wrapper over ``native``."""
+
+    def __init__(self, native: _SlowNative) -> None:
+        self.wrapper = pg(dsn="postgres://u:p@localhost:5432/db")
+        self.wrapper._connection = native
+
+    async def connection(self) -> "_RealWrapperDB":
+        return self
+
+    async def __aenter__(self) -> Any:
+        return self.wrapper
+
+    async def __aexit__(self, *exc_info: Any) -> bool:
+        return False
+
+
+async def _assert_signals_reach_the_caller(monkeypatch: Any, store: Any, call: Any) -> None:
+    """Cancellation and a statement timeout both escape the public method ``call``."""
+    native = _SlowNative()
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(native))
+    task = asyncio.create_task(call(store))
+    await native.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    timeout = QueryCanceledError("statement timeout")
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(_SlowNative(timeout)))
+    with pytest.raises(Exception) as caught:
+        await call(store)
+    assert timeout in (caught.value, caught.value.__cause__)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["get", "save"])
+async def test_get_and_save_keep_cancellation_and_timeout(monkeypatch, operation: str) -> None:
+    store = m.PgMetricDefinitionStore(dsn="postgres://fake")
+    store._schema_ensured = True
+
+    async def call(target):
+        if operation == "get":
+            return await target.get("metric-1", tenant=None)
+        return await target.save(_definition())
+
+    await _assert_signals_reach_the_caller(monkeypatch, store, call)

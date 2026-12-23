@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+from typing import Any
+from asyncdb.drivers.pg import pg
 import pytest
 from asyncpg.exceptions import QueryCanceledError
 
@@ -192,7 +194,7 @@ async def test_pg_recipe_store_save_propagates_cancellation_and_releases_connect
     assert conn.released is True
 
 
-async def test_pg_recipe_store_preserves_success_and_ordinary_error_contracts(monkeypatch):
+async def test_pg_recipe_store_save_succeeds_and_raises_on_a_failed_write(monkeypatch):
     success_native = _SignalNativeConnection()
     success_conn = _SignalConnection(success_native)
     store = recipes_module.PgRecipeStore(dsn="postgres://fake")
@@ -203,7 +205,8 @@ async def test_pg_recipe_store_preserves_success_and_ordinary_error_contracts(mo
 
     error_conn = _SignalConnection(_SignalNativeConnection(error=ValueError("ordinary failure")))
     monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(error_conn))
-    assert await store.save(_sample_recipe()) is None
+    with pytest.raises(RuntimeError, match="ordinary failure"):
+        await store.save(_sample_recipe())
     assert error_conn.released is True
 
 
@@ -445,3 +448,60 @@ class TestSchedulerCallback:
         assert "run_infographic_recipe" in CALLBACK_REGISTRY
         names = [c["name"] for c in list_supported_callbacks()]
         assert "run_infographic_recipe" in names
+
+
+class _SlowNative:
+    """Native asyncpg stand-in behind the real asyncdb ``pg`` wrapper."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.started = asyncio.Event()
+
+    async def _run(self, *args: Any, **kwargs: Any) -> Any:
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+
+    fetchrow = fetchval = fetch = _run
+
+
+class _RealWrapperDB:
+    """``AsyncDB`` stand-in yielding a real ``pg`` wrapper over ``native``."""
+
+    def __init__(self, native: _SlowNative) -> None:
+        self.wrapper = pg(dsn="postgres://u:p@localhost:5432/db")
+        self.wrapper._connection = native
+
+    async def connection(self) -> "_RealWrapperDB":
+        return self
+
+    async def __aenter__(self) -> Any:
+        return self.wrapper
+
+    async def __aexit__(self, *exc_info: Any) -> bool:
+        return False
+
+
+async def _assert_signals_reach_the_caller(monkeypatch: Any, store: Any, call: Any) -> None:
+    """Cancellation and a statement timeout both escape the public method ``call``."""
+    native = _SlowNative()
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(native))
+    task = asyncio.create_task(call(store))
+    await native.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    timeout = QueryCanceledError("statement timeout")
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(_SlowNative(timeout)))
+    with pytest.raises(Exception) as caught:
+        await call(store)
+    assert timeout in (caught.value, caught.value.__cause__)
+
+
+async def test_pg_recipe_store_get_keeps_cancellation_and_timeout(monkeypatch):
+    store = recipes_module.PgRecipeStore(dsn="postgres://fake")
+    store._schema_ensured = True
+
+    await _assert_signals_reach_the_caller(monkeypatch, store, lambda target: target.get("test-recipe"))

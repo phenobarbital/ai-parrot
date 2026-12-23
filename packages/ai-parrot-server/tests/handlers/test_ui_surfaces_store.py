@@ -14,6 +14,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+from typing import Any
+from asyncdb.drivers.pg import pg
 import pytest
 from asyncpg.exceptions import QueryCanceledError
 from parrot.handlers.models import ui_surfaces as m
@@ -635,3 +637,68 @@ async def test_update_visibility_owner_only(pg_store):
     updated = await pg_store.get(record.surface_id)
     assert updated.visibility is m.SurfaceVisibility.groups
     assert updated.allowed_groups == ["epson_fieldsync_manager"]
+
+
+class _SlowNative:
+    """Native asyncpg stand-in behind the real asyncdb ``pg`` wrapper."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.started = asyncio.Event()
+
+    async def _run(self, *args: Any, **kwargs: Any) -> Any:
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+
+    fetchrow = fetchval = fetch = _run
+
+
+class _RealWrapperDB:
+    """``AsyncDB`` stand-in yielding a real ``pg`` wrapper over ``native``."""
+
+    def __init__(self, native: _SlowNative) -> None:
+        self.wrapper = pg(dsn="postgres://u:p@localhost:5432/db")
+        self.wrapper._connection = native
+
+    async def connection(self) -> "_RealWrapperDB":
+        return self
+
+    async def __aenter__(self) -> Any:
+        return self.wrapper
+
+    async def __aexit__(self, *exc_info: Any) -> bool:
+        return False
+
+
+async def _assert_signals_reach_the_caller(monkeypatch: Any, store: Any, call: Any) -> None:
+    """Cancellation and a statement timeout both escape the public method ``call``."""
+    native = _SlowNative()
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(native))
+    task = asyncio.create_task(call(store))
+    await native.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    timeout = QueryCanceledError("statement timeout")
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(_SlowNative(timeout)))
+    with pytest.raises(Exception) as caught:
+        await call(store)
+    assert timeout in (caught.value, caught.value.__cause__)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["get", "save"])
+async def test_get_and_save_keep_cancellation_and_timeout(monkeypatch, operation: str) -> None:
+    store = m.PgUISurfaceStore(dsn="postgres://fake")
+    store._schema_ensured = True
+    surface_id = str(uuid.uuid4())
+
+    async def call(target):
+        if operation == "get":
+            return await target.get(surface_id)
+        return await target.save(_make_record(surface_id=surface_id))
+
+    await _assert_signals_reach_the_caller(monkeypatch, store, call)

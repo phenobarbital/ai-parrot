@@ -18,6 +18,7 @@ from navconfig import BASE_DIR
 from asyncdb import AsyncDB
 from datamodel.parsers.json import json_encoder, json_decoder  # pylint: disable=E0611
 from parrot._imports import lazy_import
+from parrot.interfaces.database import driver_query
 from parrot.conf import AGENTS_DIR, AGENTS_BOTS_PROMPT_DIR
 from .toolkit import AbstractToolkit
 from parrot.exceptions import ToolError
@@ -227,7 +228,7 @@ class QueryToolkit(AbstractToolkit):
             frmt = 'native'  # Default to json for structured output
         async with await self._db.connection() as conn:  # pylint: disable=E1101  # noqa
             conn.output_format(frmt)
-            result, error = await conn.query(query)
+            result, error = await driver_query(conn, self.driver, query)
             if error:
                 raise Exception(
                     f"Error fetching record: {error}"
@@ -278,7 +279,7 @@ class QueryToolkit(AbstractToolkit):
             frmt = 'pandas'  # Default to pandas for structured output
         async with await self._db.connection() as conn:  # pylint: disable=E1101  # noqa
             conn.output_format(frmt)
-            result, error = await conn.query(query)
+            result, error = await driver_query(conn, self.driver, query)
             if error:
                 raise Exception(
                     f"Error fetching dataset: {error}"

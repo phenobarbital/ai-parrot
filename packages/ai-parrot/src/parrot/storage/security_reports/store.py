@@ -30,6 +30,7 @@ except ImportError:  # pragma: no cover
     AsyncDB = None  # type: ignore[assignment,misc]
 
 from parrot.interfaces.file import FileManagerInterface
+from parrot.interfaces.database import postgres_ddl, postgres_execute
 from parrot.storage.security_reports.models import (
     EmbeddedFinding,
     ReportFilter,
@@ -230,7 +231,8 @@ class PostgresS3SecurityReportStore:
 
         try:
             async with await self._get_connection() as conn:
-                await conn.execute(
+                await postgres_execute(
+                    conn,
                     _INSERT_SQL,
                     ref.report_id,
                     ref.report_kind.value,
@@ -257,7 +259,8 @@ class PostgresS3SecurityReportStore:
         """Insert metadata only (content was already uploaded externally)."""
         await self._ensure_schema()
         async with await self._get_connection() as conn:
-            await conn.execute(
+            await postgres_execute(
+                conn,
                 _INSERT_SQL,
                 ref.report_id,
                 ref.report_kind.value,
@@ -320,14 +323,14 @@ class PostgresS3SecurityReportStore:
         params.append(filter.limit)
 
         async with await self._get_connection() as conn:
-            rows = await conn.fetch(sql, *params)
+            rows = await conn.fetch_all(sql, *params)
 
         return [_row_to_ref(dict(row)) for row in (rows or [])]
 
     async def get(self, report_id: UUID) -> ReportRef | None:
         """Fetch a single ReportRef by primary key."""
         async with await self._get_connection() as conn:
-            rows = await conn.fetch(_SELECT_BY_ID, report_id)
+            rows = await conn.fetch_all(_SELECT_BY_ID, report_id)
         if not rows:
             return None
         return _row_to_ref(dict(rows[0]))
@@ -350,7 +353,8 @@ class PostgresS3SecurityReportStore:
         # Delete S3 content first, then metadata row
         await self._fm.delete_file(ref.uri)
         async with await self._get_connection() as conn:
-            await conn.execute(
+            await postgres_execute(
+                conn,
                 "DELETE FROM security_reports WHERE report_id = $1", report_id
             )
 
@@ -361,7 +365,7 @@ class PostgresS3SecurityReportStore:
             "WHERE framework IS NOT NULL ORDER BY framework"
         )
         async with await self._get_connection() as conn:
-            rows = await conn.fetch(sql)
+            rows = await conn.fetch_all(sql)
         return [row["framework"] for row in (rows or [])]
 
     async def bootstrap_schema(self) -> None:
@@ -384,5 +388,5 @@ class PostgresS3SecurityReportStore:
             for stmt in schema_sql.split(";"):
                 stmt = stmt.strip()
                 if stmt:
-                    await conn.execute(stmt)
+                    await postgres_ddl(conn, stmt)
         self.logger.info("Security reports schema bootstrapped.")

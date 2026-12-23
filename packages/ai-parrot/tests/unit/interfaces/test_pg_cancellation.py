@@ -13,7 +13,7 @@ from asyncpg.exceptions import (
     UniqueViolationError,
 )
 
-from parrot.interfaces.database import DBInterface
+from parrot.interfaces.database import DBInterface, driver_query, postgres_ddl
 
 
 class _NativeConnection:
@@ -121,12 +121,72 @@ async def test_execute_preserves_success_and_ordinary_error_shapes() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("error", [UniqueViolationError, ForeignKeyViolationError, NotNullViolationError])
-async def test_execute_keeps_integrity_violations_out_of_the_result(error: type[Exception]) -> None:
-    """asyncdb's ``finally: return`` drops these, so the adapter must not start reporting them."""
-    conn = _WrapperConnection(_NativeConnection(error=error("duplicate key value violates unique constraint")))
+async def test_execute_reports_integrity_violations(error: type[Exception]) -> None:
+    """A failed write must not look like a success."""
+    failure = error("duplicate key value violates unique constraint")
+    conn = _WrapperConnection(_NativeConnection(error=failure))
 
-    assert await _interface(conn).execute("CREATE TABLE IF NOT EXISTS t ()", driver="pg") == [None, None]
+    assert await _interface(conn).execute("INSERT INTO t DEFAULT VALUES", driver="pg") == [None, failure]
     assert conn.released is True
+
+
+@pytest.mark.asyncio
+async def test_execute_raises_on_client_timeout() -> None:
+    conn = _WrapperConnection(_NativeConnection(error=asyncio.TimeoutError()))
+
+    with pytest.raises(asyncio.TimeoutError):
+        await _interface(conn).execute("SELECT 1", driver="pg", timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_execute_uses_the_configured_output_format() -> None:
+    conn = _WrapperConnection(_NativeConnection(result="OK"))
+
+    async def formatted(result: Any, error: Any) -> str:
+        return f"formatted:{result}"
+
+    conn._serializer = formatted  # what asyncdb's output_format() sets
+
+    assert await _interface(conn).execute("SELECT 1", driver="pg") == "formatted:OK"
+
+
+class _RacingNative(_NativeConnection):
+    """Lose the catalog race once, then succeed."""
+
+    async def execute(self, sentence: str, *args: Any, **kwargs: Any) -> Any:
+        self.calls.append((sentence, args, kwargs))
+        if len(self.calls) == 1:
+            raise UniqueViolationError("pg_type_typname_nsp_index")
+        return "CREATE TABLE"
+
+
+@pytest.mark.asyncio
+async def test_postgres_ddl_retries_the_concurrent_creation_race_once() -> None:
+    conn = _WrapperConnection(_RacingNative())
+
+    assert await postgres_ddl(conn, "CREATE TABLE IF NOT EXISTS t ()") == ["CREATE TABLE", None]
+    assert len(conn.native.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("driver,uses_wrapper", [("pg", False), ("mysql", True)])
+async def test_driver_query_keeps_pg_cancellation_only_for_pg(driver: str, uses_wrapper: bool) -> None:
+    class _Native:
+        async def fetch(self, sentence: str) -> Any:
+            raise QueryCanceledError("statement timeout")
+
+    class _Conn:
+        def get_connection(self) -> _Native:
+            return _Native()
+
+        async def query(self, sentence: str) -> list[Any]:
+            return ["wrapper", None]
+
+    if uses_wrapper:
+        assert await driver_query(_Conn(), driver, "SELECT 1") == ["wrapper", None]
+    else:
+        with pytest.raises(QueryCanceledError):
+            await driver_query(_Conn(), driver, "SELECT 1")
 
 
 @pytest.mark.asyncio

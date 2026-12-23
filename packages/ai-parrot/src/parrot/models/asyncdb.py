@@ -17,6 +17,14 @@ def _new_row(cls: type, *args: Any, **kwargs: Any) -> Any:
     return instance
 
 
+def _copy_row(self: Any) -> Any:
+    """Shallow-copy a row, giving the copy its own original-value map."""
+    clone = type(self).__new__(type(self))
+    clone.__dict__.update(self.__dict__)
+    object.__setattr__(clone, "__values__", dict(self.__values__))
+    return clone
+
+
 def isolate_row_state(model_cls: _ModelT) -> _ModelT:
     """Give every instance of ``model_cls`` and its subclasses its own original-value map.
 
@@ -31,4 +39,5 @@ def isolate_row_state(model_cls: _ModelT) -> _ModelT:
         The same class.
     """
     model_cls.__new__ = staticmethod(_new_row)
+    model_cls.__copy__ = _copy_row
     return model_cls

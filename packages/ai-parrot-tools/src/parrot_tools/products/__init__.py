@@ -1,4 +1,3 @@
-from __future__ import annotations
 from typing import Optional, Dict, Union, List, Any, TYPE_CHECKING
 from datetime import datetime
 import json

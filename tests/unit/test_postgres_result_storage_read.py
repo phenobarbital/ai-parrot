@@ -10,9 +10,11 @@ def mock_asyncdb(monkeypatch):
     """Patch asyncdb.AsyncDB with a recording pg mock."""
     conn = MagicMock()
     conn.connection = AsyncMock(return_value=conn)
-    conn.execute = AsyncMock(return_value=None)
-    conn.fetch = AsyncMock(return_value=[])
-    conn.fetchrow = AsyncMock(return_value=None)
+    conn.get_connection = None  # not a pg wrapper: the adapters use conn.execute / conn.query
+    conn.execute = AsyncMock(return_value=(None, None))
+    conn.query = AsyncMock(return_value=([], None))
+    conn.fetch_all = AsyncMock(return_value=[])
+    conn.fetch_one = AsyncMock(return_value=None)
     conn.fetchval = AsyncMock(return_value=0)
     conn.close = AsyncMock(return_value=None)
     cls = MagicMock(return_value=conn)
@@ -29,7 +31,7 @@ class TestPostgresResultStorageRead:
         """list() builds correct WHERE clause from filters."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetch.return_value = []
+        mock_asyncdb.fetch_all.return_value = []
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         await backend.list(
@@ -37,7 +39,7 @@ class TestPostgresResultStorageRead:
             filters={"tenant": "acme", "user_id": "u1", "crew_name": "research"},
         )
 
-        query, *params = mock_asyncdb.fetch.await_args.args
+        query, *params = mock_asyncdb.fetch_all.await_args.args
         assert "COALESCE(tenant, 'global') = $1" in query
         assert "user_id = $2" in query
         assert "crew_name = $3" in query
@@ -48,12 +50,12 @@ class TestPostgresResultStorageRead:
         """list() respects limit and offset."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetch.return_value = []
+        mock_asyncdb.fetch_all.return_value = []
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         await backend.list("crew_executions", limit=5, offset=10)
 
-        query, *params = mock_asyncdb.fetch.await_args.args
+        query, *params = mock_asyncdb.fetch_all.await_args.args
         assert "LIMIT $1 OFFSET $2" in query
         assert params == [5, 10]
 
@@ -62,7 +64,7 @@ class TestPostgresResultStorageRead:
         """list() returns empty list when no matches."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetch.return_value = []
+        mock_asyncdb.fetch_all.return_value = []
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         result = await backend.list("crew_executions")
@@ -74,7 +76,7 @@ class TestPostgresResultStorageRead:
         """list() parses the payload jsonb column into a dict."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetch.return_value = [
+        mock_asyncdb.fetch_all.return_value = [
             {
                 "id": "abc-123",
                 "crew_name": "research",
@@ -99,7 +101,7 @@ class TestPostgresResultStorageRead:
         """get() returns record matching UUID."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetchrow.return_value = {
+        mock_asyncdb.fetch_one.return_value = {
             "id": "abc-123",
             "crew_name": "research",
             "method": "run_flow",
@@ -110,7 +112,7 @@ class TestPostgresResultStorageRead:
         result = await backend.get("crew_executions", "abc-123")
 
         assert result["id"] == "abc-123"
-        query, record_id = mock_asyncdb.fetchrow.await_args.args
+        query, record_id = mock_asyncdb.fetch_one.await_args.args
         assert "WHERE id = $1" in query
         assert record_id == "abc-123"
 
@@ -119,7 +121,7 @@ class TestPostgresResultStorageRead:
         """get() returns None when UUID not found."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetchrow.return_value = None
+        mock_asyncdb.fetch_one.return_value = None
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         result = await backend.get("crew_executions", "missing-id")
@@ -131,7 +133,7 @@ class TestPostgresResultStorageRead:
         """delete() removes record and returns True."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.execute.return_value = "DELETE 1"
+        mock_asyncdb.execute.return_value = ("DELETE 1", None)
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         result = await backend.delete("crew_executions", "abc-123")
@@ -143,7 +145,7 @@ class TestPostgresResultStorageRead:
         """delete() returns False when UUID not found."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.execute.return_value = "DELETE 0"
+        mock_asyncdb.execute.return_value = ("DELETE 0", None)
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         result = await backend.delete("crew_executions", "missing-id")
@@ -170,12 +172,12 @@ class TestPostgresResultStorageRead:
         """Queries use COALESCE(tenant, 'global') for legacy rows."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetch.return_value = []
+        mock_asyncdb.fetch_all.return_value = []
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         await backend.list("crew_executions", filters={"tenant": "global"})
 
-        query, *_ = mock_asyncdb.fetch.await_args.args
+        query, *_ = mock_asyncdb.fetch_all.await_args.args
         assert "COALESCE(tenant, 'global')" in query
 
     @pytest.mark.asyncio
@@ -183,7 +185,7 @@ class TestPostgresResultStorageRead:
         """list() logs a warning and returns [] on backend failure."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetch.side_effect = RuntimeError("pg down")
+        mock_asyncdb.fetch_all.side_effect = RuntimeError("pg down")
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         result = await backend.list("crew_executions")
@@ -196,7 +198,7 @@ class TestPostgresResultStorageRead:
         """get() logs a warning and returns None on backend failure."""
         from parrot.bots.flows.core.storage.backends import PostgresResultStorage
 
-        mock_asyncdb.fetchrow.side_effect = RuntimeError("pg down")
+        mock_asyncdb.fetch_one.side_effect = RuntimeError("pg down")
         backend = PostgresResultStorage(dsn="postgres://x/y")
 
         result = await backend.get("crew_executions", "abc-123")

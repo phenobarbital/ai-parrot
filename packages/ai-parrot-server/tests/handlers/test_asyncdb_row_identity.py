@@ -1,5 +1,6 @@
 """Each asyncdb row keeps its own original values, so writes address their own primary key."""
 
+import copy
 import logging
 import uuid
 from typing import Any, Callable, NamedTuple
@@ -207,3 +208,21 @@ def test_legacy_bot_columns_still_fold() -> None:
     bot = BotModel(name="legacy", model_name="m-1")
 
     assert bot.model_config["model"] == "m-1"
+
+
+def test_shallow_copy_owns_its_original_values() -> None:
+    row = PromptLibrary(prompt_id=_uuid(1), title="t-1", query="q")
+
+    clone = copy.copy(row)
+    clone.__values__["prompt_id"] = _uuid(2)
+
+    assert clone.title == "t-1"
+    assert row.__values__["prompt_id"] == _uuid(1)
+
+
+def test_product_response_can_be_constructed() -> None:
+    response = products.ProductResponse(model="X1", output={"a": 1}, attributes={"k": "v"})
+
+    assert response.output == {"a": 1}
+    assert response.attributes == {"k": "v"}
+    assert products.ProductResponse().status == "success"

@@ -155,3 +155,27 @@ async def test_product_reads_preserve_success_empty_and_error_contracts(
     _install_database(monkeypatch, error_conn)
     with pytest.raises(RuntimeError, match="Database query failed: Error on Query: unreadable"):
         await list_tool._execute(program_slug="demo")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tool_cls,kwargs",
+    [(ProductInfoTool, {"model": "X1", "program_slug": "demo"}), (ProductListTool, {"program_slug": "demo"})],
+)
+async def test_public_execute_propagates_task_cancellation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tool_cls: type, kwargs: dict[str, str]
+) -> None:
+    _write_queries(tmp_path)
+    native = _NativeConnection(result=_BLOCK)
+    conn = _WrapperConnection(native)
+    _install_database(monkeypatch, conn)
+    tool = tool_cls()
+    tool.static_dir = tmp_path
+    task = asyncio.create_task(tool.execute(**kwargs))
+
+    await native.started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert conn.released is True
