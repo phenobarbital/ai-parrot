@@ -30,7 +30,8 @@
       "assigned_to": "codex-inline",
       "started_at": null,
       "completed_at": "2026-12-23T01:15:12+00:00",
-      "file": "sdd/briefs/worker-startup-gate/tasks/HOTFIX-77608d953504-1-align-startup-reads.md"
+      "file": "sdd/briefs/worker-startup-gate/tasks/HOTFIX-77608d953504-1-align-startup-reads.md",
+      "verification": "verified"
     }
   ]
 }
