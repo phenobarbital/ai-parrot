@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -276,4 +276,9 @@ def test_repeat_config_modes() -> None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `core/repeat.py` (`RepeatConfig`, `RepeatNotSupportedError`), `FormField.repeat` with its validator, both names exported.
+
+- Validation: `test_repeat.py` + `test_formfield_relation.py` 23 passed. Lint pass (black) clean; the first attempt was skipped (`black executable not found`) and rerun through a `python -m black` wrapper.
+- Seen failing: the module did not exist before this task; each refusal case matches its own message.
+- Reuse: R7 — `ARRAY` + `item_template` and `max_items` reused; `walk_fields` used for the nested-ARRAY check; no existing model describes a repetition.
+- Deviations: none.
