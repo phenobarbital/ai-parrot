@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1083",
+  "feature_slug": "nav-11019-loop-question",
+  "started_at": "2026-12-22T22:23:00Z",
+  "updated_at": "2026-12-23T02:50:00Z",
+  "source": {
+    "kind": "jira",
+    "jira_key": "NAV-11019",
+    "jira_url": "https://trocglobal.atlassian.net/browse/NAV-11019",
+    "raw_path": "sdd/state/FEAT-1083/source.md",
+    "fetched_at": "2026-12-22T22:23:08Z",
+    "summary_oneline": "FieldSync Forms: New \"Loop\" question type (repeatable question groups)"
+  },
+  "mode": "auto",
+  "detected_mode": "enrichment",
+  "phase": "proposal_drafted",
+  "phases": {
+    "source": {
+      "status": "completed"
+    },
+    "plan": {
+      "status": "completed",
+      "queries_total": 11,
+      "approved_by_user": false,
+      "edited_by_user": false,
+      "plan_path": "sdd/state/FEAT-1083/research_plan.json"
+    },
+    "research": {
+      "status": "completed",
+      "queries_executed": 11,
+      "queries_skipped": 0,
+      "truncated": false,
+      "truncation_reason": null,
+      "parallel": {
+        "enabled": false,
+        "fallback_reason": "--no-parallel"
+      },
+      "note": "consumed.* was not measured: the research started in conversation before this command ran. The zeros mean unknown, not zero use."
+    },
+    "synthesis": {
+      "status": "completed"
+    }
+  },
+  "budget": {
+    "profile": "default",
+    "max_files_read": 40,
+    "max_grep_calls": 25,
+    "max_git_calls": 10,
+    "max_depth": 2,
+    "max_wall_seconds": 300
+  },
+  "consumed": {
+    "files_read": 0,
+    "grep_calls": 0,
+    "git_calls": 0,
+    "wall_seconds": 0
+  }
+}

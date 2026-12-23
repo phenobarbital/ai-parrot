@@ -1,0 +1,588 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1083",
+  "mode": "enrichment",
+  "summary_oneline": "A Loop is an ARRAY of GROUP entries that needs row-aware validation, rules, storage and export.",
+  "localization": [
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/schema.py",
+      "symbol": "FormField",
+      "lines": "95-172",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/schema.py",
+      "symbol": "walk_fields",
+      "lines": "305-335",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/schema.py",
+      "symbol": "_validate_unique_identity",
+      "lines": "556",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/constraints.py",
+      "symbol": "DependencyRule",
+      "lines": "216-241",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/constraints.py",
+      "symbol": "FieldConstraints",
+      "lines": "51-52",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/services/validators.py",
+      "symbol": "FormValidator.validate",
+      "lines": "275",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/services/validators.py",
+      "symbol": "_coerce_value",
+      "lines": "1089-1092",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/services/validators.py",
+      "symbol": "_collect_nested_fields",
+      "lines": "1703-1728",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/services/validators.py",
+      "symbol": "ValidationResult",
+      "lines": "211-231",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/services/rule_evaluator.py",
+      "symbol": "RuleEvaluator.resolve",
+      "lines": "617-637",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/resolution.py",
+      "symbol": "resolve_rule_references",
+      "lines": "28",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/domain/condition-engine.ts",
+      "symbol": "evaluateCondition",
+      "lines": "303",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/domain/calc-engine.ts",
+      "symbol": "flatten",
+      "lines": "27-42",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/constraints.py",
+      "symbol": "DependencyRule effects",
+      "lines": "229-241",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/components/designer/FieldRowArrayTemplate.svelte",
+      "symbol": "FieldRowArrayTemplate",
+      "lines": "43-50",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/domain/designer/field-type-catalog.ts",
+      "symbol": "field type catalog",
+      "lines": "36, 164-167",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/fields/array-field.svelte",
+      "symbol": "addItem / removeItem",
+      "lines": "90-105, 121",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/fields/group-field.svelte",
+      "symbol": "handleChildChange",
+      "lines": "78-86",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/domain/validator.ts",
+      "symbol": "collectFieldErrors",
+      "lines": "313-345",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/components/form-builder.svelte",
+      "symbol": "handleSubmit",
+      "lines": "417, 462-489",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/execution/submission_records.py",
+      "symbol": "project_answers",
+      "lines": "131-215",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/execution/submission_records.py",
+      "symbol": "FormDataRow",
+      "lines": "50-67",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/execution/form_tables/submit_source.py",
+      "symbol": "answer_records",
+      "lines": "107-110",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/execution/form_tables/mapper.py",
+      "symbol": "_answer_rows",
+      "lines": "417-436",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/execution/form_tables/revisions.py",
+      "symbol": "NEW_COLUMNS",
+      "lines": "24, 316, 385",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/execution/form_tables/copy.py",
+      "symbol": "DATA_KEY",
+      "lines": "59",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/helpers/submission_reads.py",
+      "symbol": "answer_rows_sql",
+      "lines": "70",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/helpers/nextstop/answers.py",
+      "symbol": "answers join",
+      "lines": "90",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/reporting/services.py",
+      "symbol": "_export_csv_from",
+      "lines": "726-767",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/reporting/services.py",
+      "symbol": "_export_xlsx_from",
+      "lines": "807-845",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/reporting/field_map.py",
+      "symbol": "answer_text",
+      "lines": "135-160",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "repo": "navigator-svelte",
+      "path": "src/lib/formbuilder/domain/answer-labels.ts",
+      "symbol": "formatComposite",
+      "lines": "34-54",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/helpers/attachment_refs.py",
+      "symbol": "iter_attachment_envelopes",
+      "lines": "101",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/helpers/media_envelope.py",
+      "symbol": "carry_over_blob_refs",
+      "lines": "94-137, 140",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/helpers/attachment_refs.py",
+      "symbol": "attachment_url",
+      "lines": "42-46, 64",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/domains/execution/photo_identity.py",
+      "symbol": "resolve_occurrences",
+      "lines": "65, 221, 443",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "repo": "fieldsync",
+      "path": "fieldsync/helpers/forms/revision_lock.py",
+      "symbol": "revision lock",
+      "lines": "41",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/tools/services/networkninja.py",
+      "symbol": "_map_block_to_section",
+      "lines": "525-532, 922",
+      "evidence": [
+        "F010"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/core/schema.py",
+      "symbol": "FormType",
+      "lines": "50-65",
+      "evidence": [
+        "F010"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/renderers/html5.py",
+      "symbol": "ARRAY renderer",
+      "lines": "381",
+      "evidence": [
+        "F011"
+      ]
+    },
+    {
+      "repo": "ai-parrot",
+      "path": "packages/parrot-formdesigner/src/parrot_formdesigner/renderers/a2ui.py",
+      "symbol": "ARRAY lowering",
+      "lines": "238",
+      "evidence": [
+        "F011"
+      ]
+    }
+  ],
+  "scope": {
+    "new": [
+      {
+        "item": "`RepeatConfig` on `FormField` (formdesigner)",
+        "role": "typed and optional: `mode` = `button` or `number`, the driving integer question, and the entry name. A Loop is an ARRAY with this block and a GROUP `item_template`; the maximum is the existing `max_items`",
+        "if_not_built": "the server cannot know which question drives the loop, so it cannot reject 3 declared sales with 1 answered"
+      },
+      {
+        "item": "Row validation and row rules (formdesigner)",
+        "role": "coerce and validate every child in every entry, with errors addressed as `sales[0].item`. A condition looks first in its own entry, then in the rest of the form",
+        "if_not_built": "\"required in every repetition\" is not met, and invalid data is stored"
+      },
+      {
+        "item": "\"Loop\" in the designer palette and its settings (navigator-svelte)",
+        "role": "children editor inside the Loop, the two modes, entry name, maximum",
+        "if_not_built": "the form author cannot create one"
+      },
+      {
+        "item": "Loop screen for the rep (navigator-svelte)",
+        "role": "one numbered card per entry, Add response, Remove, and the \"Choose which to delete\" dialog",
+        "if_not_built": "the rep cannot fill it in"
+      },
+      {
+        "item": "`entry_number` on `form_data` and `form_data_revisions` (fieldsync)",
+        "role": "nullable; migration, provisioning and submit mapping",
+        "if_not_built": "repetitions stay inside one JSON value"
+      },
+      {
+        "item": "Loop sheet in the XLSX export (fieldsync)",
+        "role": "one row per entry with the submission columns repeated",
+        "if_not_built": "reports show JSON in a cell"
+      }
+    ]
+  },
+  "claims": [
+    {
+      "id": "C1",
+      "statement": "A Loop can be modelled as the existing ARRAY with a GROUP item_template; conditions cannot express it",
+      "evidence": [
+        "F002",
+        "F005"
+      ],
+      "confidence": "high",
+      "reasoning": "read of the model and its effects"
+    },
+    {
+      "id": "C2",
+      "statement": "The server accepts invalid rows today",
+      "evidence": [
+        "F003"
+      ],
+      "confidence": "high",
+      "reasoning": "reproduced on two versions"
+    },
+    {
+      "id": "C3",
+      "statement": "Conditions are not evaluated per row on either side",
+      "evidence": [
+        "F004"
+      ],
+      "confidence": "high",
+      "reasoning": "server read, web reproduced"
+    },
+    {
+      "id": "C4",
+      "statement": "form_data can hold one row per question and entry without changing its key",
+      "evidence": [
+        "F007"
+      ],
+      "confidence": "medium",
+      "reasoning": "true for the shape FieldSync creates; adopted tenants must be checked in the catalog"
+    },
+    {
+      "id": "C5",
+      "statement": "Exports need a new sheet; a loop would be JSON in one cell today",
+      "evidence": [
+        "F008"
+      ],
+      "confidence": "high",
+      "reasoning": "direct read"
+    },
+    {
+      "id": "C6",
+      "statement": "The web app needs row-scoped state, errors and rules",
+      "evidence": [
+        "F005",
+        "F006"
+      ],
+      "confidence": "high",
+      "reasoning": "three defects reproduced"
+    },
+    {
+      "id": "C7",
+      "statement": "Photos in a row are not counted, cannot be linked, and depend on photo_uuid to survive a revision",
+      "evidence": [
+        "F009"
+      ],
+      "confidence": "high",
+      "reasoning": "count and restoration reproduced; link format read"
+    },
+    {
+      "id": "C8",
+      "statement": "Survey blocks are imported as normal sections",
+      "evidence": [
+        "F010"
+      ],
+      "confidence": "high",
+      "reasoning": "direct read"
+    },
+    {
+      "id": "C9",
+      "statement": "An older formdesigner rejects a schema that carries the new key",
+      "evidence": [
+        "F002"
+      ],
+      "confidence": "high",
+      "reasoning": "FormField uses extra=\"forbid\""
+    }
+  ],
+  "overall_confidence": "medium",
+  "truncated": false,
+  "unknowns": [
+    {
+      "question": "CSV has no sheets: what does a CSV export contain for a form with a Loop?",
+      "owner": "Juan",
+      "resolves": [
+        "C5"
+      ],
+      "plausible_answers": [
+        "a) the main CSV as today plus a second CSV per Loop, in one ZIP (recommended)",
+        "b) XLSX only for Loops, the CSV keeps JSON in the cell"
+      ]
+    },
+    {
+      "question": "Do photo questions inside a Loop ship in the first version?",
+      "owner": "Juan",
+      "resolves": [
+        "C7"
+      ],
+      "plausible_answers": [
+        "a) yes, with the new photo link in scope (recommended: the ticket allows any child question)",
+        "b) the designer does not offer photo questions inside a Loop until a later version"
+      ]
+    },
+    {
+      "question": "Is RepeatConfig on FormField acceptable, or should the block live elsewhere?",
+      "owner": "formdesigner maintainer",
+      "resolves": [
+        "C9"
+      ],
+      "plausible_answers": [
+        "typed key on FormField",
+        "key in meta"
+      ]
+    }
+  ],
+  "resolved": [
+    {
+      "question": "Question type or new condition?",
+      "user_answer": "Neither a single question nor a condition: a container of questions that repeats.",
+      "resolves": [
+        "C1"
+      ]
+    },
+    {
+      "question": "The rep lowers the number and entries already have answers. Which are removed?",
+      "user_answer": "The rep chooses which entries to delete. Empty entries are removed without asking.",
+      "resolves": [
+        "C6"
+      ]
+    },
+    {
+      "question": "How are the answers stored in form_data?",
+      "user_answer": "One row per question and per repetition, with a new entry_number column. Normal questions leave it empty.",
+      "resolves": [
+        "C4"
+      ]
+    },
+    {
+      "question": "How does the report look?",
+      "user_answer": "Option A: one row per repetition, in its own sheet. The main sheet keeps one row per submission.",
+      "resolves": [
+        "C5"
+      ]
+    },
+    {
+      "question": "Import Network Ninja survey blocks?",
+      "user_answer": "Out of scope for now.",
+      "resolves": [
+        "C8"
+      ]
+    },
+    {
+      "question": "A Loop inside a Loop?",
+      "user_answer": "Not for now.",
+      "resolves": [
+        "C1"
+      ]
+    },
+    {
+      "question": "Two additions shown in the mock",
+      "user_answer": "Approved: a configurable maximum of entries, and Remove also lowers the number when the loop is driven by a number.",
+      "resolves": [
+        "C6"
+      ]
+    }
+  ],
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Behaviour agreed and scope bounded; the formdesigner contract comes first."
+  }
+}
