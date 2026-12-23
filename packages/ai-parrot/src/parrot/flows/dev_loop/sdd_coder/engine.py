@@ -47,7 +47,13 @@ if TYPE_CHECKING:
     from parrot.flows.dev_loop.sdd_coder.models import ExecutionPoolView
 
 from parrot import conf
-from parrot.knowledge.wiki.ledger.coder_feedback import CoderFeedback, CoderFeedbackReceipt, CoderFeedbackStore
+from parrot.knowledge.wiki.ledger.coder_feedback import (
+    CoderFeedback,
+    CoderFeedbackReceipt,
+    CoderFeedbackStore,
+    UtilityCandidate,
+    UtilityCandidateError,
+)
 from parrot.knowledge.wiki.ledger.coder_reviews import (
     CoderReview,
     CoderReviewMeasurement,
@@ -3661,6 +3667,55 @@ class SddCoderEngine:
             feedback = feedback.model_copy(update={"execution_id": execution_id})
         store = await asyncio.to_thread(CoderFeedbackStore.from_root, Path(ctx.worktree))
         return await store.record(feedback)
+
+    async def record_candidate(
+        self, feature: str, worktree: str, execution_id: str, action_id: str, action: str, origin: str
+    ) -> CoderFeedbackReceipt:
+        """Record one non-code utility candidate for the execution that owns this feature/worktree.
+
+        The stored feature is the one the execution is bound to, never the caller's spelling of it. An identical
+        retry returns the first receipt without a new ledger event, including after an engine restart once the
+        execution has been resumed.
+
+        Args:
+            feature: Feature selector, resolved against the worktree's per-spec indexes.
+            worktree: The feature worktree that the execution owns.
+            execution_id: The owning execution.
+            action_id: Worker-generated UUID identifying this action.
+            action: Lowercase action name; never a description.
+            origin: ``self`` or ``fallback``.
+
+        Returns:
+            The durable receipt of the first recording.
+
+        Raises:
+            CoderFailure with codes:
+                - execution_not_found / execution_scope_mismatch: foreign or unknown execution
+                - evidence_invalid: an argument fails the candidate schema
+                - observation_conflict: action_id already recorded with different content
+                - evidence_persistence_failed: the ledger could not be opened, read or appended
+        """
+        ctx = await self._resolve_feature(feature, worktree)
+        self._require_execution_owns(ctx, execution_id)
+        try:
+            candidate = UtilityCandidate(
+                feature=self._executions[execution_id].feature_id,
+                execution_id=execution_id,
+                action_id=action_id,
+                action=action,
+                origin=origin,
+            )
+        except PydanticValidationError as exc:
+            # Rejected values stay out of the error: a caller may have put free text in `action`.
+            errors = exc.errors(include_url=False, include_context=False, include_input=False)
+            raise CoderFailure("evidence_invalid", "candidate failed schema validation", errors=errors) from exc
+        try:
+            store = await asyncio.to_thread(CoderFeedbackStore.from_root, Path(ctx.worktree))
+            return await store.record_candidate(candidate)
+        except UtilityCandidateError as exc:
+            raise CoderFailure(exc.code, str(exc)) from exc
+        except (OSError, ValueError) as exc:
+            raise CoderFailure("evidence_persistence_failed", "utility candidate ledger is unavailable") from exc
 
     async def _feedback_for(self, ctx: _FeatureCtx, task: PlannedTask, backend: str, model: str) -> str:
         """Refresh preventive feedback before each dispatch, including retries."""
