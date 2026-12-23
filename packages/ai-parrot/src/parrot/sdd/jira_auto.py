@@ -15,7 +15,8 @@ from parrot.sdd.scripts.brief_meta import parse_brief
 
 _IDENTITY_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 _JIRA_KEY_RE = re.compile(r"[A-Z][A-Z0-9]+-\d+\Z")
-_SPEC_JIRA_RE = re.compile(r"^jira:\s*[\"']?([^\s\"']+)", re.MULTILINE)
+_SPEC_JIRA_RE = re.compile(r"^jira:[ \t]*[\"']?([^\s\"']+)", re.MULTILINE)
+_SPEC_JIRA_BODY_RE = re.compile(r"^\*\*Jira\*\*:[ \t]*\[?([A-Z][A-Z0-9]+-\d+)\b", re.MULTILINE)
 
 
 class JiraAutoConfigError(ValueError):
@@ -100,8 +101,14 @@ def _source_details(root: Path, source: Path, config: object) -> tuple[str, str,
         text = (root / source).read_text(encoding="utf-8")
         match = _SPEC_JIRA_RE.search(_frontmatter(text))
         adopted_key = match.group(1) if match else None
+        if adopted_key in ("null", "~"):
+            adopted_key = None
         if adopted_key and not _JIRA_KEY_RE.fullmatch(adopted_key):
             raise ValueError(f"invalid Jira key in {source}: {adopted_key!r}")
+        if adopted_key is None:
+            # Specs also record their ticket as a header line: **Jira**: KEY or [KEY](url).
+            body = _SPEC_JIRA_BODY_RE.search(text.split("\n## ", 1)[0])
+            adopted_key = body.group(1) if body else None
         return "spec", identity, adopted_key
 
     if not source.name.endswith(".brief.md"):

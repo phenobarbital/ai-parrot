@@ -155,6 +155,29 @@ def test_prepare_historical_and_adopted_sources(tmp_path: Path) -> None:
     assert json.loads(intent.read_text(encoding="utf-8"))["adopted_key"] == "NAV-42"
 
 
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("**Jira**: NAV-6239", "NAV-6239"),
+        ("**Jira**: [NAV-7712](https://jira.example.invalid/browse/NAV-7712)", "NAV-7712"),
+        ("**Jira**: TBD", None),
+        ("**Jira**: none", None),
+        ("## Notes\n**Jira**: NAV-1", None),
+    ],
+)
+def test_prepare_adopts_header_jira_line(tmp_path: Path, header: str, expected: str | None) -> None:
+    """A spec header Jira line is adopted; placeholders, later prose and an empty field are not."""
+    primary, worktree = _repo(tmp_path)
+    _configure(primary)
+    source = _spec(worktree, "header-line")
+    source.write_text(f"---\njira:\nbase_branch: dev\n---\n# Title\n\n{header}\n", encoding="utf-8")
+
+    intent = prepare(worktree, source, work_kind="feature")
+
+    assert intent is not None
+    assert json.loads(intent.read_text(encoding="utf-8")).get("adopted_key") == expected
+
+
 def test_prepare_rejects_renamed_and_recreated_historical_sources(tmp_path: Path) -> None:
     """A path rename or later recreation cannot turn an already published source into a new artifact."""
     primary, worktree = _repo(tmp_path)
