@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -144,4 +144,15 @@ Create the additive relation and a read-only structural check. Keep the existing
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6754
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: cf55b393244de78f72a549d021d5e5bd482b99fe
+- Closed at (UTC): 2026-12-23T00:40:05+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 175s · Tokens: 108556 total |
