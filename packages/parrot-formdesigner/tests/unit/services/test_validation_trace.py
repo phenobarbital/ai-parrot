@@ -14,6 +14,7 @@ from parrot_formdesigner.core.audit_trail import (
 )
 from parrot_formdesigner.core.constraints import FieldConstraints
 from parrot_formdesigner.core.options import FieldOption
+from parrot_formdesigner.core.repeat import RepeatConfig
 from parrot_formdesigner.core.schema import FormField, FormSchema, FormSection
 from parrot_formdesigner.core.types import FieldType
 from parrot_formdesigner.services.validation_trace import (
@@ -203,11 +204,55 @@ class TestFingerprint:
         changed.sections[0].fields[0].label = "Display name"
         assert schema_fingerprint(_form()) == schema_fingerprint(changed)
 
-    def test_excludes_array_item_template(self) -> None:
-        """Array item-template rules are excluded because the validator does not run them."""
+    def test_array_item_template_moves_the_hash(self) -> None:
+        """Entries are validated, so a change in their rules changes the fingerprint (FEAT-1083)."""
         changed = _form()
         changed.sections[0].fields[2].item_template.constraints.max_length = 999
-        assert schema_fingerprint(_form()) == schema_fingerprint(changed)
+        assert schema_fingerprint(_form()) != schema_fingerprint(changed)
+
+    def test_repeat_moves_the_hash(self) -> None:
+        """The ``repeat`` block decides how the entries are checked (FEAT-1083)."""
+
+        def loop_form(repeat: RepeatConfig) -> FormSchema:
+            template = FormField(
+                field_id="row",
+                field_type=FieldType.GROUP,
+                label="Row",
+                children=[FormField(field_id="item", field_type=FieldType.TEXT, label="Item")],
+            )
+            loop = FormField(
+                field_id="rows", field_type=FieldType.ARRAY, label="Rows", item_template=template, repeat=repeat
+            )
+            count = FormField(field_id="n", field_type=FieldType.INTEGER, label="N")
+            return FormSchema(form_id="l", title="L", sections=[FormSection(section_id="s", fields=[count, loop])])
+
+        button = loop_form(RepeatConfig())
+        number = button.model_copy(deep=True)
+        number.sections[0].fields[1].repeat = RepeatConfig(mode="number", count_field_id="n")
+        assert schema_fingerprint(button) != schema_fingerprint(number)
+
+    def test_form_without_array_keeps_its_fingerprint(self) -> None:
+        """Pinned before FEAT-1083: old audit rows must still match their forms."""
+        form = FormSchema(
+            form_id="pin",
+            title="Pin",
+            sections=[
+                FormSection(
+                    section_id="s",
+                    fields=[
+                        FormField(
+                            field_id="name",
+                            field_type=FieldType.TEXT,
+                            label="Name",
+                            required=True,
+                            constraints=FieldConstraints(max_length=20),
+                        ),
+                        FormField(field_id="n", field_type=FieldType.INTEGER, label="N"),
+                    ],
+                )
+            ],
+        )
+        assert schema_fingerprint(form) == "sha256:19ef4d1310035a3f619e9782aa8bda81528ada9068f4555899b74becc29771de"
 
     def test_callable_meta_is_stable(self) -> None:
         """Callable metadata uses an address-free stable identity."""
