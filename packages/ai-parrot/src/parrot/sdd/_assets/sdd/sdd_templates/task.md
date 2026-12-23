@@ -40,6 +40,12 @@
 | `tests/unit/test_new_file.py` | CREATE | Unit tests |
 | `parrot/path/to/existing.py` | MODIFY | Add import / register component |
 
+> **Numbered migrations**: a `CREATE` path may carry one literal `<NNN>` in its **file name**
+> (e.g. `migrations/<NNN>_add_users.sql`), matching ASCII digits (`[0-9]+`). The rest of the path stays exact: no globs
+> (`*`, `?`, `[]`, `{}`), no `<NNN>` in a directory, no second `<NNN>`, never on `MODIFY`. Each placeholder covers at
+> most one changed file, exact declarations win, and protected paths (`sdd/tasks/`, `sdd/ledger/`, `.claude/` agent
+> config) stay refused. Serialize tasks that declare `<NNN>` in the same directory (`depends_on` or `parallel: false`).
+
 ---
 
 ## Codebase Contract (Anti-Hallucination)

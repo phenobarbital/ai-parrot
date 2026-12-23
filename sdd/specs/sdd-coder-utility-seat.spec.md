@@ -13,7 +13,7 @@ docs:
 **Feature ID**: FEAT-1048
 **Date**: 2026-12-19
 **Author**: Jesus Lara (with Codex)
-**Status**: draft
+**Status**: approved
 **Target version**: next release after 3.0.2 (unassigned)
 
 ## 1. Motivation & Business Requirements
@@ -37,13 +37,13 @@ The worker spends Sonnet tokens reading verbose logs and drafting routine text. 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:058f24bc81da8a2d9fdec605ebddd0f2a11892edf4a35337dd5dfbeb4f390c8a evaluation_digest=sha256:99012e9f844427f3cd893c104bee4b0272c90e58e2d2678664d7dca1e7a96ac9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:992d2db9262ef81a754255f793ce7dc4b94681553da98a6e5a532cebef70dc0b evaluation_digest=sha256:8ca03743994ac06f873db26e121559a0e75a5a44afb79dc5d105328d09bc81c9 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
 ### Overview
 
-Phase 1 starts with recording alone. Establish a worker baseline, then release one closed operation, `condense_validation_log`, after the bounds in §8 are set. Phase 2 reviews the frequency report and token audit for two or three real features. Only recurring actions with measured savings qualify for separate specifications. Keep merge, retries, validation verdicts and closeout with the worker and engine.
+Phase 1 starts with recording alone. Establish a worker baseline, then release one closed operation, `condense_validation_log`, within the §8 bounds. Phase 2 reviews the frequency report and token audit for two or three real features. Only recurring actions with measured savings qualify for separate specifications. Keep merge, retries, validation verdicts and closeout with the worker and engine.
 
 ### Component Diagram
 
@@ -56,7 +56,7 @@ Phase 1 starts with recording alone. Establish a worker baseline, then release o
 | Component | Contract |
 |---|---|
 | Worker | Record each self-performed non-code action, including local recovery. Keep the original validation result authoritative |
-| SddCoderToolkit | Strict typed arguments and CoderResult envelope. No caller-supplied prompt, model, tools or paths to read |
+| SddCoderToolkit | Strict typed arguments and CoderResult envelope. No caller-supplied prompt, model, tools, paths or log text. Condensation takes the `bg_handle` of a finished `coder_run_validation` and the engine reads its registered log |
 | CoderFeedbackStore | Distinct insight categories on its existing log. No changes to defect feedback or correction denominators |
 | FEAT-1047 | Consume exact cheap identities, ignoring native seats including Haiku. No effect on routing classification |
 | Token audit | Compare worker Sonnet input, output and cache usage by feature on comparable runs. Track delegation overhead separately |
@@ -75,8 +75,8 @@ Two new tools below. Add `utility_candidates` (action, self count, fallback coun
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1 candidates | R7 | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py:84`, §6 gap `UtilityCandidate` (rg UtilityCandidate) | AC1–2 | typed events, tool, replay, worker instructions | 110 |
-| M2 condensation | R7 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:238`, §6 gap `coder_condense_validation` (rg coder_condense_validation) | AC3–6 | bounded operation, reporting and worker rules | 155 |
+| M1 candidates | R7 | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py:84`. Nothing covers it: Does NOT Exist `UtilityCandidate` (query: `rg UtilityCandidate packages/ai-parrot/src/parrot/flows/dev_loop packages/ai-parrot/src/parrot/knowledge/wiki/ledger` → 0 matches) | AC1–2 | typed events, tool, replay, worker instructions | 110 |
+| M2 condensation | R7 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:238`. Nothing covers it: Does NOT Exist `coder_condense_validation` (query: `rg coder_condense_validation packages/ai-parrot/src/parrot/flows/dev_loop packages/ai-parrot/src/parrot/knowledge/wiki/ledger` → 0 matches) | AC3–6 | bounded operation, reporting and worker rules | 155 |
 
 Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 2 · deferred 2 · est. new LOC 265
 
@@ -85,7 +85,7 @@ Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 | Module | Eligible? | Decided patterns / exact contracts | Why not (if no) |
 |---|---|---|---|
 | M1 | yes | §2 fields, §6 event and toolkit patterns, signatures and failures below | — |
-| M2 | no | One bounded text call and fallback | Owner limits pending, cost and provider controls require verification |
+| M2 | no | One bounded text call and fallback | Cost and provider controls require verification |
 
 ### Module 1: Candidate recording and reporting
 
@@ -144,16 +144,16 @@ async def record_utility_call(self, call: UtilityCall) -> CoderFeedbackReceipt:
 
 # verified: packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:84
 async def coder_condense_validation(self, feature: str, worktree: str, execution_id: str,
-                                    action_id: str, log_text: str) -> CoderResult:
-    """Validate scope and redacted text before one deadline-bound call. Return checked text or fallback."""
+                                    action_id: str, bg_handle: str) -> CoderResult:
+    """Resolve the owned handle, bound and redact its log, then make one deadline-bound call. Return checked text or fallback."""
 ```
 
-1. Validate scope as M1. Add strict CoderPlanArgs derivative and reject blank, unsafe or over-limit text before provider access. Count Unicode characters before trimming. Require worker redaction before transport and server screening before forwarding. Treat logs as untrusted data. No file reads, credentials, command execution or user-defined instructions.
+1. Validate scope as M1. Add strict CoderPlanArgs derivative and resolve `bg_handle` through the background registry with the ownership checks of `bg_status`. Accept only a finished `coder_run_validation` record and read only its registered, confined log, off the event loop. Never accept a path or log text from the caller. Bound the read itself so an oversized file is never loaded whole. Count Unicode characters of the decoded log before trimming or redaction: the input must hold 8,000 to 64,000 characters inclusive. Reject outside that range without truncating. Reject blank or unsafe text before provider access. The engine redacts with `redact_text` and screens before forwarding, so the worker neither reads nor resends the log. Treat logs as untrusted data. No other file reads, credentials, command execution or user-defined instructions.
 2. Select the first free healthy MCP cheap identity in roster order with an exact client mapping. Skip unavailable, suspended, native and substituted identities. No waiting or spending on probes. Use nonblocking pool admission and release in cleanup without creating a coder delivery.
 3. Before any paid invocation, require a trusted feature budget from measured worker-only baseline savings that covers worst-case input, output, worker overhead and full local fallback. Debit reserved exposure atomically across concurrent calls. Never use a caller estimate. If the bound, pricing, spend or remaining allowance is unknown, return `budget_unverified`. Start with recording alone. A paid retry after a failed call cannot be assumed cost-neutral.
-4. Serialize identical requests by action ID. Mark started durably before invoking, using a distinct started subject. A replay or interrupted start cannot spend again. Invoke the mapped AbstractClient once with fixed system instructions, explicit model, `history=None`, `use_tools=False`, temperature zero, finite token cap and 30-second deadline. Disable backend retries and model fallback or skip unsupported clients. On cancellation finalize metadata where possible, release and propagate cancellation.
-5. Require nonempty shorter plain text within the owner limit, with exactly one nonempty `Result`, `Failures` and `Evidence` section in order. Require referenced test IDs and counts to occur in the input. Reject instructions, unsafe content or contradictions with known exit status. Keep the original log and exit status available. Never parse generated text as evidence or control flow.
-6. Return `status=ok` with `data={outcome: ok, text: …}` or `data={outcome: fallback, reason: …}`. Reasons include `unavailable`, `budget_unverified`, `timeout`, `provider_error`, `invalid_output` and `already_started`. Persist terminal metadata for scoped operations including preflight skips. Schema and ownership failures use the error envelope. Do not write untrusted scope. If persistence fails, surface the error and do the work locally.
+4. Serialize identical requests by action ID. Mark started durably before invoking, using a distinct started subject. A replay or interrupted start cannot spend again. Invoke the mapped AbstractClient once with fixed system instructions, explicit model, `history=None`, `use_tools=False`, temperature zero, `max_tokens=1500` and 30-second deadline. Disable backend retries and model fallback or skip unsupported clients. On cancellation finalize metadata where possible, release and propagate cancellation.
+5. Require nonempty plain text of at most 4,000 Unicode characters, with exactly one nonempty `Result`, `Failures` and `Evidence` section in order. Require referenced test IDs and counts to occur in the input. Reject instructions, unsafe content or contradictions with known exit status. Keep the original log and exit status available. Never parse generated text as evidence or control flow.
+6. Return `status=ok` with `data={outcome: ok, text: …}` or `data={outcome: fallback, reason: …}`. Reasons include `log_unavailable` (validation unfinished or no registered log), `log_too_small`, `log_too_large`, `unsafe_input`, `unavailable`, `budget_unverified`, `timeout`, `provider_error`, `invalid_output` and `already_started`. Persist terminal metadata for scoped operations including preflight skips. Schema and ownership failures use the error envelope, with the existing `background_not_found` and `background_scope_mismatch` codes for handles. Do not write untrusted scope. If persistence fails, surface the error and do the work locally.
 7. Update worker allowlists, local and packaged prompts. On fallback or tool error, do the work locally once and record a fallback candidate using the same action ID. When MCP is absent, continue locally and disclose the measurement gap. No recursive recording or free prompts. Successful text helps readers only.
 
 ## 4. Test Specification
@@ -163,7 +163,7 @@ async def coder_condense_validation(self, feature: str, worktree: str, execution
 | Test | Module | Description |
 |---|---|---|
 | Candidate replay | M1 | Reject extras, invalid UUIDs and action names, deduplicate identical records, surface conflicts and corrupt rows, verify sorting and review isolation |
-| Bounded call | M2 | Exact limits and one over, blank, injected instructions, missing sections, fabricated IDs, timeout, cancellation, provider errors, unknown costs and zero available seats |
+| Bounded call | M2 | Input at 8,000 and 64,000 characters and one outside each, output at 4,000 and one over, multibyte text, unfinished, unknown and foreign handles, engine redaction, blank, injected instructions, missing sections, fabricated IDs, timeout, cancellation, provider errors, unknown costs and zero available seats |
 
 ### Integration Tests
 
@@ -178,6 +178,7 @@ async def coder_condense_validation(self, feature: str, worktree: str, execution
 tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_feedback.py
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_toolkit.py
+markers: none
 
 ### Test Data / Fixtures
 
@@ -187,7 +188,7 @@ Use temporary ledger roots, deterministic UUIDs, fake client responses and sanit
 
 - [ ] AC1. Candidate-only rollout records non-code actions before model calls. Counts remain distinct from defect records.
 - [ ] AC2. The feedback report shows stable frequencies and feature coverage with replay protection.
-- [ ] AC3. Only a configured MCP cheap identity can receive bounded sanitized logs. Invalid scope or oversized input causes zero calls.
+- [ ] AC3. Only a configured MCP cheap identity can receive bounded logs redacted by the engine and resolved from an owned `bg_handle`. Invalid scope or handle, or input outside 8,000–64,000 characters, causes zero calls.
 - [ ] AC4. One attempt maximum, checked text only. Failures produce local work and a recorded candidate. No utility decision can change merge, retry or close.
 - [ ] AC5. Each scoped operation reports model, outcome and known usage. Compare per-feature worker Sonnet tokens and combined costs against the local baseline. Block unbudgeted spend.
 - [ ] AC6. Worker instructions and packaged variants agree. Only condensation ships until evidence from two or three features is reviewed.
@@ -209,6 +210,8 @@ Use temporary ledger roots, deterministic UUIDs, fake client responses and sanit
 | Ledger | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/events.py:89` permits category strings. `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py:146` filters by category |
 | Toolkit | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/models.py:803` defines ok/error envelope and line 863 validates absolute worktree and UUID. `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:100` registers feedback arguments |
 | Client | `packages/ai-parrot/src/parrot/clients/factory.py:257` creates AbstractClient. `packages/ai-parrot/src/parrot/clients/base.py:2249` accepts model, max_tokens, history and use_tools. Follow only the single ask shape at `packages/ai-parrot-tools/src/parrot_tools/tool_optimizations/writer.py:397` |
+| Validation log | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:727` returns the handle. `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/engine.py:1404` checks handle ownership. `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/background.py:309` exposes at most a 4,096-byte tail, so M2 adds a bounded full read of the registered log, confined by line 468 and capped on disk at 1 MiB by line 98 |
+| Redaction | `packages/ai-parrot/src/parrot/security/redaction.py:49` has `redact_text(text: str) -> str` |
 | Baseline | `scripts/sdd/token_audit.py:141` parses transcripts, line 239 captures model. Exclude coder subagents from worker totals |
 
 ### Does NOT Exist (Anti-Hallucination)
@@ -259,7 +262,7 @@ No exclusive resources.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:058f24bc81da8a2d9fdec605ebddd0f2a11892edf4a35337dd5dfbeb4f390c8a evaluation_digest=sha256:99012e9f844427f3cd893c104bee4b0272c90e58e2d2678664d7dca1e7a96ac9 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:992d2db9262ef81a754255f793ce7dc4b94681553da98a6e5a532cebef70dc0b evaluation_digest=sha256:8ca03743994ac06f873db26e121559a0e75a5a44afb79dc5d105328d09bc81c9 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -315,10 +318,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-coder-utility-seat.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:99012e9f844427f3cd893c104bee4b0272c90e58e2d2678664d7dca1e7a96ac9",
+  "evaluation_digest": "sha256:8ca03743994ac06f873db26e121559a0e75a5a44afb79dc5d105328d09bc81c9",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:058f24bc81da8a2d9fdec605ebddd0f2a11892edf4a35337dd5dfbeb4f390c8a",
+  "input_digest": "sha256:992d2db9262ef81a754255f793ce7dc4b94681553da98a6e5a532cebef70dc0b",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -361,7 +364,8 @@ Shared decisions from the brainstorm. Routing belongs to FEAT-1047 and utility o
 - [x] Record type for utility candidates — *Owner: Jesus Lara*: its own record type on the same ledger store and report.
 - [x] Initial closed operation list — *Owner: Jesus Lara*: not decided up front; ship candidate recording plus "condense a validation log", choose the rest from recorded evidence.
 - [x] How native seats write telemetry rows — *Owner: spec author*. FEAT-1047 uses verified terminal observations and merge reconciliation keyed by attempt UID.
-- [ ] Size bounds (input and output) for utility operations — *Owner: Jesus Lara*. Applies only to FEAT-1048.
+- [x] Size bounds (input and output) for utility operations — *Owner: Jesus Lara*: input 8,000 to 64,000 Unicode characters, rejected outside that range and never truncated. Output at most 4,000 characters with `max_tokens=1500`. Basis: 2,876 local pytest logs measured on 2026-12-23, where 64,000 covers 97% of all logs and 89% of the 786 with failures or errors, and 77% hold at most 8,000. The output bound is an estimate to revisit with recorded evidence. Applies only to FEAT-1048.
+- [x] How the log reaches the operation — *Owner: Jesus Lara*: by `bg_handle`, not `log_text`. Passing text would make the worker read the log and emit it again as output tokens, which defeats the saving. Logs not produced by `coder_run_validation` are out of scope.
 
 ## 9. Design Research Cross-Check
 

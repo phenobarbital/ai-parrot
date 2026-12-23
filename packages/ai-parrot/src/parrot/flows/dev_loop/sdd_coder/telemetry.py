@@ -174,6 +174,38 @@ def read_attempt_usage(root: str | Path, feature_id: str, attempt_uid: str) -> A
     return match
 
 
+def resolve_main_checkout(worktree_base_path: str) -> Path:
+    """Return the main checkout root, also when the caller sits inside a linked worktree.
+
+    Git is asked from *worktree_base_path* first, NOT only from the process cwd: importing
+    navconfig does `os.chdir(BASE_DIR)`, so an MCP server launched from another repo's venv
+    (querysource served by ai-parrot's `parrot`) has its cwd moved to the venv's project and
+    would resolve that repo's files under the wrong checkout -- where FEAT ids collide.
+
+    Raises:
+        ValueError: neither anchor is inside a git checkout.
+    """
+    anchor = Path(worktree_base_path)
+    while not anchor.exists() and anchor != anchor.parent:
+        anchor = anchor.parent
+    errors: List[str] = []
+    for cwd in (str(anchor), None):
+        try:
+            res = subprocess.run(
+                ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                capture_output=True,
+                text=True,
+                check=True,
+                cwd=cwd,
+            )
+        except Exception as e:  # noqa: BLE001 - try the next anchor, report all at the end
+            errors.append(f"{cwd or os.getcwd()}: {e}")
+            continue
+        # git_common_dir is usually /path/to/main/.git; its parent is the main checkout root.
+        return Path(res.stdout.strip()).resolve().parent
+    raise ValueError(f"Failed to resolve main checkout via git: {'; '.join(errors)}")
+
+
 def resolve_durable_root(configured: Optional[str], *, worktree_base_path: str) -> Path:
     """Resolve and validate the telemetry root, or raise ValueError.
 
@@ -190,34 +222,7 @@ def resolve_durable_root(configured: Optional[str], *, worktree_base_path: str) 
             raise ValueError(f"Configured telemetry path must be absolute: {configured!r}")
         resolved = path.resolve()
     else:
-        # Ask git from *worktree_base_path* first, NOT only the process cwd: importing
-        # navconfig does `os.chdir(BASE_DIR)`, so an MCP server launched from another
-        # repo's venv (querysource served by ai-parrot's `parrot`) has its cwd moved to
-        # the venv's project and would file that repo's telemetry under the wrong
-        # checkout — where FEAT ids collide. The process cwd stays as the fallback.
-        anchor = Path(worktree_base_path)
-        while not anchor.exists() and anchor != anchor.parent:
-            anchor = anchor.parent
-        errors: List[str] = []
-        resolved = None
-        for cwd in (str(anchor), None):
-            try:
-                res = subprocess.run(
-                    ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                    cwd=cwd,
-                )
-            except Exception as e:  # noqa: BLE001 - try the next anchor, report all at the end
-                errors.append(f"{cwd or os.getcwd()}: {e}")
-                continue
-            # git_common_dir is usually /path/to/main/.git; its parent is the main checkout root.
-            main_checkout = Path(res.stdout.strip()).resolve().parent
-            resolved = (main_checkout / "artifacts" / "logs" / "sdd-coder-usage").resolve()
-            break
-        if resolved is None:
-            raise ValueError(f"Failed to resolve main checkout via git: {'; '.join(errors)}")
+        resolved = (resolve_main_checkout(worktree_base_path) / "artifacts" / "logs" / "sdd-coder-usage").resolve()
 
     wt_base = Path(worktree_base_path).resolve()
     # Reject when the resolved path == worktree_base_path or is under it

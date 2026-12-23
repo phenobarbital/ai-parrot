@@ -393,6 +393,11 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "check": ("techwiki_check", (), "Report a spec's declared documentation pages (never blocking)."),
         "sidebar": ("techwiki_bundle", ("--sidebar-only",), "Render Home.md and _Sidebar.md only."),
     },
+    "jira": {
+        "prepare": ("jira_auto", ("prepare",), "Write the Jira publication intent of a new spec or brief."),
+        "dispatch": ("jira_auto", ("dispatch",), "Publish or retry the pending Jira intents of a pushed ref."),
+        "reconcile": ("jira_auto", ("reconcile",), "Settle one uncertain Jira claim after checking Jira."),
+    },
     "procedure": {
         v: ("procedure", (v,), f"Procedure graph: {v}") for v in ("build", "list", "show", "next", "check", "brief")
     },

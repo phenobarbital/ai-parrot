@@ -178,6 +178,13 @@ class RosterSeat(BaseModel):
 
     `backend` is required for `kind == "mcp"` and must be omitted for
     `kind == "native"` (the Haiku seat, a native Claude Code sub-agent).
+
+    `weight` is the seat's relative share of admitted attempts inside its
+    reservation ring (strong or standard): with weights 3 and 1 and both seats
+    healthy and free, the first takes three attempts for each one of the second.
+    A `weight` of 0 makes the seat a last resort, used only when no healthy
+    eligible seat of positive weight remains. A busy positive seat does remain:
+    the work waits or is deferred instead of spilling onto a zero-weight seat.
     """
 
     label: str = Field(..., min_length=1, max_length=32)
@@ -186,6 +193,7 @@ class RosterSeat(BaseModel):
     model: str = ""
     fallback_model: str = ""
     effort: Optional[SeatEffort] = None
+    weight: int = Field(1, ge=0, strict=True)
 
     @model_validator(mode="after")
     def _backend_required_for_mcp(self) -> "RosterSeat":
@@ -391,6 +399,8 @@ class SeatProbeResult(BaseModel):
     probe_observed_at: str = ""
     probe_duration_s: float = 0.0
     probe_exception_class: str = ""
+    weight: int = 1
+    """The seat's effective scheduling weight (`RosterSeat.weight`)."""
 
 
 class PlannedTask(BaseModel):
@@ -744,6 +754,8 @@ class PoolSeatView(BaseModel):
     """FEAT-599: task id (or probe uid) whose attempt caused the suspension; empty when unattributed."""
     source_execution_id: str = ""
     """FEAT-599: execution that recorded the suspension."""
+    weight: int = 1
+    """The seat's effective scheduling weight (`RosterSeat.weight`)."""
 
 
 class ExecutionPoolView(BaseModel):
@@ -796,6 +808,8 @@ class ExecutionSnapshot(BaseModel):
     roster_fingerprint: str = Field(..., min_length=1)
     rotation_anchors: List[str] = Field(default_factory=list)
     """Seat preceding the next turn in each nonempty reservation ring."""
+    rotation_phase: Optional[Dict[str, int]] = None
+    """label -> turns consumed in its ring's current weighted cycle; ``None`` in label-only snapshots."""
     admitted_attempts: Dict[str, str] = Field(default_factory=dict)
     """attempt_uid -> task_id."""
     native_reservations: Dict[str, str] = Field(default_factory=dict)
@@ -949,6 +963,33 @@ class CoderResolveRecoveryArgs(CoderPrepareNativeArgs):
 
     attempt_uid: str = Field(..., pattern=ATTEMPT_UID_PATTERN)
     resolution: RecoveryResolution
+
+
+class CoderRecordCandidateArgs(CoderPlanArgs):
+    """Record a scoped local worker action."""
+
+    action_id: str
+    action: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    origin: Literal["self", "fallback"]
+
+    @field_validator("action_id")
+    @classmethod
+    def _action_uuid(cls, value: str) -> str:
+        """Normalize the action identifier for replay."""
+        return str(UUID(value))
+
+
+class CoderCondenseValidationArgs(CoderPlanArgs):
+    """Request condensation for a registered validation handle."""
+
+    action_id: str
+    bg_handle: str = Field(min_length=1)
+
+    @field_validator("action_id")
+    @classmethod
+    def _action_uuid(cls, value: str) -> str:
+        """Normalize the action identifier for replay."""
+        return str(UUID(value))
 
 
 class CoderRecordFeedbackArgs(CoderPlanArgs):

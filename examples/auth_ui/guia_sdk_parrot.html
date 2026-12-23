@@ -72,6 +72,7 @@ dl{ margin:14px 0 0; } dt{ margin-top:13px; } dd{ margin:3px 0 0; font-size:16px
 ol.chk{ margin:24px 0 0; padding:0; list-style:none; } ol.chk li{ background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-top:12px; } ol.chk p{ font-size:16px; color:var(--soft); margin-top:5px; }
 .note{ margin-top:22px; padding:16px 18px; background:var(--warn-bg); border-radius:10px; color:#4b2b00; } .note p{ max-width:none; }
 footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
+.u-cfg{ overflow-wrap:anywhere; } .prompt pre{ max-height:460px; overflow-y:auto; white-space:pre-wrap; overflow-wrap:anywhere; } #outKpi b{ color:#74dbb3; } .after{ margin-top:22px; } .after + p{ margin-top:6px; }
 @media (max-width:820px){ .map,.shots,.fields,.two{ grid-template-columns:minmax(0,1fr); } .wires{ padding:16px 0; } .wire::before,.wire::after{ display:none; } .step{ grid-template-columns:minmax(0,1fr); gap:4px; } .step h3{ padding-top:4px; } .tool{ padding:18px; } }
 @media print{ header{ background:#fff; color:#000; } header p{ color:#333; } button{ display:none !important; } pre{ white-space:pre-wrap; } }
 </style>
@@ -113,12 +114,15 @@ footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
     <div class="fields">
       <div><label for="base">URL base del servidor<small>La dirección del servidor AI-Parrot</small></label><input id="base" type="text" inputmode="url" spellcheck="false" autocomplete="off" value="https://parrot.tu-empresa.com" aria-describedby="baseMsg"><div class="msg" id="baseMsg" role="status"></div></div>
       <div><label for="agent">Nombre del agente<small>Tal como está registrado en el servidor</small></label><input id="agent" type="text" maxlength="200" spellcheck="false" autocomplete="off" value="mi_agente" aria-describedby="agentMsg"><div class="msg" id="agentMsg" role="status"></div></div>
+      <div><label for="data">URL base de los datos (opcional)<small>Solo si las consultas están en otro servidor, como la API de Navigator</small></label><input id="data" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="La misma que la URL base" aria-describedby="dataMsg"><div class="msg" id="dataMsg" role="status"></div></div>
+      <div><label for="agentBase">URL base del agente (opcional)<small>Solo si el agente está en otro servidor</small></label><input id="agentBase" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="La misma que la URL base" aria-describedby="agentBaseMsg"><div class="msg" id="agentBaseMsg" role="status"></div></div>
+      <div><label for="parent">Dirección de Navigator (opcional)<small>Solo si el informe se abre dentro de Navigator, para usar su sesión</small></label><input id="parent" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://navigator.tu-empresa.com" aria-describedby="parentMsg"><div class="msg" id="parentMsg" role="status"></div></div>
       <div><label for="title">Título del chat<small>Lo que se lee en la cabecera del panel</small></label><input id="title" type="text" maxlength="120" autocomplete="off" value="Pregunta al analista"></div>
       <div><label for="color">Color del chat<small>Normalmente, el de tu marca</small></label><input id="color" type="color" value="#0a7a55"></div>
     </div>
   </div>
 
-  <div class="step"><div class="num">1</div><div><h3>Carga los dos ficheros</h3><p>Pega esto dentro de <code>&lt;head&gt;</code>. La URL base aparece tres veces: una por cada fichero y otra en <code>data-api-base</code>.</p>
+  <div class="step"><div class="num">1</div><div><h3>Carga los dos ficheros</h3><p>Pega esto dentro de <code>&lt;head&gt;</code>. Cada fichero se carga desde la URL base; los atributos <code>data-…</code> indican dónde están los datos y el agente.</p>
     <div class="code"><span class="where">Dentro de &lt;head&gt;</span><button class="do" type="button" data-copy="outHead">Copiar</button><pre tabindex="0" id="outHead"></pre></div></div></div>
   <div class="step"><div class="num">2</div><div><h3>Conecta el login con el chat</h3><p>Pega esto al final, justo antes de <code>&lt;/body&gt;</code>. Pide la sesión al abrir la página, crea el chat al entrar y lo quita al salir.</p>
     <div class="code"><span class="where">Antes de &lt;/body&gt;</span><button class="do" type="button" data-copy="outBody">Copiar</button><pre tabindex="0" id="outBody"></pre></div></div></div>
@@ -127,13 +131,29 @@ footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
     <button class="do big" type="button" id="download">Descargar página de ejemplo</button></div></div>
 </div></section>
 
+<section id="claude"><div class="wrap">
+  <h2>Pídeselo a Claude</h2>
+  <p>Si creas tus informes con Claude, copia este prompt y pégalo en la conversación donde tienes el artefacto. Claude añadirá el login, el chat y los KPI seleccionables. Ya incluye los datos que has escrito arriba.</p>
+  <div class="msg" id="promptMsg" role="status"></div>
+  <div class="code prompt"><span class="where">Prompt para Claude</span><button class="do" type="button" data-copy="outPrompt">Copiar prompt</button><pre tabindex="0" id="outPrompt"></pre></div>
+  <p class="after">Descarga el HTML que te dé Claude y pruébalo en su sitio definitivo: la vista previa de Claude puede bloquear los dos ficheros.</p>
+  <h3 class="after">Cómo se marca un KPI</h3>
+  <p>El prompt pide a Claude que añada la clase <code>widget</code> y tres atributos a cada KPI. Así el usuario puede marcarlos y pulsar <b>Insights</b>, para que el agente los explique, o <b>Create Infographic</b>, para crear una infografía. El agente recibe solo lo que pongas en <code>data-widget-value</code>, no la página.</p>
+  <div class="code"><span class="where">Ejemplo de KPI</span><button class="do" type="button" data-copy="outKpi">Copiar</button><pre tabindex="0" id="outKpi">&lt;div class="kpi-card <b>widget</b>"
+     data-widget-id="ventas-totales"
+     data-widget-title="Ventas totales"
+     data-widget-value='{"valor":"1.250.000 €","variacion":"+8% frente al mes anterior"}'&gt;
+  Contenido de la tarjeta
+&lt;/div&gt;</pre></div>
+</div></section>
+
 <section><div class="wrap">
   <h2>Cómo elegir la URL base</h2>
   <div class="scroll"><table><thead><tr><th>Dónde está el servidor</th><th>URL base</th></tr></thead><tbody>
     <tr><td>En tu ordenador</td><td><code>http://localhost:5000</code><br>Usa <code>localhost</code>, no otro nombre local. Sin HTTPS, los SDK rechazan cualquier otra dirección.</td></tr>
     <tr><td>En la empresa o en internet</td><td><code>https://parrot.tu-empresa.com</code><br>Debe empezar por <code>https://</code>.</td></tr>
     <tr><td>En una ruta de otro sitio</td><td><code>https://tu-empresa.com/parrot</code><br>Se admite una ruta, pero no <code>?</code>, <code>#</code>, usuario ni contraseña.</td></tr>
-    <tr><td>El informe se abre en Navigator</td><td>En el widget HtmlContent configura <code>params.auth</code> como <code>"bearer"</code>. En el script de parrot-auth añade <code>data-parent-origin</code> con el origen exacto del frontend. Usa <code>data-api-base</code> para la API de Navigator y <code>data-agent-api-base</code> para la del agente. Con una sesión activa, <code>ParrotAuth.ready()</code> devuelve <code>source === "parent"</code> y el chat usa esa sesión.</td></tr>
+    <tr><td>El informe se abre en Navigator</td><td>En el widget HtmlContent configura <code>params.auth</code> como <code>"bearer"</code>. En el script de parrot-auth añade <code>data-parent-origin</code> con el origen exacto del frontend. Usa <code>data-api-base</code> para la API de Navigator y <code>data-agent-api-base</code> para la del agente: si lo pones, manda sobre el agente que indique Navigator (añade también <code>data-agent</code> con su nombre). Con una sesión activa, <code>ParrotAuth.ready()</code> devuelve <code>source === "parent"</code> y el chat usa esa sesión.</td></tr>
     <tr><td>El agente está en otro servidor</td><td>Añade <code>data-agent-api-base="https://…"</code> al primer <code>&lt;script&gt;</code>. Ese servidor debe aceptar las sesiones del primero.</td></tr>
   </tbody></table></div>
 </div></section>
@@ -153,6 +173,7 @@ footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
       <dt><code>suggestions: ["…", "…"]</code></dt><dd>Preguntas de ejemplo, hasta 8.</dd>
       <dt><code>welcome: "…"</code></dt><dd>Texto de bienvenida antes de la primera pregunta.</dd>
       <dt><code>getContext: () =&gt; ({ text: "…" })</code></dt><dd>Cuenta al agente qué se ve en pantalla, por ejemplo «mes: marzo». Se añade a cada pregunta.</dd>
+      <dt><code>explain</code> e <code>infographic</code></dt><dd>Activan los paneles Insights y Create Infographic sobre los KPI marcados con <code>class="widget"</code>. Mira <a href="#claude">cómo se marca un KPI</a>.</dd>
       <dt><code>panelWidth: 480</code></dt><dd>Ancho del panel en píxeles, de 240 a 1200.</dd>
       <dt><code>chat.open()</code> y <code>chat.toggle()</code></dt><dd>Abren el chat desde un botón tuyo. Con <code>toolbar: false</code> ocultas el botón lateral.</dd>
     </dl></div>
@@ -178,11 +199,135 @@ footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
     <tr><td>Solo sale usuario y contraseña</td><td>Los demás métodos no están activados en el servidor. Mira «Permitir login con dispositivo, Azure o SSO».</td></tr>
     <tr><td>Tras entrar con Azure o SSO te pide iniciar sesión otra vez</td><td>El servidor usa navigator-auth 0.29.8 o anterior, o se accede a él sin <code>https</code> ni <code>localhost</code>.</td></tr>
     <tr><td>Entras, pero el chat no encuentra el agente</td><td>Comprueba que el nombre coincide con el registrado en ese servidor y que tu usuario tiene acceso a él.</td></tr>
+    <tr><td>El panel dice «Could not read dashboard widgets.» o «The dashboard widget list is invalid.»</td><td>Algún elemento con <code>class="widget"</code> no tiene id, título o datos, o repite un id. Basta uno para que fallen todos.</td></tr>
     <tr><td>La consola del navegador habla de «CORS»</td><td>El servidor no admite peticiones desde la dirección de tu página. Pide que la añadan.</td></tr>
   </tbody></table></div>
 </div></section>
 </main>
 <footer><div class="wrap">SDK de AI-Parrot, versión 1 de cada fichero. Documentación técnica: <code>wiki/server/standalone-html-auth-sdk.md</code> y <code>wiki/server/agenttalk-standalone-sdk.md</code>.</div></footer>
+
+<script type="text/plain" id="promptTpl">
+Quiero que los informes HTML de este artefacto incluyan inicio de sesión y un chat con un agente de IA, y que cada KPI se pueda seleccionar para explicarlo o convertirlo en infografía. Se hace con dos SDK de AI-Parrot que ya están publicados: parrot-auth.js (login) y agenttalk.js (chat).
+
+Modifica el código que ya tienes. Si este artefacto genera informes, cambia el generador para que TODOS los HTML que produzca salgan así. Si es un único informe, cambia ese HTML. Conserva el diseño, los textos, los cálculos y los datos actuales.
+
+## 1. Configuración
+
+- Servidor de los SDK y del login: {{BASE}}
+- URL base de los datos (data-api-base): {{DATA}}
+- URL base del agente (data-agent-api-base): {{AGENTBASE}}
+- Nombre del agente (data-agent): {{AGENT}}
+{{PARENTLINE}}
+Usa estos valores tal cual. Si el artefacto tiene un panel de ajustes, añade ahí las URL y el nombre del agente, con estos valores por defecto. Las URL deben ser absolutas y con https:// (http:// solo vale para localhost), sin barra final, sin "?" ni "#".
+
+## 2. En <head>: carga los SDK
+
+Copia este bloque sin cambiar los nombres de los atributos. No uses async, defer ni type="module".
+
+```html
+{{HEAD}}
+```
+
+Y añade estos estilos:
+
+```html
+<style>
+/* Casilla que AgentTalk inserta en cada KPI al seleccionar */
+:where(.widget){position:relative}
+.agenttalk-widget-select{position:absolute;z-index:2;top:6px;right:6px;width:24px;height:24px;margin:0;accent-color:{{COLOR}};cursor:pointer}
+/* Con el panel abierto, deja sitio para que no tape los KPI */
+@media (min-width:1100px){body.panel-agente-abierto{padding-right:380px}}
+@media print{body.panel-agente-abierto{padding-right:0}.agenttalk-widget-select,[data-agenttalk-host],[data-parrot-auth]{display:none !important}}
+</style>
+```
+
+## 3. Antes de </body>: conecta login, chat y KPI
+
+```html
+{{BODY}}
+```
+
+Adapta solo dos cosas de este bloque:
+- contextoInforme(): debe devolver el nombre del informe, el periodo y los filtros que se ven en pantalla en ese momento. Se lee en cada pregunta. Si hay filtros, lee su valor actual; no dejes un texto fijo.
+- suggestions: entre 2 y 4 preguntas útiles para este informe, de 120 caracteres como máximo cada una.
+
+## 4. Marca cada KPI con class="widget"
+
+AgentTalk busca los elementos con la clase "widget" y muestra una casilla en cada uno. Con los KPI marcados, el usuario puede pedir una explicación (panel Insights) o una infografía (Create Infographic).
+
+Pon la clase y estos atributos en el contenedor de cada tarjeta de KPI, gráfico, tabla o hallazgo:
+
+- class="widget": añádela a las clases que ya tenga, sin quitar ninguna.
+- data-widget-id: obligatorio y único en toda la página. Debe ser estable: sácalo del nombre del KPI ("ventas-totales"), no de un número aleatorio ni de su valor.
+- data-widget-title: obligatorio. El nombre que leerá el usuario.
+- data-widget-value: los datos que recibirá el agente, en texto o JSON. Obligatorio, salvo que dentro haya una <table>: en ese caso puedes omitirlo y se leen sus celdas.
+
+El agente NO ve la página, solo data-widget-value. Incluye todo lo necesario para entender el KPI: valor, unidad, comparación, objetivo y periodo. En los gráficos, incluye todas las etiquetas y series, porque el dibujo (canvas o SVG) no se lee.
+
+Tarjeta de KPI:
+
+```html
+<div class="kpi-card widget"
+     data-widget-id="ventas-totales"
+     data-widget-title="Ventas totales"
+     data-widget-value='{"valor":"1.250.000 €","variacion":"+8% frente al mes anterior","objetivo":"1.200.000 €"}'>
+  ...contenido actual de la tarjeta...
+</div>
+```
+
+Gráfico:
+
+```html
+<div class="chart-box widget"
+     data-widget-id="ventas-por-region"
+     data-widget-title="Ventas por región"
+     data-widget-value='{"unidad":"€","etiquetas":["Norte","Sur"],"series":[{"nombre":"Ventas","datos":[700000,550000]}]}'>
+  <canvas></canvas>
+</div>
+```
+
+Si generas el HTML con JavaScript, escapa los valores para que unas comillas en los datos no rompan el atributo:
+
+```js
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, function (c) { return "&#" + c.charCodeAt(0) + ";"; });
+}
+function atributosWidget(id, titulo, valor) {
+  return 'data-widget-id="' + esc(id) + '" data-widget-title="' + esc(titulo) + '"' +
+    (valor === undefined ? '' : ' data-widget-value="' + esc(JSON.stringify(valor)) + '"');
+}
+// '<div class="kpi-card widget" ' + atributosWidget("ventas-totales", "Ventas totales", { valor: "1.250.000 €" }) + '>'
+```
+
+Reglas importantes:
+- Un solo elemento .widget sin id, sin título o sin datos, o con un id repetido, deja sin funcionar la selección de TODOS los KPI. Si un KPI no tiene datos, usa "Sin datos" como valor; nunca lo dejes vacío.
+- Si la página ya usa la clase "widget" para otra cosa, renombra esa clase en el HTML, el CSS y el JavaScript.
+- No pongas un .widget dentro de otro.
+- Pon la clase en un contenedor (div, section, article), nunca directamente en table, tr, canvas, svg o img.
+- Si la tarjeta reacciona al clic, ignora los clics que vengan de ".agenttalk-widget-select".
+- Si la página vuelve a dibujar los KPI (por ejemplo, al cambiar un filtro), actualiza también data-widget-value y llama después a window.actualizarWidgets().
+
+## 5. Datos del informe
+
+- Si los datos ya van dentro del HTML, déjalos como están.
+- Si el informe debe cargar datos en vivo, usa: const datos = await ParrotAuth.query("nombre_de_la_consulta"); llama a data-api-base con la sesión del usuario. Hazlo después de await ParrotAuth.ready(). No inventes el nombre de la consulta ni la forma de la respuesta: pregúntamelos.
+
+## 6. Límites
+
+- Nunca escribas contraseñas, tokens ni claves en el HTML. Cada usuario entra con su cuenta.
+- No sustituyas los SDK por código propio, no los copies dentro del HTML y no inventes otros métodos u opciones.
+- Si el código que genera el HTML está dentro de un <script>, escribe <\/script> en sus cadenas para no cerrarlo antes de tiempo.
+- La vista previa de Claude puede bloquear los scripts externos. Que allí no aparezcan el login ni el chat no es un error: no lo «arregles» quitando los SDK. El informe debe verse bien aunque no carguen.
+
+## 7. Antes de terminar, comprueba
+
+1. Los dos scripts están en <head> y el bloque de conexión, una sola vez, antes de </body>.
+2. Todos los KPI, gráficos y tablas tienen class="widget", id único, título y datos.
+3. contextoInforme() refleja el periodo y los filtros reales.
+4. El diseño no ha cambiado.
+
+Devuélveme el artefacto completo y una lista de los KPI marcados, con su id y su título. Recuérdame que lo pruebe fuera de la vista previa de Claude.
+</script>
 
 <script>
 (function(){
@@ -202,24 +347,41 @@ footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
     return { value:(u.origin + u.pathname).replace(/\/+$/,''), local:u.protocol === 'http:' };
   }
   function headCode(c){
+    // The agent base defaults to data-api-base, so it is written whenever it differs or Navigator could decide it.
     return '<script src="' + attr(c.base) + '/sdk/auth/v1/parrot-auth.js"\n' +
-      '        data-api-base="' + attr(c.base) + '"\n' +
+      (c.data !== c.base ? '        data-auth-base="' + attr(c.base) + '"\n' : '') +
+      '        data-api-base="' + attr(c.data) + '"\n' +
+      (c.agentBase !== c.data || c.parent ? '        data-agent-api-base="' + attr(c.agentBase) + '"\n' : '') +
+      (c.parent ? '        data-parent-origin="' + attr(c.parent) + '"\n' : '') +
       '        data-agent="' + attr(c.agent) + '"><\/script>\n' +
       '<script src="' + attr(c.base) + '/sdk/agenttalk/v1/agenttalk.js"><\/script>';
   }
-  function bodyCode(c){
-    return ['<script>','(function () {','  var chat = null;','',
+  // kpis: also enable the Insights and infographic panels over the .widget elements.
+  function bodyCode(c, kpis){
+    return ['<script>','(function () {','  if (!window.ParrotAuth || !window.ParrotAgentTalk) return;   // los SDK no han cargado','  var chat = null;',''].concat(kpis ? [
+      '  // ADAPTAR: informe, periodo y filtros que se ven ahora en pantalla','  function contextoInforme() {',
+      '    return { text: "Informe: " + document.title };','  }','',
+      '  // KPI marcados con class="widget"','  var seleccion = ParrotAgentTalk.createWidgetSelection(document.body);',
+      '  var kpis = Object.assign({}, seleccion, { getContext: contextoInforme });',
+      '  window.actualizarWidgets = function () { seleccion.refresh(); };',''] : [],
       '  // Al iniciar sesión: crea el chat','  window.addEventListener("parrot-auth:signed-in", async function () {',
       '    var sesion = await ParrotAuth.ready();','    if (chat) return;','    chat = ParrotAgentTalk.create({',
       '      apiBase: sesion.agent.api_base,','      agent: sesion.agent.name,',
       '      getAccessToken: function () { return ParrotAuth.getAccessToken(); },',
       '      title: ' + js(c.title) + ',','      placeholder: "Escribe tu pregunta",',
-      '      suggestions: ["¿Qué puedes hacer?"],','      accentColor: ' + js(c.color),'    });','',
+      '      suggestions: ["¿Qué puedes hacer?"],', kpis ? ['      getContext: contextoInforme,','      explain: kpis,','      infographic: kpis,',
+        '      onOpenChange: function (abierto) { document.body.classList.toggle("panel-agente-abierto", abierto); },'] : [], ['      accentColor: ' + js(c.color),'    });','',
       '    // Deja sitio al botón "Sign out", que ocupa la misma esquina','    var estilo = document.createElement("style");',
       '    estilo.textContent = ".composer{margin-bottom:72px}";','    document.querySelector("[data-agenttalk-host]").shadowRoot.append(estilo);','  });','',
       '  // Al cerrar sesión: quita el chat y su conversación','  window.addEventListener("parrot-auth:signed-out", function () {',
       '    if (chat) chat.destroy();','    chat = null;','  });','',
-      '  // Al abrir la página: pide iniciar sesión','  ParrotAuth.ready().catch(function () {});','})();','<\/script>'].join('\n');
+      '  // Al abrir la página: pide iniciar sesión','  ParrotAuth.ready().catch(function () {});','})();','<\/script>']).join('\n');
+  }
+  function promptText(c){
+    var values = { BASE:c.base, DATA:c.data, AGENTBASE:c.agentBase, AGENT:c.agent, COLOR:c.color, HEAD:headCode(c), BODY:bodyCode(c, true),
+      PARENTLINE:c.parent ? '- El informe se abre dentro de Navigator (data-parent-origin): ' + c.parent + '\n' : '' };
+    return $('promptTpl').textContent.trim().replace(/<\\\/script>(?! en sus)/g, '<\/script>')
+      .replace(/\{\{([A-Z]+)\}\}/g, function(_, key){ return values[key]; });
   }
   function pageCode(c){
     return '<!doctype html>\n<html lang="es">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>Mi página con agente</title>\n' +
@@ -227,31 +389,45 @@ footer{ padding:36px 0 56px; color:var(--soft); font-size:15.5px; }
   }
   function show(input, box, text, kind){ box.textContent = text; box.className = 'msg' + (kind ? ' ' + kind : ''); input.setAttribute('aria-invalid', String(kind === 'bad')); }
 
+  // Optional address: empty means "use the fallback".
+  function readOptional(id, fallback, originOnly){
+    var raw = $(id).value.trim(), r = raw ? readBase(raw) : { value:fallback };
+    if (raw && !r.error && originOnly && new URL(r.value).origin !== r.value) r = { error:'Escribe solo la dirección, sin ruta: ' + new URL(r.value).origin };
+    show($(id), $(id + 'Msg'), r.error || '', r.error ? 'bad' : '');
+    return r;
+  }
+
   function update(){
     var b = readBase($('base').value), name = $('agent').value.trim();
     show($('base'), $('baseMsg'), b.error || (b.local ? 'Solo para pruebas: funciona en este ordenador.' : ''), b.error ? 'bad' : b.local ? 'warn' : '');
     show($('agent'), $('agentMsg'), name ? '' : 'Escribe el nombre del agente', name ? '' : 'bad');
-    var ok = !b.error && !!name;
+    var d = readOptional('data', b.value), g = readOptional('agentBase', b.value), p = readOptional('parent', '', true);
+    var ok = !b.error && !d.error && !g.error && !p.error && !!name;
     document.querySelectorAll('[data-copy],#download').forEach(function(x){ x.disabled = !ok; });
     if (!ok) return;
-    state = { base:b.value, agent:name, title:$('title').value.trim() || 'AgentTalk', color:$('color').value };
+    state = { base:b.value, data:d.value, agentBase:g.value, parent:p.value, agent:name, title:$('title').value.trim() || 'AgentTalk', color:$('color').value };
     $('outHead').textContent = headCode(state); $('outBody').textContent = bodyCode(state);
+    $('outPrompt').textContent = promptText(state);
+    var sample = [$('base'), $('agent')].some(function(x){ return x.value.trim() === x.defaultValue; });
+    $('promptMsg').textContent = sample ? 'Antes de copiarlo, pon arriba tu URL base y el nombre de tu agente: ahora lleva datos de ejemplo.' : '';
+    $('promptMsg').className = 'msg' + (sample ? ' warn' : '');
     document.querySelectorAll('.u-base').forEach(function(x){ x.textContent = state.base; });
     var link = document.querySelector('.u-cfg'); link.textContent = link.href = state.base + '/sdk/auth/v1/config.json'; link.target = '_blank';
   }
   function fallbackCopy(pre){ var r = document.createRange(); r.selectNodeContents(pre); var s = getSelection(); s.removeAllRanges(); s.addRange(r); return document.execCommand('copy'); }
   document.querySelectorAll('[data-copy]').forEach(function(btn){
+    var label = btn.textContent;
     btn.onclick = async function(){
       var pre = $(btn.dataset.copy), ok = true;
       try { await navigator.clipboard.writeText(pre.textContent); } catch (e) { ok = fallbackCopy(pre); }
-      btn.textContent = ok ? 'Copiado' : 'Pulsa Ctrl+C'; setTimeout(function(){ btn.textContent = 'Copiar'; }, 1800);
+      btn.textContent = ok ? 'Copiado' : 'Pulsa Ctrl+C'; setTimeout(function(){ btn.textContent = label; }, 1800);
     };
   });
   $('download').onclick = function(){
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([pageCode(state)], { type:'text/html' })); a.download = 'mi-pagina-con-agente.html';
     document.body.append(a); a.click(); a.remove(); setTimeout(function(){ URL.revokeObjectURL(a.href); }, 1000);
   };
-  ['base','agent','title','color'].forEach(function(id){ $(id).addEventListener('input', update); });
+  ['base','agent','data','agentBase','parent','title','color'].forEach(function(id){ $(id).addEventListener('input', update); });
   update();
 })();
 </script>

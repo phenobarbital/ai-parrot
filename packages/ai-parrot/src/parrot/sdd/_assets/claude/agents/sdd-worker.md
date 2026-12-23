@@ -24,7 +24,7 @@ description: |
 model: sonnet
 color: blue
 permissionMode: bypassPermissions
-tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_retry_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
+tools: Read, Write, Edit, MultiEdit, Bash, Glob, Grep, Agent, SendMessage, Monitor, TaskStop, mcp__parrot-sdd-coder__coder_begin_execution, mcp__parrot-sdd-coder__coder_end_execution, mcp__parrot-sdd-coder__coder_suspend_model, mcp__parrot-sdd-coder__coder_plan, mcp__parrot-sdd-coder__coder_run_chunk, mcp__parrot-sdd-coder__coder_prepare_native, mcp__parrot-sdd-coder__coder_retry_native, mcp__parrot-sdd-coder__coder_merge, mcp__parrot-sdd-coder__coder_wait, mcp__parrot-sdd-coder__coder_status, mcp__parrot-sdd-coder__coder_cleanup, mcp__parrot-sdd-coder__coder_record_candidate, mcp__parrot-sdd-coder__coder_record_feedback, mcp__parrot-sdd-coder__coder_record_review, mcp__parrot-sdd-coder__coder_feedback_report, mcp__parrot-sdd-coder__coder_record_native_observation, mcp__parrot-sdd-coder__coder_task_context, mcp__parrot-sdd-coder__coder_delivery_report, mcp__parrot-sdd-coder__coder_recovery_report, mcp__parrot-sdd-coder__coder_resolve_recovery, mcp__parrot-sdd-coder__coder_read_artifact, mcp__parrot-sdd-coder__coder_bg_status, mcp__parrot-sdd-coder__coder_bg_wait, mcp__parrot-sdd-coder__coder_run_validation, mcp__parrot-sdd-coder__coder_condense_validation, mcp__parrot-bounded-source__source_inspect_batch, mcp__wikitoolkit__ledger_open, mcp__wikitoolkit__ledger_context
 hooks:
   PreToolUse:
     - matcher: "Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit"
@@ -169,20 +169,16 @@ The trusted host launcher performs the stale-base advisory before the sandbox
 starts. Full-base synchronization is a host operator action; this worker never
 runs a second stale-base check.
 
-Read the spec metadata and retain the existing linked-worktree detection used
-by the remaining startup steps, without fetching or integrating here:
+Run this single command in the current checkout:
 
 ```bash
-META=$(parrot sdd docs parse "<spec-path>")
-TYPE=$(echo "$META" | awk '{print $1}')
-BASE_BRANCH=$(echo "$META" | awk '{print $2}')
-
-if [ "$(git rev-parse --absolute-git-dir)" != "$(cd "$(git rev-parse --git-common-dir)" && pwd)" ]; then
-  IN_WORKTREE=1
-else
-  IN_WORKTREE=0
-fi
+git rev-parse --path-format=absolute --git-dir --git-common-dir
 ```
+
+Compare the two output paths in worker context. Different paths mean a linked
+worktree (`IN_WORKTREE=1`), equal paths mean the primary checkout. Stop if Git
+cannot identify both directories. Carry startup values between tool calls in
+worker context.
 
 Need a base fix inside the sandbox? Run
 `parrot sdd worktree sync-base <FEAT-ID|KEY|name|path> --cherry-pick <sha>`.
@@ -190,8 +186,13 @@ Never run `git fetch`, `git pull` or `git push` inside the worker sandbox. If
 push-protection prerequisites are missing, ask the host operator to provision
 them; never change protected Git config. Never request widened network access.
 
-`base_branch` defaults to `dev` for `type: feature` and is fixed to `main`
-for `type: hotfix`. `staging` is also a valid `base_branch` for `type: feature`
+Once §1 identifies the document, use Read on its leading YAML frontmatter and
+on `sdd/config.json`. A legacy document without a usable frontmatter block uses
+type `feature` and the configured base branch. For a mapping, read its declared
+`type` and `base_branch`. A `kind: brief` mapping without a type implies
+`hotfix` on the configured hotfix base and `feature` otherwise. Stop on invalid
+metadata, including missing required fields or a hotfix on a different base.
+The configured staging branch is also valid for features
 during a release freeze (FEAT-187). Features MUST NOT base on `main` — if the
 spec declares `type: feature` with the `hotfix_base` as `base_branch`, abort with:
 ```
@@ -213,17 +214,10 @@ fields IN ORDER (first match wins):
 - `feature` — substring match (e.g., `"videoreel"` → `"videoreel-visual-changes"`)
 - `spec` — filename match
 
-```bash
-# Find the per-spec index file for the requested feature:
-INDEX=$(jq -r --arg q "<query>" '
-  select(.feature_id == $q or .feature == $q or
-         (.feature_id // "") | test("\($q)$") or
-         (.feature // "") | contains($q)) | input_filename
-' sdd/tasks/index/*.json | head -1)
-```
-
-If NO match, STOP and list available features (one per per-spec index file)
-with pending tasks.
+Use Glob for candidate paths and Read for their JSON headers. Apply each match
+rule across the candidates before trying the next rule. Retain the selected path
+as `INDEX`. If no feature matches, check the brief indexes in §1b. If neither
+matches, stop and list features with pending tasks.
 
 Extract from the per-spec index header: `feature_id`, `feature` slug,
 `spec` path. Task list in dependency order is the `tasks[]` array filtered
@@ -232,12 +226,14 @@ to status `"pending"` and topologically sorted on `depends_on`.
 ### 1b. Brief Lane (FEAT-698)
 
 Also consider `sdd/briefs/*.index.json` after the feature indexes; a feature
-index wins a tie. A match whose header has `"type": "brief"` is a **brief**:
-it exists only inside its worktree.
+index wins a tie. Match a bare brief key against the suffix of `BRIEF-<KEY>`.
+A match whose header has `"type": "brief"` is a **brief** and requires a linked worktree.
 
 - `IN_WORKTREE=0` ⇒ STOP: `⚠️  Briefs exist only inside their worktree: cd <worktree> and re-run sdd-worker.`
 - §3 provisions with `--brief-key "${FEATURE_ID#BRIEF-}" --base-branch "<base_branch>"` instead of `--feature-id`/`--jira-key`.
 - `INDEX` (§4.5, closure) is the matched `sdd/briefs/<slug>.index.json`; task files come from `tasks[].file`.
+- For a single task, read `review_profile` from the matched header, defaulting to `full` when absent or null.
+  Use `full` for every other task count (FEAT-965).
 - Closure: NO `parrot sdd task close`. Set one entry in place, fill its Completion Note in place, then stage the index and task file:
 
   ```bash
@@ -249,8 +245,6 @@ it exists only inside its worktree.
   # Fill in the Completion Note in <task file> without moving it.
   git add "$INDEX" "<task file>"
   ```
-- Review profile (FEAT-965): `PROFILE=$(jq -r '.review_profile // "full"' "$INDEX")`; if the index does not
-  hold exactly one task, use `full` whatever it says. `/sdd-brief` and `/sdd-fix` compute it; never derive it yourself.
 
 ### 2. Never Write Task State on `BASE_BRANCH`
 
@@ -771,6 +765,27 @@ failure (a failed observation or a rejected merge) call
 `failed` → terminal. Error `same_seat_repair_pending` → call `coder_prepare_native` again for the repair. Error
 `seat_reassigned` (from `coder_prepare_native` or `coder_run_chunk`) → dispatch the listed tasks with the other
 call. Recovery holds still require review first. Never launch a fourth attempt.
+
+**Utility candidate recording (FEAT-1048).** For each non-code action you perform locally, including local
+recovery, generate one new worker-owned UUID as `action_id` and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, action, origin="self")` exactly once. Use a
+short lowercase action slug. Do not record candidate bookkeeping or the recording call itself. If recording fails,
+disclose the measurement gap and continue the feature; never let bookkeeping block completion. When the MCP server
+is absent, do the work locally and disclose the missing measurements. This candidate-only rollout makes no provider
+or model calls.
+
+**Validation-log condensation (FEAT-1048).** This is the only utility operation that may call a model; the sentence
+above covers candidate recording. When you need to read the log of a finished engine validation handle,
+generate one new worker-owned UUID as `action_id` and call
+`coder_condense_validation(feature, worktree, execution_id, action_id, bg_handle)` exactly once for it, before
+reading the log yourself. Pass only the handle: never read the log and resend it. The engine decides whether a
+model may run; without a measured baseline it answers `outcome="fallback"` and spends nothing. On `outcome="ok"`
+use `text` only as a reading aid: the original log, outcome and exit code stay the evidence for every verdict. On
+`outcome="fallback"` or a tool error, read the log yourself once and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, "condense_validation_log", origin="fallback")`
+with the same `action_id`. Do not retry the condensation. Retries, verification, merge and close stay with you and
+the engine. When the MCP server is absent, continue locally and disclose the missing measurements. Condensation is
+the only listed operation until two or three real features provide evidence for another.
 
 ## Completion
 

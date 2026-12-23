@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from parrot.flows.dev_loop.sdd_coder.complexity import ComplexityContractError, _normalize_path
 from parrot.flows.dev_loop.sdd_coder.complexity_collectors import (
     collect_complexity,
     validate_complexity_snapshot,
@@ -1445,3 +1446,125 @@ def test_extract_task_id_accepts_reserved_and_brief_ids(header, expected):
 def test_extract_task_id_without_an_id_still_raises():
     with pytest.raises(ValueError, match="Could not extract task ID"):
         _extract_task_id("# Some title without an id\n\nbody\n")
+
+
+# ---------------------------------------------------------------------------
+# FEAT-1085 / TASK-6806 -- <NNN> migration placeholders in the complexity
+# parser and collectors (spec G4 / AC 10).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "migrations/<NNN>_backfill_<NNN>.sql",
+        "migrations/<NNN>/up.sql",
+    ],
+)
+def test_normalize_path_rejects_invalid_placeholder_placement(path):
+    with pytest.raises(ComplexityContractError) as excinfo:
+        _normalize_path(path)
+    assert excinfo.value.code == "complexity_contract_invalid"
+
+
+def test_normalize_path_accepts_filename_placeholder():
+    assert _normalize_path("migrations/<NNN>_backfill.sql") == "migrations/<NNN>_backfill.sql"
+
+
+@pytest.mark.asyncio
+async def test_collect_all_evidence_create_placeholder_never_touches_disk(tmp_path):
+    """A CREATE `<NNN>` target is absent from disk yet hashes as None; no literal probe."""
+    task_file = tmp_path / "TASK-0001-demo.md"
+    task_file.write_text("# TASK-0001: demo\n\n## Acceptance Criteria\n\n- [ ] one\n")
+    index_file = tmp_path / "index.json"
+    index_file.write_text(json.dumps([{"id": "TASK-0001", "depends_on": []}]))
+    contract = ComplexityContract(
+        targets=(
+            ComplexityTarget(path="migrations/<NNN>_backfill.sql", action="CREATE"),
+            ComplexityTarget(path="migrations/<NNN>_add_index.py", action="CREATE"),
+        ),
+        contract_symbols=(),
+    )
+    # A literal file on disk must not be probed as an existing CREATE target.
+    literal = tmp_path / "migrations" / "<NNN>_backfill.sql"
+    literal.parent.mkdir(parents=True)
+    literal.write_text("placeholder literal must be ignored\n")
+
+    run_mock = AsyncMock(return_value=SubprocessResult(0, json.dumps([]), ""))
+    with patch("parrot.flows.dev_loop.sdd_coder.complexity_collectors._run_subprocess", new=run_mock):
+        _, target_hashes, _, _, _ = await _collect_all_evidence(
+            tmp_path,
+            task_file.relative_to(tmp_path),
+            index_file.relative_to(tmp_path),
+            contract,
+            ComplexityPolicy(),
+            asyncio.Semaphore(1),
+        )
+
+    assert target_hashes == {
+        "migrations/<NNN>_backfill.sql": None,
+        "migrations/<NNN>_add_index.py": None,
+    }
+    # No subprocess (ruff) may ever receive a literal placeholder argument.
+    ruff_cmds = [call.args[0] for call in run_mock.await_args_list]
+    assert all("<NNN>" not in arg for cmd in ruff_cmds for arg in cmd)
+
+
+@pytest.mark.asyncio
+async def test_collect_all_evidence_modify_placeholder_is_rejected(tmp_path):
+    contract = ComplexityContract(
+        targets=(ComplexityTarget(path="migrations/<NNN>_backfill.sql", action="MODIFY"),),
+        contract_symbols=(),
+    )
+    with pytest.raises(ComplexityContractError) as excinfo:
+        await _collect_all_evidence(
+            tmp_path,
+            Path("TASK-0001-demo.md"),
+            Path("index.json"),
+            contract,
+            ComplexityPolicy(),
+            asyncio.Semaphore(1),
+        )
+    assert excinfo.value.code == "complexity_contract_invalid"
+    assert excinfo.value.details == {"path": "migrations/<NNN>_backfill.sql", "action": "MODIFY"}
+
+
+@pytest.mark.asyncio
+async def test_collect_ruff_syntax_excludes_placeholder_create_paths(tmp_path):
+    """The .py placeholder is skipped; only the concrete MODIFY path reaches ruff."""
+    from parrot.flows.dev_loop.sdd_coder.complexity_collectors import _collect_ruff_syntax
+
+    contract = ComplexityContract(
+        targets=(
+            ComplexityTarget(path="src/existing.py", action="MODIFY"),
+            ComplexityTarget(path="migrations/<NNN>_backfill.py", action="CREATE"),
+        ),
+        contract_symbols=(),
+    )
+    run_mock = AsyncMock(return_value=SubprocessResult(0, json.dumps([]), ""))
+    with patch("parrot.flows.dev_loop.sdd_coder.complexity_collectors._run_subprocess", new=run_mock):
+        await _collect_ruff_syntax(tmp_path, contract, ComplexityPolicy(), asyncio.Semaphore(1))
+
+    cmd = run_mock.await_args.args[0]
+    assert cmd[-1] == "src/existing.py"
+    assert all("<NNN>" not in arg for arg in cmd)
+
+
+@pytest.mark.asyncio
+async def test_collect_ruff_cyclomatic_excludes_placeholder_modify_targets(tmp_path):
+    """Defensive: a placeholder MODIFY target is filtered before ruff is spawned."""
+    (tmp_path / "mod.py").write_text("def f():\n    return 1\n")
+    contract = ComplexityContract(
+        targets=(
+            ComplexityTarget(path="mod.py", action="MODIFY"),
+            ComplexityTarget(path="migrations/<NNN>_backfill.py", action="MODIFY"),
+        ),
+        contract_symbols=(),
+    )
+    run_mock = AsyncMock(return_value=SubprocessResult(0, json.dumps([]), ""))
+    with patch("parrot.flows.dev_loop.sdd_coder.complexity_collectors._run_subprocess", new=run_mock):
+        await _collect_ruff_cyclomatic(tmp_path, contract, ComplexityPolicy(), asyncio.Semaphore(1))
+
+    cmd = run_mock.await_args.args[0]
+    assert all("<NNN>" not in arg for arg in cmd)
+    assert "mod.py" in cmd

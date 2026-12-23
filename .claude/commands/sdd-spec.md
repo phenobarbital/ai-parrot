@@ -740,12 +740,27 @@ generated sections. **Refuse `**Status**: approved` on any non-zero exit** and r
 > Other files may be modified or unstaged in the working directory — do NOT
 > touch them. Follow the exact sequence below.
 
+On first publication of a new spec, keep the direct or intake work kind before flow normalization. Default to
+`feature` and select `enhancement` only when explicitly classified. Set `spec` to the actual spec path and
+`work_kind` to that retained kind. From the publishing checkout run `parrot sdd jira prepare "$spec" --work-kind "$work_kind"`, capturing stdout as a single optional path while leaving diagnostics visible. If a path is returned, include exactly that path with the existing authorized artifacts and verify the cached names. A configuration error reports the setting but does not prevent publication of the source. After a successful push, run `parrot sdd jira dispatch --ref "$published_branch"` in the same checkout using the branch just pushed, then fast-forward that checkout with `git pull --ff-only origin "$published_branch"` because dispatch may push a metadata commit. Report pending/conflict status with that retry command and continue the existing handoff. A failed push stops before dispatch. Edits to existing artifacts skip prepare and may drain already-published intents after a successful push.
+
 ```bash
 # 1. Unstage everything first to ensure a clean staging area
 git reset HEAD
 
-# 2. Stage ONLY the spec file (+ the design-research transcript when §3b ran) — NEVER "git add ." / "-A"
+# Prepare the optional Jira intent before staging (first publication only; prints nothing for historical sources)
+spec="sdd/specs/<feature-name>.spec.md"
+work_kind="feature"   # "enhancement" only when explicitly classified
+intent="$(parrot sdd jira prepare "$spec" --work-kind "$work_kind")" || {
+  echo "⚠️  Jira intent preparation failed; preserve source publication and inspect the reported setting."
+  intent=""
+}
+
+# 2. Stage ONLY the spec file, the returned Jira intent (when prepare printed a path) and the design-research transcript when §3b ran — NEVER "git add ." / "-A"
 git add sdd/specs/<feature-name>.spec.md
+if [ -n "$intent" ]; then
+  git add -- "$intent"
+fi
 if [ -d "$DR" ]; then
   STAGE_TMP="sdd/state/.design_research/.promote-<FEAT-ID>-${RUN_ID}"
   PROMOTED="sdd/state/<FEAT-ID>/design_research"
@@ -792,7 +807,7 @@ fi
 
 # 3. Verify ONLY those paths are staged
 git diff --cached --name-only
-# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/<FEAT-ID>/design_research/*] [+ sdd/state/<FEAT-ID>/intake/*]
+# Expected: sdd/specs/<feature-name>.spec.md [+ sdd/state/<FEAT-ID>/design_research/*] [+ sdd/state/<FEAT-ID>/intake/*] [+ sdd/state/jira-auto/spec/<feature-name>.json]
 # If ANY other files appear, run "git reset HEAD" and start over
 
 # 4. Commit
@@ -802,7 +817,17 @@ git commit -m "sdd: add spec for FEAT-<ID> — <feature-name>"
 #    so /sdd-start, sdd-worker and every worker launch cannot see an unpushed spec.
 #    The pull takes in the reserve_ids ledger commit, which is already on origin/<BASE>.
 BASE=$(git rev-parse --abbrev-ref HEAD)   # the branch the spec commit just landed on
-git pull --no-rebase --no-edit origin "$BASE" && git push origin "$BASE"
+published_branch="$BASE"
+if git pull --no-rebase --no-edit origin "$published_branch" && git push origin "$published_branch"; then
+  if ! parrot sdd jira dispatch --ref "$published_branch"; then
+    echo "⚠️  Jira publication is pending/conflicted. Retry: parrot sdd jira dispatch --ref \"$published_branch\""
+  fi
+  # dispatch may push a metadata commit to the branch: fast-forward before any later push
+  git pull --ff-only origin "$published_branch" || echo "⚠️  Fast-forward failed; run git pull --ff-only origin \"$published_branch\" before the next push."
+else
+  echo "⚠️  The source push failed; Jira dispatch was not attempted."
+  exit 1
+fi
 ```
 
 If the pull or the push fails, do not force anything. Stop and print:

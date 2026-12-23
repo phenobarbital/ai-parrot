@@ -1,0 +1,271 @@
+{
+  "schema_version": "1.0",
+  "feat_id": "FEAT-1082",
+  "mode": "enrichment",
+  "summary_oneline": "PATCH aditivo y autorizado del catálogo persistente de un agente.",
+  "localization": [
+    {
+      "path": "sdd/specs/dataset-support-agenttalk.spec.md",
+      "symbol": "DatasetManager",
+      "lines": "1-27",
+      "role": "La wiki orienta hacia el trabajo previo sobre datasets de sesión.",
+      "evidence": [
+        "F001"
+      ]
+    },
+    {
+      "path": "sdd/specs/dataset-support-agenttalk.spec.md",
+      "symbol": "DatasetManager",
+      "lines": "12-31",
+      "role": "FEAT-021 describe altas de query-slugs en un DatasetManager por usuario y sesión.",
+      "evidence": [
+        "F002"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/agent.py",
+      "symbol": "AgentTalk.patch",
+      "lines": "3258-3308",
+      "role": "El PATCH actual clasifica query_slugs como configuración de sesión autorizada por agent:chat. El comportamiento documentado permite acceso si falta PBAC.",
+      "evidence": [
+        "F003"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/tests/handlers/test_dataset_context_profiles.py",
+      "symbol": "test_patch_context_with_extra_slugs",
+      "lines": "251-281",
+      "role": "Las pruebas existentes verifican aislamiento de sesión y reintentos que omiten duplicados.",
+      "evidence": [
+        "F004"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/datacatalog.py",
+      "symbol": "DataCatalogHandler",
+      "lines": "122-175",
+      "role": "La administración global requiere superusuario. Un administrador de tenant puede publicar un query_slug de su tenant con restricciones de fuente.",
+      "evidence": [
+        "F005"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/server/migrations/sql/data_catalog/001_baseline.sql",
+      "symbol": "navigator.data_catalog",
+      "lines": "2-25",
+      "role": "Las entradas persistentes se identifican por UUID y por nombre en el tenant. La tabla base no contiene agent_id.",
+      "evidence": [
+        "F006"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/datacatalog/models.py",
+      "symbol": "CatalogGrant",
+      "lines": "27-49",
+      "role": "El filtro names es opcional; todos los filtros configurados son conjuntivos.",
+      "evidence": [
+        "F007"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/datacatalog/catalog.py",
+      "symbol": "DataCatalog.resolve",
+      "lines": "451-515",
+      "role": "La vista aplica tenant, estado activo, grant y clearance del consumidor.",
+      "evidence": [
+        "F008"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot/src/parrot/outputs/a2ui/linked/service.py",
+      "symbol": "LinkedSurfaceService",
+      "lines": "85-131",
+      "role": "Hay un precedente con guard obligatorio por identidad de fuente tenant/slug y permiso source:read.",
+      "evidence": [
+        "F009"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-tools/src/parrot_tools/querysource/catalog.py",
+      "symbol": "SlugCatalog.get_allowed",
+      "lines": "207-254",
+      "role": "QuerySource distingue definiciones públicas y de tenant; la resolución de tenant no recurre a public. get_allowed comprueba guard y vista del llamante.",
+      "evidence": [
+        "F010"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/sdk/agenttalk-query-slugs.ts",
+      "symbol": "listQuerySlugs",
+      "lines": "36-60",
+      "role": "El extractor local del paso anterior devuelve un array de strings; el resultado no lleva tenant ni atributos de autorización.",
+      "evidence": [
+        "F011"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/ui/src/lib/auth-sdk/entry.ts",
+      "symbol": "query",
+      "lines": "151-157",
+      "role": "El SDK autentica la consulta usando una ruta sin identificador de tenant en el path.",
+      "evidence": [
+        "F012"
+      ]
+    },
+    {
+      "path": "packages/ai-parrot-server/src/parrot/handlers/datacatalog.py",
+      "symbol": "DataCatalogHandler.store",
+      "lines": "58-65",
+      "role": "El historial confirma el uso del store compartido en el handler desde el cambio 854c115a9d del 17 de diciembre.",
+      "evidence": [
+        "F013"
+      ]
+    }
+  ],
+  "constraints": [
+    {
+      "statement": "El PATCH de chat ya tiene un contrato por sesión.",
+      "evidence": [
+        "F001",
+        "F002",
+        "F003",
+        "F004"
+      ],
+      "implication": "Conservar el contrato de sesión."
+    },
+    {
+      "statement": "Una publicación compartida puede afectar a otros agentes.",
+      "evidence": [
+        "F005",
+        "F006",
+        "F007",
+        "F008"
+      ],
+      "implication": "Aislar cada asociación por agente y tenant."
+    }
+  ],
+  "investigation": null,
+  "enrichment": {
+    "new": [
+      {
+        "statement": "PATCH /api/v1/agents/{agent_id}/data-catalog/query-slugs con {\"query_slugs\":[\"verizon_visits_analysis_html\"]}; respuesta 200 con added y already_present. Lista acotada; esquema estricto.",
+        "if_not_built": "El SDK carecería de contrato para guardar el descubrimiento."
+      },
+      {
+        "statement": "Exigir sesión, tenant y agente canónicos, agent:configure y autorización de incorporación por fuente con atributos del actor, agente y namespace, además de source:read. Denegar sin evaluador. Verificar definiciones por metadatos sin ejecutar las queries.",
+        "if_not_built": "Poder chatear o conocer el slug podría bastar para ampliar el catálogo."
+      },
+      {
+        "statement": "Persistir asociaciones por tenant, agente e identidad canónica de fuente. Reutilizar entradas elegibles y conservar filtros permanentes, clasificación y restricciones del grant. Para un slug nuevo, materializar un descriptor de alcance exclusivo al agente, con metadatos fiables; rechazar si no se puede clasificar o confinar. Resolver para cada lector con sus propios permisos.",
+        "if_not_built": "Insertar una fila ordinaria podría publicarla para otros agentes y escribir sólo en sesión perdería el cambio."
+      },
+      {
+        "statement": "Lote atómico; autorizar también duplicados, deduplicar por identidad, rechazar conflictos de alias sin sobrescribir; invalidar vistas tras commit y probar concurrencia, reinicio, otros agentes, otros tenants y revocación. Auditar actor y resultado sin filas ni SQL.",
+        "if_not_built": "Un reintento podría duplicar trabajo, dejar una modificación parcial o exponer datos a otros lectores."
+      }
+    ],
+    "deferred": [
+      "Borrado, publicación global, SQL libre e interfaz de administración."
+    ],
+    "namespace_resolution": "Admitir public con permiso explícito, resolver identidades visibles sin ejecutar la query y exigir selector ante dos homónimos autorizados. La asociación queda limitada al tenant y agente de destino.",
+    "namespace_disambiguation_decision": {
+      "status": "accepted",
+      "user_answer": "correcto en la decisión de diseño",
+      "behavior": "Ante dos candidatos autorizados para un slug sin namespace, devolver 409 Conflict sin escribir. Aceptar el reintento con public o tenant explícito."
+    }
+  },
+  "confidence_map": [
+    {
+      "id": "C1",
+      "statement": "El PATCH de chat ya tiene un contrato por sesión.",
+      "evidence": [
+        "F001",
+        "F002",
+        "F003",
+        "F004"
+      ],
+      "confidence": "high"
+    },
+    {
+      "id": "C2",
+      "statement": "Una publicación compartida puede afectar a otros agentes.",
+      "evidence": [
+        "F005",
+        "F006",
+        "F007",
+        "F008"
+      ],
+      "confidence": "high"
+    },
+    {
+      "id": "C3",
+      "statement": "Hay comprobaciones por fuente y definiciones separadas por namespace.",
+      "evidence": [
+        "F009",
+        "F010"
+      ],
+      "confidence": "high"
+    },
+    {
+      "id": "C4",
+      "statement": "El SDK aporta slugs sin namespace.",
+      "evidence": [
+        "F011",
+        "F012"
+      ],
+      "confidence": "high"
+    },
+    {
+      "id": "C5",
+      "statement": "Una ruta específica con asociaciones persistentes permite aislar las adiciones por agente y tenant.",
+      "evidence": [
+        "F003",
+        "F005",
+        "F006",
+        "F007",
+        "F008",
+        "F013"
+      ],
+      "confidence": "medium"
+    }
+  ],
+  "unknowns": [
+    {
+      "id": "U1",
+      "question": "¿Puede vincularse una definición de namespace público con autorización explícita, además de las del tenant activo?",
+      "blocks_claims": [
+        "C5"
+      ],
+      "plausible_answers": [
+        "Sí, con permiso explícito y resolución inequívoca.",
+        "Sólo las del tenant activo."
+      ],
+      "ask_user": true,
+      "user_answer": "aceptar namespace publico",
+      "resolved": true
+    }
+  ],
+  "overall_confidence": "medium",
+  "recommended_next_command": {
+    "command": "sdd-spec",
+    "rationale": "Contratos localizados; especificar persistencia e integración de lectura."
+  },
+  "meta": {
+    "findings_used": [
+      "F001",
+      "F002",
+      "F003",
+      "F004",
+      "F005",
+      "F006",
+      "F007",
+      "F008",
+      "F009",
+      "F010",
+      "F011",
+      "F012",
+      "F013"
+    ],
+    "findings_unused": []
+  }
+}

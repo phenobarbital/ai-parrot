@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1080 - Recover missing Vitest in partially installed pool worktrees
 **Spec**: `sdd/specs/fixgroup-cff9057403a4.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: none
@@ -68,3 +68,18 @@ VitestAdapter.invocation builds Invocation.argv. The containment refusal precede
 ## Test Specification
 
 Use temporary worktrees and local fake executables. Verify status, output and install call count.
+
+## Completion Note
+
+- Task: TASK-6753
+- Feature: fixgroup-cff9057403a4
+- Implementation SHA: 3c3fa959e429488f97b9270234a40f6b7cfe7ac7
+- Closed at (UTC): 2026-12-22T16:24:28+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| reuse | Decision R6: existing _INSTALL_SCRIPT and invocation guard reused; single-site edit, parse_report unchanged. Residual risk: real pnpm was not exercised (tests use a local fake); a real partial install may end as environment_error. |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 107s · Tokens: n/a |

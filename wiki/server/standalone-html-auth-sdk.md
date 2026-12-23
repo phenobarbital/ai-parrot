@@ -104,6 +104,14 @@ rejects the request. Opening the report directly still uses standalone sign-in;
 set `data-auth-base` and the standalone options for that deployment as needed.
 A plain div in the host document does not implement the HtmlContent bridge.
 
+An explicit `data-agent-api-base` decides the agent host in this mode too: the SDK takes only the
+token and `api_base` from Navigator and ignores the agent host of its reply. Set `data-agent` with it
+to name the agent; otherwise the dashboard's agent name is used. Navigator's agent-host allowlist
+(`PUBLIC_AGENT_HOSTS`) does not apply to a declared host, so declare only hosts trusted with the
+user's token; that host must also accept tokens issued by `data-api-base`. Without the attribute,
+the agent host in the reply must match the origin of `data-api-base`, or `ready()` rejects with
+`bad_reply`. The `api_base` in the reply must always match a declared origin.
+
 ## Deployment and configuration
 
 Build and package the Admin UI's auth bundle before deploying it. The SDK routes are independent

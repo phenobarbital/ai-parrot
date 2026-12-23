@@ -9,6 +9,37 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [3.1.2] — 2026-12-22 — AgentTalk Insights and infographic panels, scheduler ownership
+
+### Added
+- **AgentTalk infographic panel** (FEAT-1070, `ai-parrot-server`): the opt-in `infographic` option lets users pick
+  dashboard widgets, generate an infographic, preview it in a sandbox and save it as HTML. See
+  `wiki/server/agenttalk-standalone-infographic.md`.
+- **AgentTalk Insights panel** (FEAT-1077, `ai-parrot-server`): the opt-in `explain` option asks the agent to explain
+  the selected KPIs, with an optional focus. Selected values and filter text are sent to the configured agent.
+  `ParrotAgentTalk.createWidgetSelection(root)` shares one selection between both panels.
+- **Schedule ownership** (`ai-parrot-server`): with `SCHEDULER_OWNER` and the `scheduler` migration `002_owner`,
+  applications sharing `navigator.service_scheduler` load only their own and unowned rows. **Upgrade every application
+  that reads the table before migrating**: an older server loads no database schedule once the column exists, and
+  `upgrade --all` applies it too. See `wiki/flows/scheduler/multi-worker.md`.
+
+### Changed
+- A `db` schedule whose target is not registered is skipped with a warning. It no longer counts as a failure or
+  auto-disables the schedule.
+
+### Fixed
+- Auth SDK: reports embedded in Navigator wait for the host boot script and reuse its session before offering
+  standalone sign-in.
+- Infographics: `get_infographic()` validates and renders the structured document directly, accepts more block shapes
+  from models, and fills in missing chart labels.
+- Infographic and interactive artifacts are stored under the request's user and session instead of `_anon`, so they
+  can be previewed and downloaded.
+- Scheduler: updating or deleting a schedule no longer risks using another row's primary key.
+- OAuth2 providers can bind after a late `AuthHandler.setup()`, through `BotManager.schedule_oauth2_startup()`.
+- SDD: Vitest validation keeps option values out of the file list and provisions `node_modules`.
+
+---
+
 ## [3.1.1] — 2026-12-22 — Standalone auth and AgentTalk browser SDKs, catalog snapshot exclusions
 
 ### Added

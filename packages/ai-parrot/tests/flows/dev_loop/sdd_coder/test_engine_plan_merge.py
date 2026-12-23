@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from typing import List
 
 import pytest
 
@@ -1225,3 +1226,242 @@ async def test_engine_merge_forwards_execution_id_when_branch_lookup_misses(git_
     assert merged.outcome == "merged", merged.diagnostics
     assert gate_executions == [execution_id]
     await engine.end_execution(execution_id)
+
+
+@pytest.mark.parametrize("deliver_both", [False, True])
+async def test_engine_merge_names_declared_files_left_unchanged(git_sandbox_feature, noop_probe, deliver_both):
+    """A merge that leaves a declared file untouched says so; a complete delivery stays silent."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    await _declare_for_task_0002(
+        worktree, "| `pkg/t2.py` | CREATE | demo |", "| `pkg/extra.py` | CREATE | second deliverable |"
+    )
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "pkg" / "t2.py").write_text("# t2\n")
+    if deliver_both:
+        (path / "pkg" / "extra.py").write_text("# extra\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "merged", result.diagnostics
+    if deliver_both:
+        assert result.diagnostics == ""
+    else:
+        assert result.diagnostics.startswith("declared_files_unchanged: pkg/extra.py")
+
+
+# --------------------------------------------------------------------------- <NNN> placeholder (FEAT-1085, AC 7-9)
+
+
+def _placeholder_contract(*rows: str) -> str:
+    """Minimal task markdown whose '## Files to Create / Modify' table holds `rows`."""
+    return (
+        "# TASK-9000: placeholder contract probe\n\n"
+        "## Files to Create / Modify\n\n"
+        "| File | Action | Description |\n|---|---|---|\n" + "\n".join(rows) + "\n"
+    )
+
+
+def test_contract_problems_rejects_directory_placeholder():
+    """AC 7: a `<NNN>` in a directory component is an invalid declaration."""
+    from parrot.flows.dev_loop.sdd_coder.engine import _contract_problems
+
+    problems = _contract_problems(_placeholder_contract("| `migrations/<NNN>/up.sql` | CREATE | bad |"))
+
+    assert any("<NNN> in directory component" in problem for problem in problems), problems
+
+
+def test_contract_problems_rejects_multiple_placeholder_tokens():
+    """AC 7: two `<NNN>` tokens in one file name are an invalid declaration."""
+    from parrot.flows.dev_loop.sdd_coder.engine import _contract_problems
+
+    problems = _contract_problems(_placeholder_contract("| `migrations/<NNN>_<NNN>.sql` | CREATE | bad |"))
+
+    assert any("multiple <NNN> tokens" in problem for problem in problems), problems
+
+
+def test_contract_problems_accepts_filename_placeholder():
+    """AC 7: one `<NNN>` in the file name is a valid declaration (no problem reported)."""
+    from parrot.flows.dev_loop.sdd_coder.engine import _contract_problems
+
+    problems = _contract_problems(_placeholder_contract("| `migrations/<NNN>_init.sql` | CREATE | migration |"))
+
+    assert problems == [], problems
+
+
+async def test_engine_commit_and_merge_placeholder_migration(git_sandbox_feature, noop_probe, monkeypatch):
+    """AC 8: staging, delivery and merge accept `migrations/201_init.sql` for `migrations/<NNN>_init.sql`.
+
+    The engine never passes a literal `<NNN>` to git: every `ls-files` pathspec is either an
+    exact declared path or the placeholder's concrete parent directory.
+    """
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    await _declare_for_task_0002(worktree, "| `migrations/<NNN>_init.sql` | CREATE | numbered migration |")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    from parrot.flows.dev_loop.sdd_coder import engine as engine_mod
+
+    git_calls: List[tuple] = []
+    real_git = engine_mod._git
+
+    async def recording_git(*args, **kwargs):
+        git_calls.append(args)
+        return await real_git(*args, **kwargs)
+
+    monkeypatch.setattr(engine_mod, "_git", recording_git)
+
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "migrations").mkdir()
+    (path / "migrations" / "201_init.sql").write_text("create table t (id int);\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "merged", (result.diagnostics, result.unexpected_files)
+    assert (worktree / "migrations" / "201_init.sql").read_text() == "create table t (id int);\n"
+    _rc, log, _err = await _git("log", "--oneline", feature_branch, cwd=worktree)
+    assert "engine-committed coder deliverable" in log
+    for call in git_calls:
+        assert all("<NNN>" not in str(arg) for arg in call), call
+
+
+async def test_engine_rejects_two_migrations_for_one_placeholder(git_sandbox_feature, noop_probe):
+    """AC 8: one `<NNN>` placeholder authorizes at most one file; a second matching file is a fidelity violation."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    await _declare_for_task_0002(worktree, "| `migrations/<NNN>_init.sql` | CREATE | numbered migration |")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "migrations").mkdir()
+    (path / "migrations" / "201_init.sql").write_text("create table t (id int);\n")
+    (path / "migrations" / "202_init.sql").write_text("create table u (id int);\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "fidelity_violation", (result.outcome, result.diagnostics)
+    assert "undeclared_files_left_uncommitted" in result.diagnostics
+    # Exactly one of the two migrations consumed the single placeholder slot; the other is the leftover.
+    assert len(result.unexpected_files) == 1
+    assert result.unexpected_files[0] in ("migrations/201_init.sql", "migrations/202_init.sql")
+
+
+async def test_engine_stages_ignored_placeholder_migration(git_sandbox_feature, noop_probe, monkeypatch):
+    """AC 8: an ignored concrete file matching `<NNN>` is discovered via its parent dir and staged with --force."""
+    worktree, feature_branch, base_path, _index_path = git_sandbox_feature
+    (worktree / ".gitignore").write_text("artifacts/\nmigrations/\n")
+    rc, _out, err = await _git("commit", "-am", "ignore migrations/", cwd=worktree)
+    assert rc == 0, err
+    await _declare_for_task_0002(worktree, "| `migrations/<NNN>_init.sql` | CREATE | numbered migration |")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    from parrot.flows.dev_loop.sdd_coder import engine as engine_mod
+
+    git_calls: List[tuple] = []
+    real_git = engine_mod._git
+
+    async def recording_git(*args, **kwargs):
+        git_calls.append(args)
+        return await real_git(*args, **kwargs)
+
+    monkeypatch.setattr(engine_mod, "_git", recording_git)
+
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "migrations").mkdir()
+    (path / "migrations" / "201_init.sql").write_text("create table t (id int);\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "merged", (result.diagnostics, result.unexpected_files)
+    _rc, tracked, _err = await _git("ls-files", "migrations", cwd=worktree)
+    assert tracked.split() == ["migrations/201_init.sql"]
+    _rc, log, _err = await _git("log", "--oneline", feature_branch, cwd=worktree)
+    assert "engine-committed coder deliverable" in log
+    for call in git_calls:
+        assert all("<NNN>" not in str(arg) for arg in call), call
+
+
+async def test_engine_refuses_second_ignored_placeholder_migration(git_sandbox_feature, noop_probe):
+    """AC 3: two ignored files for one `<NNN>` slot are a fidelity violation, never a silent drop."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    (worktree / ".gitignore").write_text("artifacts/\nmigrations/\n")
+    rc, _out, err = await _git("commit", "-am", "ignore migrations/", cwd=worktree)
+    assert rc == 0, err
+    await _declare_for_task_0002(worktree, "| `migrations/<NNN>_init.sql` | CREATE | numbered migration |")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "migrations").mkdir()
+    for name in ("201_init.sql", "202_init.sql"):
+        (path / "migrations" / name).write_text("create table t (id int);\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "fidelity_violation", result.diagnostics
+    assert result.unexpected_files == ["migrations/202_init.sql"]
+
+
+async def test_recovery_inventory_and_capture_with_placeholder(tmp_path, monkeypatch):
+    """AC 9: `RecoveryStore` captures an ignored file matching `<NNN>` and never passes literal `<NNN>` to git."""
+    from parrot.flows.dev_loop.sdd_coder import recovery as recovery_mod
+    from parrot.flows.dev_loop.sdd_coder.recovery import RecoveryStore
+
+    repo = tmp_path / "attempt"
+    repo.mkdir()
+    await _git("init", "-b", "dev", cwd=repo)
+    await _git("config", "user.email", "t@example.com", cwd=repo)
+    await _git("config", "user.name", "T", cwd=repo)
+    await _write_and_commit(repo, ".gitignore", "migrations/\n", "ignore migrations")
+    _rc, base_out, _err = await _git("rev-parse", "HEAD", cwd=repo)
+    base = base_out.strip()
+    (repo / "migrations").mkdir()
+    (repo / "migrations" / "201_init.sql").write_text("create table t (id int);\n")
+
+    git_args_seen: List[tuple] = []
+    real_git_bytes = recovery_mod._git_bytes
+
+    async def recording_git_bytes(args, cwd, **kwargs):
+        git_args_seen.append(tuple(args))
+        return await real_git_bytes(args, cwd, **kwargs)
+
+    monkeypatch.setattr(recovery_mod, "_git_bytes", recording_git_bytes)
+
+    store = RecoveryStore(tmp_path / "durable")
+    await store.hold("f" * 32, task_id="TASK-1", branch="b", path=str(repo))
+    snap = await store.capture(
+        attempt_uid="f" * 32,
+        task_id="TASK-1",
+        branch="b",
+        path=str(repo),
+        base_ref=base,
+        declared=["migrations/<NNN>_init.sql"],
+    )
+
+    assert not snap.empty
+    assert [b.path for b in snap.blobs if b.layer == "ignored"] == ["migrations/201_init.sql"]
+    for args in git_args_seen:
+        assert all("<NNN>" not in str(arg) for arg in args), args

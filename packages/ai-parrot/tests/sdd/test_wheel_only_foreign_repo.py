@@ -592,6 +592,20 @@ SCENARIOS: dict[str, Scenario] = {
             "<each-task-owned-python-path>": "sdd/tasks/active/TASK-001-demo-task.md",
         },
     ),
+    # automatic Jira publication: a foreign repo configures no Jira, so nothing is written or sent
+    "jira_auto": Scenario(
+        prepare=_seed_feature,
+        expect_exit=_ANY_CLEAN,
+        placeholders={
+            "$spec": f"sdd/specs/{SLUG}.spec.md",
+            "$brief": f"sdd/specs/{SLUG}.spec.md",
+            '"$work_kind")"': "feature",  # tail of the documented `intent="$(… )"` capture
+            'hotfix)"': "hotfix",
+            '\\"$published_branch\\""': "main",  # the retry hint inside `echo "…"`
+            "$work_kind": "feature",
+            "$published_branch": "main",
+        },
+    ),
     # present in the packaged scripts; markdown does not (yet) invoke them, so they are exercised only if it does
     "check_id_collisions": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),
     "check_task_state": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),
