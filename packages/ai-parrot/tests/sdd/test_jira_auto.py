@@ -374,9 +374,7 @@ async def test_dispatch_multiple_matches_and_adopted_key_do_not_post(
     assert receipt["status"] == "confirmed"
 
 
-async def _labels_for_dispatch(
-    root: Path, writer: RecordingWriter, monkeypatch: pytest.MonkeyPatch
-) -> list[str]:
+async def _labels_for_dispatch(root: Path, writer: RecordingWriter, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Capture the deterministic search label without permitting a create."""
     labels: list[str] = []
     original = writer.find_by_label

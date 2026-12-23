@@ -252,7 +252,9 @@ def _committed_intents(root: Path, tip: str, identity: str | None) -> list[tuple
             raw = json.loads(_git(root, "show", f"{tip}:{path}"))
         except (json.JSONDecodeError, RuntimeError) as exc:
             raise ValueError(f"invalid published Jira intent {path}") from exc
-        if not isinstance(raw, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in raw.items()):
+        if not isinstance(raw, dict) or any(
+            not isinstance(key, str) or not isinstance(value, str) for key, value in raw.items()
+        ):
             raise ValueError(f"invalid published Jira intent {path}")
         intent = dict(raw)
         namespace = intent.get("namespace", "")
@@ -265,10 +267,15 @@ def _committed_intents(root: Path, tip: str, identity: str | None) -> list[tuple
         source = intent.get("source", "")
         if namespace in {"spec", "brief"}:
             source_path = Path(source)
-            if source_path.is_absolute() or ".." in source_path.parts or source_path.parts[:2] not in {
-                ("sdd", "specs"),
-                ("sdd", "briefs"),
-            }:
+            if (
+                source_path.is_absolute()
+                or ".." in source_path.parts
+                or source_path.parts[:2]
+                not in {
+                    ("sdd", "specs"),
+                    ("sdd", "briefs"),
+                }
+            ):
                 raise ValueError(f"unsafe source in published Jira intent {path}")
         creation_lines = _git(root, "log", "--reverse", "--diff-filter=A", "--format=%H", tip, "--", path).splitlines()
         if not creation_lines:
@@ -283,7 +290,9 @@ def _validate_intent(intent: dict[str, str], settings: object) -> None:
     """Reject stale project/type mappings before a receipt claim is written."""
     project = getattr(settings, "project", None)
     if intent.get("project") != project:
-        raise ValueError(f"Jira auto intent targets project {intent.get('project')!r}, configured project is {project!r}")
+        raise ValueError(
+            f"Jira auto intent targets project {intent.get('project')!r}, configured project is {project!r}"
+        )
     allowed_types = {
         getattr(settings, "feature_issue_type", None),
         getattr(settings, "enhancement_issue_type", None),
@@ -313,9 +322,7 @@ def _dedupe_label(root: Path, intent: dict[str, str], prefix: str) -> str:
 
 def _fetch_receipt_tip(root: Path) -> str | None:
     """Fetch the receipt branch and return its current tip, or ``None`` before first use."""
-    advertised = _git(
-        root, "ls-remote", "--heads", "origin", f"refs/heads/{_RECEIPT_BRANCH}", check=False
-    ).split()
+    advertised = _git(root, "ls-remote", "--heads", "origin", f"refs/heads/{_RECEIPT_BRANCH}", check=False).split()
     if len(advertised) < 2 or advertised[1] != f"refs/heads/{_RECEIPT_BRANCH}":
         return None
     tip = advertised[0]
@@ -341,7 +348,9 @@ def _read_receipt(root: Path, tip: str | None, intent: dict[str, str]) -> dict[s
         raw = json.loads(payload)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"invalid Jira receipt for {intent['namespace']}/{intent['identity']}") from exc
-    if not isinstance(raw, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in raw.items()):
+    if not isinstance(raw, dict) or any(
+        not isinstance(key, str) or not isinstance(value, str) for key, value in raw.items()
+    ):
         raise RuntimeError(f"invalid Jira receipt for {intent['namespace']}/{intent['identity']}")
     return dict(raw)
 
@@ -466,7 +475,9 @@ async def _dispatch_intent(
         if receipt and receipt.get("status") == "confirmed":
             key = receipt.get("key", "")
             if not _JIRA_KEY_RE.fullmatch(key):
-                logger.warning("Confirmed receipt contains an invalid key for %s/%s", intent["namespace"], intent["identity"])
+                logger.warning(
+                    "Confirmed receipt contains an invalid key for %s/%s", intent["namespace"], intent["identity"]
+                )
                 return 1
             return 0 if await asyncio.to_thread(_push_link, root, ref, intent, key) else 1
         if receipt and receipt.get("status") in {"sending", "rejected"}:
@@ -526,11 +537,19 @@ async def _dispatch_intent(
                 latest = await asyncio.to_thread(_fetch_receipt_tip, root)
                 current = await asyncio.to_thread(_read_receipt, root, latest, intent)
                 if current and current.get("claim_id") == claim_id and current.get("status") == "sending":
-                    rejected = {**current, "status": "rejected", "detail": f"project {intent['project']} rejected type {intent['issue_type']}"}
+                    rejected = {
+                        **current,
+                        "status": "rejected",
+                        "detail": f"project {intent['project']} rejected type {intent['issue_type']}",
+                    }
                     await asyncio.to_thread(_write_receipt, root, latest, intent, rejected)
                 logger.warning("Jira project %s rejected issue type %s", intent["project"], intent["issue_type"])
             else:
-                logger.warning("Jira create outcome is uncertain for %s/%s; reconciliation is required", intent["namespace"], intent["identity"])
+                logger.warning(
+                    "Jira create outcome is uncertain for %s/%s; reconciliation is required",
+                    intent["namespace"],
+                    intent["identity"],
+                )
             return 1
         if not _JIRA_KEY_RE.fullmatch(key):
             logger.warning("Jira returned an invalid key for %s/%s", intent["namespace"], intent["identity"])
