@@ -82,7 +82,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -92,8 +92,9 @@
       "parallelism_notes": "Imports has_path_placeholder, validate_path_placeholder, and match_declared_paths created by TASK-6804 (fidelity.py) into complexity.py, complexity_collectors.py, and antigravity_remote.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6806-complexity-antigravity-placeholder.md"
+      "completed_at": "2026-12-23T16:53:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6806-complexity-antigravity-placeholder.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6807",

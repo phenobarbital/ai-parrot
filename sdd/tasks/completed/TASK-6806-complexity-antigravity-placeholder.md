@@ -3,7 +3,7 @@
 **Feature**: FEAT-1085 — Fidelity Gate `<NNN>` Migration Placeholder Support
 **Spec**: `sdd/specs/fixgroup-7f66aefbd89a.spec.md`
 **Discovered-from**: `issue:4eb8fe5cb5db`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6804
@@ -251,4 +251,15 @@ def validate_remote_diff(diff: RemoteDiff, baseline: RemoteManifest, remote: Rem
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6806
+- Feature: fixgroup-7f66aefbd89a
+- Implementation SHA: 5a6ede465e3e15bacacb896f3d3eef6047a6eaa3
+- Closed at (UTC): 2026-12-23T16:53:18+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: ergo · Backend: nova · Model: us.amazon.ergo-1.0 · Attempts: 1 · Duration: 466.9s · Tokens: 1836276/21267 |
