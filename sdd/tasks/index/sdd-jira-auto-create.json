@@ -37,7 +37,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -45,8 +45,9 @@
       "parallelism_notes": "Independent Jira settings in config.py.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:40:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6765-jira-auto-type-settings.md"
+      "completed_at": "2026-12-23T00:47:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6765-jira-auto-type-settings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6766",
