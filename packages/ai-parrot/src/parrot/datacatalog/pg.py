@@ -17,7 +17,7 @@ from asyncdb import AsyncDB, AsyncPool
 from navconfig import config
 from parrot.conf import default_dsn
 
-from .models import CatalogEntry, CatalogGrant
+from .models import CatalogEntry, CatalogGrant, Confidentiality
 from .store import CatalogVersionConflict
 
 _DDL_STATEMENTS: tuple[str, ...] = (
@@ -87,6 +87,26 @@ _UPDATE_VERSIONED_SQL = (
 _GET_SQL = f"SELECT {_COLUMNS} FROM navigator.data_catalog WHERE entry_id = $1"
 _GET_VERSION_SQL = "SELECT version FROM navigator.data_catalog WHERE entry_id = $1"
 _DELETE_SQL = "DELETE FROM navigator.data_catalog WHERE entry_id = $1 RETURNING entry_id"
+
+_ASSOCIATION_ISOLATION_SQL = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"
+_ASSOCIATION_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"
+_ASSOCIATION_LIST_SQL = (
+    "SELECT origin_kind, origin_store, slug, dataset_name, association_id, shared_entry_id, private_descriptor "
+    "FROM navigator.agent_catalog_query_slugs WHERE tenant = $1 AND agent_id = $2 ORDER BY dataset_name"
+)
+_ASSOCIATION_INSERT_SQL = (
+    "INSERT INTO navigator.agent_catalog_query_slugs "
+    "(tenant, agent_id, origin_kind, origin_store, slug, dataset_name, actor, shared_entry_id, private_descriptor) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING RETURNING association_id"
+)
+# Every row of the destination that can be a shared reference, or can compete with an association.
+_ASSOCIATION_CATALOG_SQL = (
+    f"SELECT {_COLUMNS} FROM navigator.data_catalog "
+    "WHERE (tenant IS NULL OR tenant = $1) AND (kind = 'query_slug' OR name = ANY($2::varchar[]))"
+)
+#: Metadata key carrying the provenance of an entry returned by ``list_query_slugs``.
+_ASSOCIATION_METADATA_KEY = "catalog_association"
+_ASSOCIATION_ATTEMPTS = 5
 
 _GRANT_LIST_COLUMNS: tuple[tuple[str, str], ...] = (
     ("categories", "category"),
@@ -179,6 +199,98 @@ def _is_privilege_error(exc: Exception) -> bool:
         return True
     text = str(exc).lower()
     return any(phrase in text for phrase in ("permission denied", "read-only transaction", "must be owner"))
+
+
+def _sqlstates(exc: BaseException) -> set[str]:
+    """Collect the SQLSTATE codes of an exception and of the errors it wraps."""
+    states = {getattr(item, "sqlstate", None) for item in (exc, exc.__cause__, exc.__context__) if item is not None}
+    return {state for state in states if state}
+
+
+def _is_retryable_conflict(exc: Exception) -> bool:
+    """True for serialization failures, deadlocks and a reference deleted while being attached."""
+    if _sqlstates(exc) & {"40001", "40P01", "23503"}:
+        return True
+    text = str(exc).lower()
+    return "could not serialize" in text or "deadlock detected" in text
+
+
+class _ConcurrentInsert(Exception):
+    """An insert met a row absent from the transaction snapshot; the batch must be revalidated."""
+
+
+def _slug_identity(source_tenant: str | None, slug: str) -> tuple[str, str, str]:
+    """Return ``(origin_kind, origin_store, slug)``; the public origin has its own kind."""
+    if source_tenant is None:
+        return ("public", "public", slug)
+    return ("tenant", source_tenant, slug)
+
+
+def _row_source(row: Any) -> tuple[str, str, str] | None:
+    """Return the source identity of a raw catalog row, or ``None`` if it names no query slug."""
+    if row["kind"] != "query_slug":
+        return None
+    payload = _decode_jsonb(row["payload"])
+    slug = payload.get("slug") if isinstance(payload, dict) else None
+    return _slug_identity(row["source_tenant"], slug) if slug else None
+
+
+def _is_attachable(entry: CatalogEntry, tenant: str) -> bool:
+    """True for an active query-slug entry visible to the destination tenant."""
+    return entry.payload.kind == "query_slug" and entry.is_active and entry.tenant in (None, tenant)
+
+
+def _is_private_descriptor(entry: CatalogEntry, tenant: str) -> bool:
+    """True when a server-created descriptor respects the private-source invariants."""
+    return (
+        _is_attachable(entry, tenant)
+        and entry.connection_env is None
+        and entry.confidentiality >= Confidentiality.INTERNAL
+    )
+
+
+def _is_shadowed(shared: CatalogEntry, dataset_name: str, catalog_rows: Iterable[Any]) -> bool:
+    """True when another destination row takes the name of a global shared entry."""
+    return shared.tenant is None and any(
+        row["name"] == dataset_name and str(row["entry_id"]) != shared.entry_id for row in catalog_rows
+    )
+
+
+def _competes_with_private(identity: tuple[str, str, str], dataset_name: str, catalog_rows: Iterable[Any]) -> bool:
+    """True when the shared catalog occupies the private name or defines the same source."""
+    return any(row["name"] == dataset_name or _row_source(row) == identity for row in catalog_rows)
+
+
+def _resolve_association(association: Any, tenant: str, catalog_rows: list[Any]) -> CatalogEntry | None:
+    """Return the current entry behind one association, or ``None`` when it is stale or collides."""
+    identity = (association["origin_kind"], association["origin_store"], association["slug"])
+    dataset_name = association["dataset_name"]
+    shared_id = association["shared_entry_id"]
+    if shared_id is not None:
+        row = next((row for row in catalog_rows if str(row["entry_id"]) == str(shared_id)), None)
+        if row is None:
+            return None
+        entry = _row_to_entry(row)
+        if not _is_attachable(entry, tenant) or _is_shadowed(entry, dataset_name, catalog_rows):
+            return None
+    else:
+        if _competes_with_private(identity, dataset_name, catalog_rows):
+            return None
+        descriptor = _decode_jsonb(association["private_descriptor"])
+        entry = CatalogEntry.model_validate({**descriptor, "entry_id": str(association["association_id"])})
+        if not _is_private_descriptor(entry, tenant):
+            return None
+    if entry.name != dataset_name or _slug_identity(entry.source_tenant, entry.payload.slug) != identity:
+        return None
+    provenance = {
+        "association_id": str(association["association_id"]),
+        "reference": "private" if shared_id is None else "shared",
+        "origin_kind": identity[0],
+        "origin_store": identity[1],
+        "slug": identity[2],
+    }
+    metadata = {**(entry.metadata or {}), _ASSOCIATION_METADATA_KEY: provenance}
+    return entry.model_copy(update={"metadata": metadata})
 
 
 def _guards_other_entries(row: Any) -> bool:
@@ -397,6 +509,175 @@ class PgCatalogStore:
                         continue
                     raise
         self._schema_ensured = True
+
+    async def attach_query_slugs(
+        self, tenant: str, agent_id: str, actor: str, entries: list[CatalogEntry]
+    ) -> tuple[list[str], list[str]]:
+        """Commit validated entries atomically and return added and existing slugs in input order.
+
+        An entry with ``entry_id`` references that shared catalog row at ``entry.version``;
+        one without it is stored as a private descriptor.
+
+        Args:
+            tenant: Destination tenant.
+            agent_id: Canonical destination agent.
+            actor: Editor recorded on each new row.
+            entries: Authorized query-slug entries; repeated sources count once.
+
+        Returns:
+            The ``(added, already_present)`` slugs, each in first-input order.
+
+        Raises:
+            ValueError: An argument or entry is not attachable; nothing is written.
+            CatalogVersionConflict: A name or source collision, a stale shared reference,
+                or contention that outlasted the retries; nothing is written.
+        """
+        if not (tenant and agent_id and actor):
+            raise ValueError("tenant, agent_id and actor are required")
+        batch: dict[tuple[str, str, str], CatalogEntry] = {}
+        for entry in entries:
+            if entry.payload.kind != "query_slug" or entry.source_tenant == "":
+                raise ValueError("Only query_slug entries with a resolved origin can be attached")
+            valid = _is_attachable if entry.entry_id is not None else _is_private_descriptor
+            if not valid(entry, tenant):
+                raise ValueError(f"Catalog entry {entry.name!r} cannot be attached to tenant {tenant!r}")
+            first = batch.setdefault(_slug_identity(entry.source_tenant, entry.payload.slug), entry)
+            if (first.name, first.entry_id) != (entry.name, entry.entry_id):
+                raise CatalogVersionConflict("The batch describes one source in two different ways")
+        if not batch:
+            return [], []
+
+        await self._ensure_readable()
+        for attempt in range(1, _ASSOCIATION_ATTEMPTS + 1):
+            try:
+                return await self._attach_once(tenant, agent_id, actor, batch)
+            except CatalogVersionConflict:
+                raise
+            except Exception as exc:  # noqa: BLE001 - driver error types vary
+                if not isinstance(exc, _ConcurrentInsert) and not _is_retryable_conflict(exc):
+                    raise
+                if attempt == _ASSOCIATION_ATTEMPTS:
+                    raise CatalogVersionConflict("Concurrent catalog updates; the batch was not applied") from exc
+                await asyncio.sleep(0.02 * attempt)
+        raise AssertionError("unreachable")
+
+    async def _attach_once(
+        self,
+        tenant: str,
+        agent_id: str,
+        actor: str,
+        batch: dict[tuple[str, str, str], CatalogEntry],
+    ) -> tuple[list[str], list[str]]:
+        """Run one serializable attempt of an association batch, rolling back on any failure."""
+        async with self._connection() as conn:
+            await conn.transaction()
+            try:
+                # fetchval raises driver errors (and cancellation) instead of returning them.
+                await conn.fetchval(_ASSOCIATION_ISOLATION_SQL)
+                await conn.fetchval(_ASSOCIATION_LOCK_SQL, json.dumps([tenant, agent_id]))
+                result = await self._write_associations(conn, tenant, agent_id, actor, batch)
+                await conn.commit()
+            except BaseException:
+                try:
+                    await conn.rollback()
+                except Exception as exc:  # noqa: BLE001 - the original failure must survive
+                    self.logger.warning("Catalog association rollback failed: %s", type(exc).__name__)
+                raise
+        return result
+
+    async def _write_associations(
+        self,
+        conn: Any,
+        tenant: str,
+        agent_id: str,
+        actor: str,
+        batch: dict[tuple[str, str, str], CatalogEntry],
+    ) -> tuple[list[str], list[str]]:
+        """Revalidate each source against the transaction snapshot and insert the new ones."""
+        associations = await _fetch_rows(conn, _ASSOCIATION_LIST_SQL, tenant, agent_id)
+        by_identity = {(row["origin_kind"], row["origin_store"], row["slug"]): row for row in associations}
+        taken_names = {row["dataset_name"] for row in associations}
+        catalog_rows = await _fetch_rows(conn, _ASSOCIATION_CATALOG_SQL, tenant, [e.name for e in batch.values()])
+        rows_by_id = {str(row["entry_id"]): row for row in catalog_rows}
+
+        added: list[str] = []
+        existing: list[str] = []
+        for identity, entry in batch.items():
+            shared_uuid: UUID | None = None
+            if entry.entry_id is not None:
+                shared_uuid = _as_uuid(entry.entry_id)
+                row = rows_by_id.get(str(shared_uuid))
+                live = _row_to_entry(row) if row is not None else None
+                if (
+                    live is None
+                    or live.version != entry.version
+                    or live.name != entry.name
+                    or not _is_attachable(live, tenant)
+                    or _slug_identity(live.source_tenant, live.payload.slug) != identity
+                    or _is_shadowed(live, entry.name, catalog_rows)
+                ):
+                    raise CatalogVersionConflict(f"Shared catalog entry for {entry.name!r} changed or is shadowed")
+            elif _competes_with_private(identity, entry.name, catalog_rows):
+                raise CatalogVersionConflict(f"Dataset name or source {entry.name!r} is in the shared catalog")
+
+            current = by_identity.get(identity)
+            if current is not None:
+                current_id = current["shared_entry_id"]
+                current_uuid = None if current_id is None else _as_uuid(current_id)
+                if current["dataset_name"] != entry.name or current_uuid != shared_uuid:
+                    raise CatalogVersionConflict(f"Source {identity[2]!r} is already attached differently")
+                existing.append(identity[2])
+                continue
+            if entry.name in taken_names:
+                raise CatalogVersionConflict(f"Dataset name {entry.name!r} is used by another source")
+
+            descriptor: dict[str, Any] | None = None
+            if shared_uuid is None:
+                descriptor = entry.model_dump(mode="json", exclude={"entry_id"})
+                if descriptor["metadata"] is not None:
+                    descriptor["metadata"].pop(_ASSOCIATION_METADATA_KEY, None)
+            inserted = await conn.fetchval(
+                _ASSOCIATION_INSERT_SQL, tenant, agent_id, *identity, entry.name, actor, shared_uuid, descriptor
+            )
+            if inserted is None:
+                raise _ConcurrentInsert("Catalog association appeared concurrently")
+            taken_names.add(entry.name)
+            added.append(identity[2])
+        return added, existing
+
+    async def list_query_slugs(self, tenant: str, agent_id: str) -> list[CatalogEntry]:
+        """Resolve private descriptors and live shared references for one destination.
+
+        Stale, renamed, colliding or invalid associations are omitted. No grant or
+        clearance filtering happens here. A database without the association relation
+        has no associations.
+        """
+        await self._ensure_readable()
+        async with self._connection() as conn:
+            try:
+                associations = await _fetch_rows(conn, _ASSOCIATION_LIST_SQL, tenant, agent_id)
+            except Exception as exc:  # noqa: BLE001 - driver error types vary
+                if "42P01" not in _sqlstates(exc):
+                    raise
+                self.logger.info("Catalog association relation is not migrated; no associations")
+                return []
+            if not associations:
+                return []
+            names = [row["dataset_name"] for row in associations]
+            catalog_rows = await _fetch_rows(conn, _ASSOCIATION_CATALOG_SQL, tenant, names)
+
+        entries: list[CatalogEntry] = []
+        for association in associations:
+            try:
+                entry = _resolve_association(association, tenant, catalog_rows)
+            except Exception as exc:  # noqa: BLE001 - one bad row must not hide the others
+                self.logger.error(
+                    "Skipping invalid catalog association %s (%s)", association["association_id"], type(exc).__name__
+                )
+                continue
+            if entry is not None:
+                entries.append(entry)
+        return entries
 
     async def get(self, entry_id: str) -> CatalogEntry | None:
         """Fetch one row using a bound UUID, returning a validated model or ``None``."""
