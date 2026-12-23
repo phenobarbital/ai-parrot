@@ -33,6 +33,17 @@ Use the existing module imports. No new import is required by this blueprint.
 - `wiki/tools/data-catalog.md:20` — `## Public API`
 - `sdd/templates/techwiki-page.md:8` — `## Purpose`
 
+### Facts verified during orchestration (read the merged code before writing)
+
+- Endpoint, models, status codes: `packages/ai-parrot-server/src/parrot/handlers/agent_catalog.py`. A grant needs
+  a named policy match (default-allow grants nothing); tenant-store sources are authorized as
+  `source:query_slug:<tenant>:<slug>`, public ones as `...:public:<slug>`. One eligible shared entry is reused,
+  two give 409 `ambiguous_entry`. Every outcome is audit-logged.
+- Policies shipped: `policies/agent_catalog.yaml`. A deployment that loads `policies/*.yaml` picks it up, so the
+  owner must verify the live agent, category, tenant, program and editor group first (spec section 8, open).
+- Migration `002_agent_query_slugs.sql` has not been run against PostgreSQL; say to run its `.check.sql`.
+- Tests and examples: `packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py`.
+
 ### Does NOT Exist
 
 operator procedure for the agent-scoped PATCH is absent on the verified base (3488383616).
