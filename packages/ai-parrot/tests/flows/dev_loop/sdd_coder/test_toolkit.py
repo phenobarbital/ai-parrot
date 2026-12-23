@@ -1160,13 +1160,6 @@ def test_invalid_condensations_are_refused(reply: str, source: engine_module._Va
     assert error.value.reason == "invalid_output"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "PRODUCT DEFECT (FEAT-1048): a successful exit with a Result that reports failures passes "
-        "_validate_utility_output because the failure regex is only consulted for failed exits."
-    ),
-)
 def test_success_exit_with_failure_claim_is_refused() -> None:
     reply = (
         "Result:\nAll passed, but one check failed.\nFailures:\nNo failures.\n"
@@ -1636,3 +1629,13 @@ async def test_condense_pre_execute_rejects_malformed_scope(condense_env) -> Non
         with pytest.raises(CoderFailure) as excinfo:
             await toolkit._pre_execute("coder_condense_validation", **{**good, **bad})
         assert excinfo.value.code == "invalid_arguments"
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["ghp_" + "A1b2" * 9, "sk-ant-api03-" + "x9" * 30, "nvapi-" + "Zz9" * 12],
+)
+def test_bare_provider_tokens_never_reach_the_provider(token: str) -> None:
+    with pytest.raises(engine_module._UtilityFallback) as error:
+        engine_module._screen_utility_log(f"1 failed\nremote rejected {token}\n")
+    assert error.value.reason == "unsafe_input"

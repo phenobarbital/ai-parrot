@@ -653,6 +653,11 @@ _UTILITY_PRICING_PROVIDERS = {"nova": "aws.bedrock", "nvidia": "nvidia", "google
 _UTILITY_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]")
 _UTILITY_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY")
 _UTILITY_URL_CREDENTIALS_RE = re.compile(r"://[^/\s:@]{0,256}:[^/\s@]{1,256}@")
+#: Bare provider tokens the shared redactor does not recognise without a `NAME=` label.
+_UTILITY_BARE_TOKEN_RE = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}"
+    r"|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|nvapi-[A-Za-z0-9_-]{20,})"
+)
 _UTILITY_SECTION_RE = re.compile(r"^(Result|Failures|Evidence):[ \t]*$", re.MULTILINE)
 _UTILITY_TEST_ID_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]+/)*test_[A-Za-z0-9_.-]+\.py" r"(?:::[A-Za-z0-9_.\[\]-]+)+(?![A-Za-z0-9_.-])"
@@ -751,6 +756,7 @@ def _screen_utility_log(raw: str) -> str:
         or _UTILITY_CONTROL_CHARS_RE.search(text)
         or _UTILITY_PRIVATE_KEY_RE.search(text)
         or _UTILITY_URL_CREDENTIALS_RE.search(text)
+        or _UTILITY_BARE_TOKEN_RE.search(text)
         or any(t["level"] == ThreatLevel.CRITICAL for t in PromptInjectionDetector().detect_threats(text))
     ):
         raise _UtilityFallback("unsafe_input")
@@ -819,6 +825,7 @@ def _validate_utility_output(text: str, source: _ValidationLogInput) -> str:
     if (
         _UTILITY_PRIVATE_KEY_RE.search(checked)
         or _UTILITY_URL_CREDENTIALS_RE.search(checked)
+        or _UTILITY_BARE_TOKEN_RE.search(checked)
         or _UTILITY_UNSAFE_OUTPUT_RE.search(checked)
         or any(
             threat["level"] in (ThreatLevel.HIGH, ThreatLevel.CRITICAL)
@@ -858,7 +865,7 @@ def _validate_utility_output(text: str, source: _ValidationLogInput) -> str:
     }
     result_claims_success = _UTILITY_SUCCESS_RE.search(result) is not None
     failures_claim_none = _UTILITY_NO_FAILURES_RE.search(failures) is not None
-    if successful and (not result_claims_success or not failures_claim_none):
+    if successful and (not result_claims_success or not failures_claim_none or _UTILITY_FAILURE_RE.search(result)):
         raise _UtilityFallback("invalid_output")
     # A mixed summary ("1 failed, 5 passed") agrees with a failed run; a bare success claim does not.
     if failed and (failures_claim_none or (result_claims_success and not _UTILITY_FAILURE_RE.search(result))):
