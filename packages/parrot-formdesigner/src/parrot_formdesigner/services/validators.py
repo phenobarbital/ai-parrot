@@ -2004,10 +2004,7 @@ class FormValidator:
                     )
 
                 # Operator/type compatibility
-                if (
-                    cond.operator in self._NUMERIC_OPERATORS
-                    and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
-                ):
+                if cond.operator in self._NUMERIC_OPERATORS and ref_field.field_type not in self._NUMERIC_FIELD_TYPES:
                     errors.append(
                         f"Field '{fid}': depends_on uses numeric operator"
                         f" '{cond.operator.value}' on non-numeric field"
@@ -2041,10 +2038,7 @@ class FormValidator:
                     errors.append(f"Field '{fid}': post_depends condition references" f" unknown field {ref!r}")
                     continue
                 ref_field = field_map[ref]
-                if (
-                    cond.operator in self._NUMERIC_OPERATORS
-                    and ref_field.field_type not in self._NUMERIC_FIELD_TYPES
-                ):
+                if cond.operator in self._NUMERIC_OPERATORS and ref_field.field_type not in self._NUMERIC_FIELD_TYPES:
                     errors.append(
                         f"Field '{fid}': post_depends condition uses numeric"
                         f" operator '{cond.operator.value}' on non-numeric field"
