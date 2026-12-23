@@ -96,6 +96,8 @@ def _build_repo(
     feature_slug: str,
     impl_file: str = "src/demo/foo.py",
     extra_tracked_files: dict[str, bytes] | None = None,
+    declared_file: str | None = None,
+    extra_impl_files: tuple[str, ...] = (),
 ) -> tuple[Path, Path, str]:
     """Build a real temp git repo with a task file, per-spec index and one implementation commit.
 
@@ -103,6 +105,9 @@ def _build_repo(
     commit -- so the returned `implementation_sha` (the LAST commit, HEAD)
     still points only at `impl_file`, while those extra paths are already
     tracked history a test can dirty/stage afterward without moving HEAD.
+
+    `declared_file` overrides the path the task file declares (e.g. a `<NNN>`
+    placeholder); `extra_impl_files` join `impl_file` in the implementation commit.
 
     Returns `(task_md_path, index_path, implementation_sha)`.
     """
@@ -117,7 +122,7 @@ def _build_repo(
     active_dir.mkdir(parents=True, exist_ok=True)
     task_md_path = active_dir / f"{task_id}-demo-task.md"
     task_md_path.write_text(
-        _TASK_MD_TEMPLATE.format(task_id=task_id, feature_slug=feature_slug, impl_file=impl_file),
+        _TASK_MD_TEMPLATE.format(task_id=task_id, feature_slug=feature_slug, impl_file=declared_file or impl_file),
         encoding="utf-8",
     )
 
@@ -161,10 +166,11 @@ def _build_repo(
         _git(["add", "-A"], cwd=repo_root)
         _git(["commit", "-q", "-m", "extra tracked files"], cwd=repo_root)
 
-    impl_path = repo_root / impl_file
-    impl_path.parent.mkdir(parents=True, exist_ok=True)
-    impl_path.write_text("value = 1\n", encoding="utf-8")
-    _git(["add", "--", impl_file], cwd=repo_root)
+    for delivered in (impl_file, *extra_impl_files):
+        impl_path = repo_root / delivered
+        impl_path.parent.mkdir(parents=True, exist_ok=True)
+        impl_path.write_text("value = 1\n", encoding="utf-8")
+        _git(["add", "--", delivered], cwd=repo_root)
     _git(["commit", "-q", "-m", f"feat: {task_id} implementation"], cwd=repo_root)
     implementation_sha = _git(["rev-parse", "HEAD"], cwd=repo_root).stdout.strip()
 
@@ -930,3 +936,40 @@ def test_malformed_host_deferred_is_refused_before_mutation(
     with pytest.raises(InvalidEvidenceError):
         finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
     assert task_md_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("delivered", "extra", "accepted"),
+    [
+        ("migrations/0042_init.py", (), True),
+        ("migrations/0042_init.py", ("migrations/0043_init.py",), False),
+        ("migrations/0042_other.py", (), False),
+    ],
+    ids=["concrete-match", "two-migrations", "wrong-name"],
+)
+def test_finalize_with_migration_placeholder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delivered: str, extra: tuple[str, ...], accepted: bool
+) -> None:
+    """FEAT-1085 AC 12: one concrete migration satisfies a `<NNN>` declaration; two or a wrong name do not."""
+    task_id, feature_slug = "TASK-9160", "finalize-placeholder"
+    task_md_path, _index_path, sha = _build_repo(
+        tmp_path / "repo",
+        task_id=task_id,
+        feature_slug=feature_slug,
+        impl_file=delivered,
+        declared_file="migrations/<NNN>_init.py",
+        extra_impl_files=extra,
+    )
+    repo_root = task_md_path.parents[3]
+    durable_root = tmp_path / "durable"
+    monkeypatch.setenv("SDD_CODER_TELEMETRY_DIR", str(durable_root))
+    evidence = _build_evidence(durable_root, task_id=task_id, feature_slug=feature_slug, implementation_sha=sha)
+
+    if accepted:
+        finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
+        assert not task_md_path.exists()
+        assert (repo_root / "sdd" / "tasks" / "completed" / task_md_path.name).exists()
+    else:
+        with pytest.raises(InvalidEvidenceError, match="fidelity check failed"):
+            finalize_task(evidence=evidence, worktree=repo_root, expected_head=sha)
+        assert task_md_path.is_file()

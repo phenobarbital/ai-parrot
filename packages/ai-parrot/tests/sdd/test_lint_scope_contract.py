@@ -231,3 +231,25 @@ def test_lint_cli_skip_reason_ignores_detail_text() -> None:
     assert _skip_reason("a.py: out_of_scope saw tool_failed text") == "out_of_scope"
     assert _skip_reason(".: tool_failed boom") == "tool_failed"
     assert _skip_reason("garbage") == ""
+
+
+def test_lint_cli_rejects_literal_placeholder_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """FEAT-1085 AC 14: an explicit `<NNN>` --path exits 2 before the lint pass runs."""
+    from parrot.flows.dev_loop.sdd_coder import lint
+
+    repo = _init_repo(tmp_path)
+    _commit(repo, "t.py", "x = 1\n")
+    calls: list[tuple[object, ...]] = []
+
+    async def _spy(*args: object, **kwargs: object) -> None:
+        calls.append(args)
+
+    monkeypatch.setattr(lint, "run_lint_pass", _spy)
+
+    rc = main(["check", "--worktree", str(repo), "--base", "HEAD", "--path", "migrations/<NNN>_init.py"])
+
+    assert rc == 2
+    assert "literal <NNN> placeholder path not allowed: migrations/<NNN>_init.py" in capsys.readouterr().err
+    assert calls == []
