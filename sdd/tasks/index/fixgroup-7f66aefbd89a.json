@@ -102,7 +102,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -112,8 +112,9 @@
       "parallelism_notes": "Imports has_path_placeholder, validate_path_placeholder, and is_declared_path created by TASK-6804 (fidelity.py) into check_task_graph.py and lint_scope.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6807-task-graph-lint-finalize-placeholder.md"
+      "completed_at": "2026-12-23T16:49:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6807-task-graph-lint-finalize-placeholder.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6808",
