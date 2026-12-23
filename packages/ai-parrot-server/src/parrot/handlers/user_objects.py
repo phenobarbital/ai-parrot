@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from typing import Callable, Dict, Any, List, Mapping, Optional, Sequence, Union, TYPE_CHECKING
+from typing import Awaitable, Callable, Dict, Any, List, Mapping, Optional, Sequence, Union, TYPE_CHECKING
 
 from aiohttp import web
 from navigator_auth.conf import AUTH_SESSION_OBJECT
@@ -31,7 +31,9 @@ from parrot.auth.oauth2.persistence import list_users_integrations
 from parrot.auth.permission import PermissionContext, UserSession
 from parrot.datacatalog.caller import CallerScope
 from parrot.datacatalog.catalog import CatalogView, DataCatalog
+from parrot.datacatalog.confine import applies_filters
 from parrot.datacatalog.models import CatalogGrant
+from parrot.handlers.agent_catalog import _load_source, bind_source_evaluator, source_allowed
 from parrot.handlers.scope import EMPTY_SCOPE, RequestScope, get_scope_resolver
 from ..auth.credentials import OAuthCredentialResolver
 
@@ -197,7 +199,7 @@ class UserObjectsHandler:
             return
         records = request_session.get(self._query_slugs_key(agent_name, context)) or {}
         for name, record in records.items():
-            if dataset_manager.get_dataset_entry(name) is not None:
+            if dataset_manager.get_dataset_entry(name) is not None or name in dataset_manager._datasets:
                 continue
             try:
                 dataset_manager.add_query(
@@ -735,12 +737,63 @@ class UserObjectsHandler:
         caller = CallerScope.from_request_scope(resolved_scope, pctx=pctx)
         grant_tenant = catalog.grant.tenant if catalog.grant is not None else None
         effective_tenants = caller.effective_tenants(grant_tenant)
+        canonical_agent_id = self._canonical_catalog_agent_id(request, name)
+        association_caller = self._narrow_association_caller(caller, effective_tenants)
+        evaluator = self._catalog_source_evaluator(request)
         context_label = context or "data_catalog"
         session_key = self._catalog_session_key(name, context, caller, effective_tenants)
 
+        catalog_keys: dict[tuple[str, str | None, str], set[str]] = {}
+        if association_caller is not None and canonical_agent_id:
+            try:
+                _, shared_tables = await catalog._load_slug_keys()
+                for kind, source_tenant, slug, tenant_key in shared_tables:
+                    catalog_keys.setdefault((kind, source_tenant, slug), set()).add(tenant_key)
+            except Exception:  # noqa: BLE001 - association replay fails closed on unavailable guard metadata.
+                self.logger.warning("Catalog association confinement lookup failed", exc_info=True)
+                association_caller = None
+
+        async def can_read(entry: Any) -> bool:
+            """Authorize and confine one association against its current source definition."""
+            if association_caller is None or not canonical_agent_id:
+                return False
+            association = (entry.metadata or {}).get("catalog_association")
+            if not isinstance(association, Mapping):
+                return False
+            source_tenant = entry.source_tenant
+            origin = "public" if source_tenant is None else source_tenant
+            source_kind = "public" if source_tenant is None else "tenant"
+            tenant = association_caller.active_tenant
+            if tenant is None:
+                return False
+            with bind_source_evaluator(evaluator):
+                if (
+                    await source_allowed(
+                        association_caller,
+                        origin,
+                        entry.payload.slug,
+                        agent_id=canonical_agent_id,
+                        attach=False,
+                    )
+                    is not True
+                ):
+                    return False
+            record, failed = await _load_source(entry.payload.slug, source_kind, tenant)
+            if failed or record is None:
+                return False
+            if association.get("reference") == "private":
+                return getattr(record, "program_slug", None) == tenant
+            if entry.tenant not in (None, getattr(record, "program_slug", None)):
+                return False
+            requires_confinement = entry.tenant_key is not None or bool(
+                catalog_keys.get(("query_slug", source_tenant, entry.payload.slug))
+            )
+            return not requires_confinement or bool(getattr(record, "is_multiquery", False) or applies_filters(record))
+
         resolve_started = time.perf_counter()
         try:
-            view = await catalog.resolve(caller)
+            with bind_source_evaluator(evaluator):
+                view = await catalog.resolve_for_agent(caller, canonical_agent_id, can_read)
         finally:
             from parrot.observability.turn import current_turn_recorder
 
@@ -754,6 +807,9 @@ class UserObjectsHandler:
         if not isinstance(user_dm, DatasetManager):
             user_dm = self.new_session_dataset_manager(agent_dm)
         await self._sync_catalog_datasources(user_dm, descriptors, context_label, trusted_slugs=trusted_slugs)
+        self._bind_associated_catalog_entries(
+            user_dm, descriptors, catalog, association_caller, canonical_agent_id, can_read
+        )
 
         # FEAT-1049, AC5: Rebind semantic aliases after per-session catalog sync.
         # Copy trusted host references and validated declarations into the private manager,
@@ -764,6 +820,65 @@ class UserObjectsHandler:
         if request_session is not None:
             request_session[session_key] = user_dm
         return user_dm
+
+    @staticmethod
+    def _canonical_catalog_agent_id(request: Optional[Any], fallback: Optional[str]) -> Optional[str]:
+        """Return the route's canonical registry identifier, preserving direct-call compatibility."""
+        match_info = getattr(request, "match_info", None)
+        route_agent_id = match_info.get("agent_id") if match_info is not None else None
+        return route_agent_id if isinstance(route_agent_id, str) and route_agent_id else fallback
+
+    @staticmethod
+    def _narrow_association_caller(caller: CallerScope, effective_tenants: frozenset[str]) -> Optional[CallerScope]:
+        """Return the single active membership required by the source authorization contract."""
+        if len(effective_tenants) != 1:
+            return None
+        (tenant,) = effective_tenants
+        return CallerScope(
+            user_id=caller.user_id,
+            tenants=frozenset({tenant}),
+            active_tenant=tenant,
+            groups=caller.groups,
+            roles=caller.roles,
+            is_superuser=caller.is_superuser,
+            permission_context=caller.permission_context,
+        )
+
+    @staticmethod
+    def _catalog_source_evaluator(request: Optional[Any]) -> Any:
+        """Return the request application's configured strict source evaluator, if any."""
+        app = getattr(request, "app", None)
+        abac = app.get("abac") if app is not None else None
+        return getattr(abac, "_evaluator", None) or getattr(abac, "evaluator", None)
+
+    def _bind_associated_catalog_entries(
+        self,
+        dataset_manager: DatasetManager,
+        descriptors: Sequence[Any],
+        catalog: DataCatalog,
+        caller: Optional[CallerScope],
+        agent_id: Optional[str],
+        can_read: Callable[[Any], Awaitable[bool]],
+    ) -> None:
+        """Bind fresh reader checks to the protected association entries in one session manager."""
+        if caller is None or not agent_id:
+            return
+        for descriptor in descriptors:
+            association = (getattr(descriptor, "metadata", None) or {}).get("catalog_association")
+            association_id = association.get("association_id") if isinstance(association, Mapping) else None
+            if not association_id:
+                continue
+
+            async def checker(binding: Any, *, name: str = descriptor.name) -> bool:
+                """Require the same association to remain visible to the current session reader."""
+                view = await catalog.resolve_for_agent(caller, agent_id, can_read)
+                return any(
+                    entry.exposed_name == name
+                    and (entry.entry.metadata or {}).get("catalog_association", {}).get("association_id") == binding
+                    for entry in view.entries
+                )
+
+            dataset_manager.bind_associated_dataset(descriptor.name, association_id, checker)
 
     @staticmethod
     def _trusted_catalog_slugs(agent: Any, agent_dm: Any, view: CatalogView) -> Optional[Dict[str, str]]:
@@ -791,7 +906,9 @@ class UserObjectsHandler:
         return {
             resolved.exposed_name: resolved.entry.entry_id
             for resolved in view.entries
-            if resolved.entry.payload.kind == "query_slug" and resolved.entry.entry_id
+            if resolved.entry.payload.kind == "query_slug"
+            and resolved.entry.entry_id
+            and "catalog_association" not in (resolved.entry.metadata or {})
         }
 
     async def _sync_catalog_datasources(
@@ -1001,7 +1118,7 @@ class UserObjectsHandler:
         skipped: List[str] = []
         for item in query_slugs:
             name = item.dataset_name
-            if dataset_manager.get_dataset_entry(name) is not None:
+            if dataset_manager.get_dataset_entry(name) is not None or name in dataset_manager._datasets:
                 skipped.append(name)
                 continue
             dataset_manager.add_query(name, item.slug, description=item.description)
