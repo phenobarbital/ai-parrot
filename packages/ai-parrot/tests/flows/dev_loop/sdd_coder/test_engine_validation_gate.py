@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from parrot.flows.dev_loop.sdd_coder import engine as engine_mod
+from parrot.flows.dev_loop.sdd_coder.background import VerdictArtifactReadError
 from parrot.flows.dev_loop.sdd_coder.engine import SddCoderEngine
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat, RunnerConfig
 from parrot.flows.dev_loop.test_scope.datatypes import Failure, RunnerSummary, ValidationVerdict
@@ -924,3 +925,70 @@ async def test_noteless_failure_less_verdict_diagnostics_show_runner_summaries(g
         "task-tier validation failed: ai-parrot: failed, exit 1, 19 passed; "
         "ai-parrot[contract]: no_report, exit 3, 0 passed"
     )
+
+
+class _VerdictArtifactReadErrorSupervisor(FakeSupervisor):
+    """Raise `VerdictArtifactReadError` on the first gate call, then pass once the artifact is readable."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__([])
+        self._message = message
+
+    async def wait_verdict(self, execution_id: str, handle: object, timeout_s: int) -> ValidationVerdict:
+        if len(self.starts) == 1:
+            raise VerdictArtifactReadError(self._message)
+        return ValidationVerdict(schema=1, status="passed", tier="task", runners=(), failures=())
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "verdict artifact exceeds the 1048576-byte ceiling: 2097152 bytes",
+        "verdict artifact unreadable: artifacts/verdicts/gate.json: [Errno 13] Permission denied",
+    ],
+    ids=["above_ceiling", "unreadable_artifact"],
+)
+async def test_verdict_artifact_read_error_is_terminal_engine_error_then_merge_recovers(
+    git_sandbox_feature: tuple, message: str
+) -> None:
+    """A verdict-artifact read/ceiling failure is an engine error, not red tests (issue:e72c6ce822a4).
+
+    The task fails terminally without same-seat repair, coder retry, seat failure, or seat
+    suspension; the attempt worktree is preserved and `merge()` re-validates under `-r1`.
+    """
+    worktree, _feature_branch, base_path, _ix = git_sandbox_feature
+    builder = _recording_builder()
+    supervisor = _VerdictArtifactReadErrorSupervisor(message)
+    engine = _engine(base_path, builder, supervisor, repair=True)
+    suspend_calls: list[dict] = []
+
+    async def _suspend(**kwargs: object) -> None:
+        suspend_calls.append(kwargs)
+
+    engine._classify_and_suspend = _suspend  # type: ignore[method-assign]
+    failed = await _run_one(engine, worktree)
+
+    assert failed.outcome == "failed"
+    assert failed.outcome != "validation_failed"
+    assert len(failed.attempts) == 1
+    assert len(_calls(builder)) == 1
+    assert failed.attempts[0].error == ""
+    assert failed.validation is not None
+    assert failed.validation.status == "blocked"
+    assert failed.validation.runners[0].runner == "engine"
+    assert failed.validation.runners[0].suite == "verdict-artifact"
+    assert failed.validation.runners[0].status == "engine_error"
+    assert "VerdictArtifactReadError" in failed.diagnostics
+    assert Path(failed.worktree_path).exists()
+    assert not suspend_calls
+
+    merged = await engine.merge("demo", str(worktree), "TASK-0001")
+
+    assert merged.outcome == "merged", merged.diagnostics
+    assert len(_calls(builder)) == 1
+    assert len(supervisor.starts) == 2
+    first_request = supervisor.starts[0]["request_id"]
+    second_request = supervisor.starts[1]["request_id"]
+    assert second_request == f"{first_request}-r1"
+    # Kept, so a later gate run on this HEAD cannot fall back to the id bound to the blocked verdict.
+    assert engine._gate_env_reruns == {failed.attempts[0].attempt_uid: 1}
