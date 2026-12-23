@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6790
@@ -246,4 +246,10 @@ def find_count_field(form: FormSchema, loop: FormField) -> FormField | None:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `resolve_rule_references` resolves `repeat.count_field_id`, new `find_count_field`, and `derive_stable_identities` now remaps every uid reference through `_remap_references`.
+
+- Validation: `test_clone_form.py`, `test_resolution.py`, `test_uid_identity.py`, `test_clone_rest.py` 77 passed. Lint pass clean.
+- Seen failing first: `find_count_field` import error; both clone tests failed (the conditions one with the message quoted in the task).
+- Fix during the task: the first clone fixture had a rule cycle of its own; corrected in a follow-up test commit.
+- Reuse: R7 — `_uid_for` and `derive_stable_identities` reused; no remap existed.
+- Deviations: none.
