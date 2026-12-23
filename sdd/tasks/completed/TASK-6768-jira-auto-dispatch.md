@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1081 - Automatic Jira tickets for new SDD work
 **Spec**: `sdd/specs/sdd-jira-auto-create.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6767
@@ -127,4 +127,16 @@ Extend the local Git tests with two independent clones and a shared recording wr
 
 ## Completion Note
 
-Record verification results and any deviations at completion.
+
+- Task: TASK-6768
+- Feature: sdd-jira-auto-create
+- Implementation SHA: f2760d372089a2e0150707f14b3c2a036b22c025
+- Closed at (UTC): 2026-12-23T01:12:08+00:00
+- Fix commits: b96b6b8180e0fe1ba25962193f372bb165840bee
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| feedback | coder-feedback:1a52984f4a997b2e91768f57 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 514s · Tokens: n/a |
