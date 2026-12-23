@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6790
@@ -220,4 +220,12 @@ def _template_fields(template: FormField) -> list[FormField]:
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `CheckId.FIELD_ENTRIES`, `repeat` and the `ARRAY` template in the fingerprint (only on fields that have them), audit-trail page updated.
+
+- Validation: `test_validation_trace.py`, `test_audit_trail_docs.py`, `test_audit_trail_models.py` 25 passed. Lint pass clean.
+- **File outside the task list**: `tests/unit/test_audit_trail_models.py` pins the set of `CheckId` values, so it
+  failed on the new value. Added the one line `"field.entries"` in its own commit (the task was first closed with that
+  test still failing; this note replaces the wrong one). The reviewer should confirm the edit.
+- Seen failing first: both new hash-moves tests. The pinned hash for a form without ARRAY passed before and after.
+- `test_excludes_array_item_template` was replaced: its premise is false now (spec §7).
+- Reuse: R7 — `_field_subset` recursion.

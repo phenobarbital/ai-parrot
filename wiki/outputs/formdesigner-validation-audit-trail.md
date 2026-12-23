@@ -87,6 +87,7 @@ The table below lists every `CheckId` enum value defined in `parrot_formdesigner
 | `field.async_validator` | Executes asynchronous field validation logic | Validator name |
 | `field.remote_response` | Validates response from remote external endpoint validator | Remote URL |
 | `field.rest` | Validates custom REST endpoint validator response | Endpoint specification |
+| `field.entries` | Validates every entry of an `ARRAY` and, for a Loop driven by a number, how many there are | — |
 | `constraint.min_length` | Minimum string or array length | `min_length: N` |
 | `constraint.max_length` | Maximum string or array length | `max_length: N` |
 | `constraint.min_value` | Minimum numeric value | `min_value: N` |
@@ -166,4 +167,4 @@ Reading submission audit records requires the `read_form_audit` permission at `c
 - **Transient validate-only channels**: Telegram bot inputs, `ui/` handlers, MS Teams presets, and audio client-submit calls persist no trace.
 - **Sink-persisted forms**: FEAT-457 sink-persisted submissions return `501 Not Implemented` on the audit read endpoint.
 - **YAML-defined forms**: YAML form loader does not yet parse or load `audit_trail` configuration.
-- **ARRAY `item_template` rules**: Array item validation rules are not currently validated on submit and will not appear in the audit trace.
+- **ARRAY `item_template` rules**: every entry is validated and recorded as one `field.entries` check on the `ARRAY`. The message is the first failure; the questions of each entry are not listed one by one. Relational `ARRAY` fields in `embed` mode are not checked.

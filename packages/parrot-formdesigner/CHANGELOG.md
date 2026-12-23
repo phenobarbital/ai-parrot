@@ -6,6 +6,9 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
 
 ### Added
 
+- **Loop question (FEAT-1083)**: an `ARRAY` of `GROUP` with a `repeat` block repeats its questions, driven by a button or by
+  an integer question. Rules inside an entry read that entry first. The JSON Schema carries `x-repeat`.
+  Without `max_items`, a Loop accepts 100 entries.
 - **Voice forms — barge-in (FEAT-654)**: `hands_free.barge_in` (default `true`, a client-side
   ceiling) tells v2 clients they may keep the microphone armed during narration and cancel
   playback on speech onset. Enumerated select options are narrated one segment per item
@@ -19,6 +22,13 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
 
 ### Changed
 
+- **The rows of every `ARRAY` are now validated (FEAT-1083)**, except relational `embed` arrays. A submission with a blank
+  required row or a wrong type used to pass and is now rejected with keys like `names[0]`. Review forms with `ARRAY` fields
+  before upgrading. In a row, a question of a nested `GROUP` is a key of the row itself, not of a nested object.
+  `NUMBER` and `INTEGER` answers that are not finite are rejected, at the root too.
+- An `ARRAY` whose rows hold a remote-response question accepts 100 rows unless `max_items` says otherwise (FEAT-1083):
+  each row makes one outbound call.
+- HTML, A2UI, PDF, Adaptive Card, Teams, Telegram and audio refuse a form with a Loop.
 - **Rules — yes/no answers match legacy `"0"`/`"1"` values (NAV-10726)**: `RuleEvaluator`
   now compares an answer and a rule value as yes/no when either side is a boolean (`eq`, `neq`,
   `in`, `not_in`, `contains`, `not_contains`), the same way navigator-svelte's `condition-engine.ts`
@@ -46,6 +56,12 @@ All notable changes to `parrot-formdesigner` will be documented in this file.
   library's own validator flagged on every real multi-photo answer.
   Forms already imported keep working as they are stored; re-import (or a
   registry-based patch) is what moves them to the new spelling.
+
+### Fixed
+
+- A blank (`""`) optional answer to a number, rating, upload, place, availability or credit-card question no longer raises:
+  it counts as unanswered (FEAT-1083).
+- Cloning a form with conditions no longer fails: the rules follow the new field identities (FEAT-1083).
 
 ### Added
 

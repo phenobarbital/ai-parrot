@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -218,4 +218,9 @@ def entry_scope(
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `_resolve_fields` extracted in its own commit (no behaviour change), then `entry_scope` and `RuleEvaluator.resolve_entry`.
+
+- Validation: `test_rule_evaluator.py` + `test_integration_conditional.py` green before and after the extraction. Lint pass clean.
+- Seen failing first: `entry_scope` import error.
+- Reuse: R7 — the existing pre/post-dependency passes and `_topo_order` are shared.
+- Deviations: none.

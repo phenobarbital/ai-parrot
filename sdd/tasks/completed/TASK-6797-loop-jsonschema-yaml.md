@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6790, TASK-6791
@@ -177,4 +177,8 @@ from parrot_formdesigner.extractors.yaml import YamlExtractor  # verified: used 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented as specified: `x-repeat` next to `items`; the YAML extractor reads `repeat` and a malformed block raises.
+
+- Validation: `test_jsonschema_repeat.py`, `test_extractors.py`, `test_get_schema_dialect.py` passed. Lint pass clean.
+- Seen failing first: both new tests.
+- Notes: the YAML example in spec §2 is not valid as written (an unquoted `?` inside a `{...}` mapping) and the extractor reads fields only under `sections`; the test and the documentation must follow both.

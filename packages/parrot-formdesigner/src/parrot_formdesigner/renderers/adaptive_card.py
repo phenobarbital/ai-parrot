@@ -21,7 +21,7 @@ from ..core.schema import (
 from ..core.style import StyleSchema
 from ..core.types import FieldType, LocalizedString
 from parrot.outputs.cards.spec import DEFAULT_ADAPTIVE_CARD_VERSION
-from .base import AbstractFormRenderer, FallbackRenderer, FieldRenderer
+from .base import AbstractFormRenderer, FallbackRenderer, FieldRenderer, ensure_repeat_supported
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +211,7 @@ class AdaptiveCardRenderer(AbstractFormRenderer):
             byte-identical to the same field without ``relation``. Only
             ``JsonSchemaRenderer`` surfaces it.
         """
+        ensure_repeat_supported(form, "Adaptive Card")
         style = style or StyleSchema()
         prefilled = prefilled or {}
         errors = errors or {}
@@ -305,6 +306,7 @@ class AdaptiveCardRenderer(AbstractFormRenderer):
         Returns:
             RenderedForm with wizard step card as content.
         """
+        ensure_repeat_supported(form, "Adaptive Card")
         style = style or StyleSchema()
         prefilled = prefilled or {}
         errors = errors or {}

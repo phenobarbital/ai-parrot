@@ -1,6 +1,7 @@
 """FEAT-734 — LocalFormReader: membership before registry, signed renders."""
 
 import pytest
+from parrot_formdesigner.core.repeat import RepeatConfig
 from parrot_formdesigner.core.schema import FieldType, FormField, FormSchema, FormSection
 from parrot_formdesigner.renderers.teams import ENVELOPE_KEY, TeamsSubmitEnvelope
 from parrot_formdesigner.services.registry import FormRegistry
@@ -150,3 +151,24 @@ async def test_section_render_metadata_and_terminal_envelope():
     with pytest.raises(FormDesignerError) as exc:
         await reader.render_teams(tenant=TENANT, form_uid=form.form_uid, bearer_token="tok", section_index=3)
     assert exc.value.status == 400
+
+
+async def test_loop_form_is_refused_with_its_reason():
+    item = FormField(field_id="item", field_type=FieldType.TEXT, label="Item")
+    loop = FormField(
+        field_id="sales",
+        field_type=FieldType.ARRAY,
+        label="Sales",
+        item_template=FormField(field_id="sale", field_type=FieldType.GROUP, label="Sale", children=[item]),
+        repeat=RepeatConfig(),
+    )
+    form = FormSchema(
+        form_id="loop", title="Loop", sections=[FormSection(section_id="s", fields=[loop])], tenant=TENANT
+    )
+    reader, _ = await _setup(form, Authorizer())
+    for section_index in (None, 0):
+        with pytest.raises(FormDesignerError, match="'Sales' is a repeatable group") as exc:
+            await reader.render_teams(
+                tenant=TENANT, form_uid=form.form_uid, bearer_token="tok", section_index=section_index
+            )
+        assert exc.value.status == 400

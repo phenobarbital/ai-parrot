@@ -221,7 +221,7 @@ def _validation_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def _field_subset(field: FormField) -> dict[str, Any]:
     """Return the validation-relevant projection of one field."""
-    return {
+    subset: dict[str, Any] = {
         "field_id": field.field_id,
         "field_type": field.field_type.value,
         "required": field.required,
@@ -239,6 +239,19 @@ def _field_subset(field: FormField) -> dict[str, Any]:
         "answer_envelope": field.answer_envelope,
         "meta": _validation_meta(field.meta),
     }
+    if field.item_template is not None:
+        # Rows are validated (FEAT-1083). Only these fields carry the keys, so other fingerprints do not move.
+        subset["repeat"] = _jsonable(field.repeat)
+        subset["item_template"] = [_field_subset(child) for child in _template_fields(field.item_template)]
+    return subset
+
+
+def _template_fields(template: FormField) -> list[FormField]:
+    """The template and its GROUP descendants; a nested ARRAY adds its own template through ``_field_subset``."""
+    fields = [template]
+    for child in template.children or []:
+        fields.extend(_template_fields(child))
+    return fields
 
 
 def schema_fingerprint(form: FormSchema) -> str:

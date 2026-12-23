@@ -190,3 +190,42 @@ async def test_no_value_leaks_into_bounds() -> None:
     )
 
     assert secret not in evidence
+
+
+@pytest.mark.parametrize(
+    ("value", "outcome", "skip_reason"),
+    [
+        (["a"], CheckOutcome.PASS, None),
+        (["", ""], CheckOutcome.FAIL, None),
+        (["a", "b", "c"], CheckOutcome.SKIP, SkipReason.EARLY_RETURN),
+        (None, CheckOutcome.SKIP, SkipReason.EMPTY_OPTIONAL),
+    ],
+)
+async def test_trace_field_entries(value: object, outcome: CheckOutcome, skip_reason: SkipReason | None) -> None:
+    """One ``field.entries`` check per ARRAY (FEAT-1083)."""
+    field = _field(
+        "names",
+        FieldType.ARRAY,
+        item_template=_field("name", required=True),
+        constraints=FieldConstraints(max_items=2),
+    )
+
+    result, trace = await _trace(field, value)
+    record = _records(trace, "names")[CheckId.FIELD_ENTRIES]
+
+    assert record.outcome is outcome
+    assert record.skip_reason is skip_reason
+    if outcome is CheckOutcome.FAIL:
+        assert record.message == result.errors["names[0]"][0]
+
+
+async def test_trace_loop_that_is_not_a_list() -> None:
+    """The audit trail carries the reason of the rejection (FEAT-1083)."""
+    template = _field("sale", FieldType.GROUP, children=[_field("item")])
+    field = _field("sales", FieldType.ARRAY, item_template=template, repeat={"mode": "button"})
+
+    result, trace = await _trace(field, "x")
+    record = _records(trace, "sales")[CheckId.FIELD_ENTRIES]
+
+    assert record.outcome is CheckOutcome.FAIL
+    assert record.message == result.errors["sales"][0]

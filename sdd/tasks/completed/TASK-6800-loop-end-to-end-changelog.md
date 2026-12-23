@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S
 **Depends-on**: TASK-6795, TASK-6796
@@ -152,4 +152,9 @@ Use `aiohttp_client`, not a mocked request, so the JSON body goes through the re
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Added `tests/integration/test_loop_submit.py` (real handler, JSON body, fake storage) and the changelog entries.
+
+- Validation: the end-to-end test passed; the spec's Validation Contract (all listed targets) passed, 704 tests.
+- Seen failing: with `has_validated_rows` temporarily disabled the test fails (value stored as the string "249").
+- The changelog names no consumer: it asks to review forms with `ARRAY` fields before upgrading.
+- Version not bumped (the repository owner releases).
