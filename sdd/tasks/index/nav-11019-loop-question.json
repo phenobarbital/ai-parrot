@@ -284,7 +284,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -295,8 +295,9 @@
       "parallelism_notes": "exercises the validation connected in TASK-6795 and the schema checks of TASK-6796 (services/validators.py)",
       "assigned_to": null,
       "started_at": "2026-12-23T04:15:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6800-loop-end-to-end-changelog.md"
+      "completed_at": "2026-12-23T04:38:13+00:00",
+      "file": "sdd/tasks/completed/TASK-6800-loop-end-to-end-changelog.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6801",
