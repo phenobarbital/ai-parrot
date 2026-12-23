@@ -4,6 +4,7 @@ import pytest
 from parrot_formdesigner.core import (
     DependencyRule,
     FieldCondition,
+    FieldConstraints,
     FieldType,
     FormField,
     FormSchema,
@@ -138,9 +139,14 @@ async def test_loop_blank_optional_answer_is_omitted(blank) -> None:
     assert result.entries == [{}]
 
 
-async def test_loop_voice_answer_that_cannot_be_stored_is_an_error() -> None:
-    form = _loop_form(_field("qty", FieldType.INTEGER))
-    result = await _check(form, [{"qty": {"answer": "", "blob_ref": "b"}}])
+async def test_loop_spoken_answer_without_transcript_keeps_its_audio() -> None:
+    answer = {"qty": {"answer": "", "blob_ref": "b"}}
+    result = await _check(_loop_form(_field("qty", FieldType.INTEGER)), [answer])
+    assert result.errors == {}
+    assert result.entries[0]["qty"]["answer"] is None
+    assert result.entries[0]["qty"]["blob_ref"] == "b"
+
+    result = await _check(_loop_form(_field("qty", FieldType.INTEGER, required=True)), [answer])
     assert list(result.errors) == ["sales[0].qty"]
 
 
@@ -384,3 +390,118 @@ async def test_spoken_answer_drives_a_condition_of_its_entry(loop_form: FormSche
     result = await _check(loop_form, [{"item": "Ink", "value": 5, "is_new": spoken}])
 
     assert set(result.errors) == {"sales[0].product_name"}
+
+
+def _remote(field_id: str = "lookup") -> FormField:
+    return _field(field_id, FieldType.REMOTE_RESPONSE, meta={"endpoint": "https://example.com"})
+
+
+def _array_form(template: FormField, **kwargs) -> FormSchema:
+    array = _field("rows", FieldType.ARRAY, label="Rows", item_template=template, **kwargs)
+    return FormSchema(form_id="a", title="A", sections=[FormSection(section_id="s", fields=[array])])
+
+
+@pytest.mark.parametrize(
+    ("constraints", "count", "ok"),
+    [
+        (None, 100, True),
+        (None, 101, False),
+        ({"max_items": 150}, 150, True),
+        ({"max_items": 150}, 151, False),
+        ({"max_items": 2}, 3, False),
+        ({"min_items": 120}, 120, True),
+    ],
+)
+async def test_loop_default_limit(constraints: dict | None, count: int, ok: bool) -> None:
+    form = _loop_form(_field("item"), repeat=RepeatConfig(), constraints=constraints)
+
+    result = await FormValidator().validate(form, {"sales": [{"item": "Ink"}] * count})
+
+    assert result.is_valid is ok
+    if not ok:
+        assert result.errors == {"sales": [f"Sales must have at most {(constraints or {}).get('max_items', 100)} items"]}
+
+
+@pytest.mark.parametrize("nested", [False, True])
+async def test_remote_rows_are_capped_before_any_call(monkeypatch: pytest.MonkeyPatch, nested: bool) -> None:
+    calls = []
+
+    async def _resolve(self, field, value, *args, **kwargs):
+        calls.append(value)
+        return []
+
+    monkeypatch.setattr(FormValidator, "_validate_remote_response", _resolve)
+    template = _remote()
+    if nested:
+        template = _field("row", FieldType.GROUP, children=[_field("inner", FieldType.GROUP, children=[_remote()])])
+    form = _array_form(template)
+    row = {"lookup": "x"} if nested else "x"
+
+    result = await FormValidator().validate(form, {"rows": [row] * 101})
+    assert result.errors == {"rows": ["Rows must have at most 100 items"]}
+    assert calls == []
+
+    assert (await FormValidator().validate(form, {"rows": [row] * 3})).is_valid
+    assert len(calls) == 3
+
+
+async def test_plain_array_has_no_default_limit() -> None:
+    result = await FormValidator().validate(_array_form(_field("name")), {"rows": ["x"] * 150})
+
+    assert result.is_valid
+
+
+@pytest.mark.parametrize("declared", [None, {"min_value": -5}])
+async def test_negative_count_is_reported_on_the_driving_question(declared: dict | None) -> None:
+    form = _loop_form(_field("item"))
+    form.sections[0].fields[0] = form.sections[0].fields[0].model_copy(
+        update={"constraints": FieldConstraints(**declared) if declared else None}
+    )
+
+    result = await FormValidator().validate(form, {"sales_count": -1, "sales": []})
+
+    assert result.errors == {"sales_count": ["sales_count must be at least 0"]}
+
+
+async def test_count_keeps_a_stricter_minimum_and_other_numbers_stay_free() -> None:
+    form = _loop_form(_field("item"))
+    count = form.sections[0].fields[0]
+    form.sections[0].fields[0] = count.model_copy(update={"constraints": FieldConstraints(min_value=2)})
+    form.sections[0].fields.append(_field("balance", FieldType.INTEGER))
+
+    result = await FormValidator().validate(form, {"sales_count": 1, "sales": [{"item": "Ink"}], "balance": -3})
+
+    assert result.errors == {"sales_count": ["sales_count must be at least 2.0"]}
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+async def test_blank_driving_answer_counts_as_zero(blank: str) -> None:
+    form = _loop_form(_field("item"))
+
+    assert (await FormValidator().validate(form, {"sales_count": blank, "sales": []})).is_valid
+    result = await FormValidator().validate(form, {"sales_count": blank, "sales": [{"item": "Ink"}]})
+    assert result.errors == {"sales": ["Sales: 0 entries expected, 1 received"]}
+
+
+@pytest.mark.parametrize("blank", ["", "  ", {}])
+@pytest.mark.parametrize("field_type", list(FieldType))
+async def test_blank_optional_answer_never_raises(field_type: FieldType, blank: object) -> None:
+    form = FormSchema(
+        form_id="b", title="B", sections=[FormSection(section_id="s", fields=[_field("x", field_type)])]
+    )
+
+    result = await FormValidator().validate(form, {"x": blank})
+
+    if field_type in (FieldType.NUMBER, FieldType.INTEGER, FieldType.NPS, FieldType.PLACE, FieldType.MULTI_UPLOAD):
+        assert result.is_valid
+        assert "x" not in result.sanitized_data
+
+
+async def test_blank_required_number_is_still_required() -> None:
+    form = FormSchema(
+        form_id="b",
+        title="B",
+        sections=[FormSection(section_id="s", fields=[_field("x", FieldType.INTEGER, required=True)])],
+    )
+
+    assert (await FormValidator().validate(form, {"x": ""})).errors == {"x": ["x is required"]}

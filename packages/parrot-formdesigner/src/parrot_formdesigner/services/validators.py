@@ -21,8 +21,8 @@ from ..core.mime_match import file_type_allowed
 from ..core.file_envelope import PHOTO_UUID_PATTERN, UPLOAD_FIELD_TYPES
 from ..core._location_data import is_valid_iso_country_code
 from ..core.audit_trail import CheckId, CheckOutcome, SkipReason, ValidationTrace
-from ..core.constraints import ConditionOperator, DependencyOperation
-from ..core.resolution import find_count_field
+from ..core.constraints import ConditionOperator, DependencyOperation, FieldConstraints
+from ..core.resolution import find_count_field, max_entries
 from ..core.schema import FormField, FormSchema, FormSection
 from ..core.types import FieldType, LocalizedString
 from ..core.voice_answer import VoiceAnswerEnvelope, VoiceEvidenceEnvelope, is_voice_envelope
@@ -370,6 +370,8 @@ class FormValidator:
             visit_context=visit_context,
         )
 
+        drivers = {driver.field_uid for f in all_fields if (driver := find_count_field(form, f)) is not None}
+
         # Validate each field
         for field in all_fields:
             effective_required = resolution.required.get(field.field_id, field.required) and resolution.visible.get(
@@ -386,7 +388,7 @@ class FormValidator:
                 trace.record_resolution(field.field_id, visible=visible, required=effective_required)
             shape_errors = self._loop_shape_errors(field, raw, locale)
             field_errors = shape_errors or await self.validate_field(
-                field,
+                self._with_entry_bounds(field, drives_loop=field.field_uid in drivers),
                 raw,
                 all_data=scalar_data,
                 locale=locale,
@@ -494,12 +496,39 @@ class FormValidator:
             return raw
         if self._is_evidence_envelope_value(field, raw):
             envelope = raw if isinstance(raw, VoiceEvidenceEnvelope) else VoiceEvidenceEnvelope.model_validate(raw)
-            scalar = self._coerce_value(envelope.answer, field)
+            scalar = self._coerce_answer(envelope.answer, field)
             # An empty optional spoken answer is kept only when it references audio.
             if scalar is not None or envelope.blob_ref:
                 return envelope.model_copy(update={"answer": scalar}).model_dump(mode="json")
             return None
-        return self._coerce_value(raw, field)
+        return self._coerce_answer(raw, field)
+
+    def _coerce_answer(self, value: Any, field: FormField) -> Any | None:
+        """Coerce an answer that passed ``validate_field``.
+
+        A blank optional answer passes without being coerced, so for a type that cannot read a blank
+        (a number, an upload, a place) it is no answer.
+        """
+        try:
+            return self._coerce_value(value, field)
+        except (ValueError, TypeError):
+            if value == {} or (isinstance(value, str) and not value.strip()):
+                return None
+            raise
+
+    @staticmethod
+    def _with_entry_bounds(field: FormField, *, drives_loop: bool) -> FormField:
+        """``field`` with the limits a Loop implies: a driving number is never negative and entries are capped."""
+        own = field.constraints or FieldConstraints()
+        bounds: dict[str, Any] = {}
+        if drives_loop and (own.min_value is None or own.min_value < 0):
+            bounds["min_value"] = 0
+        limit = max_entries(field)
+        if limit != own.max_items:
+            bounds["max_items"] = limit
+        if not bounds:
+            return field
+        return field.model_copy(update={"constraints": own.model_copy(update=bounds)})
 
     @staticmethod
     def _loop_shape_errors(field: FormField, raw: Any, locale: str) -> list[str]:
@@ -521,7 +550,7 @@ class FormValidator:
 
         Returns:
             ``None`` when there is nothing to compare: no Loop driven by a number, a hidden Loop or driving
-            question, or a driving answer that is not a whole number (that question reports its own error).
+            question, or a driving answer that is negative or not a number (that question reports its own error).
             0 when the driving question is unanswered.
         """
         driver = find_count_field(form, field)
@@ -533,9 +562,10 @@ class FormValidator:
         if value is None or (isinstance(value, str) and not value.strip()):
             return 0
         try:
-            return int(self._coerce_value(value, driver))
+            count = int(self._coerce_value(value, driver))
         except (ValueError, TypeError):
             return None
+        return count if count >= 0 else None
 
     async def _validate_entries(
         self,
@@ -2006,6 +2036,12 @@ class FormValidator:
                 )
             elif root_ids.index(driver.field_id) >= position:
                 errors.append(f"{prefix} count field '{driver.field_id}' must be declared before the Loop")
+
+        if loop.item_template.depends_on is not None or loop.item_template.post_depends:
+            errors.append(
+                f"Field '{loop.item_template.field_id}': a rule on the repeated group is not applied;"
+                f" put it on '{loop.field_id}' or on its questions"
+            )
 
         # The questions of an entry count as declared right after their Loop, and see no other Loop's questions.
         children = self._collect_nested_fields(loop.item_template)

@@ -589,3 +589,19 @@ def test_check_schema_plain_array_children_unchanged() -> None:
     plain = FormField(field_id="plain", field_type=FieldType.ARRAY, label="Plain", item_template=template)
 
     assert _checked(plain) == []
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"depends_on": _show_when("n")},
+        {"post_depends": [PostDependency(target="n", effect="hide")]},
+    ],
+)
+def test_check_schema_refuses_a_rule_on_the_repeated_group(rules: dict) -> None:
+    loop = _loop("sales", _field("item"))
+    loop = loop.model_copy(update={"item_template": loop.item_template.model_copy(update=rules)})
+
+    errors = _checked(_field("n", FieldType.INTEGER), loop)
+
+    assert len([error for error in errors if "rule on the repeated group is not applied" in error]) == 1

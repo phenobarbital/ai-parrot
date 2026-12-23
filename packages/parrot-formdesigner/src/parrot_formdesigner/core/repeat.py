@@ -1,7 +1,7 @@
 """How a group of questions repeats inside a form (FEAT-1083).
 
 A Loop is an ``ARRAY`` field whose ``item_template`` is a ``GROUP`` and that carries a ``repeat`` block.
-The maximum number of entries is ``FieldConstraints.max_items``.
+The maximum number of entries is ``FieldConstraints.max_items``, or ``DEFAULT_MAX_ENTRIES`` when it is not set.
 """
 
 import uuid
@@ -10,6 +10,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from .types import LocalizedString
+
+DEFAULT_MAX_ENTRIES = 100
 
 
 class RepeatNotSupportedError(ValueError):

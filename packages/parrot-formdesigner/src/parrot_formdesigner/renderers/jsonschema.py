@@ -15,6 +15,7 @@ import logging
 from copy import deepcopy
 from typing import Any
 
+from ..core.resolution import find_count_field, max_entries
 from ..core.schema import (
     FormField,
     FormSchema,
@@ -451,6 +452,8 @@ class JsonSchemaRenderer(AbstractFormRenderer):
                     if item.required:
                         required.append(item.field_id)
 
+        self._refresh_count_fields(form, list(form.iter_all_fields()), properties)
+
         schema: dict[str, Any] = {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "type": "object",
@@ -469,6 +472,16 @@ class JsonSchemaRenderer(AbstractFormRenderer):
             schema["additionalProperties"] = False
 
         return schema
+
+    def _refresh_count_fields(self, form: FormSchema, fields: list[FormField], props: dict[str, Any]) -> None:
+        """Name the driving question of each Loop by its current ``field_id``: the authored one goes stale on rename."""
+        for field in fields:
+            prop = props[field.field_id]
+            driver = find_count_field(form, field)
+            if driver is not None and "x-repeat" in prop:
+                prop["x-repeat"]["count_field_id"] = driver.field_id
+            if field.children and "properties" in prop:
+                self._refresh_count_fields(form, field.children, prop["properties"])
 
     def _field_to_property(
         self,
@@ -608,6 +621,9 @@ class JsonSchemaRenderer(AbstractFormRenderer):
             prop["items"] = self._field_to_property(field.item_template, locale, prefilled)
             if field.repeat is not None:
                 prop["x-repeat"] = field.repeat.model_dump(mode="json", exclude_none=True)
+            limit = max_entries(field)
+            if limit is not None:
+                prop["maxItems"] = limit
 
         # Pre-dependency rule (serialized including any operations)
         if field.depends_on:
