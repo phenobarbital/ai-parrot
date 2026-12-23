@@ -113,9 +113,7 @@ def test_graph_test_contract_operand_placeholder(tmp_path: Path, operand: str, c
     from parrot.sdd.scripts.check_task_graph import _load_contract
 
     contract = _load_contract()
-    normalized = contract.parse_spec_contract(
-        f"### Validation Contract\n\ntests:\n- {operand}\nmarkers: none\n"
-    )
+    normalized = contract.parse_spec_contract(f"### Validation Contract\n\ntests:\n- {operand}\nmarkers: none\n")
     header = {"test_contract": contract.contract_to_header(normalized)}
 
     findings = _graph(tmp_path, [{"id": "TASK-1", "files": ["tests/test_<NNN>.py"]}], header)
