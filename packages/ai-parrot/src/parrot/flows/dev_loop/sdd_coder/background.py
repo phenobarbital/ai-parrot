@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Dict, Literal, Optional, Sequence, Tuple
 
 from pydantic import BaseModel, ConfigDict
 
-from parrot.flows.dev_loop.sdd_coder.evidence import ExecutionEvidenceStore
+from parrot.flows.dev_loop.sdd_coder.evidence import MAX_READ_LIMIT, ExecutionEvidenceStore
 from parrot.flows.dev_loop.sdd_coder.optimization_models import BackgroundRegistration, BackgroundStatus, EvidenceRef
 from parrot.flows.dev_loop.test_scope import baseline, green_cache
 from parrot.flows.dev_loop.test_scope import report as test_report
@@ -96,6 +96,10 @@ _DEFAULT_BASE_REF = "origin/dev"
 #: registered log file unboundedly, but draining the pipe itself must never
 #: stall waiting on the caller (spec R8: acotar log en disco).
 _MAX_SUPERVISED_LOG_BYTES = 1_048_576
+#: Documented total ceiling for internal multi-page reads of a persisted validation
+#: verdict artifact (1 MiB = 64 pages of `MAX_READ_LIMIT`); agent-facing
+#: `coder_read_artifact` keeps its single-page `MAX_READ_LIMIT` (16 KiB) bound.
+MAX_VERDICT_ARTIFACT_BYTES: int = 1_048_576
 _DRAIN_CHUNK_BYTES = 65536
 #: Grace window between an owned tree's SIGTERM and an escalation to SIGKILL
 #: once a deadline is imposed (spec R8: "terminar árbol propio, esperar reap").
@@ -173,6 +177,14 @@ class BackgroundBudgetExceededError(TimeoutError):
 
     A timeout here is an explicit error, never a terminal state: the caller
     must not interpret it as `finished` or `unknown`.
+    """
+
+class VerdictArtifactReadError(RuntimeError):
+    """Raised when a persisted validation verdict artifact cannot be read or exceeds the ceiling.
+
+    Distinct from red tests: the engine wrote the artifact itself after the validation run
+    settled, so a read, snapshot, decoding, or ceiling failure is an internal engine error
+    rather than a coder failure.
     """
 
 
@@ -825,6 +837,116 @@ class ValidationSupervisor:
         self._background_tasks[(execution_id, handle)] = task
         return registration
 
+    async def _read_verdict_artifact(self, execution_id: str, artifact_id: str) -> str:
+        """Read all pages of one verdict artifact up to ``MAX_VERDICT_ARTIFACT_BYTES``."""
+        chunks: list[str] = []
+        offset = 0
+        cumulative_bytes = 0
+        first_page_size_bytes: int | None = None
+
+        while True:
+            try:
+                page = await self.store.read_artifact(
+                    execution_id, artifact_id, offset=offset, limit=MAX_READ_LIMIT
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise VerdictArtifactReadError(
+                    f"Failed to read verdict artifact {artifact_id!r} at offset {offset}"
+                ) from exc
+
+            # Validate page structure
+            if not isinstance(page, dict):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} returned non-dict page at offset {offset}"
+                )
+            if "content" not in page or not isinstance(page["content"], str):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'content' at offset {offset}"
+                )
+            if "sha256" not in page or not isinstance(page["sha256"], str):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'sha256' at offset {offset}"
+                )
+            if "size_bytes" not in page or not isinstance(page["size_bytes"], int) or isinstance(
+                page["size_bytes"], bool
+            ):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'size_bytes' at offset {offset}"
+                )
+            if "eof" not in page or not isinstance(page["eof"], bool):
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} missing or invalid 'eof' at offset {offset}"
+                )
+
+            page_content = page["content"]
+            page_sha256 = page["sha256"]
+            page_size_bytes = page["size_bytes"]
+            page_eof = page["eof"]
+            next_offset = page.get("next_offset")
+
+            if not page_eof:
+                if (
+                    "next_offset" not in page
+                    or not isinstance(next_offset, int)
+                    or isinstance(next_offset, bool)
+                ):
+                    raise VerdictArtifactReadError(
+                        f"Artifact {artifact_id!r} missing or invalid 'next_offset' at offset {offset}"
+                    )
+
+            # Validate sha256 matches artifact_id on every page
+            if page_sha256 != artifact_id:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} page sha256 mismatch at offset {offset}: "
+                    f"expected={artifact_id!r}, got={page_sha256!r}"
+                )
+
+            # Validate size_bytes is consistent across pages
+            if first_page_size_bytes is None:
+                first_page_size_bytes = page_size_bytes
+            elif page_size_bytes != first_page_size_bytes:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} snapshot size changed: first={first_page_size_bytes}, "
+                    f"current={page_size_bytes}"
+                )
+
+            # Validate total size does not exceed ceiling
+            if page_size_bytes > MAX_VERDICT_ARTIFACT_BYTES:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} size {page_size_bytes} exceeds "
+                    f"MAX_VERDICT_ARTIFACT_BYTES {MAX_VERDICT_ARTIFACT_BYTES}"
+                )
+
+            # Track cumulative UTF-8 bytes
+            content_bytes = page_content.encode("utf-8")
+            cumulative_bytes += len(content_bytes)
+            if cumulative_bytes > MAX_VERDICT_ARTIFACT_BYTES:
+                raise VerdictArtifactReadError(
+                    f"Artifact {artifact_id!r} cumulative UTF-8 bytes {cumulative_bytes} exceeds "
+                    f"MAX_VERDICT_ARTIFACT_BYTES {MAX_VERDICT_ARTIFACT_BYTES}"
+                )
+
+            # Validate cursor monotonicity when not at eof
+            if not page_eof:
+                if not (
+                    isinstance(next_offset, int)
+                    and not isinstance(next_offset, bool)
+                    and offset < next_offset <= page_size_bytes
+                ):
+                    raise VerdictArtifactReadError(
+                        f"Artifact {artifact_id!r} invalid cursor at offset {offset}: "
+                        f"next_offset={next_offset!r}, size_bytes={page_size_bytes}"
+                    )
+
+            chunks.append(page_content)
+
+            if page_eof:
+                break
+
+            offset = next_offset  # type: ignore[assignment]
+
+        return "".join(chunks)
+
     async def wait_verdict(self, execution_id: str, handle: str, timeout_s: float) -> "ValidationVerdict":
         """Block until ``handle`` settles, then return its persisted validation verdict."""
         await self.wait(execution_id, handle, timeout_s)
@@ -839,20 +961,45 @@ class ValidationSupervisor:
                 ref_payload = await asyncio.to_thread(json.loads, ref_path.read_text(encoding="utf-8"))
                 artifact_id = str(ref_payload["artifact_id"])
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                raise RuntimeError(f"validation handle {handle!r} settled without a verdict artifact") from exc
+                raise VerdictArtifactReadError(
+                    f"validation handle {handle!r} settled without a verdict artifact"
+                ) from exc
             if not re.fullmatch(r"[0-9a-f]{64}", artifact_id):
-                raise RuntimeError(f"validation handle {handle!r} has an invalid verdict artifact id")
+                raise VerdictArtifactReadError(
+                    f"validation handle {handle!r} has an invalid verdict artifact id"
+                )
         else:
             artifact_id = evidence_ref.artifact_id
 
-        page = await self.store.read_artifact(execution_id, artifact_id, limit=16384)
-        if not page["eof"]:
-            raise RuntimeError(f"validation verdict artifact {artifact_id!r} exceeds the bounded read budget")
-        envelope = json.loads(str(page["content"]))
+        try:
+            artifact_content = await self._read_verdict_artifact(execution_id, artifact_id)
+        except VerdictArtifactReadError:
+            raise
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise VerdictArtifactReadError(
+                f"Failed to read verdict artifact {artifact_id!r}"
+            ) from exc
+
+        try:
+            envelope = json.loads(artifact_content)
+        except json.JSONDecodeError as exc:
+            raise VerdictArtifactReadError(
+                f"validation verdict artifact {artifact_id!r} is not valid JSON"
+            ) from exc
+
         payload = envelope.get("payload") if isinstance(envelope, dict) else None
         if not isinstance(payload, dict):
-            raise RuntimeError(f"validation verdict artifact {artifact_id!r} has an invalid envelope")
-        verdict = verdict_from_json(payload)
+            raise VerdictArtifactReadError(
+                f"validation verdict artifact {artifact_id!r} has an invalid envelope"
+            )
+
+        try:
+            verdict = verdict_from_json(payload)
+        except (ValueError, KeyError, TypeError) as exc:
+            raise VerdictArtifactReadError(
+                f"validation verdict artifact {artifact_id!r} has invalid payload"
+            ) from exc
+
         return replace(verdict, evidence=(*verdict.evidence, artifact_id))
 
     async def wait(self, execution_id: str, handle: str, timeout_seconds: float) -> bool:
