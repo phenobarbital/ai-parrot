@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import time
 import contextlib
 import contextvars
 from contextvars import ContextVar
@@ -29,7 +30,7 @@ _REPL_REDIRECTS: ContextVar[Optional[Mapping[int, "PythonPandasTool"]]] = Contex
 )
 
 # The tool whose run currently holds associated frames in its worker (FEAT-1082).
-_associated_run: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar("associated_run", default=None)
+_associated_run: ContextVar[Optional[Any]] = ContextVar("associated_run", default=None)
 
 
 class _RoutedDescription:
@@ -371,8 +372,6 @@ class PythonPandasTool(PythonREPLTool):
         clone._worker_repl_kwargs = dict(getattr(self, "_worker_repl_kwargs", {}) or {})
         clone._seeded_df_names = set()
         clone._seeded_worker_handle_id = None
-        clone.__dict__.pop("_associated_worker_lock", None)
-        clone.__dict__.pop("_associated_frames", None)
 
         # ── Isolated execution state ──
         # Start with a COPY of the source's locals/globals so the clone
@@ -464,8 +463,11 @@ class PythonPandasTool(PythonREPLTool):
         # Clear old bindings
         self.clear_dataframes()
 
-        # Get active DataFrames from manager
-        self.dataframes = self._dataset_manager.get_active_dataframes()
+        # Get active DataFrames from manager, plus those of the associated run in progress (FEAT-1082)
+        self.dataframes = {
+            **self._dataset_manager.get_active_dataframes(),
+            **self.__dict__.get("_associated_frames", {}),
+        }
 
         if not self.dataframes:
             return
@@ -736,8 +738,8 @@ class PythonPandasTool(PythonREPLTool):
         # Clear old DataFrame references from locals
         self.clear_dataframes()
 
-        # Set new dataframes
-        self.dataframes = dataframes or {}
+        # Set new dataframes, plus those of the associated run in progress (FEAT-1082)
+        self.dataframes = {**(dataframes or {}), **self.__dict__.get("_associated_frames", {})}
 
         # Skip if no dataframes
         if not self.dataframes:
@@ -1049,8 +1051,6 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
             frame = entry.df
             if isinstance(frame, pd.DataFrame):
                 dataframes[alias] = frame
-        # Associated frames of the run in progress (FEAT-1082); empty at any other time.
-        dataframes.update(self.__dict__.get("_associated_frames") or {})
         self.register_dataframes(dataframes, alias_map=manager._get_alias_map())
 
     async def _reset_semantic_worker(self) -> bool:
@@ -1130,13 +1130,38 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
 
     @contextlib.asynccontextmanager
     async def _worker_session(self):
-        """Borrow the worker, waiting while another caller's run holds associated frames in it."""
+        """Borrow the worker; while associated datasets exist, never alongside a run that holds their frames.
+
+        The lock is held for the whole borrow, so a run cannot start while another caller reads the worker.
+        """
         lock = self.__dict__.get("_associated_worker_lock")
-        if lock is not None and lock.locked() and _associated_run.get() is not self:
-            async with lock:
-                pass
-        async with super()._worker_session() as handle:
-            yield handle
+        guarded = self._has_associated_datasets(getattr(self, "_dataset_manager", None))
+        if _associated_run.get() is self or not (guarded or (lock is not None and lock.locked())):
+            async with super()._worker_session() as handle:
+                yield handle
+            return
+        lock = self.__dict__.setdefault("_associated_worker_lock", asyncio.Lock())
+        async with lock:
+            token = _associated_run.set(self)
+            try:
+                async with super()._worker_session() as handle:
+                    yield handle
+            finally:
+                _associated_run.reset(token)
+
+    async def _discard_associated_worker(self) -> None:
+        """Shut down the worker of a cancelled or failed run and rebuild a clean namespace."""
+        pool = self._worker_pool
+        self._clear_semantic_worker_state()
+        self._drop_semantic_worker_references()
+        self._setup_environment()
+        self._seed_semantic_dataframes()
+        if pool is not None:
+            try:
+                # Short drain: a busy worker holding restricted rows is killed, not waited for.
+                await asyncio.shield(pool.shutdown(deadline=time.monotonic() + 1.0))
+            except Exception as exc:  # noqa: BLE001 - must not mask the run's own outcome
+                self.logger.warning("associated REPL worker shutdown failed: %s", exc)
 
     async def _execute_associated(self, code: str, debug: bool, **kwargs) -> Any:
         """Run code over freshly authorized associated frames that live for this run only (FEAT-1082).
@@ -1150,16 +1175,15 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
             # Mark this run as the lock holder first: its own worker calls must never wait on it.
             token = _associated_run.set(self)
             try:
-                frames = self._readable_associated_frames(manager)
+                # An in-process namespace shares modules with the host and cannot be revoked: never bind there.
+                frames = {} if self.execution_mode == "inprocess" else self._readable_associated_frames(manager)
                 if not frames:
                     return await self._execute_frames(code, debug=debug, **kwargs)
 
                 completed = clean = False
                 try:
                     self._associated_frames = frames
-                    self.register_dataframes(
-                        {**manager.get_active_dataframes(), **frames}, alias_map=manager._get_alias_map()
-                    )
+                    self.register_dataframes(manager.get_active_dataframes(), alias_map=manager._get_alias_map())
                     result = await self._execute_frames(code, debug=debug, **kwargs)
                     await manager._revalidate_associated_entries()
                     current = self._readable_associated_frames(manager)
@@ -1172,9 +1196,7 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
                             clean = await self._reset_semantic_worker()
                     finally:
                         if not clean:
-                            self._clear_semantic_worker_state()
-                            self._drop_semantic_worker_references()
-                            self._seed_semantic_dataframes()
+                            await self._discard_associated_worker()
             finally:
                 _associated_run.reset(token)
 

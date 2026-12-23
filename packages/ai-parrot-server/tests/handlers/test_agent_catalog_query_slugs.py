@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import tempfile
 import asyncio
 import json
@@ -585,6 +586,40 @@ async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
         assert await tool.get_var("leftover") is None
         stored = await manager.store_dataframe("leftover")
         assert "leftover" not in manager._datasets, stored
+
+        # A reader issued around a run sees none of it, whichever starts first.
+        for calls in ((tool.snapshot(), tool._execute(run)), (tool._execute(run), tool.snapshot())):
+            results = await asyncio.gather(*calls)
+            namespace = next(item for item in results if isinstance(item, dict) and "status" not in item)
+            assert not {seeded, "leftover"} & set(namespace)
+
+        # A dataset change during a run keeps the run's frames.
+        original = tool._execute_frames
+
+        async def changing(code: str, debug: bool = False):
+            manager._notify_change()
+            return await original(code, debug=debug)
+
+        monkeypatch.setattr(tool, "_execute_frames", changing)
+        assert "total 7" in str(await tool._execute(run))
+        monkeypatch.setattr(tool, "_execute_frames", original)
+
+        # A cancelled run leaves no worker alive.
+        task = asyncio.create_task(tool._execute("while True:\n    pass"))
+        await asyncio.sleep(5)
+        pool = tool._worker_pool
+        assert pool is not None and not task.done()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        assert not pool._sessions
+        assert "total 7" in str(await tool._execute(run))
+
+        # In-process namespaces cannot be revoked, so the frame is never bound there.
+        inline = PythonPandasTool(
+            dataset_manager=manager, execution_mode="inprocess", **_temp_repl_dirs(monkeypatch)
+        )
+        assert "gone" in str(await inline._execute(run))
 
         state["permitted"] = False
         denied = str(await tool._execute(run))
