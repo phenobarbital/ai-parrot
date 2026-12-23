@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1048 - SDD worker utility seat and candidate recording
 **Spec**: `sdd/specs/sdd-coder-utility-seat.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: S (1–2h)
 **Depends-on**: TASK-6779, TASK-6785
@@ -178,4 +178,13 @@ Read the spec and dependency contracts before editing. Record actual verificatio
 
 ## Completion Note
 
-Pending implementation.
+Implemented by the orchestrator (sdd-worker, claude-sonnet-5-6) after both codex attempts ended as empty
+deliveries: `.agents/` and `.codex/` are read-only for those seats (issue:38564036f855).
+
+- Commits: edd4a5001e (six declared assets), 1a42e34970 (review fix: the fallback loop section must not name
+  `coder_run_validation`), 42b25f357c (host-applied `.claude/agents/sdd-worker.md`, copied by the user).
+- Verification: `cmp` parity of the Claude asset and its packaged copy; 344 contract, toolkit and feedback tests
+  passed.
+- Reuse Assessment: validation-log condensation wiring; existing tool `coder_condense_validation`. Decision: R7,
+  prompt text only.
+- Close: no independent review of the prompt wording yet; it is covered by the feature code review.
