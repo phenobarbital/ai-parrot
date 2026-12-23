@@ -315,7 +315,7 @@
       "feature": "sdd-coder-utility-seat",
       "feature_id": "FEAT-1048",
       "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -327,8 +327,9 @@
       "parallelism_notes": "TASK-6780 supplies shared candidate fixtures and test_feedback.py. TASK-6782 supplies typed utility call summaries. TASK-6783 supplies feature reservation and observability cost checks.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:56:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6787-utility-accounting-tests.md"
+      "completed_at": "2026-12-23T15:23:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6787-utility-accounting-tests.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6788",
