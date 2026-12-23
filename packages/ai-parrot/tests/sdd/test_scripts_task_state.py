@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import subprocess
 import sys
@@ -50,3 +51,97 @@ def test_worktree_status_main_takes_argv() -> None:
     from parrot.sdd.scripts import worktree_status
 
     assert list(inspect.signature(worktree_status.main).parameters) == ["argv"]  # C30: mounted verbs call main(list)
+
+
+def _graph(tmp_path: Path, tasks: list[dict], header: dict | None = None) -> list:
+    """Write a minimal per-spec index plus task files and return the graph findings."""
+    from parrot.sdd.scripts.check_task_graph import check_graph
+
+    entries = []
+    for task in tasks:
+        rows = "\n".join(f"| `{path}` | CREATE | x |" for path in task["files"])
+        command = task.get("validation", "pytest tests/test_demo.py -q")
+        name = f"{task['id']}.md"
+        (tmp_path / name).write_text(
+            f"## Files to Create / Modify\n\n{rows}\n\n## Validation Commands\n\n- `{command}`\n",
+            encoding="utf-8",
+        )
+        entries.append(
+            {
+                "id": task["id"],
+                "file": name,
+                "depends_on": task.get("depends_on", []),
+                "parallel": task.get("parallel", True),
+            }
+        )
+    index = tmp_path / "index.json"
+    index.write_text(
+        json.dumps({"parallel_semantics": "exclusive", **(header or {}), "tasks": entries}), encoding="utf-8"
+    )
+    return check_graph(index, tmp_path).findings
+
+
+@pytest.mark.parametrize("path", ["migrations/<NNN>/init.sql", "migrations/<NNN>_<NNN>.sql"])
+def test_graph_flags_invalid_placeholder(tmp_path: Path, path: str) -> None:
+    findings = _graph(tmp_path, [{"id": "TASK-1", "files": [path]}])
+
+    assert [(f.level, f.tasks) for f in findings if f.code == "invalid-path-placeholder"] == [("error", ["TASK-1"])]
+
+
+def test_graph_flags_placeholder_validation_operand(tmp_path: Path) -> None:
+    task = {"id": "TASK-1", "files": ["tests/test_<NNN>.py"], "validation": "pytest 'tests/test_<NNN>.py' -q"}
+
+    findings = _graph(tmp_path, [task])
+
+    assert [f.level for f in findings if f.code == "validation-path-placeholder"] == ["error"]
+    assert not [f for f in findings if f.code == "validation-path-unknown"]
+
+
+def test_graph_resolves_concrete_operand_against_placeholder_declaration(tmp_path: Path) -> None:
+    task = {"id": "TASK-1", "files": ["tests/test_<NNN>.py"], "validation": "pytest tests/test_0042.py -q"}
+
+    findings = _graph(tmp_path, [task])
+
+    assert not [f for f in findings if f.code.startswith("validation-path")]
+
+
+@pytest.mark.parametrize(
+    ("operand", "codes"),
+    [("tests/test_<NNN>.py", ["test-contract-placeholder"]), ("tests/test_0042.py", [])],
+)
+def test_graph_test_contract_operand_placeholder(tmp_path: Path, operand: str, codes: list[str]) -> None:
+    from parrot.sdd.scripts.check_task_graph import _load_contract
+
+    contract = _load_contract()
+    normalized = contract.parse_spec_contract(
+        f"### Validation Contract\n\ntests:\n- {operand}\nmarkers: none\n"
+    )
+    header = {"test_contract": contract.contract_to_header(normalized)}
+
+    findings = _graph(tmp_path, [{"id": "TASK-1", "files": ["tests/test_<NNN>.py"]}], header)
+
+    errors = [f.code for f in findings if f.code in {"test-contract-placeholder", "test-contract-operand-missing"}]
+    assert errors == codes
+
+
+@pytest.mark.parametrize(
+    ("second", "warns"),
+    [
+        ({}, True),
+        ({"depends_on": ["TASK-1"]}, False),
+        ({"parallel": False}, False),
+        ({"files": ["other/<NNN>_b.sql"]}, False),
+        ({"files": ["migrations/<NNN>_a.sql"]}, False),
+    ],
+    ids=["independent", "depends-on", "exclusive", "other-directory", "same-path-is-file-overlap"],
+)
+def test_graph_parallel_placeholder_collision(tmp_path: Path, second: dict, warns: bool) -> None:
+    tasks = [
+        {"id": "TASK-1", "files": ["migrations/<NNN>_a.sql"]},
+        {"id": "TASK-2", "files": ["migrations/<NNN>_b.sql"], **second},
+    ]
+
+    findings = _graph(tmp_path, tasks)
+
+    collisions = [(f.level, f.tasks) for f in findings if f.code == "parallel-placeholder-collision"]
+    assert collisions == ([("warning", ["TASK-1", "TASK-2"])] if warns else [])
