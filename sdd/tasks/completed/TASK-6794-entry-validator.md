@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6790, TASK-6792
@@ -325,4 +325,10 @@ async def _check(form: FormSchema, rows: list, **overrides):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Implemented: `_sanitize_value` extracted in its own commit (services and envelope tests green), then `services/entry_validation.py` (`EntriesResult`, `has_validated_rows`, `EntryValidator`). Not connected yet.
+
+- Validation: `test_entry_validation.py`, `test_validator_visibility.py`, `test_validators_rest.py`, `test_validator_envelope_any_type.py` passed.
+- Seen failing first: the module did not exist.
+- Difference from the blueprint: a blank answer (`None`, blank string, `{}`) is omitted **before** `_sanitize_value`, and a `ValueError`/`TypeError` from it is reported on the answer's key. `_coerce_value("")` raises for NUMBER/INTEGER even after `validate_field` accepted the empty optional answer, and client rows must never raise. The root path still has that behaviour (not changed here).
+- Shortcut (spec §7): undeclared keys inside an entry are kept and not reported in `extra_data`.
+- Reuse: R7 — `validate_field`, `_sanitize_value`, `_scalar_view`, `_collect_nested_fields`, `resolve_entry`.
