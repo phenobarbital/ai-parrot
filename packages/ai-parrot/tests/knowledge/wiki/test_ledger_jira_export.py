@@ -237,9 +237,7 @@ async def test_prior_feature_membership(tmp_path: Path, monkeypatch: pytest.Monk
     assert archived_before.encode("utf-8") + b"\n" == historical_bytes
 
 
-async def test_shared_delivery_creates_one_bug_per_new_group(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_shared_delivery_creates_one_bug_per_new_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Three shared openings in two groups produce two Bugs and retain manual export semantics."""
     origin, first, second = _jira_delivery_repositories(tmp_path)
     jira = FakeJira()
@@ -281,9 +279,7 @@ async def test_shared_delivery_creates_one_bug_per_new_group(
 
     shared_bytes = _repository_git(origin, "show", "refs/heads/dev:sdd/ledger/events.jsonl").encode("utf-8") + b"\n"
     shared_events = _log_events(shared_bytes)
-    assert {event.event_id for event in shared_events} == {
-        event.event_id for event in first_events + second_events
-    }
+    assert {event.event_id for event in shared_events} == {event.event_id for event in first_events + second_events}
     assert first_bytes == Path(first_service.log.path).read_bytes()
     assert second_bytes == Path(second_service.log.path).read_bytes()
     intents = {
