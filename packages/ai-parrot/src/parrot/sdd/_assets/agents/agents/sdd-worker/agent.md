@@ -723,6 +723,14 @@ failure (a failed observation or a rejected merge) call
 `seat_reassigned` (from `coder_prepare_native` or `coder_run_chunk`) → dispatch the listed tasks with the other
 call. Recovery holds still require review first. Never launch a fourth attempt.
 
+**Utility candidate recording (FEAT-1048).** For each non-code action you perform locally, including local
+recovery, generate one new worker-owned UUID as `action_id` and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, action, origin="self")` exactly once. Use a
+short lowercase action slug. Do not record candidate bookkeeping or the recording call itself. If recording fails,
+disclose the measurement gap and continue the feature; never let bookkeeping block completion. When the MCP server
+is absent, do the work locally and disclose the missing measurements. This candidate-only rollout makes no provider
+or model calls.
+
 ## Completion
 
 **Light profile (FEAT-965).** When `PROFILE == light` (Brief Lane only): skip step 0 and record
