@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -13,6 +15,7 @@ import pytest
 from parrot.knowledge.wiki.ledger import jira_export  # noqa: F401
 from parrot.knowledge.wiki.ledger.events import IssueLinkedPayload, LedgerEvent
 from parrot.knowledge.wiki.ledger.index import LedgerIndex
+from parrot.knowledge.wiki.ledger.integration import LedgerIntegrator
 from parrot.knowledge.wiki.ledger.jira_export import (
     UNASSIGNED_GROUP,
     JiraSyncUnavailable,
@@ -27,6 +30,7 @@ from parrot.knowledge.wiki.ledger.jira_export import (
     push,
 )
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
+from parrot.knowledge.wiki.ledger.outbox import LedgerOutbox
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.ledger.store import LedgerStore
 from parrot.knowledge.wiki.store import SQLitePragmaPolicy
@@ -96,6 +100,330 @@ def test_labels() -> None:
     assert group_label("ledger", "FEAT-900") == "ledger-feature-FEAT-900"
     assert group_label("ledger", UNASSIGNED_GROUP) == "ledger-unassigned"
     assert issue_label("ledger", "issue:aaaaaaaaaaaa") == "ledger-issue-aaaaaaaaaaaa"
+
+
+def _repository_git(root: Path, *args: str) -> str:
+    """Run Git against an isolated test repository and return stdout."""
+    result = subprocess.run(
+        ["git", "-C", str(root), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return result.stdout.strip()
+
+
+def _jira_delivery_repositories(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """Create a configured bare dev remote and two independent producer clones."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(
+        ["git", "init", "--bare", "--initial-branch=dev", str(origin)],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    seed = tmp_path / "seed"
+    _repository_git(tmp_path, "clone", str(origin), str(seed))
+    _repository_git(seed, "config", "user.name", "Jira Delivery Test")
+    _repository_git(seed, "config", "user.email", "jira-delivery@example.test")
+    config = {
+        "base_branch": "dev",
+        "issue_tracker": "jira",
+        "jira_host": "jira.example.invalid",
+        "jira": {"project": "PROJ"},
+    }
+    config_path = seed / "sdd" / "config.json"
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    index_dir = seed / "sdd" / "tasks" / "index"
+    index_dir.mkdir(parents=True)
+    for feature_id, task_id in (("FEAT-1201", "TASK-1201"), ("FEAT-1202", "TASK-1202")):
+        (index_dir / f"{feature_id.lower()}.json").write_text(
+            json.dumps({"feature_id": feature_id, "tasks": [{"id": task_id}]}, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+    _repository_git(seed, "add", "sdd/config.json", "sdd/tasks/index")
+    _repository_git(seed, "commit", "-m", "seed Jira delivery repository")
+    _repository_git(seed, "push", "origin", "dev")
+
+    first = tmp_path / "producer-one"
+    second = tmp_path / "producer-two"
+    for clone in (first, second):
+        _repository_git(tmp_path, "clone", str(origin), str(clone))
+        _repository_git(clone, "config", "user.name", "Jira Delivery Test")
+        _repository_git(clone, "config", "user.email", "jira-delivery@example.test")
+    return origin, first, second
+
+
+def _delivery_service(repo: Path) -> LedgerService:
+    """Return a real service whose shared root is the producer checkout."""
+    return LedgerService.from_dir(
+        repo / ".parrot" / "ledger",
+        sqlite_policy=SQLitePragmaPolicy(busy_timeout_s=1.0),
+    )
+
+
+async def _sealed_delivery(repo: Path) -> tuple[LedgerOutbox, Any]:
+    """Seal all currently pending local events for delivery from ``repo``."""
+    outbox = LedgerOutbox(repo / ".parrot" / "ledger")
+    batch = await outbox.prepare(
+        repo_root=repo,
+        source_ref="HEAD",
+        source_head=_repository_git(repo, "rev-parse", "HEAD"),
+    )
+    assert batch is not None
+    return outbox, batch
+
+
+def _log_events(raw: bytes) -> list[LedgerEvent]:
+    """Decode complete JSONL bytes captured from a local or shared ledger."""
+    return [LedgerEvent.model_validate_json(line) for line in raw.splitlines() if line]
+
+
+async def test_prior_feature_membership(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Publish a new opening against archive and terminal history and count Bug requests."""
+    origin, first, second = _jira_delivery_repositories(tmp_path)
+    jira = FakeJira()
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.integration._sandboxed", lambda: False)
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda _settings: jira)
+
+    first_service = _delivery_service(first)
+    local_config = first / ".parrot" / "config.json"
+    local_config.write_text(json.dumps({"sdd_jira_auto_create": False}), encoding="utf-8")
+    historical_id = await _open(first_service, "historical first member", "spec:FEAT-1300")
+    assert await first_service.close_issue(historical_id, "already fixed", "agent:test")
+    historical_bytes = Path(first_service.log.path).read_bytes()
+    historical_events = _log_events(historical_bytes)
+    assert "jira_auto_eligible" not in historical_events[0].payload
+    outbox, delayed_batch = await _sealed_delivery(first)
+
+    # Enabling after sealing cannot make the delayed first member eligible.
+    local_config.write_text(json.dumps({"sdd_jira_auto_create": True}), encoding="utf-8")
+    report = await LedgerIntegrator(first, outbox).integrate(delayed_batch)
+    assert report.status == "delivered"
+    assert await outbox.receipt_for(delayed_batch.batch_id) is not None
+    assert jira.calls == []
+
+    # Archive the terminal history and remove the derived snapshot. The next delivery must
+    # rebuild from the complete archive, not infer a new first member from the missing index.
+    _repository_git(first, "pull", "--ff-only", "origin", "dev")
+    archive = first / "sdd" / "ledger" / "archive" / "events-2026_12.jsonl"
+    archive.parent.mkdir(parents=True)
+    events_path = first / "sdd" / "ledger" / "events.jsonl"
+    events_path.replace(archive)
+    _repository_git(first, "add", archive.relative_to(first).as_posix())
+    _repository_git(first, "rm", "sdd/ledger/events.jsonl", "sdd/ledger/issues.jsonl")
+    _repository_git(first, "commit", "-m", "archive historical ledger group")
+    _repository_git(first, "push", "origin", "dev")
+    archived_before = _repository_git(origin, "show", "refs/heads/dev:sdd/ledger/archive/events-2026_12.jsonl")
+
+    second_service = _delivery_service(second)
+    reopened_id = await _open(second_service, "later member", "spec:FEAT-1300")
+    duplicate_id = await _open(second_service, "historical first member", "spec:FEAT-1300")
+    unassigned_id = await _open(second_service, "unassigned", "direct:note")
+    unresolved_id = await _open(second_service, "unknown owner", "task:TASK-9999")
+    deferred_id = await _open(second_service, "must defer", "spec:FEAT-1400")
+    second_outbox, second_batch = await _sealed_delivery(second)
+
+    second_report = await LedgerIntegrator(second, second_outbox).integrate(second_batch)
+
+    assert second_report.status == "delivered"
+    assert await second_outbox.receipt_for(second_batch.batch_id) is not None
+    assert jira.calls == []
+    assert duplicate_id == historical_id
+    assert len({historical_id, reopened_id, unassigned_id, unresolved_id, deferred_id}) == 5
+    assert _repository_git(origin, "show", "refs/heads/dev:sdd/ledger/archive/events-2026_12.jsonl") == archived_before
+    assert archived_before.encode("utf-8") + b"\n" == historical_bytes
+
+
+async def test_shared_delivery_creates_one_bug_per_new_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three shared openings in two groups produce two Bugs and retain manual export semantics."""
+    origin, first, second = _jira_delivery_repositories(tmp_path)
+    jira = FakeJira()
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.integration._sandboxed", lambda: False)
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda _settings: jira)
+    first_service = _delivery_service(first)
+    second_service = _delivery_service(second)
+
+    first_id = await _open(first_service, "direct first", "spec:FEAT-1201")
+    sibling_id = await _open(second_service, "concurrent sibling", "task:TASK-1201")
+    review_id = await _open(second_service, "review group", "review:TASK-1202")
+    first_bytes = Path(first_service.log.path).read_bytes()
+    second_bytes = Path(second_service.log.path).read_bytes()
+    first_events = _log_events(first_bytes)
+    second_events = _log_events(second_bytes)
+    assert all(event.payload.get("jira_auto_eligible") is True for event in first_events + second_events)
+    first_outbox, first_batch = await _sealed_delivery(first)
+    second_outbox, second_batch = await _sealed_delivery(second)
+
+    first_report = await LedgerIntegrator(first, first_outbox).integrate(first_batch)
+    second_report = await LedgerIntegrator(second, second_outbox).integrate(second_batch)
+
+    assert first_report.status == second_report.status == "delivered"
+    assert await first_outbox.receipt_for(first_batch.batch_id) is not None
+    assert await second_outbox.receipt_for(second_batch.batch_id) is not None
+    creates = [call for call in jira.calls if call[0] == "create"]
+    assert len(creates) == 2
+    assert {issue["type"] for issue in jira.issues.values()} == {"Bug"}
+    assert {issue["summary"] for issue in jira.issues.values()} == {
+        "[FEAT-1201] FEAT-1201",
+        "[FEAT-1202] FEAT-1202",
+    }
+    for issue in jira.issues.values():
+        assert issue["parent_key"] is None
+        assert len(issue["labels"]) == 1
+        assert "-sdd-" in issue["labels"][0]
+        assert "ledger-feature-" not in issue["labels"][0]
+        assert "ledger-issue-" not in issue["labels"][0]
+
+    shared_bytes = _repository_git(origin, "show", "refs/heads/dev:sdd/ledger/events.jsonl").encode("utf-8") + b"\n"
+    shared_events = _log_events(shared_bytes)
+    assert {event.event_id for event in shared_events} == {event.event_id for event in first_events + second_events}
+    assert first_bytes == Path(first_service.log.path).read_bytes()
+    assert second_bytes == Path(second_service.log.path).read_bytes()
+    intents = {
+        feature_id: json.loads(
+            _repository_git(origin, "show", f"refs/heads/dev:sdd/state/jira-auto/group/{feature_id}.json")
+        )
+        for feature_id in ("FEAT-1201", "FEAT-1202")
+    }
+    assert intents["FEAT-1201"]["event_id"] == first_events[0].event_id
+    assert intents["FEAT-1202"]["event_id"] == second_events[1].event_id
+    assert all(intent["issue_type"] == "Bug" for intent in intents.values())
+    for feature_id in intents:
+        receipt = json.loads(
+            _repository_git(origin, "show", f"refs/heads/sdd-jira-receipts:receipts/group/{feature_id}.json")
+        )
+        assert receipt["status"] == "confirmed"
+        assert receipt["key"] in jira.issues
+
+    # Automatic group Bugs do not create per-issue links. The existing explicit exporter
+    # still plans each issue and retains its Epic/Task labels when run afterwards.
+    rows = [*await first_service.list_issues(), *await second_service.list_issues()]
+    assert {row["issue_id"] for row in rows} == {first_id, sibling_id, review_id}
+    assert all("jira" not in row for row in rows)
+    actions = plan_sync(rows)
+    assert [action.action for action in actions] == ["create", "create", "create"]
+    assert {action.group for action in actions} == {"FEAT-1201", "FEAT-1202"}
+
+    manual_jira = FakeJira()
+    await push(first_service, manual_jira, JiraSyncSettings(project="PROJ"))
+    await push(second_service, manual_jira, JiraSyncSettings(project="PROJ"))
+    assert sum(issue["type"] == "Epic" for issue in manual_jira.issues.values()) == 2
+    assert sum(issue["type"] == "Task" for issue in manual_jira.issues.values()) == 3
+    assert {label for issue in manual_jira.issues.values() for label in issue["labels"]} >= {
+        group_label("ledger", "FEAT-1201"),
+        group_label("ledger", "FEAT-1202"),
+        issue_label("ledger", first_id),
+        issue_label("ledger", sibling_id),
+        issue_label("ledger", review_id),
+    }
+
+    # The focused link written after an automatic spec publication remains the same
+    # frontmatter contract consumed by the existing manual spec-export procedure.
+    from parrot.sdd.jira_auto import _linked_source, _source_details
+
+    spec_source = "---\ntype: feature\n---\n# Automatically linked\n"
+    linked_source = _linked_source(spec_source, "spec", "PROJ-77")
+    assert linked_source is not None
+    assert linked_source.startswith("---\njira: PROJ-77\n")
+    spec_path = tmp_path / "sdd" / "specs" / "automatic.spec.md"
+    spec_path.parent.mkdir(parents=True)
+    spec_path.write_text(linked_source, encoding="utf-8")
+    assert _source_details(tmp_path, Path("sdd/specs/automatic.spec.md"), object()) == (
+        "spec",
+        "automatic",
+        "PROJ-77",
+    )
+
+
+async def test_failed_push_and_lost_response_recover_without_redelivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Jira waits for a verified push, and a lost response recovers without another POST."""
+
+    class _LostResponseJira(FakeJira):
+        def __init__(self) -> None:
+            super().__init__()
+            self.lose_response = True
+
+        async def create(self, **kwargs: Any) -> str:
+            key = await super().create(**kwargs)
+            if self.lose_response:
+                self.lose_response = False
+                raise RuntimeError("response lost after create")
+            return key
+
+    origin, first, _ = _jira_delivery_repositories(tmp_path)
+    jira = _LostResponseJira()
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.integration._sandboxed", lambda: False)
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda _settings: jira)
+    service = _delivery_service(first)
+    await _open(service, "push then recover", "spec:FEAT-1500")
+    outbox, batch = await _sealed_delivery(first)
+    integrator = LedgerIntegrator(first, outbox)
+
+    _repository_git(first, "remote", "set-url", "origin", str(first / "missing-origin.git"))
+    failed = await integrator.integrate(batch)
+    assert failed.status == "pending"
+    assert failed.error_code == "push-failed"
+    assert jira.calls == []
+    assert await outbox.receipt_for(batch.batch_id) is None
+
+    _repository_git(first, "remote", "set-url", "origin", str(origin))
+    delivered = await integrator.integrate(batch)
+    assert delivered.status == "delivered"
+    assert await outbox.receipt_for(batch.batch_id) is not None
+    assert [call[0] for call in jira.calls].count("create") == 1
+    assert len(jira.issues) == 1
+
+    from parrot.sdd.jira_auto import dispatch
+
+    assert await dispatch(first, "dev") == 0
+    recovered = json.loads(
+        _repository_git(origin, "show", "refs/heads/sdd-jira-receipts:receipts/group/FEAT-1500.json")
+    )
+    assert recovered["status"] == "confirmed"
+    assert recovered["key"] in jira.issues
+    assert [call[0] for call in jira.calls].count("create") == 1
+
+    replay = await integrator.integrate(batch)
+    assert replay.status == "already_delivered"
+    assert replay.added == 0
+    assert [call[0] for call in jira.calls].count("create") == 1
+
+
+@pytest.mark.parametrize("marker", [None, False, True])
+def test_jira_origin_marker_canonical_bytes(marker: bool | None) -> None:
+    """Absent, false and true markers retain their exact canonical bytes and event identity."""
+    payload: dict[str, Any] = {
+        "title": "marker",
+        "body": "body",
+        "kind": "bug",
+        "severity": "minor",
+        "discovered_from": "spec:FEAT-1600",
+        "about": [],
+    }
+    if marker is not None:
+        payload["jira_auto_eligible"] = marker
+    event = LedgerEvent(
+        kind="issue.opened",
+        subject=f"issue:marker-{marker}",
+        actor="agent:test",
+        ts="2026-12-23T00:00:00+00:00",
+        payload=payload,
+    )
+    before = (json.dumps(event.model_dump(), sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    replayed = LedgerEvent.model_validate_json(before)
+    after = (json.dumps(replayed.model_dump(), sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+    assert replayed.event_id == event.event_id
+    assert after == before
+    if marker is None:
+        assert b"jira_auto_eligible" not in before
+    else:
+        assert replayed.payload["jira_auto_eligible"] is marker
 
 
 def test_plan_create_finish_none() -> None:
@@ -933,3 +1261,44 @@ def test_finish_comment_caps_long_reason() -> None:
     assert len(comment) <= 32000
     assert "[… truncated]" in comment
     assert comment.endswith("Resolved by: commit:abc\nClosed by: agent:x")
+
+
+async def test_deferred_group_is_created_once_ownership_is_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A group deferred for an unknown earlier owner gets its Bug on a later delivery, once."""
+    origin, first, _ = _jira_delivery_repositories(tmp_path)
+    jira = FakeJira()
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.integration._sandboxed", lambda: False)
+    monkeypatch.setattr("parrot.sdd.jira_auto.build_writer", lambda _settings: jira)
+    service = _delivery_service(first)
+
+    async def _deliver() -> None:
+        outbox, batch = await _sealed_delivery(first)
+        assert (await LedgerIntegrator(first, outbox).integrate(batch)).status == "delivered"
+
+    def _shared_files(prefix: str) -> list[str]:
+        return _repository_git(origin, "ls-tree", "-r", "--name-only", "refs/heads/dev", "--", prefix).splitlines()
+
+    await _open(service, "unknown owner", "task:TASK-9999")
+    await _open(service, "new group", "spec:FEAT-1700")
+    await _deliver()
+    assert jira.calls == []
+    assert _shared_files("sdd/state/jira-auto-deferred") == ["sdd/state/jira-auto-deferred/FEAT-1700.json"]
+
+    # The feature's own index appears and does not list the unknown task.
+    _repository_git(first, "pull", "--ff-only", "origin", "dev")
+    index = first / "sdd" / "tasks" / "index" / "feat-1700.json"
+    index.write_text(json.dumps({"feature_id": "FEAT-1700", "tasks": [{"id": "TASK-1700"}]}), encoding="utf-8")
+    _repository_git(first, "add", "sdd/tasks/index")
+    _repository_git(first, "commit", "-m", "add task index")
+    _repository_git(first, "push", "origin", "dev")
+
+    await _open(service, "unrelated", "direct:note")
+    await _deliver()
+    await _open(service, "another", "direct:note-two")
+    await _deliver()
+
+    assert [call[0] for call in jira.calls].count("create") == 1
+    assert _shared_files("sdd/state/jira-auto-deferred") == []
+    assert _shared_files("sdd/state/jira-auto/group") == ["sdd/state/jira-auto/group/FEAT-1700.json"]
