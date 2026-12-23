@@ -66,7 +66,7 @@ This spec covers **parrot-formdesigner only**. The web app (navigator-svelte) an
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:2d90edb6565f54f43273262553de5db6750fa9d4cb99a17718461ffb90d0c084 evaluation_digest=sha256:cf4308b403936f959145ac19383b86bc8ee84f028e8f6f80c853dbbc0afd4f75 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:db07e99b5aaa5911e907bfacf70aa07b78d085e9a1af1747aa81c4296fb94068 evaluation_digest=sha256:76c966dde852f90a46ebff545c8e5c7717d80c0a6e2a1c4ccccb973e9ad1cc5e rules_version=1 status=pass -->
 
 No eligible decisions govern subsystems: none
 
@@ -479,6 +479,27 @@ tests:
 - packages/parrot-formdesigner/tests/unit/test_extractors.py
 - packages/parrot-formdesigner/tests/integration/test_loop_submit.py
 - packages/parrot-formdesigner/tests/integration/test_relational_forms.py
+- packages/parrot-formdesigner/tests/unit/core/test_formfield_relation.py
+- packages/parrot-formdesigner/tests/unit/core/test_uid_identity.py
+- packages/parrot-formdesigner/tests/integration/test_clone_rest.py
+- packages/parrot-formdesigner/tests/integration/test_integration_conditional.py
+- packages/parrot-formdesigner/tests/unit/test_audit_trail_models.py
+- packages/parrot-formdesigner/tests/unit/services/test_validators_rest.py
+- packages/parrot-formdesigner/tests/formdesigner/test_validator_envelope_any_type.py
+- packages/parrot-formdesigner/tests/unit/services/test_validator_extra_data.py
+- packages/parrot-formdesigner/tests/unit/test_submission_mapper.py
+- packages/parrot-formdesigner/tests/unit/services/test_validator_trace_form.py
+- packages/parrot-formdesigner/tests/unit/test_edit_toolkit_rules.py
+- packages/parrot-formdesigner/tests/unit/api/test_get_schema_dialect.py
+- packages/parrot-formdesigner/tests/unit/test_renderers.py
+- packages/parrot-formdesigner/tests/unit/renderers/test_pdf.py
+- packages/parrot-formdesigner/tests/unit/renderers/test_a2ui_renderer.py
+- packages/parrot-formdesigner/tests/unit/test_teams_renderer.py
+- packages/parrot-formdesigner/tests/unit/test_telegram_renderer.py
+- packages/parrot-formdesigner/tests/formdesigner/test_audio_form_renderer.py
+- packages/parrot-formdesigner/tests/unit/test_telegram_router.py
+- packages/parrot-formdesigner/tests/unit/ui/test_telegram_tenant.py
+- packages/parrot-formdesigner/tests/formdesigner/test_audio_ws_handler.py
 markers: none
 
 ### Test Data / Fixtures
@@ -669,7 +690,7 @@ None.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:2d90edb6565f54f43273262553de5db6750fa9d4cb99a17718461ffb90d0c084 evaluation_digest=sha256:cf4308b403936f959145ac19383b86bc8ee84f028e8f6f80c853dbbc0afd4f75 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:db07e99b5aaa5911e907bfacf70aa07b78d085e9a1af1747aa81c4296fb94068 evaluation_digest=sha256:76c966dde852f90a46ebff545c8e5c7717d80c0a6e2a1c4ccccb973e9ad1cc5e rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -712,10 +733,10 @@ Coverage:
       "path": "/home/juanfran1512/Documents/navigator/.sdd-clones/nav11019-ai-parrot/sdd/specs/nav-11019-loop-question.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:cf4308b403936f959145ac19383b86bc8ee84f028e8f6f80c853dbbc0afd4f75",
+  "evaluation_digest": "sha256:76c966dde852f90a46ebff545c8e5c7717d80c0a6e2a1c4ccccb973e9ad1cc5e",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:2d90edb6565f54f43273262553de5db6750fa9d4cb99a17718461ffb90d0c084",
+  "input_digest": "sha256:db07e99b5aaa5911e907bfacf70aa07b78d085e9a1af1747aa81c4296fb94068",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
