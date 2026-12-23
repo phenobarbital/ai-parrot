@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6759, TASK-6762
@@ -124,4 +124,16 @@ Exercise real aiohttp routing, policy evaluation, PostgreSQL transactions and ef
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6763
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: ba4aa2258e87970f38ff13d5e41eaa9969df0ad6
+- Closed at (UTC): 2026-12-23T01:52:55+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | PostgreSQL migration, atomicity and concurrency case :: command=pytest packages/ai-parrot-server/tests/handlers/test_agent_catalog_query_slugs.py :: prerequisite=disposable PostgreSQL via PARROT_TEST_PG_DSN |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 3 (two gpt-5.6-luna attempts failed validation) · Duration: 1120s · Tokens: n/a |

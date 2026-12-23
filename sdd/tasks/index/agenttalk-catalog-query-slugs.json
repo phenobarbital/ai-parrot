@@ -226,7 +226,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -237,8 +237,9 @@
       "parallelism_notes": "TASK-6759 supplies the routed endpoint; TASK-6762 supplies session reconciliation and all integrated read boundaries.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6763-agent-catalog-contract-tests.md"
+      "completed_at": "2026-12-23T01:52:55+00:00",
+      "file": "sdd/tasks/completed/TASK-6763-agent-catalog-contract-tests.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6764",
