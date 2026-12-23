@@ -201,7 +201,7 @@
       "feature": "sdd-coder-utility-seat",
       "feature_id": "FEAT-1048",
       "spec": "sdd/specs/sdd-coder-utility-seat.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -212,8 +212,9 @@
       "parallelism_notes": "TASK-6776 supplies CoderReviewReport with candidate frequencies. TASK-6781 supplies UtilityCall terminal replay.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:56:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6782-utility-call-report.md"
+      "completed_at": "2026-12-23T01:30:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6782-utility-call-report.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6783",
