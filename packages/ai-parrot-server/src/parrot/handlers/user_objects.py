@@ -877,7 +877,13 @@ class UserObjectsHandler:
 
             async def checker(binding: Any, *, name: str = descriptor.name) -> bool:
                 """Require the same association to remain visible to the current session reader."""
-                view = await catalog.resolve_for_agent(caller, agent_id, can_read)
+
+                async def this_one(entry: Any) -> bool:
+                    # Each dataset checks only its own source, so lookups grow linearly.
+                    association = (entry.metadata or {}).get("catalog_association") or {}
+                    return association.get("association_id") == binding and await can_read(entry)
+
+                view = await catalog.resolve_for_agent(caller, agent_id, this_one)
                 return any(
                     entry.exposed_name == name
                     and (entry.entry.metadata or {}).get("catalog_association", {}).get("association_id") == binding

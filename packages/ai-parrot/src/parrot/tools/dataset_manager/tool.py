@@ -6870,6 +6870,31 @@ class DatasetManager(AbstractToolkit):
         force_refresh: bool = False,
         **params,
     ) -> pd.DataFrame:
+        """Materialize a dataset, authorizing an associated one for this read (FEAT-1082).
+
+        See :meth:`_materialize_dataset` for the loading and caching rules.
+
+        Raises:
+            RuntimeError: If an associated dataset is no longer available to the current reader.
+        """
+        entry = self._datasets.get(self._resolve_name(name))
+        if entry is None or not entry._association_guarded():
+            return await self._materialize_dataset(name, force_refresh, **params)
+        async with self._associated_operation():
+            if self._association_entry_visible(entry):
+                frame = await self._materialize_dataset(name, force_refresh, **params)
+                await self._revalidate_associated_entries()
+                if self._association_entry_visible(entry):
+                    return frame
+                entry.evict()
+            raise RuntimeError(f"Associated dataset '{name}' is not available")
+
+    async def _materialize_dataset(
+        self,
+        name: str,
+        force_refresh: bool = False,
+        **params,
+    ) -> pd.DataFrame:
         """On-demand materialization with Redis Parquet caching.
 
         Flow for sources WITHOUT built-in caching (SQL, Table, InMemory):
