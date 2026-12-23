@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1081 - Automatic Jira tickets for new SDD work
 **Spec**: `sdd/specs/sdd-jira-auto-create.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: TASK-6770
@@ -102,4 +102,15 @@ Capture canonical event bytes and IDs before and after archive replay, including
 
 ## Completion Note
 
-Record verification results and any deviations at completion.
+
+- Task: TASK-6772
+- Feature: sdd-jira-auto-create
+- Implementation SHA: f940b7c9bb771e9632723cbb0085f78df7809738
+- Closed at (UTC): 2026-12-23T01:37:49+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 2 · Duration: 679s · Tokens: n/a |

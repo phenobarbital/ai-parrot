@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1081 - Automatic Jira tickets for new SDD work
 **Spec**: `sdd/specs/sdd-jira-auto-create.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: M
 **Depends-on**: TASK-6768
@@ -410,4 +410,15 @@ For the two host-owned Claude commands, the implementation host applies the matc
 
 ## Completion Note
 
-Record verification results and any deviations at completion.
+
+- Task: TASK-6771
+- Feature: sdd-jira-auto-create
+- Implementation SHA: c05b2ea317577cc83dd99f9bbc0902b8bba7f7e6
+- Closed at (UTC): 2026-12-23T11:38:43+00:00
+- Fix commits: 4d78106c83ec9d1dbbc1eaf3ee2de5500fad1538
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 2 · Duration: n/a · Tokens: n/a |

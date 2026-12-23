@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import uuid
 from collections.abc import Sequence
@@ -17,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from parrot.knowledge.wiki.ledger.events import LedgerEvent, canonical_json_dumps
+from parrot.knowledge.wiki.ledger.listing import enrich_issue_listing
 from parrot.knowledge.wiki.ledger.outbox import (
     LedgerBatch,
     LedgerDeliveryConflict,
@@ -28,11 +30,17 @@ from parrot.knowledge.wiki.ledger.outbox import (
 from parrot.knowledge.wiki.ledger.service import LedgerService
 from parrot.knowledge.wiki.ledger.shared_log import ARCHIVE_REL_DIR, SHARED_LOG_REL_PATH, shared_log_files
 from parrot.knowledge.wiki.store import WikiStoreBusy
-from parrot.sdd.config import worktree_root
+from parrot.sdd.config import load_sdd_config, worktree_root
+from parrot.sdd.jira_auto import _enabled, _intent_path, _primary_checkout, _write_intent, dispatch
+from parrot.sdd.jira_auto import _git as _jira_git
 
 logger = logging.getLogger(__name__)
 
 TERMINAL = frozenset({"closed", "superseded"})
+_TASK_ORIGIN_RE = re.compile(r"^(?:task|review):(TASK-\d+)$")
+# Deliberately outside the intent prefix: a deferred group is not yet an intent.
+_DEFERRED_DIR = "sdd/state/jira-auto-deferred"
+_SNAPSHOT_REL_PATH = "sdd/ledger/issues.jsonl"
 
 
 class MergePlan(BaseModel):
@@ -241,7 +249,7 @@ class IntegrationError(RuntimeError):
     """The local repository cannot safely perform a ledger delivery."""
 
 
-ALLOWLIST: tuple[str, ...] = (str(SHARED_LOG_REL_PATH), "sdd/ledger/issues.jsonl")
+ALLOWLIST: tuple[str, ...] = (str(SHARED_LOG_REL_PATH), _SNAPSHOT_REL_PATH)
 _NON_FF_MARKERS: tuple[str, ...] = ("non-fast-forward", "fetch first", "[rejected]")
 # The FEAT-813 sandbox push guard value (``parrot.sdd.scripts.worktree_push_protection.NO_PUSH``).
 _GUARD_PUSHURL = "no_push"
@@ -255,6 +263,56 @@ def _sandboxed() -> bool:
     return in_sandbox()
 
 
+def _index_task_ids(root: Path) -> dict[str, set[str]]:
+    """Return the task IDs listed by the readable per-spec indexes of each feature in ``root``."""
+    features: dict[str, set[str]] = {}
+    for path in sorted((root / "sdd" / "tasks" / "index").glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            ids = {str(task["id"]) for task in data["tasks"]}
+            features.setdefault(str(data["feature_id"]), set()).update(ids)
+        except (OSError, ValueError, RecursionError, KeyError, TypeError):
+            # A feature without a readable index counts as incomplete history, never as complete.
+            logger.warning("Unreadable task index %s ignored for Jira group eligibility.", path.name)
+    return features
+
+
+def _ownership_blocks(feature_id: str, unresolved: set[str], indexed: dict[str, set[str]]) -> bool:
+    """Return whether an earlier opening of unknown owner could belong to ``feature_id``."""
+    # The feature's own index is what rules an unknown task out.
+    return bool(unresolved) and (feature_id not in indexed or bool(unresolved & indexed[feature_id]))
+
+
+def _write_group_intent(root: Path, feature_id: str, event_id: str, config: Any) -> list[Path]:
+    """Create the group Bug intent unless it exists; return the created path, if any."""
+    path = _intent_path(root, "group", feature_id)
+    if path.exists():
+        return []
+    _write_intent(
+        path,
+        {
+            "event_id": event_id,
+            "identity": feature_id,
+            "issue_type": config.jira.bug_issue_type,
+            "namespace": "group",
+            "project": config.jira.project,
+        },
+    )
+    return [path]
+
+
+def _snapshot_openings(root: Path) -> list[dict[str, Any]]:
+    """Return the pre-delivery snapshot rows, which may predate the event log; raise ``ValueError`` if unreadable."""
+    rows: list[dict[str, Any]] = []
+    for line in _jira_git(root, "show", f"HEAD:{_SNAPSHOT_REL_PATH}", check=False).split("\n"):
+        if line.strip():
+            row = json.loads(line)
+            if not isinstance(row, dict) or not isinstance(row.get("issue_id"), str):
+                raise ValueError("invalid ledger snapshot row")
+            rows.append({"issue_id": row["issue_id"], "discovered_from": row.get("discovered_from")})
+    return rows
+
+
 class LedgerIntegrator:
     """Deliver immutable batches to the configured ledger branch without touching active checkouts."""
 
@@ -265,6 +323,7 @@ class LedgerIntegrator:
         self.remote = remote
         self.branch = outbox.branch
         self.logger = logging.getLogger(__name__)
+        self._published = False
 
     async def _primary_root(self) -> Path:
         """Return the primary checkout that owns this repository's common git dir."""
@@ -345,6 +404,7 @@ class LedgerIntegrator:
                     remaining=len(batch.event_ids),
                     error_code="integration-locked",
                 )
+            self._published = False
             try:
                 for attempt in range(1, max_attempts + 1):
                     try:
@@ -375,6 +435,157 @@ class LedgerIntegrator:
                 )
             finally:
                 fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
+                # Outside the lock, and whether or not the acknowledgement succeeded.
+                if self._published:
+                    await self._dispatch_published()
+
+    async def _dispatch_published(self) -> None:
+        """Send pending Jira intents of the shared ref; a Jira failure never changes the delivery result."""
+        if self.remote != "origin":
+            return
+        try:
+            # From the primary checkout: a feature worktree may carry the push guard.
+            if await dispatch(await self._primary_root(), self.branch):
+                self.logger.warning("Jira publication is pending; retry with parrot.sdd.jira_auto dispatch")
+        except Exception as exc:  # noqa: BLE001 — the ledger is delivered; intents stay recoverable
+            self.logger.warning("Jira dispatch failed, intents stay pending: %s", type(exc).__name__)
+
+    def _stage_group_intents(
+        self, root: Path, prior: Sequence[LedgerEvent], added: Sequence[LedgerEvent]
+    ) -> list[Path]:
+        """Stage eligible first group intents beside the shared log in the destination checkout.
+
+        Args:
+            root: Fresh destination checkout, at the base the batch is being applied to.
+            prior: Complete destination history before this batch.
+            added: Events this delivery appends, in delivery order.
+
+        Returns:
+            The intent and deferral files this attempt created or removed.
+        """
+        openings = [event for event in added if event.kind == "issue.opened"]
+        deferred = sorted((root / _DEFERRED_DIR).glob("*.json"))
+        if not deferred and not any(event.payload.get("jira_auto_eligible") is True for event in openings):
+            return []
+        try:
+            primary = _primary_checkout(root)
+            if not _enabled(primary):
+                return []
+            config = load_sdd_config(primary)
+        except Exception as exc:  # noqa: BLE001 — a Jira setting must never block ledger delivery
+            self.logger.warning("Jira group intents suppressed by a configuration error: %s", exc)
+            return []
+        if config.issue_tracker != "jira" or config.jira is None:
+            return []
+
+        try:
+            history = _snapshot_openings(root)
+        except ValueError:
+            self.logger.warning("Jira group eligibility deferred: the destination ledger snapshot is unreadable")
+            return []
+        history += [
+            {"issue_id": event.subject, "discovered_from": event.payload.get("discovered_from")}
+            for event in prior
+            if event.kind == "issue.opened"
+        ]
+        new_rows = [
+            {"issue_id": event.subject, "discovered_from": event.payload.get("discovered_from")} for event in openings
+        ]
+        origins = [_TASK_ORIGIN_RE.fullmatch(str(row["discovered_from"])) for row in history + new_rows]
+        resolver = LedgerService(None, None, None, root)  # type: ignore[arg-type]  # only shared_root is read
+        task_features = resolver._task_feature_ids_sync({match.group(1) for match in origins if match})
+        rows = enrich_issue_listing(history + new_rows, task_features=task_features)
+        indexed = _index_task_ids(root)
+
+        seen: set[str] = set()
+        members: set[str] = set()
+        unresolved: set[str] = set()
+        intents = self._retry_deferred(root, deferred, prior, rows, indexed, config)
+        for position, row in enumerate(rows):
+            if row["issue_id"] in seen:
+                continue
+            seen.add(row["issue_id"])
+            feature_id = row["feature_id"]
+            if feature_id is None:
+                if origin := _TASK_ORIGIN_RE.fullmatch(str(row["discovered_from"])):
+                    unresolved.add(origin.group(1))
+                    if position >= len(history):
+                        self.logger.warning("No Jira group for %s: owner of %s is unknown", row["issue_id"], origin[1])
+                continue
+            if feature_id in members:
+                continue
+            members.add(feature_id)
+            if position < len(history):
+                continue
+            event = openings[position - len(history)]
+            if event.payload.get("jira_auto_eligible") is not True:
+                continue
+            if _ownership_blocks(feature_id, unresolved, indexed):
+                self.logger.warning("Jira group %s deferred: earlier issue ownership is unresolved", feature_id)
+                marker = root / _DEFERRED_DIR / f"{feature_id}.json"
+                if _intent_path(root, "group", feature_id).exists() or marker.exists():
+                    continue
+                _write_intent(marker, {"event_id": event.event_id, "identity": feature_id, "issue_id": event.subject})
+                intents.append(marker)
+                continue
+            intents += _write_group_intent(root, feature_id, event.event_id, config)
+        return intents
+
+    def _retry_deferred(
+        self,
+        root: Path,
+        markers: Sequence[Path],
+        prior: Sequence[LedgerEvent],
+        rows: Sequence[dict[str, Any]],
+        indexed: dict[str, set[str]],
+        config: Any,
+    ) -> list[Path]:
+        """Re-evaluate deferred groups against what is now known about the openings before each one.
+
+        Args:
+            root: Fresh destination checkout.
+            markers: Deferral files present in it.
+            prior: Complete destination history before this batch.
+            rows: Enriched opening rows of the snapshot, the history and this batch.
+            indexed: Task IDs listed by each feature's per-spec index.
+            config: Loaded SDD configuration with Jira settings.
+
+        Returns:
+            The intent files created and the deferral files removed.
+        """
+        opened = [event for event in prior if event.kind == "issue.opened"]
+        positions = {event.event_id: position for position, event in enumerate(opened)}
+        logged = {event.subject for event in opened}
+        by_issue: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            by_issue.setdefault(row["issue_id"], row)
+        changed: list[Path] = []
+        for marker in markers:
+            try:
+                data = json.loads(marker.read_text(encoding="utf-8"))
+                feature_id, issue_id, event_id = data["identity"], data["issue_id"], data["event_id"]
+                position = positions[event_id]
+            except (OSError, ValueError, KeyError, TypeError):
+                self.logger.warning("Deferred Jira group %s cannot be re-evaluated", marker.name)
+                continue
+            # Snapshot-only rows predate the event log; logged ones count only when opened earlier.
+            earlier = {subject for subject in by_issue if subject not in logged}
+            earlier |= {event.subject for event in opened[:position]}
+            earlier.discard(issue_id)
+            if not any(by_issue[subject]["feature_id"] == feature_id for subject in earlier):
+                unresolved = {
+                    origin.group(1)
+                    for subject in earlier
+                    if by_issue[subject]["feature_id"] is None
+                    and (origin := _TASK_ORIGIN_RE.fullmatch(str(by_issue[subject]["discovered_from"])))
+                }
+                if _ownership_blocks(feature_id, unresolved, indexed):
+                    continue
+                changed += _write_group_intent(root, feature_id, event_id, config)
+            # Either the intent now exists or an earlier member proved the group is not new.
+            marker.unlink()
+            changed.append(marker)
+        return changed
 
     async def _remove_if_clean(self, path: Path) -> str | None:
         """Remove one owned worktree only after proving it has no uncommitted changes."""
@@ -447,7 +658,7 @@ class LedgerIntegrator:
             )
         try:
             try:
-                remote_log = read_logical_log(tmp)
+                remote_log = await asyncio.to_thread(read_logical_log, tmp)
                 sealed = await self.outbox.batch_events(batch)
                 plan = merge_batch(remote_log, list(zip(sealed.raw_lines, sealed.events, strict=True)))
             except StrictLedgerReadError:
@@ -512,7 +723,9 @@ class LedgerIntegrator:
                         error_code="index-busy",
                         recovery_path=recovery,
                     )
-                committed = await _git("add", "--", *ALLOWLIST, cwd=tmp)
+                intents = await asyncio.to_thread(self._stage_group_intents, tmp, remote_events, plan.new_events)
+                staged = (*ALLOWLIST, *(path.relative_to(tmp).as_posix() for path in intents))
+                committed = await _git("add", "--", *staged, cwd=tmp)
                 if committed.returncode != 0:
                     recovery = await self._remove_if_clean(tmp)
                     return LedgerDeliveryReport(
@@ -545,8 +758,11 @@ class LedgerIntegrator:
                 changed = await _git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD", cwd=tmp)
                 status = await _git("status", "--porcelain", cwd=tmp)
                 hashes_match = True
-                for path in ALLOWLIST:
+                for path in staged:
                     tree_hash = await _git("rev-parse", f"HEAD:{path}", cwd=tmp)
+                    if not (tmp / path).exists():  # a settled deferral: it must be gone from the commit too
+                        hashes_match = hashes_match and tree_hash.returncode != 0
+                        continue
                     disk_hash = await _git("hash-object", str(tmp / path), cwd=tmp)
                     hashes_match = (
                         hashes_match
@@ -559,7 +775,7 @@ class LedgerIntegrator:
                     head.returncode != 0
                     or parent.returncode != 0
                     or parent.stdout.strip() != base_sha
-                    or not changed_paths.issubset(ALLOWLIST)
+                    or not changed_paths.issubset(staged)
                     or status.stdout.strip()
                     or not hashes_match
                 ):
@@ -606,7 +822,7 @@ class LedgerIntegrator:
                     recovery_path=str(tmp),
                 )
             try:
-                verified_log = read_logical_log(tmp)
+                verified_log = await asyncio.to_thread(read_logical_log, tmp)
             except StrictLedgerReadError:
                 return LedgerDeliveryReport(
                     status="pending",
@@ -636,6 +852,7 @@ class LedgerIntegrator:
                     error_code="push-failed",
                     recovery_path=str(tmp),
                 )
+            self._published = True
             remote_head_result = await _git("rev-parse", "HEAD", cwd=tmp)
             remote_head = remote_head_result.stdout.strip()
             verified_digest = hashlib.sha256(

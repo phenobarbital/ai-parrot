@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-23T00:37:52+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-23T11:43:57+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -37,16 +37,17 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent Jira settings in config.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6765-jira-auto-type-settings.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T00:47:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6765-jira-auto-type-settings.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6766",
@@ -55,16 +56,17 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Independent payload schema in events.py.",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6766-jira-auto-opening-schema.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T00:47:50+00:00",
+      "file": "sdd/tasks/completed/TASK-6766-jira-auto-opening-schema.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6767",
@@ -73,7 +75,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -82,9 +84,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6765 supplies JiraSyncSettings type mappings",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6767-jira-auto-prepare.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T00:59:11+00:00",
+      "file": "sdd/tasks/completed/TASK-6767-jira-auto-prepare.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6768",
@@ -93,7 +96,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -102,9 +105,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6767 supplies prepare, the immutable intent format and its publication tests",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6768-jira-auto-dispatch.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T01:12:08+00:00",
+      "file": "sdd/tasks/completed/TASK-6768-jira-auto-dispatch.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6769",
@@ -113,7 +117,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -123,9 +127,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6766 supplies IssueOpenedPayload.jira_auto_eligible; TASK-6767 supplies primary-checkout configuration reader",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6769-jira-auto-stamp-opening.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T01:07:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6769-jira-auto-stamp-opening.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6770",
@@ -134,7 +139,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -144,9 +149,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6768 supplies dispatch and the shared intent/receipt format; TASK-6769 supplies opening events with origin-time eligibility",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6770-jira-auto-stage-groups.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T01:23:07+00:00",
+      "file": "sdd/tasks/completed/TASK-6770-jira-auto-stage-groups.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6771",
@@ -155,7 +161,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -164,9 +170,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6768 supplies prepare and dispatch CLI, stdout path and exit status",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6771-jira-auto-authoring-hooks.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T11:38:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6771-jira-auto-authoring-hooks.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6772",
@@ -175,7 +182,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -184,9 +191,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6770 supplies verified shared push, group intent and dispatch in LedgerIntegrator._attempt",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6772-jira-auto-delivery-acceptance.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T01:37:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6772-jira-auto-delivery-acceptance.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6773",
@@ -195,7 +203,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -211,9 +219,10 @@
       "parallel": true,
       "parallelism_notes": "TASK-6765 supplies JiraSyncSettings mappings; TASK-6766 supplies origin eligibility marker; TASK-6767 supplies prepare and activation policy; TASK-6768 supplies dispatch and recovery statuses; TASK-6769 supplies LedgerService.open_issue origin gating; TASK-6770 supplies published group intent; TASK-6771 supplies authoring CLI invocation; TASK-6772 supplies tested three-issues/two-groups example",
       "assigned_to": null,
-      "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6773-document-jira-auto-publication.md"
+      "started_at": "2026-12-23T00:40:52+00:00",
+      "completed_at": "2026-12-23T11:43:57+00:00",
+      "file": "sdd/tasks/completed/TASK-6773-document-jira-auto-publication.md",
+      "verification": "verified"
     }
   ]
 }
