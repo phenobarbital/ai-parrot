@@ -131,6 +131,8 @@ tests:
 - packages/ai-parrot/tests/knowledge/wiki/test_ledger_jira_export.py
 markers: none
 
+### Test Environment
+
 Use temporary local bare Git remotes, two checkouts, sealed ledger batches and a recording fake JiraWriter. Exercise prepare, publication, dispatch and link recovery through their normal entry points. No live Jira project required.
 
 ## 5. Acceptance Criteria
