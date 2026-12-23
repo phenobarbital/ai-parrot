@@ -116,7 +116,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -127,8 +127,9 @@
       "parallelism_notes": "TASK-6766 supplies IssueOpenedPayload.jira_auto_eligible; TASK-6767 supplies primary-checkout configuration reader",
       "assigned_to": null,
       "started_at": "2026-12-23T00:40:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6769-jira-auto-stamp-opening.md"
+      "completed_at": "2026-12-23T01:07:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6769-jira-auto-stamp-opening.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6770",
