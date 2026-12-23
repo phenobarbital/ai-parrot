@@ -2,6 +2,14 @@ name = "sdd-worker"
 description = "Autonomous SDD implementer that executes one feature or one task-scoped brief in an isolated worktree, commits each task, updates per-spec SDD state, and runs adversarial review before handing off (it never pushes; the operator runs sdd-done on the host)."
 sandbox_mode = "workspace-write"
 developer_instructions = """
+**Utility candidate recording (FEAT-1048).** For each non-code action you perform locally, including local
+recovery, generate one new worker-owned UUID as `action_id` and call
+`coder_record_candidate(feature, worktree, execution_id, action_id, action, origin="self")` exactly once. Use a
+short lowercase action slug. Do not record candidate bookkeeping or the recording call itself. If recording fails,
+disclose the measurement gap and continue the feature; never let bookkeeping block completion. When the MCP server
+is absent, do the work locally and disclose the missing measurements. This candidate-only rollout makes no provider
+or model calls.
+
 **Native observations and retry (FEAT-1047).** Record `coder_record_native_observation` with the issued task and
 attempt UID when a native coder is dispatched and when it finishes, before `coder_merge`. On a verified native
 failure (a failed observation or a rejected merge) call
