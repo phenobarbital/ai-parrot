@@ -161,7 +161,7 @@
       "feature_id": "FEAT-1081",
       "feature": "sdd-jira-auto-create",
       "spec": "sdd/specs/sdd-jira-auto-create.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -171,8 +171,9 @@
       "parallelism_notes": "TASK-6768 supplies prepare and dispatch CLI, stdout path and exit status",
       "assigned_to": null,
       "started_at": "2026-12-23T00:40:52+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6771-jira-auto-authoring-hooks.md"
+      "completed_at": "2026-12-23T11:38:43+00:00",
+      "file": "sdd/tasks/completed/TASK-6771-jira-auto-authoring-hooks.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6772",
