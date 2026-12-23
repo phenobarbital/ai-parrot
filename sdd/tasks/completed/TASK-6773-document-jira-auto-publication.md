@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1081 - Automatic Jira tickets for new SDD work
 **Spec**: `sdd/specs/sdd-jira-auto-create.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6765, TASK-6766, TASK-6767, TASK-6768, TASK-6769, TASK-6770, TASK-6771, TASK-6772
@@ -93,4 +93,15 @@ Show ref-scoped retry, receipt inspection, unique-match adoption, ambiguous outc
 
 ## Completion Note
 
-Record verification results and any deviations at completion.
+
+- Task: TASK-6773
+- Feature: sdd-jira-auto-create
+- Implementation SHA: a67a7b0d790be3754267c2f12f52a9c61d84deb9
+- Closed at (UTC): 2026-12-23T11:43:57+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: haiku · Backend: native · Model: haiku · Attempts: 1 · Duration: 196s · Tokens: 134583 total |
