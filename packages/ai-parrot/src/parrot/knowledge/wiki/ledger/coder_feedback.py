@@ -243,6 +243,36 @@ class UtilityCall(BaseModel):
         return f"utility-call:{_utility_action_digest(UTILITY_CALL_CATEGORY, self.execution_id, self.action_id)}"
 
 
+UTILITY_RESERVATION_CATEGORY = "utility_call_reservation"
+
+
+class UtilityReservation(BaseModel):
+    """Exposure debited against one feature's measured savings before a paid utility attempt.
+
+    Amounts are integer micro-USD. A reservation is never released: when billing is unknown the exposure
+    stays spent.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    feature: str = Field(pattern=_UTILITY_FEATURE_PATTERN)
+    execution_id: str
+    action_id: str
+    exposure_microusd: int = Field(gt=0)
+    allowance_microusd: int = Field(ge=0)
+
+    @field_validator("execution_id", "action_id")
+    @classmethod
+    def _canonical_uuid(cls, value: str) -> str:
+        """Keep only the canonical UUID form."""
+        return _canonical_uuid_text(value)
+
+    def subject(self) -> str:
+        """Durable subject of this scoped action's reservation."""
+        digest = _utility_action_digest(UTILITY_RESERVATION_CATEGORY, self.execution_id, self.action_id)
+        return f"utility-call-reserved:{digest}"
+
+
 @dataclass
 class _UtilityCallState:
     """Replayed receipts of one scoped action; the first valid receipt of each kind wins."""
@@ -425,6 +455,88 @@ class CoderFeedbackStore:
                     return CoderFeedbackReceipt(feedback_id=subject)
                 raise UtilityCallError("observation_conflict", "utility call lost arbitration to another terminal")
         return CoderFeedbackReceipt(feedback_id=subject)
+
+    async def reserve_utility_exposure(self, reservation: UtilityReservation) -> CoderFeedbackReceipt:
+        """Debit one action's worst-case exposure against its feature's allowance before a paid attempt.
+
+        The allowance is the engine's trusted total of measured savings for the feature. Accepted
+        reservations are summed in ledger order, so writers in other processes cannot spend the same
+        savings twice: each re-reads after appending and proceeds only if its own reservation was accepted.
+
+        Args:
+            reservation: The validated exposure and allowance of one scoped action.
+
+        Returns:
+            The receipt whose ``feedback_id`` is the reservation subject.
+
+        Raises:
+            UtilityCallError: ``already_started`` if the action already has a reservation or receipt,
+                ``budget_unverified`` if the remaining allowance does not cover the exposure, or
+                ``evidence_persistence_failed``.
+        """
+        key = (reservation.execution_id, reservation.action_id)
+        async with _utility_candidate_lock(self.log.path):
+            reservations = await self._scan_utility_reservations()
+            state = (await self._scan_utility_calls()).get(key)
+            if state is not None or any((r.execution_id, r.action_id) == key for r, _, _ in reservations):
+                raise UtilityCallError("already_started", "utility call action already has a receipt")
+            spent = sum(
+                r.exposure_microusd for r, _, accepted in reservations if accepted and r.feature == reservation.feature
+            )
+            if spent + reservation.exposure_microusd > reservation.allowance_microusd:
+                raise UtilityCallError("budget_unverified", "remaining allowance does not cover the exposure")
+            payload = InsightRecordedPayload(
+                title="utility_call:reserved",
+                category=UTILITY_RESERVATION_CATEGORY,
+                fact=reservation.model_dump_json(),
+                derived_from=f"execution:{reservation.execution_id}",
+                about=[f"feature:{reservation.feature}"],
+            )
+            event = LedgerEvent(
+                kind="insight.recorded",
+                subject=reservation.subject(),
+                actor="agent:sdd-worker",
+                payload=payload.model_dump(),
+            )
+            event_id = await self._append_utility_event(event)
+            reservations = await self._scan_utility_reservations()
+            if not any(seen == event_id and accepted for _, seen, accepted in reservations):
+                raise UtilityCallError("budget_unverified", "reservation lost arbitration for the allowance")
+        return CoderFeedbackReceipt(feedback_id=reservation.subject())
+
+    async def _scan_utility_reservations(self) -> list[tuple[UtilityReservation, str, bool]]:
+        """Replay reservations off the event loop, mapping storage errors to scoped failures."""
+        try:
+            return await asyncio.to_thread(self._read_utility_reservations)
+        except OSError as error:
+            raise UtilityCallError("evidence_persistence_failed", "utility call ledger could not be read") from error
+
+    def _read_utility_reservations(self) -> list[tuple[UtilityReservation, str, bool]]:
+        """Replay ``(reservation, event_id, accepted)`` in ledger order.
+
+        The first reservation of an action wins. It is accepted only if the feature's accepted total,
+        including it, stays within its allowance. Corrupt rows are skipped with an event-ID-only warning.
+        """
+        replayed: list[tuple[UtilityReservation, str, bool]] = []
+        seen: set[str] = set()
+        spent: dict[str, int] = {}
+        for event, _offset in self.log.iter_events():
+            if event.kind != "insight.recorded" or event.payload.get("category") != UTILITY_RESERVATION_CATEGORY:
+                continue
+            try:
+                record = UtilityReservation.model_validate_json(event.payload.get("fact", ""))
+            except (ValueError, TypeError):
+                logger.warning("Ignoring invalid utility reservation row %s", event.event_id)
+                continue
+            if record.subject() != event.subject or event.subject in seen:
+                continue
+            seen.add(event.subject)
+            total = spent.get(record.feature, 0) + record.exposure_microusd
+            accepted = total <= record.allowance_microusd
+            if accepted:
+                spent[record.feature] = total
+            replayed.append((record, event.event_id, accepted))
+        return replayed
 
     async def utility_call_state(
         self, execution_id: str, action_id: str
