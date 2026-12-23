@@ -32,8 +32,8 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from asyncdb import AsyncDB
-from asyncdb.exceptions import NoDataFound
+from asyncdb import AsyncDB, AsyncPool
+from asyncdb.exceptions import ConnectionTimeout, NoDataFound
 from navigator.connections import PostgresPool
 from navconfig import config as nav_config
 from parrot.conf import CACHE_HOST, CACHE_PORT, default_dsn
@@ -266,6 +266,7 @@ class SchedulerManager:
         self.db: AsyncDB | None = None
         self._pool: AsyncDB | None = None
         self._owns_pool = False
+        self._pool_lock = asyncio.Lock()
         self._job_context: Dict[str, Dict[str, Any]] = {}
         self._pending_success_tasks: Set[asyncio.Task[Any]] = set()
         self.registered_name = kwargs.get("registered_name", self.registered_name)
@@ -411,9 +412,37 @@ class SchedulerManager:
         if self.app and "agentdb" in self.app:
             self._pool = self.app["agentdb"]
             return self._pool
-        self._pool = AsyncDB("pg", dsn=default_dsn)
-        await self._pool.connection()
-        return self._pool
+        return await self._open_owned_pool(default_dsn)
+
+    async def _open_owned_pool(self, dsn: str) -> Any:
+        """Connect a manager-owned PostgreSQL pool once and publish it only when usable.
+
+        Args:
+            dsn: PostgreSQL connection string.
+
+        Returns:
+            The shared pool; a failed connection publishes nothing, so a later call retries.
+
+        Raises:
+            SchedulerUnavailableError: The driver returned without establishing the pool.
+        """
+        async with self._pool_lock:
+            if self._pool is None:
+                pool = AsyncPool("pg", dsn=dsn)
+                if not await pool.connect():
+                    raise SchedulerUnavailableError("Scheduler database pool could not be connected")
+                self._pool = pool
+                self._owns_pool = True
+            return self._pool
+
+    async def _close_owned_pool(self) -> None:
+        """Close and forget the pool if the manager owns it, after any in-flight connect."""
+        async with self._pool_lock:
+            if self._owns_pool and self._pool is not None:
+                with contextlib.suppress(Exception):
+                    await self._pool.close()
+                self._pool = None
+                self._owns_pool = False
 
     def _run_state_for(self, backend: str) -> RunStateStore:
         """Return the dedicated run-state store for the given persistence backend."""
@@ -533,6 +562,7 @@ class SchedulerManager:
                 with contextlib.suppress(Exception):  # a dead connection must not hide the cause
                     await conn.rollback()
                 raise
+        job_added = False
         try:
             job = self.scheduler.add_job(
                 jobs.run_db_schedule,
@@ -544,14 +574,25 @@ class SchedulerManager:
                 replace_existing=True,
                 misfire_grace_time=definition.misfire_grace_time,
             )
+            job_added = True
             if job.next_run_time:
                 row.next_run = job.next_run_time
                 row.updated_at = utcnow()
                 async with await pool.acquire() as conn:  # pylint: disable=no-member
                     await row.update(_connection=conn)
-        except Exception as exc:
-            async with await pool.acquire() as conn:  # pylint: disable=no-member
-                await row.delete(_connection=conn)
+        except BaseException as exc:  # a cancellation must not orphan the job or the row
+            if job_added:
+                try:
+                    self.scheduler.remove_job(schedule_id, jobstore="default")
+                except Exception as cleanup_exc:  # noqa: BLE001 - must not hide the cause
+                    self.logger.warning("Could not remove job %s after failure: %s", schedule_id, cleanup_exc)
+            try:
+                async with await pool.acquire() as conn:  # pylint: disable=no-member
+                    await row.delete(_connection=conn)
+            except Exception as cleanup_exc:  # noqa: BLE001 - must not hide the cause
+                self.logger.warning("Could not delete schedule row %s after failure: %s", schedule_id, cleanup_exc)
+            if not isinstance(exc, Exception):
+                raise
             raise RuntimeError(f"Failed to add schedule to jobstore: {exc}") from exc
         if success_callback is not None:
             self._local_callbacks[schedule_id] = success_callback
@@ -781,10 +822,13 @@ class SchedulerManager:
         next_run_update = "UPDATE navigator.service_scheduler SET next_run = $1, updated_at = $2 WHERE schedule_id = $3"
         async with await pool.acquire() as conn:  # pylint: disable=no-member
             ServiceSchedule.Meta.connection = conn
-            rows, error = await conn.query(query)
-        if error:
-            self.logger.warning("Error querying service schedules: %s", error)
-            return
+            try:
+                rows = await conn.engine().fetch(query)
+            except TimeoutError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - an unreadable table must not abort startup
+                self.logger.warning("Error querying service schedules: %s", exc)
+                return
         foreign_rows = 0
         for record in rows:
             if not is_owned(record.get("owner"), self._owner):
@@ -814,9 +858,9 @@ class SchedulerManager:
                     row.next_run = job.next_run_time
                     row.updated_at = utcnow()
                     async with await pool.acquire() as conn:  # pylint: disable=no-member
-                        _, error = await conn.execute(next_run_update, row.next_run, row.updated_at, row.schedule_id)
-                    if error:
-                        raise RuntimeError(error)
+                        await conn.engine().execute(next_run_update, row.next_run, row.updated_at, row.schedule_id)
+            except (TimeoutError, ConnectionTimeout):  # asyncdb wraps an acquire timeout
+                raise
             except Exception as exc:  # noqa: BLE001
                 self.logger.error("Failed to load schedule %s: %s", record.get("schedule_id"), exc)
         if foreign_rows:
@@ -993,19 +1037,25 @@ class SchedulerManager:
                 call_args, call_kwargs = apply_prompt_signature(method, call_args, call_kwargs, definition.prompt)
             call_kwargs = inject_fire_context(method, call_kwargs, fire)
         else:
+            # Database target misses are reported once by _execute_with_failure as a WARNING;
+            # the resolver details stay at DEBUG for db rows so the skip is not logged twice.
+            detail_level = logging.DEBUG if definition.backend == "db" else logging.WARNING
             resolver = self._resolvers.get(definition.target_kind)
             if resolver is None:
-                self.logger.warning(
-                    "Target resolver is unavailable for %s/%s", definition.target_kind, definition.target_name
+                self.logger.log(
+                    detail_level,
+                    "Target resolver is unavailable for %s/%s",
+                    definition.target_kind,
+                    definition.target_name,
                 )
                 raise TargetMissingError(f"Unknown target kind: {definition.target_kind!r}")
             try:
                 target = await resolver.resolve(definition.target_name, target_id=definition.target_id)
             except Exception as exc:  # noqa: BLE001 - resolver outages are target misses
-                self.logger.warning("Could not resolve target %s: %s", definition.target_name, exc)
+                self.logger.log(detail_level, "Could not resolve target %s: %s", definition.target_name, exc)
                 raise TargetMissingError(f"Could not resolve target {definition.target_name!r}") from exc
             if target is None:
-                self.logger.warning("Target %s/%s is missing", definition.target_kind, definition.target_name)
+                self.logger.log(detail_level, "Target %s/%s is missing", definition.target_kind, definition.target_name)
                 raise TargetMissingError(f"Target {definition.target_name!r} is unavailable")
             call_args, call_kwargs = resolver.build_call(target, definition, fire)
             method_name = definition.method_name
@@ -1407,9 +1457,7 @@ class SchedulerManager:
                 )
 
         if dsn is not None and self._pool is None:
-            self._pool = AsyncDB("pg", dsn=dsn)
-            await self._pool.connection()
-            self._owns_pool = True
+            await self._open_owned_pool(dsn)
 
         if register_listeners:
             self.define_listeners()
@@ -1427,7 +1475,14 @@ class SchedulerManager:
             self.scheduler.start()
 
         if self._pool is not None:
-            await self.load_schedules_from_db()
+            try:
+                await self.load_schedules_from_db()
+            except BaseException:
+                # Do not leave a half-started scheduler behind; the manager stays registered for a retry.
+                with contextlib.suppress(Exception):
+                    await self.stop_headless(wait=False)
+                jobs.register_manager(self)
+                raise
 
         self.logger.info("Scheduler started (headless)")
 
@@ -1454,11 +1509,7 @@ class SchedulerManager:
             await asyncio.gather(*pending, return_exceptions=True)
             self._pending_success_tasks.difference_update(pending)
 
-        if self._owns_pool and self._pool is not None:
-            with contextlib.suppress(Exception):
-                await self._pool.close()
-            self._pool = None
-            self._owns_pool = False
+        await self._close_owned_pool()
 
         if self._redis_client is not None:
             with contextlib.suppress(Exception):
@@ -1500,6 +1551,8 @@ class SchedulerManager:
         ``backend="db"`` schedules can set it false and run without Redis at all (ledger 152e8ab53c60).
         """
         self.logger.info("Starting scheduler")
+        # An owned pool replaced by the application's must not leak, nor mark the borrowed one as owned.
+        await self._close_owned_pool()
         try:
             self._pool = conn
         except Exception as exc:

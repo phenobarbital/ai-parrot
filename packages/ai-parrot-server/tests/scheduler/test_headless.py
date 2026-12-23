@@ -95,13 +95,13 @@ class TestStartHeadless:
     async def test_dsn_creates_pool_and_loads_db(self, manager):
         fake_pool = AsyncMock()
         with (
-            patch("parrot.scheduler.base.AsyncDB", return_value=fake_pool) as mock_asyncdb,
+            patch("parrot.scheduler.base.AsyncPool", return_value=fake_pool) as mock_asyncpool,
             patch.object(manager, "load_schedules_from_db", new=AsyncMock()) as mock_load,
         ):
             await manager.start_headless(dsn="postgres://fake")
 
-        mock_asyncdb.assert_called_once_with("pg", dsn="postgres://fake")
-        fake_pool.connection.assert_awaited_once()
+        mock_asyncpool.assert_called_once_with("pg", dsn="postgres://fake")
+        fake_pool.connect.assert_awaited_once()
         assert manager._pool is fake_pool
         assert manager._owns_pool is True
         mock_load.assert_awaited_once()
@@ -114,7 +114,7 @@ class TestStartHeadless:
     async def test_stop_headless_closes_owned_pool(self, manager):
         fake_pool = AsyncMock()
         with (
-            patch("parrot.scheduler.base.AsyncDB", return_value=fake_pool),
+            patch("parrot.scheduler.base.AsyncPool", return_value=fake_pool),
             patch.object(manager, "load_schedules_from_db", new=AsyncMock()),
         ):
             await manager.start_headless(dsn="postgres://fake")

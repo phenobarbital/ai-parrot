@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
 import pytest
+from asyncdb.exceptions import ConnectionTimeout
 
 pytest.importorskip("asyncdb")
 
@@ -37,20 +39,36 @@ def _record(schedule_id: uuid.UUID, owner: str | None | object = _OWNER_MISSING)
 class _FakeConn:
     """Record every statement the manager sends over an acquired connection."""
 
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        fetch_error: BaseException | None = None,
+        execute_error: BaseException | None = None,
+    ) -> None:
         self.rows = rows
+        self.fetch_error = fetch_error
+        self.execute_error = execute_error
         self.queries: list[tuple[str, tuple[Any, ...]]] = []
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def query(self, sentence: str, *args: Any) -> tuple[list[dict[str, Any]], None]:
+    def engine(self) -> "_FakeConn":
+        """Expose the native connection through asyncdb's public interface."""
+        return self
+
+    async def fetch(self, sentence: str, *args: Any) -> list[dict[str, Any]]:
         """Return the canned rows for the enabled-schedules query."""
         self.queries.append((sentence, args))
-        return self.rows, None
+        if self.fetch_error is not None:
+            raise self.fetch_error
+        return self.rows
 
-    async def execute(self, sentence: str, *args: Any) -> tuple[str, None]:
+    async def execute(self, sentence: str, *args: Any) -> str:
         """Record a parameterized statement and report one affected row."""
         self.executed.append((sentence, args))
-        return "UPDATE 1", None
+        if self.execute_error is not None:
+            raise self.execute_error
+        return "UPDATE 1"
 
 
 class _Acquire:
@@ -190,3 +208,50 @@ async def test_reload_removes_job_after_row_becomes_foreign(loader_manager: Sche
 
     assert loader_manager.scheduler.get_job(str(schedule_id), jobstore="default") is None
     assert conn.executed == []
+
+
+@pytest.mark.parametrize("error_type", [asyncio.CancelledError, TimeoutError])
+@pytest.mark.parametrize("operation", ["fetch", "execute"])
+async def test_loader_propagates_cancellation_and_timeouts(
+    loader_manager: SchedulerManager, error_type: type[BaseException], operation: str
+) -> None:
+    """Native SQL cancellation and timeout failures always reach the caller."""
+    error = error_type("database operation interrupted")
+    conn = _FakeConn(
+        [_record(uuid.uuid4())],
+        fetch_error=error if operation == "fetch" else None,
+        execute_error=error if operation == "execute" else None,
+    )
+    loader_manager._pool = _Pool(conn)
+
+    with pytest.raises(error_type, match="database operation interrupted"):
+        await loader_manager.load_schedules_from_db()
+
+
+async def test_loader_returns_on_ordinary_query_error(loader_manager: SchedulerManager) -> None:
+    """An ordinary failure of the schedules query is logged, not raised into startup."""
+    conn = _FakeConn([], fetch_error=RuntimeError("relation does not exist"))
+    loader_manager._pool = _Pool(conn)
+
+    await loader_manager.load_schedules_from_db()
+
+    assert len(conn.queries) == 1
+    assert conn.executed == []
+
+
+async def test_loader_propagates_acquire_timeout_on_next_run_write(loader_manager: SchedulerManager) -> None:
+    """A pool acquire timeout, wrapped by asyncdb, is not swallowed as a bad record."""
+
+    class _ExhaustedPool(_Pool):
+        calls = 0
+
+        async def acquire(self) -> Any:
+            self.calls += 1
+            if self.calls > 1:
+                raise ConnectionTimeout("pool exhausted")
+            return await super().acquire()
+
+    loader_manager._pool = _ExhaustedPool(_FakeConn([_record(uuid.uuid4())]))
+
+    with pytest.raises(ConnectionTimeout, match="pool exhausted"):
+        await loader_manager.load_schedules_from_db()

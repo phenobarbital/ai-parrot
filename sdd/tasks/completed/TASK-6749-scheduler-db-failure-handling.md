@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1078 — Scheduler database reliability
 **Spec**: `sdd/specs/scheduler-base-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6748
@@ -71,3 +71,18 @@ Existing test import: `from parrot.scheduler import SchedulerManager`. Does NOT 
 
 - `pytest packages/ai-parrot-server/tests/scheduler/test_base_crud.py -q`
 - `pytest packages/ai-parrot-server/tests/scheduler/test_load_schedules.py -q`
+
+## Completion Note
+
+- Task: TASK-6749
+- Feature: scheduler-base-fixes
+- Implementation SHA: 19eda9fc8059800e21c4502cb837d05669cfba16
+- Closed at (UTC): 2026-12-22T16:20:31+00:00
+- Fix commits: 4c37919a19733e1624764ff6e629d8ed928c8a10
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| review_note | Feedback coder-feedback:f1a45b36752f9cca682ef430: restored warn-and-return for an ordinary query error and logged failed cleanup; verified by 52 passing merge-tier tests. |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 369s · Tokens: n/a |
