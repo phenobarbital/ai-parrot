@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import uuid
 import warnings
 from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -81,6 +82,64 @@ class CoderFeedbackReceipt(BaseModel):
     feedback_id: str
 
 
+UTILITY_CANDIDATE_CATEGORY = "utility_candidate"
+_UTILITY_CANDIDATE_LOCKS: dict[str, asyncio.Lock] = {}
+
+
+class UtilityCandidateError(Exception):
+    """Scoped failure of a utility candidate write or replay.
+
+    ``code`` is one of ``observation_conflict`` (a reused action ID with different content) or
+    ``evidence_persistence_failed`` (the ledger could not be read or appended). The message never
+    includes the stored payload.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        """Bind the failure class to a human-readable message."""
+        super().__init__(message)
+        self.code = code
+
+
+class UtilityCandidate(BaseModel):
+    """One non-code action the worker recorded for a utility seat, keyed by execution and action ID.
+
+    The action name describes the action only; it is never a description or a dispatch key.
+    UUIDs are canonicalized (lowercase, hyphenated) before any identity comparison.
+    """
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    feature: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+    execution_id: str
+    action_id: str
+    action: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    origin: Literal["self", "fallback"]
+
+    @field_validator("execution_id", "action_id")
+    @classmethod
+    def _canonical_uuid(cls, value: str) -> str:
+        """Accept any UUID spelling and keep only its canonical form."""
+        try:
+            return str(uuid.UUID(value))
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("must be a UUID") from None
+
+    def subject(self) -> str:
+        """Stable occurrence key over category, execution and action ID; the feature is not part of it."""
+        key = [UTILITY_CANDIDATE_CATEGORY, self.execution_id, self.action_id]
+        digest = hashlib.sha256(json.dumps(key, ensure_ascii=True).encode()).hexdigest()[:24]
+        return f"utility-candidate:{digest}"
+
+
+def _utility_candidate_lock(path: str) -> asyncio.Lock:
+    """Return the one lock shared by every store instance bound to the same ledger file."""
+    key = str(Path(path).resolve())
+    lock = _UTILITY_CANDIDATE_LOCKS.get(key)
+    if lock is None:
+        lock = _UTILITY_CANDIDATE_LOCKS.setdefault(key, asyncio.Lock())
+    return lock
+
+
 class CoderFeedbackStore:
     """Reuse the ledger log's append/replay and shared-worktree resolution.
 
@@ -114,6 +173,80 @@ class CoderFeedbackStore:
         )
         await append_durably(self.log, event)
         return CoderFeedbackReceipt(feedback_id=event.subject)
+
+    async def record_candidate(self, candidate: UtilityCandidate) -> CoderFeedbackReceipt:
+        """Append a validated utility candidate once per execution and action ID.
+
+        The duplicate lookup and the append run under one lock per ledger file, so store instances
+        in the same process cannot both miss and both append. An identical retry returns the existing
+        receipt without a new event. A reused action ID with different content raises
+        ``observation_conflict``; a failed read or append raises ``evidence_persistence_failed``.
+
+        Args:
+            candidate: The validated candidate to record.
+
+        Returns:
+            The receipt whose ``feedback_id`` is the candidate's occurrence subject.
+
+        Raises:
+            UtilityCandidateError: On a conflicting reuse or a storage failure.
+        """
+        subject = candidate.subject()
+        async with _utility_candidate_lock(self.log.path):
+            try:
+                existing = await asyncio.to_thread(self._read_candidates)
+            except OSError as error:
+                raise UtilityCandidateError(
+                    "evidence_persistence_failed", "utility candidate ledger could not be read"
+                ) from error
+            prior = existing.get(subject)
+            if prior is not None:
+                if prior == candidate:
+                    return CoderFeedbackReceipt(feedback_id=subject)
+                raise UtilityCandidateError(
+                    "observation_conflict", "action ID was already recorded with different content"
+                )
+            payload = InsightRecordedPayload(
+                title=candidate.action,
+                category=UTILITY_CANDIDATE_CATEGORY,
+                fact=candidate.model_dump_json(),
+                derived_from=f"execution:{candidate.execution_id}",
+                about=[f"feature:{candidate.feature}"],
+            )
+            event = LedgerEvent(
+                kind="insight.recorded",
+                subject=subject,
+                actor="agent:sdd-worker",
+                payload=payload.model_dump(),
+            )
+            try:
+                await append_durably(self.log, event)
+            except OSError as error:
+                raise UtilityCandidateError(
+                    "evidence_persistence_failed", "utility candidate could not be appended"
+                ) from error
+        return CoderFeedbackReceipt(feedback_id=subject)
+
+    def _read_candidates(self) -> dict[str, UtilityCandidate]:
+        """Replay utility candidates only; the first valid occurrence of each subject wins.
+
+        Corrupt rows are skipped with a warning that names only the event ID. Storage errors propagate so
+        they are never reported as an empty set.
+        """
+        records: dict[str, UtilityCandidate] = {}
+        for event, _offset in self.log.iter_events():
+            if event.kind != "insight.recorded" or event.payload.get("category") != UTILITY_CANDIDATE_CATEGORY:
+                continue
+            try:
+                candidate = UtilityCandidate.model_validate_json(event.payload.get("fact", ""))
+            except (ValueError, TypeError):
+                logger.warning("Ignoring invalid utility candidate row %s", event.event_id)
+                continue
+            if candidate.subject() != event.subject:
+                logger.warning("Ignoring utility candidate row with mismatched subject %s", event.event_id)
+                continue
+            records.setdefault(event.subject, candidate)
+        return records
 
     async def retract(self, feedback_id: str, reason: str, actor: str) -> bool:
         """Withdraw a recorded correction by appending an ``insight.superseded`` tombstone.
