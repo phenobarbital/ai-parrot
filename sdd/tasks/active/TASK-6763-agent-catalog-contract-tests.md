@@ -40,6 +40,22 @@ pytest, aiohttp.test_utils.TestClient/TestServer and navigator_auth.abac.policie
 - `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py:250` — `async def test_datacatalog_handler_crud(caplog: pytest.LogCaptureFixture) -> None:`
 - `packages/ai-parrot-server/tests/handlers/test_datacatalog_handler.py:1010` — `async def test_session_catalog_from_data_catalog(monkeypatch: pytest.MonkeyPatch) -> None:`
 
+### Facts verified during orchestration (merged code)
+
+- Handler `parrot.handlers.agent_catalog.AgentCatalogHandler.patch` wraps `_admit(audit)`; the route is
+  registered in `BotManager.setup`. Every outcome logs one `Agent catalog attach outcome=...` line.
+- A policy decision grants only when `allowed is True` **and** `matched_policy` is set; an evaluator engine error
+  is 503. Tenant-store sources are authorized as `source:query_slug:<tenant>:<slug>`, public ones as `...:public:...`.
+  The write permission and storage both use the route `{agent_id}`.
+- One eligible shared catalog entry is reused (its `entry_id` is stored); two are 409 `ambiguous_entry`; a
+  catalogued but ineligible source is never re-added as private. Private descriptors must satisfy the agent grant
+  (names excluded) and caller clearance, else 404 `source_unavailable`.
+- Session reader: `UserObjectsHandler._configure_catalog_dataset_manager`; guarded entries return `None` from
+  `get_dataset_entry`; only names in `_catalog_applied` are guarded.
+- PostgreSQL cases: use only a disposable server given by an explicit test variable (`PARROT_TEST_PG_DSN`) and
+  skip with that reason when it is unset or unreachable. Never read DSNs or credentials from navconfig/env files.
+- A test that exposes a product defect is reported, not adapted: change no source file.
+
 ### Does NOT Exist
 
 the dedicated feature integration suite is absent on the verified base (3488383616).
