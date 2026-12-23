@@ -37,7 +37,7 @@
       "feature": "fixgroup-5c4a2828388c",
       "feature_id": "FEAT-1084",
       "spec": "sdd/specs/fixgroup-5c4a2828388c.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -45,8 +45,9 @@
       "parallelism_notes": "Modifies background.py and test_background_task_tier.py only; no shared mutable state with other tasks.",
       "assigned_to": null,
       "started_at": "2026-12-23T16:17:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6802-multipage-verdict-reader.md"
+      "completed_at": "2026-12-23T16:33:37+00:00",
+      "file": "sdd/tasks/completed/TASK-6802-multipage-verdict-reader.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6803",

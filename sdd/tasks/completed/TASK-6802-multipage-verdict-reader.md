@@ -3,7 +3,7 @@
 **Feature**: FEAT-1084 — Multi-Page Validation Verdict Reads and Engine-Error Classification
 **Spec**: `sdd/specs/fixgroup-5c4a2828388c.spec.md`
 **Discovered-from**: `issue:e72c6ce822a4`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -229,10 +229,17 @@ class VerdictArtifactReadError(RuntimeError):
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6802
+- Feature: fixgroup-5c4a2828388c
+- Implementation SHA: 2014be8cb937a742272462aacaa613ccfafc2169
+- Closed at (UTC): 2026-12-23T16:33:37+00:00
+- Fix commits: 2014be8cb937a742272462aacaa613ccfafc2169
 
-**Deviations from spec**: none
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 1 |
+| model_feedback | coder-feedback:3cd60e2c76fb6013e0b0cc73 |
+| reuse | Reuses ExecutionEvidenceStore.read_artifact and MAX_READ_LIMIT; no new dependency |
+| seat_summary | Seat: kimi · Backend: nova · Model: moonshotai.kimi-k2.5 · Attempts: 3 (glm a1 discarded, glm a2 salvaged, kimi a3 merged) · Duration: 644.8s · Tokens: kimi 1948785/20452, glm 3800454/10076 |
