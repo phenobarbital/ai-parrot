@@ -100,8 +100,12 @@ from parrot.flows.dev_loop.sdd_coder.fidelity import (
     check_banned_imports,
     import_gate_diagnostic,
     check_fidelity,
+    is_declared_path,
     is_protected_sdd_path,
+    match_declared_paths,
     parse_task_files,
+    partition_declared_paths,
+    validate_path_placeholder,
 )
 from parrot.flows.dev_loop.test_scope.context import write_attempt_context
 from parrot.flows.dev_loop.test_scope.datatypes import AttemptContext, ValidationVerdict
@@ -289,6 +293,8 @@ def _contract_problems(task_md: str) -> List[str]:
             problems.append(f"{path!r} is not a normalized repo-relative file path")
         elif is_protected_sdd_path(path) or is_protected_agent_config(path):
             problems.append(f"{path!r} is a protected path a coder may never change")
+        elif (placeholder_err := validate_path_placeholder(path)) is not None:
+            problems.append(f"{path!r}: {placeholder_err}")
     return problems
 
 
@@ -357,6 +363,40 @@ async def _git(*args: str, cwd: str) -> Tuple[int, str, str]:
     returned, which every caller already treats as a failed git command.
     """
     return await run_bounded(["git", *args], cwd=cwd, timeout_s=GIT_TIMEOUT_S, env=git_env())
+
+
+async def _ignored_declared_paths(declared: List[str], *, cwd: str) -> List[str]:
+    """Ignored, untracked files matching ``declared`` — exact paths and ``<NNN>`` placeholders.
+
+    Exact paths are passed literally to ``git ls-files --others --ignored``; a placeholder
+    declaration (``migrations/<NNN>_init.sql``) never reaches git: only its concrete parent
+    directory (``.`` at the repo root) is queried, and the returned candidates are filtered
+    through ``match_declared_paths`` so each placeholder matches at most one file.
+
+    Args:
+        declared: Repo-relative declared paths (protected entries already removed).
+        cwd: Worktree to query.
+
+    Returns:
+        Concrete repo-relative ignored paths matching ``declared``, in git's order.
+    """
+    exact, placeholders = partition_declared_paths(declared)
+    candidates: List[str] = []
+    if exact:
+        _rc, out, _err = await _git(
+            "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *exact, cwd=cwd
+        )
+        candidates.extend(p for p in out.split("\0") if p)
+    if placeholders:
+        dirs = sorted({posixpath.dirname(p) or "." for p in placeholders})
+        _rc, out, _err = await _git(
+            "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *dirs, cwd=cwd
+        )
+        candidates.extend(p for p in out.split("\0") if p)
+    if not candidates:
+        return []
+    matched = match_declared_paths(declared, list(dict.fromkeys(candidates)))
+    return [p for p in candidates if p in matched]
 
 
 def _protected_note(paths: List[str]) -> str:
@@ -4758,12 +4798,7 @@ class SddCoderEngine:
         dirty = self._dirty_paths(status)
         task_md = await asyncio.to_thread(Path(ctx.worktree, task.task_file).read_text, "utf-8")
         declared = sorted(p for p in parse_task_files(task_md) if not is_protected_sdd_path(p))
-        ignored: List[str] = []
-        if declared:
-            _rc, out, _err = await _git(
-                "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *declared, cwd=path
-            )
-            ignored = [p for p in out.split("\0") if p]
+        ignored = await _ignored_declared_paths(declared, cwd=path) if declared else []
         return list(dict.fromkeys(committed + dirty + ignored))
 
     async def _merged_by_hand(self, ctx: _FeatureCtx, branch: str) -> bool:
@@ -4866,19 +4901,20 @@ class SddCoderEngine:
         declared = {p for p in expected if not is_protected_sdd_path(p) and not is_protected_agent_config(p)}
         # Declared-but-ignored deliverables: a pathspec-limited `ls-files` names exactly
         # the declared paths git would otherwise hide. Missing or tracked declared paths
-        # simply produce no entry (verified: rc 0, no stderr).
-        ignored_declared: List[str] = []
-        if declared:
-            _rc, ignored, _err = await _git(
-                "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *sorted(declared), cwd=path
-            )
-            ignored_declared = [p for p in ignored.split("\0") if p]
+        # simply produce no entry (verified: rc 0, no stderr). A `<NNN>` placeholder never
+        # reaches git: only its concrete parent directory is queried and the candidates are
+        # filtered through `match_declared_paths`.
+        ignored_declared: List[str] = await _ignored_declared_paths(sorted(declared), cwd=path) if declared else []
         if not dirty and not ignored_declared:
             return None
 
+        # Exact declarations win over placeholders and each placeholder stages at most one
+        # file: a second dirty/ignored file matching the same placeholder stays unmatched,
+        # remains dirty and is reported below as an undeclared leftover (fidelity_violation).
+        matched = match_declared_paths(sorted(declared), list(dict.fromkeys(dirty + ignored_declared)))
         # dict.fromkeys: preserve git's order while dropping the duplicate a rename
         # produces when both of its ends are declared.
-        to_stage = list(dict.fromkeys([p for p in dirty if p in declared] + ignored_declared))
+        to_stage = list(dict.fromkeys([p for p in dirty + ignored_declared if p in matched]))
         if to_stage:
             # `--force` is what lets an ignored declared path in; it is safe because
             # `to_stage` is already restricted to the task's own declared files.
@@ -5695,21 +5731,21 @@ class SddCoderEngine:
                     f"attempt {attempt_uid} held nothing to review; its hold was released",
                     attempt_uid=attempt_uid,
                 )
-        declared: Set[str] = set()
+        declared: List[str] = []
         task_file = meta.get("task_file", "")
         if task_file:
             try:
                 task_md = await asyncio.to_thread(Path(ctx.worktree, task_file).read_text, "utf-8")
-                declared = set(parse_task_files(task_md))
+                declared = parse_task_files(task_md)
             except OSError:
-                declared = set()
+                declared = []
 
         def classify(path: str) -> str:
             if is_protected_sdd_path(path):
                 return "protected"
             if not declared:
                 return "unknown"
-            return "declared" if path in declared else "undeclared"
+            return "declared" if is_declared_path(path, declared) else "undeclared"
 
         context: Dict[str, Any] = {
             "task_id": task_id,
