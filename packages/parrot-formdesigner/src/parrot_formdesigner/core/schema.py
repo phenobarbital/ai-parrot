@@ -22,6 +22,7 @@ from .events import FormEventsConfig
 from .options import FieldOption, OptionsSource
 from .persistence import FormPersistenceConfig
 from .relations import RelationSpec
+from .repeat import RepeatConfig
 from .types import FieldType, LocalizedString
 from .llm_validation import LLMValidationConfig
 from .audit_trail import AuditTrailConfig
@@ -128,6 +129,9 @@ class FormField(BaseModel):
             Many2many reference, or a One2many embedded-rows relation.
             ``None`` (default) means the field carries no relational
             meaning; existing renderers and consumers are unaffected.
+        repeat: Makes an ``ARRAY`` of ``GROUP`` a Loop (FEAT-1083): a group
+            of questions answered once per entry. ``None`` (default) leaves
+            the field as it was.
         meta: Arbitrary metadata for renderer-specific extensions.
         content_type: Optional MIME type hint for the expected answer (e.g.
             "text/markdown", "text/yaml", "application/json"). ``None`` means
@@ -179,6 +183,7 @@ class FormField(BaseModel):
     hint: LocalizedString | None = None
     # FEAT-649 — LLM plausibility opt-in; None inherits FormSchema.llm_validation.enabled.
     llm_validation: bool | None = None
+    repeat: RepeatConfig | None = None
 
     @property
     def is_relational(self) -> bool:
@@ -223,6 +228,23 @@ class FormField(BaseModel):
             if self.item_template is None:
                 raise ValueError(f"Field '{self.field_id}': relation mode='embed' requires " "item_template to be set")
 
+        return self
+
+    @model_validator(mode="after")
+    def _validate_repeat(self) -> FormField:
+        """Accept ``repeat`` only on an ``ARRAY`` of ``GROUP`` that a client can repeat (FEAT-1083)."""
+        if self.repeat is None:
+            return self
+        prefix = f"Field '{self.field_id}': repeat"
+        if self.field_type != FieldType.ARRAY:
+            raise ValueError(f"{prefix} requires field_type=ARRAY (got {self.field_type.value!r})")
+        if self.relation is not None:
+            raise ValueError(f"{prefix} cannot be combined with relation")
+        template = self.item_template
+        if template is None or template.field_type != FieldType.GROUP or not template.children:
+            raise ValueError(f"{prefix} requires item_template to be a GROUP with at least one child")
+        if any(child.field_type == FieldType.ARRAY for child in walk_fields([template])):
+            raise ValueError(f"{prefix} does not allow an ARRAY inside an entry")
         return self
 
 

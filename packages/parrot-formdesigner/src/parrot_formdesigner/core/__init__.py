@@ -26,6 +26,7 @@ from .events import (
 )
 from .options import FieldOption, OptionsSource
 from .relations import EntityRef, RelationSpec
+from .repeat import RepeatConfig, RepeatNotSupportedError
 from .resolution import find_field_by_uid, resolve_answer, resolve_rule_references
 from .schema import (
     BUILTIN_METADATA_SOURCE_NAMES,
@@ -152,6 +153,8 @@ __all__ = [
     # Relations (FEAT-456)
     "EntityRef",
     "RelationSpec",
+    "RepeatConfig",
+    "RepeatNotSupportedError",
     # Resolution (FEAT-393, Module 3)
     "resolve_rule_references",
     "find_field_by_uid",
