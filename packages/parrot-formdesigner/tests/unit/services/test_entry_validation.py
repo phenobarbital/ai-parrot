@@ -366,3 +366,21 @@ async def test_non_finite_numbers_are_an_error(field_type: FieldType, value: obj
 
     assert not result.is_valid
     assert set(result.errors) == {"total", "rows[0]"}
+
+
+async def test_structured_row_is_not_turned_into_text() -> None:
+    """A plain ARRAY kept such rows as sent before its rows were validated."""
+    rows = [{"name": "bob"}, ["x"], "ann"]
+
+    result = await FormValidator().validate(_names_form(), {"names": rows})
+
+    assert result.is_valid
+    assert result.sanitized_data["names"] == rows
+
+
+async def test_spoken_answer_drives_a_condition_of_its_entry(loop_form: FormSchema) -> None:
+    spoken = {"answer": True, "source": "speech"}
+
+    result = await _check(loop_form, [{"item": "Ink", "value": 5, "is_new": spoken}])
+
+    assert set(result.errors) == {"sales[0].product_name"}

@@ -101,7 +101,7 @@ The count reads the driving answer as it is stored, so a JSON `2.7` on the integ
 In `button` mode a required Loop needs at least one entry.
 
 **Values.** A Loop only accepts a list. The server never reorders, adds or drops entries. Stored answers are
-converted to their type, and an empty answer is omitted. Keys that the template does not declare are kept, and the
+converted to their type, and an empty answer is omitted. An object or a list sent to a text question is kept as sent. Keys that the template does not declare are kept, and the
 unknown-fields policy does not see them. Entries are checked only after the `ARRAY` passes its own checks, so
 `max_items` bounds the work.
 
@@ -117,7 +117,8 @@ still validated. An effect on a question outside the entry (`post_depends` with 
 - `operations`, or `post_depends` with `set`, `calc` or `reload_options`, inside an entry;
 - a Loop inside the template of a plain `ARRAY`.
 
-A flat condition outside a Loop cannot point into it. A grouped one is not checked and never matches.
+A flat condition outside a Loop cannot point into it. A grouped one is not checked: it never reads an
+entry, and only matches if the client sends a root key with that name. Do not use it.
 
 A rule on the template `GROUP` itself is not applied: put it on the Loop or on each question.
 

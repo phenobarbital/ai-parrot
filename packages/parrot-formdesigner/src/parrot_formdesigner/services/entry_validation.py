@@ -121,6 +121,8 @@ class EntryValidator:
                 if not messages and not self._is_blank(raw):
                     try:
                         value = self._validator._sanitize_value(question, raw)
+                        if isinstance(value, str) and isinstance(raw, (dict, list)):
+                            value = raw  # Rows were stored as sent before; str() of an object would lose it.
                     except (ValueError, TypeError) as exc:
                         messages = [str(exc)]
                 if messages:

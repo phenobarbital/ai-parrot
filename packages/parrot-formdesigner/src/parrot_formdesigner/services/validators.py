@@ -384,7 +384,8 @@ class FormValidator:
                     raw = None
             if trace is not None:
                 trace.record_resolution(field.field_id, visible=visible, required=effective_required)
-            field_errors = self._loop_shape_errors(field, raw, locale) or await self.validate_field(
+            shape_errors = self._loop_shape_errors(field, raw, locale)
+            field_errors = shape_errors or await self.validate_field(
                 field,
                 raw,
                 all_data=scalar_data,
@@ -412,6 +413,8 @@ class FormValidator:
                     visit_context=visit_context,
                     trace=trace,
                 )
+            elif shape_errors and trace is not None:
+                trace.record(field.field_id, CheckId.FIELD_ENTRIES, CheckOutcome.FAIL, message=shape_errors[0])
             elif trace is not None:
                 self._skip_entries(field, trace, SkipReason.EARLY_RETURN)
             if field_errors:
