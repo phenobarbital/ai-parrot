@@ -1,6 +1,7 @@
 {
   "claim_id": "267306ee9d691d1920ed16ab",
+  "detail": "project NAV rejected type Feature",
   "identity": "fixgroup-5c4a2828388c",
   "namespace": "spec",
-  "status": "sending"
+  "status": "rejected"
 }
