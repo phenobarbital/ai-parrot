@@ -4,7 +4,7 @@ title: 'Loop question: a group of questions that repeats inside a form'
 slug: nav-11019-loop-question
 type: feature
 mode: enrichment
-status: discussion
+status: accepted
 source:
   kind: jira
   jira_key: NAV-11019
@@ -251,13 +251,12 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
   *Resolves claims*: C6
 - [x] **Two additions shown in the mock** — *Resolved*: Approved: a configurable maximum of entries, and Remove also lowers the number when the loop is driven by a number.
   *Resolves claims*: C6
+- [x] **Is `RepeatConfig` on `FormField` acceptable, or should the block live elsewhere?** — *Resolved*: a typed, optional key on `FormField`. The formdesigner maintainer reviews it in the feature PR and can ask for changes there.
+  *Resolves claims*: C9
 
 ### Unresolved
 
-
-- [ ] **Is `RepeatConfig` on `FormField` acceptable, or should the block live elsewhere?** — *Owner*: formdesigner maintainer
-  *Blocks claims*: C9
-  *Plausible answers*: a) typed key on `FormField` (recommended: validated, and its reference can be resolved to a uid) · b) a key in `meta` (no release dependency, but nothing validates it)
+None.
 
 ---
 
