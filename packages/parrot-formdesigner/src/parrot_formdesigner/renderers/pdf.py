@@ -33,7 +33,7 @@ from ..core.schema import (
 )
 from ..core.style import StyleSchema
 from ..core.types import FieldType, LocalizedString
-from .base import AbstractFormRenderer, FallbackRenderer, FieldRenderer
+from .base import AbstractFormRenderer, FallbackRenderer, FieldRenderer, ensure_repeat_supported
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +217,7 @@ class PdfRenderer(AbstractFormRenderer):
             byte-identical to the same field without ``relation``. Only
             ``JsonSchemaRenderer`` surfaces it.
         """
+        ensure_repeat_supported(form, "PDF")
         buffer = BytesIO()
         c = canvas.Canvas(buffer, pagesize=A4)
         unsupported: list[dict[str, str]] = []

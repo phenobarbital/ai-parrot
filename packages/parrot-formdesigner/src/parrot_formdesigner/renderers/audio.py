@@ -26,7 +26,7 @@ from ..core.schema import FormField, FormSchema, FormSubsection, RenderedForm
 from ..core.style import StyleSchema
 from ..core.types import FieldType, LocalizedString
 from ..core.voice import field_voice_meta, is_sensitive
-from .base import AbstractFormRenderer
+from .base import AbstractFormRenderer, ensure_repeat_supported
 
 if TYPE_CHECKING:
     from parrot.voice.tts.synthesizer import VoiceSynthesizer
@@ -307,6 +307,7 @@ class AudioFormRenderer(AbstractFormRenderer):
         Returns:
             Ordered list of AudioQuestion objects, one per voiced field.
         """
+        ensure_repeat_supported(form, "the audio form")
         questions: list[AudioQuestion] = []
         for section in form.sections:
             ctx: dict[str, Any] = {
