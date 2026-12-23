@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -206,6 +207,24 @@ def _bash(root: Path, command: str, session: str = "s1") -> dict:
 
 def _denied(out: dict) -> bool:
     return out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+
+
+def test_worker_startup_metadata_commands_pass_active_gate(git_worktree: Path) -> None:
+    """Check the startup recipes shipped to workers before the engine responds."""
+    root = Path(__file__).resolve().parents[4]
+    prompt = (root / ".claude/agents/sdd-worker.md").read_text()
+    packaged = root / "packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md"
+    assert packaged.read_text() == prompt
+
+    startup = prompt.split("## Startup Sequence", 1)[1].split("### 2.", 1)[0]
+    # The indented Bash block in the closure bullet is executed after implementation.
+    metadata = re.sub(r"(?ms)^- Closure:[^\n]*\n\s*```bash\n.*?^  ```$", "", startup)
+    commands = re.findall(r"(?ms)^ *```bash\n(.*?)^ *```", metadata)
+    assert commands, "Expected the linked-worktree check in the startup instructions"
+    for command in commands:
+        assert gate.gate_decision(_bash(git_worktree, command.strip()), environ=_frozen(git_worktree)) == {}
+    # An inline recipe (e.g. the old review profile assignment) is executable too.
+    assert "$(" not in metadata
 
 
 def test_inactive_never_denies(git_worktree: Path) -> None:
