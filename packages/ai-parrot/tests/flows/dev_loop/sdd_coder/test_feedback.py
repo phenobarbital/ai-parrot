@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+import asyncio
 import hashlib
 import json
 import logging
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import ValidationError
 
-from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine
+from parrot.flows.dev_loop.sdd_coder.engine import CoderFailure, SddCoderEngine, _UtilityFallback, _price_utility_exposure
 from parrot.flows.dev_loop.sdd_coder.evidence import EvidenceConflictError
 from parrot.flows.dev_loop.sdd_coder.models import RosterConfig, RosterSeat
 from parrot.flows.dev_loop.sdd_coder.optimization_models import ReviewArtifact
@@ -22,13 +23,20 @@ from parrot.knowledge.wiki.ledger.coder_feedback import (
     UTILITY_CANDIDATE_CATEGORY,
     CoderFeedback,
     CoderFeedbackStore,
+    UTILITY_CALL_CATEGORY,
+    UtilityCall,
+    UtilityCallError,
+    UtilityCallStart,
     UtilityCandidate,
     UtilityCandidateError,
+    UtilityReservation,
 )
 from parrot.knowledge.wiki.ledger.events import LedgerEvent
 from parrot.knowledge.wiki.ledger.coder_reviews import CoderReview, CoderReviewMeasurement, CoderReviewStore
 from parrot.knowledge.wiki.ledger.log import LedgerLog, append_durably
 from parrot.knowledge.wiki.store import estimate_tokens
+from parrot.observability.cost.calculator import CostCalculator
+from parrot.flows.dev_loop.sdd_coder.utility_baseline import UtilityBaseline, UtilityUsageRow
 
 from .conftest import FEATURE_BRANCH, _run_git
 from .test_engine_dispatch import fake_builder_factory
@@ -1576,3 +1584,319 @@ def test_worker_instruction_variants_agree_on_candidate_recording() -> None:
         paragraphs[name] = _candidate_paragraph(text)
         assert "makes no provider or model calls." in paragraphs[name], name
     assert len(set(paragraphs.values())) == 1
+
+
+# --- Utility-call receipts and priced baseline comparisons (FEAT-1048 TASK-6787) -----------------------------
+
+
+def _utility_call(**overrides: object) -> UtilityCall:
+    """Build one valid terminal utility receipt with deterministic identities."""
+    data: dict[str, object] = dict(
+        feature="demo",
+        execution_id=_uuid(301),
+        action_id=_uuid(302),
+        operation="condense_validation_log",
+        backend="nova",
+        model="zai.glm-4.7-flash",
+        input_tokens=120,
+        output_tokens=80,
+        outcome="ok",
+        reason=None,
+    )
+    data.update(overrides)
+    return UtilityCall.model_validate(data)
+
+
+def _utility_call_start(**overrides: object) -> UtilityCallStart:
+    """Build one valid pre-provider utility start receipt."""
+    data: dict[str, object] = dict(
+        feature="demo",
+        execution_id=_uuid(301),
+        action_id=_uuid(302),
+        operation="condense_validation_log",
+    )
+    data.update(overrides)
+    return UtilityCallStart.model_validate(data)
+
+
+def _raw_utility_call_event(subject: str, fact: str) -> LedgerEvent:
+    """Write a malformed utility row without putting its untrusted fact in the event subject."""
+    payload = dict(
+        title="raw utility call",
+        category=UTILITY_CALL_CATEGORY,
+        fact=fact,
+        derived_from=f"execution:{_uuid(301)}",
+        about=["feature:demo"],
+    )
+    return LedgerEvent(kind="insight.recorded", subject=subject, actor="agent:sdd-worker", payload=payload)
+
+
+async def test_utility_call_replay_counts_terminals_not_starts_and_preserves_unknown_usage(
+    store: CoderFeedbackStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Replay deduplicates terminal receipts, ignores corrupt rows, and leaves started usage unknown."""
+    started = _utility_call_start()
+    await store.start_utility_call(started)
+    terminal = _utility_call()
+    await store.record_utility_call(terminal)
+    await store.record_utility_call(terminal)
+    await store.start_utility_call(_utility_call_start(action_id=_uuid(303)))
+    await store.record_utility_call(
+        _utility_call(
+            action_id=_uuid(304),
+            backend=None,
+            model=None,
+            input_tokens=None,
+            output_tokens=None,
+            outcome="fallback",
+            reason="unavailable",
+        )
+    )
+    await store.record_utility_call(
+        _utility_call(
+            action_id=_uuid(305),
+            backend=None,
+            model=None,
+            input_tokens=None,
+            output_tokens=None,
+            outcome="fallback",
+            reason="already_started",
+        )
+    )
+    secret = "UNTRUSTED-UTILITY-ROW"
+    await append_durably(store.log, _raw_utility_call_event("utility-call:corrupt", "{bad " + secret))
+    await append_durably(store.log, _raw_utility_call_event("utility-call:wrong", terminal.model_dump_json()))
+
+    with caplog.at_level(logging.WARNING):
+        report = await CoderReviewStore(store.log).report()
+
+    observed = [
+        (
+            row.model,
+            row.outcome,
+            row.reason,
+            row.count,
+            row.input_tokens_known,
+            row.input_tokens_missing,
+            row.output_tokens_known,
+            row.output_tokens_missing,
+        )
+        for row in report.utility_calls
+    ]
+    assert observed == [
+        ("zai.glm-4.7-flash", "ok", None, 1, 120, 0, 80, 0),
+        (None, "fallback", "already_started", 1, 0, 1, 0, 1),
+        (None, "fallback", "unavailable", 1, 0, 1, 0, 1),
+    ]
+    assert await store.utility_call_state(_uuid(301), _uuid(303)) == "started"
+    assert "invalid utility call row" in caplog.text
+    assert "mismatched subject" in caplog.text
+    assert secret not in caplog.text
+
+
+async def test_utility_call_start_replay_and_storage_failures_are_explicit(
+    store: CoderFeedbackStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted start cannot spend again, and append/read failures are not reported as empty data."""
+    start = _utility_call_start(action_id=_uuid(306))
+    await store.start_utility_call(start)
+    assert await store.utility_call_state(_uuid(301), _uuid(306)) == "started"
+    with pytest.raises(UtilityCallError) as duplicate:
+        await store.start_utility_call(start)
+    assert duplicate.value.code == "already_started"
+
+    async def fail_append(log: LedgerLog, event: LedgerEvent) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("parrot.knowledge.wiki.ledger.coder_feedback.append_durably", fail_append)
+    with pytest.raises(UtilityCallError) as append_error:
+        await store.start_utility_call(_utility_call_start(action_id=_uuid(307)))
+    assert append_error.value.code == "evidence_persistence_failed"
+
+    def fail_read() -> object:
+        raise OSError("ledger unavailable")
+
+    monkeypatch.setattr(store.log, "iter_events", fail_read)
+    with pytest.raises(UtilityCallError) as read_error:
+        await store.utility_call_state(_uuid(301), _uuid(306))
+    assert read_error.value.code == "evidence_persistence_failed"
+
+
+def _reservation(**overrides: object) -> UtilityReservation:
+    """Build one deterministic exposure reservation."""
+    data: dict[str, object] = dict(
+        feature="demo",
+        execution_id=_uuid(401),
+        action_id=_uuid(402),
+        exposure_microusd=60,
+        allowance_microusd=100,
+    )
+    data.update(overrides)
+    return UtilityReservation.model_validate(data)
+
+
+async def test_competing_utility_reservations_debit_one_feature_once(store: CoderFeedbackStore) -> None:
+    """Zero, exhausted, and concurrent allowances independently refuse unbudgeted exposure."""
+    with pytest.raises(UtilityCallError, match="remaining allowance") as zero:
+        await store.reserve_utility_exposure(_reservation(exposure_microusd=1, allowance_microusd=0))
+    assert zero.value.code == "budget_unverified"
+
+    first = await store.reserve_utility_exposure(_reservation(exposure_microusd=100, allowance_microusd=100))
+    assert first.feedback_id.startswith("utility-call-reserved:")
+    with pytest.raises(UtilityCallError) as exhausted:
+        await store.reserve_utility_exposure(
+            _reservation(action_id=_uuid(403), exposure_microusd=1, allowance_microusd=100)
+        )
+    assert exhausted.value.code == "budget_unverified"
+
+    competing_log = LedgerLog(store.log.path + ".competing")
+    stores = [CoderFeedbackStore(competing_log), CoderFeedbackStore(competing_log)]
+    results = await asyncio.gather(
+        *(store_item.reserve_utility_exposure(_reservation(action_id=_uuid(410 + index))) for index, store_item in enumerate(stores)),
+        return_exceptions=True,
+    )
+    assert sum(not isinstance(result, Exception) for result in results) == 1
+    assert [result.code for result in results if isinstance(result, UtilityCallError)] == ["budget_unverified"]
+
+
+def _write_baseline(path: Path, *, comparable: bool = True, **overrides: object) -> Path:
+    """Write a measured baseline fixture in the same format as the host producer."""
+    data: dict[str, object] = dict(
+        schema_version=1,
+        feature="FEAT-1048",
+        comparable=comparable,
+        baseline=[
+            UtilityUsageRow(
+                role="worker",
+                provider="anthropic",
+                model="claude-3-5-sonnet",
+                input_tokens=1_000,
+                output_tokens=500,
+                cache_read_tokens=100,
+                cache_creation_tokens=20,
+            ),
+            UtilityUsageRow(
+                role="coder_subagent",
+                provider="anthropic",
+                model="claude-3-5-sonnet",
+                input_tokens=9_000_000,
+                output_tokens=9_000_000,
+                cache_read_tokens=0,
+                cache_creation_tokens=0,
+            ),
+        ],
+        overhead=[
+            UtilityUsageRow(
+                role="worker",
+                provider="anthropic",
+                model="claude-3-5-sonnet",
+                input_tokens=200,
+                output_tokens=100,
+                cache_read_tokens=50,
+                cache_creation_tokens=10,
+            )
+        ],
+        fallback=[
+            UtilityUsageRow(
+                role="worker",
+                provider="anthropic",
+                model="claude-3-5-sonnet",
+                input_tokens=300,
+                output_tokens=150,
+                cache_read_tokens=40,
+                cache_creation_tokens=5,
+            )
+        ],
+    )
+    data.update(overrides)
+    baseline = UtilityBaseline.model_validate(data)
+    path.write_text(baseline.model_dump_json(), encoding="utf-8")
+    return path
+
+
+def test_priced_baseline_uses_worker_categories_once_and_blocks_unknown_measurements(tmp_path: Path) -> None:
+    """Exposure includes overhead and fallback, reprices cache categories, and excludes coder subagents."""
+    baseline_dir = tmp_path / "baselines"
+    baseline_dir.mkdir()
+    _write_baseline(baseline_dir / "FEAT-1048.json")
+    exposure, allowance = _price_utility_exposure(
+        baseline_dir, "FEAT-1048", "nova", "zai.glm-4.7-flash", "abc"
+    )
+
+    calculator = CostCalculator()
+    expected_allowance = round(
+        calculator.price_call(
+            provider="anthropic",
+            model="claude-3-5-sonnet",
+            input_tokens=1_100,
+            output_tokens=500,
+            cached_input_tokens=100,
+            cache_creation_tokens=20,
+        ).usd
+        * 1_000_000
+    )
+    expected_overhead = round(
+        calculator.price_call(
+            provider="anthropic",
+            model="claude-3-5-sonnet",
+            input_tokens=250,
+            output_tokens=100,
+            cached_input_tokens=50,
+            cache_creation_tokens=10,
+        ).usd
+        * 1_000_000
+    )
+    expected_fallback = round(
+        calculator.price_call(
+            provider="anthropic",
+            model="claude-3-5-sonnet",
+            input_tokens=340,
+            output_tokens=150,
+            cached_input_tokens=40,
+            cache_creation_tokens=5,
+        ).usd
+        * 1_000_000
+    )
+    delegated = calculator.price_call(
+        provider="aws.bedrock", model="zai.glm-4.7-flash", input_tokens=1_027, output_tokens=1_500
+    )
+    assert allowance == expected_allowance == 10_605
+    assert exposure == expected_overhead + expected_fallback + round(delegated.usd * 1_000_000) == 6_005
+
+    cases = (
+        {"comparable": False},
+        {"baseline": []},
+        {
+            "baseline": [
+                UtilityUsageRow(
+                    role="worker",
+                    provider="anthropic",
+                    model="missing-model",
+                    input_tokens=1,
+                    output_tokens=1,
+                    cache_read_tokens=0,
+                    cache_creation_tokens=0,
+                )
+            ]
+        },
+        {
+            "baseline": [
+                UtilityUsageRow(
+                    role="worker",
+                    provider="anthropic",
+                    model="claude-3-5-sonnet",
+                    input_tokens=None,
+                    output_tokens=1,
+                    cache_read_tokens=0,
+                    cache_creation_tokens=0,
+                )
+            ]
+        },
+    )
+    for index, overrides in enumerate(cases):
+        case_dir = tmp_path / f"case-{index}"
+        case_dir.mkdir()
+        _write_baseline(case_dir / "FEAT-1048.json", **overrides)
+        with pytest.raises(_UtilityFallback) as error:
+            _price_utility_exposure(case_dir, "FEAT-1048", "nova", "zai.glm-4.7-flash", "abc")
+        assert error.value.reason == "budget_unverified"
