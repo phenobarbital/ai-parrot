@@ -28,6 +28,9 @@ _REPL_REDIRECTS: ContextVar[Optional[Mapping[int, "PythonPandasTool"]]] = Contex
     "_parrot_pandas_repl_redirects", default=None
 )
 
+# The tool whose run currently holds associated frames in its worker (FEAT-1082).
+_associated_run: contextvars.ContextVar[Optional[Any]] = contextvars.ContextVar("associated_run", default=None)
+
 
 class _RoutedDescription:
     """``description`` of a pandas REPL: that of the instance serving the current context."""
@@ -368,6 +371,8 @@ class PythonPandasTool(PythonREPLTool):
         clone._worker_repl_kwargs = dict(getattr(self, "_worker_repl_kwargs", {}) or {})
         clone._seeded_df_names = set()
         clone._seeded_worker_handle_id = None
+        clone.__dict__.pop("_associated_worker_lock", None)
+        clone.__dict__.pop("_associated_frames", None)
 
         # ── Isolated execution state ──
         # Start with a COPY of the source's locals/globals so the clone
@@ -1044,6 +1049,8 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
             frame = entry.df
             if isinstance(frame, pd.DataFrame):
                 dataframes[alias] = frame
+        # Associated frames of the run in progress (FEAT-1082); empty at any other time.
+        dataframes.update(self.__dict__.get("_associated_frames") or {})
         self.register_dataframes(dataframes, alias_map=manager._get_alias_map())
 
     async def _reset_semantic_worker(self) -> bool:
@@ -1106,6 +1113,81 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
                 }
             return result
 
+    @staticmethod
+    def _has_associated_datasets(manager: Any) -> bool:
+        """Return True when a dataset of ``manager`` needs a fresh read check (FEAT-1082)."""
+        datasets = getattr(manager, "_datasets", None)
+        return isinstance(datasets, dict) and any(entry._association_guarded() for entry in datasets.values())
+
+    @staticmethod
+    def _readable_associated_frames(manager: Any) -> Dict[str, pd.DataFrame]:
+        """Return the associated frames readable in the current authorized operation."""
+        return {
+            name: entry.df
+            for name, entry in manager._datasets.items()
+            if entry._association_guarded() and entry.is_active and not entry._governed() and entry.loaded
+        }
+
+    @contextlib.asynccontextmanager
+    async def _worker_session(self):
+        """Borrow the worker, waiting while another caller's run holds associated frames in it."""
+        lock = self.__dict__.get("_associated_worker_lock")
+        if lock is not None and lock.locked() and _associated_run.get() is not self:
+            async with lock:
+                pass
+        async with super()._worker_session() as handle:
+            yield handle
+
+    async def _execute_associated(self, code: str, debug: bool, **kwargs) -> Any:
+        """Run code over freshly authorized associated frames that live for this run only (FEAT-1082).
+
+        Access to a persistent namespace cannot be revoked (copies and derived variables are
+        untraceable), so the worker that received an associated frame is replaced after the run.
+        """
+        manager = self._dataset_manager
+        lock = self.__dict__.setdefault("_associated_worker_lock", asyncio.Lock())
+        async with lock, manager._associated_operation():
+            # Mark this run as the lock holder first: its own worker calls must never wait on it.
+            token = _associated_run.set(self)
+            try:
+                frames = self._readable_associated_frames(manager)
+                if not frames:
+                    return await self._execute_frames(code, debug=debug, **kwargs)
+
+                completed = clean = False
+                try:
+                    self._associated_frames = frames
+                    self.register_dataframes(
+                        {**manager.get_active_dataframes(), **frames}, alias_map=manager._get_alias_map()
+                    )
+                    result = await self._execute_frames(code, debug=debug, **kwargs)
+                    await manager._revalidate_associated_entries()
+                    current = self._readable_associated_frames(manager)
+                    revoked = any(current.get(name) is not frame for name, frame in frames.items())
+                    completed = True
+                finally:
+                    self._associated_frames = {}
+                    try:
+                        if completed:
+                            clean = await self._reset_semantic_worker()
+                    finally:
+                        if not clean:
+                            self._clear_semantic_worker_state()
+                            self._drop_semantic_worker_references()
+                            self._seed_semantic_dataframes()
+            finally:
+                _associated_run.reset(token)
+
+        if revoked or not clean:
+            reason = "associated data access changed" if revoked else "associated data worker reset failed"
+            return {"status": "error", "result": f"ToolError: {reason}; output discarded", "error": reason}
+        if isinstance(result, str):
+            result += (
+                "\nNote: an associated dataset was loaded, so no variable from this run was kept. "
+                "Compute and print or save everything you need in a single call."
+            )
+        return result
+
     async def _execute(self, code: str, debug: bool = False, **kwargs) -> Any:
         """
         Execute Python code with DataFrame-specific enhancements.
@@ -1119,6 +1201,14 @@ print("📈 TA-Lib: available as 'talib' (requires ai-parrot[finance])")
             # The caller's guards, approval and hooks already ran on this registered instance.
             return await session_tool._execute(code, debug=debug, **kwargs)
 
+        manager = self._dataset_manager
+        # Associated frames are bound for one freshly authorized run at a time (FEAT-1082).
+        if manager is not None and self._has_associated_datasets(manager):
+            return await self._execute_associated(code, debug=debug, **kwargs)
+        return await self._execute_frames(code, debug=debug, **kwargs)
+
+    async def _execute_frames(self, code: str, debug: bool = False, **kwargs) -> Any:
+        """Run code over the currently bound frames, with the DataFrame preview and audit block."""
         manager = self._dataset_manager
         # A revocation removes the binding but leaves its rows in the worker: stay on the guarded
         # path until that worker has been reset.

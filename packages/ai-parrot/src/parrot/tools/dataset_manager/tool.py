@@ -4509,7 +4509,7 @@ class DatasetManager(AbstractToolkit):
         """Get a dataset entry by name or alias."""
         resolved = self._resolve_name(name)
         entry = self._datasets.get(resolved)
-        if entry is not None and entry._association_guarded():
+        if entry is not None and entry._association_hidden():
             return None
         return entry
 
@@ -4523,7 +4523,7 @@ class DatasetManager(AbstractToolkit):
         alias_map = self._get_alias_map()
         result = {}
         for name, entry in self._datasets.items():
-            if entry._association_guarded() or not entry.loaded:
+            if not entry.loaded:
                 continue
             df = entry.df
             result[name] = {

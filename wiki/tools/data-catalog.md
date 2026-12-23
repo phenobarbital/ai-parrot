@@ -383,6 +383,12 @@ see these slugs. Use the data-catalog PATCH above for an agent-wide association.
 - **Isolation.** Rows are keyed by destination tenant and agent. Another tenant or agent does not see them, and its
   base visibility is unchanged.
 
+- **Analysis access.** A fetched associated frame is never part of the bulk getters. Infographic recipes read it
+  inside a freshly authorized operation, and `python_repl_pandas` loads it for one run at a time and replaces the
+  worker afterwards. While such a dataset is loaded, variables do not survive between runs, so code must compute
+  and print or save its results in one call; derived frames cannot be charted or returned by a later step. Printed
+  output and saved files from an authorized run cannot be withdrawn.
+
 #### Deployment verification and additive migration
 
 1. **Migrate first.** Apply `002_agent_query_slugs.sql`. It only creates `navigator.agent_catalog_query_slugs`,

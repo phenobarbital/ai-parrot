@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import asyncio
 import json
 import os
@@ -30,6 +31,7 @@ from parrot.handlers.scope import RequestScope
 from parrot.handlers.user_objects import UserObjectsHandler
 from parrot.tools.dataset_manager import DatasetManager
 from parrot.tools.dataset_manager.config import QuerySlugDatasource
+from parrot.tools.pythonpandas import PythonPandasTool
 from parrot_tools.querysource.catalog import SlugRecord
 
 _POLICY_FILE = Path(__file__).parents[4] / "policies" / "agent_catalog.yaml"
@@ -202,6 +204,14 @@ def _app(
     app["abac"] = SimpleNamespace(_evaluator=evaluator)
     app.router.add_view("/api/v1/agents/{agent_id}/data-catalog/query-slugs", AgentCatalogHandler)
     return app
+
+
+def _temp_repl_dirs(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Keep REPL output inside a temporary static root (the checkout may be read-only)."""
+    root = Path(tempfile.mkdtemp()).resolve()
+    monkeypatch.setattr("parrot.tools.abstract.STATIC_DIR", root)
+    monkeypatch.setenv("STATIC_DIR", str(root))  # the REPL worker is a separate process
+    return {"static_dir": root, "report_dir": root / "reports"}
 
 
 @pytest.mark.asyncio
@@ -553,6 +563,36 @@ async def test_reader_revocation(monkeypatch: pytest.MonkeyPatch) -> None:
         frame = await manager.materialize("restricted_report")
         assert frame.to_dict("records") == [{"origin": "verizon", "value": 7}]
         assert manager._datasets["restricted_report"]._frame is frame
+
+        # Never a bulk export, even inside an authorized operation.
+        async with manager._associated_operation():
+            assert "restricted_report" not in manager.get_active_dataframes()
+            assert manager.get_dataset_entry("restricted_report") is not None
+
+        tool = PythonPandasTool(dataset_manager=manager, **_temp_repl_dirs(monkeypatch))
+        manager.set_on_change(tool.sync_from_manager)
+        manager.set_repl_locals_getter(tool.snapshot)
+        run = (
+            "try:\n    leftover = restricted_report.copy()\n    print('total', int(leftover['value'].sum()))\n"
+            "except NameError:\n    print('gone')"
+        )
+        seeded = "restricted_report"
+        assert "total 7" in str(await tool._execute(run))
+        # Nothing of the run survives it, through any namespace reader or the dataset store.
+        await manager.materialize(seeded)
+        assert not {seeded, "leftover"} & set(await tool.list_vars())
+        assert not {seeded, "leftover"} & set(await tool.snapshot())
+        assert await tool.get_var("leftover") is None
+        stored = await manager.store_dataframe("leftover")
+        assert "leftover" not in manager._datasets, stored
+
+        state["permitted"] = False
+        denied = str(await tool._execute(run))
+        assert "gone" in denied and "total 7" not in denied
+        with pytest.raises(RuntimeError, match="not available"):
+            await manager.materialize(seeded, force_refresh=True)
+        state["permitted"] = True
+        await manager.materialize(seeded)
 
     warm_session: dict[str, Any] = {}
     warm = await configure(warm_session)
