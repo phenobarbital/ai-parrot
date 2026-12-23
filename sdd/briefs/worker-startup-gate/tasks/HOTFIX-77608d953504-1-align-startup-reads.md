@@ -2,11 +2,11 @@
 
 **Feature**: BRIEF-77608d953504
 **Spec**: `sdd/briefs/worker-startup-gate.brief.md`
-**Status**: pending
+**Status**: done
 **Priority**: low
 **Estimated effort**: S
 **Depends-on**: none
-**Assigned-to**: unassigned
+**Assigned-to**: codex-inline
 
 ## Context and scope
 
@@ -16,7 +16,6 @@ When preflight reports reachable, the worker must still resolve its feature or b
 
 | File | Action | Description |
 |---|---|---|
-| `.claude/agents/sdd-worker.md` | MODIFY | Canonical startup instructions |
 | `packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md` | MODIFY | Installed prompt |
 | `packages/ai-parrot/tests/sdd/test_coder_fallback_gate.py` | MODIFY | Contract test against prompt content |
 
@@ -27,7 +26,7 @@ Use the existing gate_decision(payload, *, environ) entry point for the active h
 ## Complexity Contract
 
 ```json
-{"schema_version":1,"targets":[{"path":".claude/agents/sdd-worker.md","action":"MODIFY"},{"path":"packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md","action":"MODIFY"},{"path":"packages/ai-parrot/tests/sdd/test_coder_fallback_gate.py","action":"MODIFY"}],"contract_symbols":["sym:packages/ai-parrot/src/parrot/sdd/scripts/coder_fallback_gate.py#gate_decision"]}
+{"schema_version":1,"targets":[{"path":"packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md","action":"MODIFY"},{"path":"packages/ai-parrot/tests/sdd/test_coder_fallback_gate.py","action":"MODIFY"}],"contract_symbols":["sym:packages/ai-parrot/src/parrot/sdd/scripts/coder_fallback_gate.py#gate_decision"]}
 ```
 
 ## Acceptance criteria
@@ -37,10 +36,15 @@ Use the existing gate_decision(payload, *, environ) entry point for the active h
 - With reachable preflight and no engine mark, check the actual documented metadata operations using the hook. Make the test fail if an incompatible executable snippet is added back. Ensure coverage cannot pass on an empty set of operations. Distinguish later closure examples from startup reads.
 - The canonical and installed prompts match. Existing gate denial tests still pass.
 
-## Validation commands
+## Implementation Blueprint
 
-Run `PYTHONPATH=packages/ai-parrot/src pytest -q packages/ai-parrot/tests/sdd/test_coder_fallback_gate.py` in the shared environment, logging output under artifacts/logs/. Run `cmp .claude/agents/sdd-worker.md packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md`.
+The host applied the canonical prompt edit in commit `33d4b0b4c8`. Verified it byte-for-byte against the packaged worker prompt with `cmp .claude/agents/sdd-worker.md packages/ai-parrot/src/parrot/sdd/_assets/claude/agents/sdd-worker.md`.
+
+## Validation Commands
+
+- `pytest packages/ai-parrot/tests/sdd/test_coder_fallback_gate.py -q`
+- `pytest tests/sdd_scripts/test_sdd_worker_brief_contract.py -q`
 
 ## Completion Note
 
-Pending implementation.
+Implemented inline in commit `33d4b0b4c8`. The two gate and brief contract test files passed (262 tests). Verified prompt parity, linked and primary checkout detection, Black and Ruff. Test log: `artifacts/logs/77608d953504-inline.log`.

@@ -5,7 +5,7 @@
   "type": "brief",
   "base_branch": "dev",
   "created_at": "2026-12-23",
-  "completed_at": null,
+  "completed_at": "2026-12-23T01:15:12+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "review_profile": "light",
@@ -21,15 +21,15 @@
       "feature_id": "BRIEF-77608d953504",
       "feature": "worker-startup-gate",
       "spec": "sdd/briefs/worker-startup-gate.brief.md",
-      "status": "pending",
+      "status": "done",
       "priority": "low",
       "effort": "S",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "The canonical prompt and its packaged copy must be updated together.",
-      "assigned_to": null,
+      "assigned_to": "codex-inline",
       "started_at": null,
-      "completed_at": null,
+      "completed_at": "2026-12-23T01:15:12+00:00",
       "file": "sdd/briefs/worker-startup-gate/tasks/HOTFIX-77608d953504-1-align-startup-reads.md"
     }
   ]
