@@ -487,19 +487,19 @@ def _on_a() -> FieldCondition:
     return FieldCondition(field_id="a", operator="eq", value="yes")
 
 
-def _copy_a_to_c() -> DependencyOperation:
-    return DependencyOperation(op="copy", operands=["a"], target="c")
+def _copy_a_to(target: str) -> DependencyOperation:
+    return DependencyOperation(op="copy", operands=["a"], target=target)
 
 
 def _form_with_every_rule() -> FormSchema:
-    """One form holding every kind of field_uid reference."""
-    flat = _text("b", depends_on=DependencyRule(conditions=[_on_a()], effect="show", operations=[_copy_a_to_c()]))
+    """One form holding every kind of field_uid reference, without a rule cycle."""
+    flat = _text("b", depends_on=DependencyRule(conditions=[_on_a()], effect="show", operations=[_copy_a_to("t")]))
     grouped = _text(
         "c", depends_on=DependencyRule(conditions=[], effect="show", groups=[LogicGroup(conditions=[_on_a()])])
     )
-    source = _text(
-        "a",
-        post_depends=[PostDependency(target="c", effect="set", conditions=[_on_a()], operation=_copy_a_to_c())],
+    pusher = _text(
+        "p",
+        post_depends=[PostDependency(target="c", effect="set", conditions=[_on_a()], operation=_copy_a_to("c"))],
     )
     subsection = FormSubsection(
         subsection_id="sub", fields=[_text("d")], depends_on=DependencyRule(conditions=[_on_a()], effect="show")
@@ -507,12 +507,15 @@ def _form_with_every_rule() -> FormSchema:
     gated = FormSection(
         section_id="s2",
         fields=[_text("e")],
-        depends_on=DependencyRule(conditions=[_on_a()], effect="show", operations=[_copy_a_to_c()]),
+        depends_on=DependencyRule(conditions=[_on_a()], effect="show", operations=[_copy_a_to("e")]),
     )
     form = FormSchema(
         form_id="rules-form",
         title="Rules",
-        sections=[FormSection(section_id="s1", fields=[source, flat, grouped, subsection]), gated],
+        sections=[
+            FormSection(section_id="s1", fields=[_text("a"), pusher, flat, grouped, _text("t"), subsection]),
+            gated,
+        ],
     )
     return resolve_rule_references(form)
 
