@@ -634,20 +634,44 @@ class RuleEvaluator:
             :class:`RuleResolution` with visibility, required-state, computed
             values, and cleared fields.
         """
-        all_fields = list(form.iter_all_fields())
+        resolution = await self._resolve_fields(
+            list(form.iter_all_fields()), answers, form, location_vars, visit_context
+        )
 
+        # Section gating runs LAST and wins: a section the answers do not
+        # reveal hides everything inside it, whatever the fields' own rules
+        # or post-dependencies concluded. Without this, `FormSection`'s
+        # `depends_on` — populated by the designer and by the networkninja
+        # importer — was evaluated by nothing on the server, so a hidden
+        # section's required fields still blocked a submission the rep had
+        # completed correctly.
+        self._apply_section_visibility(
+            form, answers, resolution.visible, resolution.required, location_vars, visit_context
+        )
+
+        return resolution
+
+    async def _resolve_fields(
+        self,
+        fields: list[FormField],
+        answers: dict[str, Any],
+        form: FormSchema,
+        location_vars: dict[str, Any] | None,
+        visit_context: dict[str, Any] | None,
+    ) -> RuleResolution:
+        """Run the pre- and post-dependency passes over ``fields`` (shared by a form and by one entry)."""
         # Initialise resolution with form defaults
         visible: dict[str, bool] = {}
         required: dict[str, bool] = {}
         computed: dict[str, Any] = {}
         cleared: list[str] = []
 
-        for field in all_fields:
+        for field in fields:
             visible[field.field_id] = True
             required[field.field_id] = bool(getattr(field, "required", False))
 
         # Process fields in topological order
-        ordered = _topo_order(all_fields)
+        ordered = _topo_order(fields)
 
         for field in ordered:
             await self._apply_pre_dependency(
@@ -659,17 +683,6 @@ class RuleEvaluator:
                 field, answers, form, visible, required, computed, cleared,
                 location_vars, visit_context,
             )
-
-        # Section gating runs LAST and wins: a section the answers do not
-        # reveal hides everything inside it, whatever the fields' own rules
-        # or post-dependencies concluded. Without this, `FormSection`'s
-        # `depends_on` — populated by the designer and by the networkninja
-        # importer — was evaluated by nothing on the server, so a hidden
-        # section's required fields still blocked a submission the rep had
-        # completed correctly.
-        self._apply_section_visibility(
-            form, answers, visible, required, location_vars, visit_context
-        )
 
         return RuleResolution(
             visible=visible,
