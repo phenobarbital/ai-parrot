@@ -43,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Lazy imports: help/mounting must not load provider SDKs.
     from parrot.flows.dev_loop.procs import run_bounded
+    from parrot.flows.dev_loop.sdd_coder.fidelity import has_path_placeholder
     from parrot.flows.dev_loop.sdd_coder.lint import _lint_deadline, run_lint_pass
     from parrot.flows.dev_loop.sdd_coder.models import LintConfig, LintReport, RosterConfig
     from parrot.mcp.local_cli import _resolve_root_and_config
@@ -95,6 +96,10 @@ def main(argv: list[str] | None = None) -> int:
     # Reject absolute/traversal/unsafe paths; an explicit unchanged path grants no ownership.
     safe_paths: list[str] = []
     for raw in paths:
+        # Only explicit operands: a discovered file literally named with <NNN> is not a placeholder typed by a caller.
+        if args.path and has_path_placeholder(raw):
+            click.echo(f"error: literal <NNN> placeholder path not allowed: {raw}", err=True)
+            return 2
         p = Path(raw)
         if p.is_absolute() or ".." in p.parts:
             click.echo(f"error: unsafe path: {raw}", err=True)

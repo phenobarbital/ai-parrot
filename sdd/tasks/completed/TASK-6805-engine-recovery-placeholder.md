@@ -3,7 +3,7 @@
 **Feature**: FEAT-1085 — Fidelity Gate `<NNN>` Migration Placeholder Support
 **Spec**: `sdd/specs/fixgroup-7f66aefbd89a.spec.md`
 **Discovered-from**: `issue:4eb8fe5cb5db`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6804
@@ -217,4 +217,15 @@ async def _capture_locked(self, *, attempt_uid: str, task_id: str, branch: str, 
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6805
+- Feature: fixgroup-7f66aefbd89a
+- Implementation SHA: 1722ad620c086f0b0a8d33ec4a60085f07f469b9
+- Closed at (UTC): 2026-12-23T16:53:25+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: kimi-k3 · Backend: nova · Model: us.moonshotai.kimi-k3 · Attempts: 1 · Duration: 182.3s · Tokens: 2073414/11749 |

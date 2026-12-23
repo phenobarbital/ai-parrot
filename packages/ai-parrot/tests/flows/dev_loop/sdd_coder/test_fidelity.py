@@ -4,10 +4,17 @@ from pathlib import Path
 import pytest
 
 from parrot.flows.dev_loop.sdd_coder.fidelity import (
+    PATH_PLACEHOLDER_TOKEN,
     check_banned_imports,
     check_fidelity,
+    has_path_placeholder,
     import_gate_diagnostic,
+    is_declared_path,
+    match_declared_paths,
+    matches_declared_path,
     parse_task_files,
+    partition_declared_paths,
+    validate_path_placeholder,
 )
 from parrot.flows.dev_loop.sdd_coder import lint
 
@@ -141,3 +148,203 @@ async def test_unparsable_delivery_is_not_labelled_a_banned_import(tmp_path):
     banned = await check_banned_imports(str(root), ["pkg/b.py"])
     assert import_gate_diagnostic(banned).startswith("BannedImport: ")
     assert import_gate_diagnostic(syntax + banned).startswith("BannedImport: ")
+
+
+# =============================================================================
+# <NNN> Path Placeholder Tests (AC 1–6)
+# =============================================================================
+
+
+def test_has_path_placeholder():
+    """AC 1: Detect <NNN> token in path."""
+    assert has_path_placeholder("migrations/<NNN>_name.sql") is True
+    assert has_path_placeholder("migrations/201_name.sql") is False
+    assert has_path_placeholder("src/module.py") is False
+
+
+def test_validate_path_placeholder_valid():
+    """AC 1, AC 2: Valid <NNN> placement returns None."""
+    # Valid: <NNN> in filename only, once
+    assert validate_path_placeholder("migrations/<NNN>_name.sql") is None
+    assert validate_path_placeholder("migrations/<NNN>.sql") is None
+    assert validate_path_placeholder("migrations/prefix_<NNN>_suffix.sql") is None
+    # No <NNN> is also valid
+    assert validate_path_placeholder("migrations/201_name.sql") is None
+
+
+def test_validate_path_placeholder_rejects_directory():
+    """AC 2: <NNN> in directory component is rejected."""
+    error = validate_path_placeholder("<NNN>/file.sql")
+    assert error is not None
+    assert "<NNN> in directory component" in error
+
+
+def test_validate_path_placeholder_rejects_multiple():
+    """AC 2: Multiple <NNN> tokens in filename are rejected."""
+    error = validate_path_placeholder("migrations/<NNN>_<NNN>.sql")
+    assert error is not None
+    assert "multiple <NNN> tokens" in error
+
+
+def test_matches_declared_path_exact():
+    """AC 1, AC 4: Exact matches work."""
+    assert matches_declared_path("src/module.py", "src/module.py") is True
+    assert matches_declared_path("src/module.py", "src/other.py") is False
+
+
+def test_matches_declared_path_placeholder():
+    """AC 1: Placeholder matches ASCII digits."""
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/201_name.sql") is True
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/1_name.sql") is True
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/9999_name.sql") is True
+
+
+def test_matches_declared_path_wrong_name():
+    """AC 1: Wrong name after digits fails."""
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/201_other.sql") is False
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/201_name.txt") is False
+
+
+def test_matches_declared_path_wrong_directory():
+    """AC 1: Different directory fails."""
+    assert matches_declared_path("migrations/<NNN>_name.sql", "other/201_name.sql") is False
+
+
+def test_matches_declared_path_non_digits():
+    """AC 2: Non-digits (letters, underscores) are rejected."""
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/abc_name.sql") is False
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/20a_name.sql") is False
+
+
+def test_matches_declared_path_unicode_digits():
+    """AC 2: Unicode digits (Arabic-Indic) are rejected - only ASCII [0-9] allowed."""
+    # Arabic-Indic digit ٢ (U+0662)
+    assert matches_declared_path("migrations/<NNN>_name.sql", "migrations/٢٠١_name.sql") is False
+
+
+def test_matches_declared_path_globs_not_wildcards():
+    """AC 2: *, ?, [] are not treated as wildcards (re.escape used)."""
+    # These should not match because * and ? are escaped
+    assert matches_declared_path("migrations/*.sql", "migrations/201.sql") is False
+    assert matches_declared_path("migrations/?.sql", "migrations/a.sql") is False
+
+
+def test_match_declared_paths_basic():
+    """AC 1, AC 3: Basic placeholder matching."""
+    expected = ["migrations/<NNN>_name.sql"]
+    changed = ["migrations/201_name.sql"]
+    matched = match_declared_paths(expected, changed)
+    assert matched == {"migrations/201_name.sql": "migrations/<NNN>_name.sql"}
+
+
+def test_match_declared_paths_two_files_one_placeholder():
+    """AC 3: Two files for one placeholder fails (1-to-1 matching)."""
+    expected = ["migrations/<NNN>_name.sql"]
+    changed = ["migrations/201_name.sql", "migrations/202_name.sql"]
+    matched = match_declared_paths(expected, changed)
+    # Only one should match (first in order)
+    assert len(matched) == 1
+    # One of them should be in matched
+    assert "migrations/201_name.sql" in matched or "migrations/202_name.sql" in matched
+
+
+def test_match_declared_paths_exact_wins():
+    """AC 4: Exact declaration wins over placeholder."""
+    expected = ["migrations/201_name.sql", "migrations/<NNN>_other.sql"]
+    changed = ["migrations/201_name.sql", "migrations/202_other.sql"]
+    matched = match_declared_paths(expected, changed)
+    # Exact match should be preserved
+    assert matched["migrations/201_name.sql"] == "migrations/201_name.sql"
+    # Placeholder should match the other file
+    assert matched["migrations/202_other.sql"] == "migrations/<NNN>_other.sql"
+
+
+def test_match_declared_paths_exact_does_not_consume_placeholder():
+    """AC 4: Exact match does not consume placeholder slot."""
+    expected = ["migrations/<NNN>_name.sql"]
+    changed = ["migrations/201_name.sql"]
+    matched = match_declared_paths(expected, changed)
+    # The exact file should still match the placeholder
+    assert matched == {"migrations/201_name.sql": "migrations/<NNN>_name.sql"}
+
+
+def test_partition_declared_paths():
+    """Partition splits exact and placeholder paths."""
+    declared = ["src/a.py", "migrations/<NNN>_x.sql", "tests/test_a.py", "migrations/<NNN>_y.sql"]
+    exact, placeholders = partition_declared_paths(declared)
+    assert exact == ["src/a.py", "tests/test_a.py"]
+    assert placeholders == ["migrations/<NNN>_x.sql", "migrations/<NNN>_y.sql"]
+
+
+def test_is_declared_path():
+    """is_declared_path checks against any declaration."""
+    declared = ["src/a.py", "migrations/<NNN>_name.sql"]
+    assert is_declared_path("src/a.py", declared) is True
+    assert is_declared_path("migrations/201_name.sql", declared) is True
+    assert is_declared_path("migrations/202_name.sql", declared) is True
+    assert is_declared_path("src/b.py", declared) is False
+
+
+def test_check_fidelity_with_placeholder():
+    """AC 1, AC 6: check_fidelity accepts placeholder matches."""
+    r = check_fidelity(["migrations/<NNN>_name.sql"], ["migrations/201_name.sql"])
+    assert r.ok is True
+    assert r.unexpected == []
+
+
+def test_check_fidelity_rejects_two_files_one_placeholder():
+    """AC 3, AC 6: Two files for one placeholder fails fidelity."""
+    r = check_fidelity(["migrations/<NNN>_name.sql"], ["migrations/201_name.sql", "migrations/202_name.sql"])
+    assert r.ok is False
+    # One of them should be unexpected
+    assert len(r.unexpected) == 1
+
+
+def test_check_fidelity_exact_wins_over_placeholder():
+    """AC 4, AC 6: Exact wins, placeholder available for other files."""
+    expected = ["migrations/201_name.sql", "migrations/<NNN>_other.sql"]
+    changed = ["migrations/201_name.sql", "migrations/202_other.sql"]
+    r = check_fidelity(expected, changed)
+    assert r.ok is True
+    assert r.unexpected == []
+
+
+def test_check_fidelity_protected_sdd_with_placeholder():
+    """AC 5: Protected paths fail even if matched by placeholder."""
+    # sdd/tasks/ is protected
+    r = check_fidelity(["sdd/tasks/<NNN>.md"], ["sdd/tasks/001.md"])
+    assert r.ok is False
+    assert r.sdd_touched == ["sdd/tasks/001.md"]
+
+
+def test_check_fidelity_protected_ledger_with_placeholder():
+    """AC 5: sdd/ledger/ is protected."""
+    r = check_fidelity(["sdd/ledger/<NNN>.jsonl"], ["sdd/ledger/001.jsonl"])
+    assert r.ok is False
+    assert r.sdd_touched == ["sdd/ledger/001.jsonl"]
+
+
+def test_check_fidelity_protected_agent_config_with_placeholder():
+    """AC 5: .claude/agents/ is protected."""
+    r = check_fidelity([".claude/agents/<NNN>.md"], [".claude/agents/001.md"])
+    assert r.ok is False
+    assert r.host_protected == [".claude/agents/001.md"]
+
+
+def test_check_fidelity_non_digits_rejected():
+    """AC 2, AC 6: Non-digits are rejected."""
+    r = check_fidelity(["migrations/<NNN>_name.sql"], ["migrations/abc_name.sql"])
+    assert r.ok is False
+    assert r.unexpected == ["migrations/abc_name.sql"]
+
+
+def test_check_fidelity_unicode_digits_rejected():
+    """AC 2, AC 6: Unicode digits are rejected."""
+    r = check_fidelity(["migrations/<NNN>_name.sql"], ["migrations/٢٠١_name.sql"])
+    assert r.ok is False
+    assert r.unexpected == ["migrations/٢٠١_name.sql"]
+
+
+def test_path_placeholder_token_constant():
+    """PATH_PLACEHOLDER_TOKEN is <NNN>."""
+    assert PATH_PLACEHOLDER_TOKEN == "<NNN>"

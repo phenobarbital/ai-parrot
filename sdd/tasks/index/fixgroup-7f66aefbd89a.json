@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-23T16:22:00+00:00",
-  "completed_at": null,
+  "completed_at": "2026-12-23T16:53:25+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -43,7 +43,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -51,8 +51,9 @@
       "parallelism_notes": "Root module in fidelity.py; no upstream dependencies and no shared files with TASK-6808.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6804-fidelity-placeholder-matcher.md"
+      "completed_at": "2026-12-23T16:40:40+00:00",
+      "file": "sdd/tasks/completed/TASK-6804-fidelity-placeholder-matcher.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6805",
@@ -61,7 +62,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -71,8 +72,9 @@
       "parallelism_notes": "Imports validate_path_placeholder, partition_declared_paths, match_declared_paths, and is_declared_path created by TASK-6804 (fidelity.py).",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6805-engine-recovery-placeholder.md"
+      "completed_at": "2026-12-23T16:53:25+00:00",
+      "file": "sdd/tasks/completed/TASK-6805-engine-recovery-placeholder.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6806",
@@ -81,7 +83,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -91,8 +93,9 @@
       "parallelism_notes": "Imports has_path_placeholder, validate_path_placeholder, and match_declared_paths created by TASK-6804 (fidelity.py) into complexity.py, complexity_collectors.py, and antigravity_remote.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6806-complexity-antigravity-placeholder.md"
+      "completed_at": "2026-12-23T16:53:18+00:00",
+      "file": "sdd/tasks/completed/TASK-6806-complexity-antigravity-placeholder.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6807",
@@ -101,7 +104,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -111,8 +114,9 @@
       "parallelism_notes": "Imports has_path_placeholder, validate_path_placeholder, and is_declared_path created by TASK-6804 (fidelity.py) into check_task_graph.py and lint_scope.py.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6807-task-graph-lint-finalize-placeholder.md"
+      "completed_at": "2026-12-23T16:49:52+00:00",
+      "file": "sdd/tasks/completed/TASK-6807-task-graph-lint-finalize-placeholder.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6808",
@@ -121,7 +125,7 @@
       "feature_id": "FEAT-1085",
       "feature": "fixgroup-7f66aefbd89a",
       "spec": "sdd/specs/fixgroup-7f66aefbd89a.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
@@ -129,8 +133,9 @@
       "parallelism_notes": "Prose-only update to sdd/templates/task.md, sdd-task instructions, and packaged _assets; independent of Python modules TASK-6804..TASK-6807.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6808-task-template-docs-placeholder.md"
+      "completed_at": "2026-12-23T16:44:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6808-task-template-docs-placeholder.md",
+      "verification": "verified"
     }
   ]
 }

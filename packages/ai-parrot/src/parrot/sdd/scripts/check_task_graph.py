@@ -35,8 +35,15 @@ Errors (exit 1):
     ``real_llm`` directory (FEAT-699).
   * ``host-protected-target`` — a task declares host-applied agent configuration
     as a write target. Reference host edits in the implementation blueprint.
+  * ``invalid-path-placeholder`` — a declared path uses ``<NNN>`` in a directory
+    component or more than once in the file name (FEAT-1085).
+  * ``validation-path-placeholder`` / ``test-contract-placeholder`` — a validation
+    command or ``test_contract`` operand contains the literal ``<NNN>`` (FEAT-1085).
 
 Warnings (exit 0):
+  * ``parallel-placeholder-collision`` — two independent, non-exclusive tasks
+    declare ``<NNN>`` files in the same directory, so both could take the same
+    number (FEAT-1085).
   * ``unjustified-edge`` — B depends on A, but they share no file, B's task
     file never references a file A declares (by path or dotted module), and
     B's ``parallelism_notes`` do not name A.
@@ -70,6 +77,7 @@ from pathlib import Path, PurePosixPath
 from pydantic import BaseModel, Field
 
 from parrot.flows.dev_loop.protected_paths import is_protected_agent_config
+from parrot.flows.dev_loop.sdd_coder.fidelity import has_path_placeholder, is_declared_path, validate_path_placeholder
 from parrot.sdd.config import SddConfigError, load_sdd_config
 
 PARALLEL_SEMANTICS = "exclusive"
@@ -171,6 +179,15 @@ def _read_task_text(root: Path, file: str) -> str:
         if candidate.is_file():
             return candidate.read_text(encoding="utf-8")
     return ""
+
+
+def _placeholder_dirs(paths: set[str]) -> set[str]:
+    """Parent directories of the validly placed ``<NNN>`` declarations in ``paths``."""
+    return {
+        PurePosixPath(path).parent.as_posix()
+        for path in paths
+        if has_path_placeholder(path) and validate_path_placeholder(path) is None
+    }
 
 
 def _ancestors(tasks: dict[str, _Task]) -> dict[str, set[str]]:
@@ -322,7 +339,8 @@ def _check_validation_contract(
 
     Returns:
         Findings: missing-validation-commands, non-pytest-validation-command (no runner recognises it),
-        broad-validation-command, directory-validation-target, validation-path-unknown.
+        broad-validation-command, directory-validation-target, validation-path-unknown,
+        validation-path-placeholder.
     """
     contract = _load_contract()
     registry_mod = _load_registry_module()
@@ -382,6 +400,16 @@ def _check_validation_contract(
             if adapter.kind != "pytest":
                 continue
             for operand in _pytest_targets(argv):
+                if has_path_placeholder(operand):
+                    findings.append(
+                        Finding(
+                            level="error",
+                            code="validation-path-placeholder",
+                            tasks=[tid],
+                            message=f"{tid}: validation command contains a literal <NNN>: {operand}",
+                        )
+                    )
+                    continue
                 candidate = root / operand
                 if candidate.is_dir():
                     findings.append(
@@ -392,7 +420,7 @@ def _check_validation_contract(
                             message=f"{tid}: validation command targets a directory: {operand}",
                         )
                     )
-                elif not candidate.exists() and operand not in task.files:
+                elif not candidate.exists() and not is_declared_path(operand, list(task.files)):
                     findings.append(
                         Finding(
                             level="warning",
@@ -418,7 +446,8 @@ def _check_test_contract(data: dict, root: Path, tasks: dict[str, _Task]) -> lis
     Returns:
         Findings: test-contract-malformed, test-contract-unknown-runner, test-contract-tier-forbidden,
         test-contract-settings-invalid, test-contract-extension-invalid, test-contract-operand-missing,
-        test-contract-real-llm, test-contract-task-tests-uncovered, validation-command-unrecognised.
+        test-contract-real-llm, test-contract-placeholder, test-contract-task-tests-uncovered,
+        validation-command-unrecognised.
     """
     contract_mod = _load_contract()
     registry_mod = _load_registry_module()
@@ -512,7 +541,15 @@ def _check_test_contract(data: dict, root: Path, tasks: dict[str, _Task]) -> lis
                     message=f"test_contract operand is under a real_llm directory: {operand}",
                 )
             )
-        elif not (root / file_part).exists() and file_part not in declared:
+        elif has_path_placeholder(file_part):
+            findings.append(
+                Finding(
+                    level="error",
+                    code="test-contract-placeholder",
+                    message=f"test_contract operand contains a literal <NNN>: {operand}",
+                )
+            )
+        elif not (root / file_part).exists() and not is_declared_path(file_part, list(declared)):
             findings.append(
                 Finding(
                     level="error",
@@ -617,6 +654,25 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
                         message=f"{a} and {b} both declare {', '.join(shared)} but neither depends on the other",
                     )
                 )
+            independent = a not in ancestors[b] and b not in ancestors[a]
+            exclusive = exclusive_semantics and (not tasks[a].parallel or not tasks[b].parallel)
+            if independent and not exclusive:
+                dirs = sorted(
+                    _placeholder_dirs(set(tasks[a].files) - set(shared))
+                    & _placeholder_dirs(set(tasks[b].files) - set(shared))
+                )
+                if dirs:
+                    add(
+                        Finding(
+                            level="warning",
+                            code="parallel-placeholder-collision",
+                            tasks=[a, b],
+                            message=(
+                                f"{a} and {b} may run in parallel and both declare <NNN> files in {', '.join(dirs)}; "
+                                "add depends_on or set parallel: false"
+                            ),
+                        )
+                    )
 
     for tid, task in tasks.items():
         direct = [d for d in task.depends_on if d in tasks]
@@ -682,6 +738,17 @@ def check_graph(index_path: Path, root: Path) -> GraphReport:
                     )
                 )
     for tid, task in tasks.items():
+        for path in task.files:
+            problem = validate_path_placeholder(path)
+            if problem:
+                add(
+                    Finding(
+                        level="error",
+                        code="invalid-path-placeholder",
+                        tasks=[tid],
+                        message=f"{tid} declares {path}: {problem}",
+                    )
+                )
         protected = [path for path in task.files if is_protected_agent_config(path)]
         if protected:
             add(

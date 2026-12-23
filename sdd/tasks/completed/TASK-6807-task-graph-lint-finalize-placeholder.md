@@ -3,7 +3,7 @@
 **Feature**: FEAT-1085 — Fidelity Gate `<NNN>` Migration Placeholder Support
 **Spec**: `sdd/specs/fixgroup-7f66aefbd89a.spec.md`
 **Discovered-from**: `issue:4eb8fe5cb5db`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2-4h)
 **Depends-on**: TASK-6804
@@ -218,4 +218,16 @@ def main(argv: list[str] | None = None) -> int: ...  # line 30 (line 97 safe_pat
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+
+- Task: TASK-6807
+- Feature: fixgroup-7f66aefbd89a
+- Implementation SHA: 2735982088b46b860355c8cf9a724c79666b064c
+- Closed at (UTC): 2026-12-23T16:49:52+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| host_deferred | packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py :: command=pytest packages/ai-parrot/tests/sdd/test_wheel_only_foreign_repo.py -q :: prerequisite=network access to pypi.org or PARROT_WHEEL_PATH |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 193s · Tokens: 124859 total |

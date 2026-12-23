@@ -25,6 +25,7 @@ from parrot.flows.dev_loop.sdd_coder.complexity_models import (
     MetricEvidence,
 )
 from parrot.flows.dev_loop.sdd_coder.complexity import ComplexityContractError, parse_complexity_contract
+from parrot.flows.dev_loop.sdd_coder.fidelity import has_path_placeholder
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +261,15 @@ async def _collect_all_evidence(
     # disagrees with reality and the contract itself is unreliable, not just
     # one metric.
     for target in contract.targets:
+        if has_path_placeholder(target.path):
+            if target.action != "CREATE":
+                raise ComplexityContractError(
+                    f"MODIFY target cannot use <NNN> placeholder: {target.path}",
+                    "complexity_contract_invalid",
+                    details={"path": target.path, "action": target.action},
+                )
+            target_hashes[target.path] = None
+            continue
         target_path = worktree / target.path
         target_exists = await asyncio.to_thread(target_path.exists)
         if target.action == "CREATE":
@@ -354,7 +364,11 @@ async def _collect_ruff_cyclomatic(
     """Collect cyclomatic complexity using Ruff."""
     async with semaphore:
         try:
-            modify_targets = [target for target in contract.targets if target.action == "MODIFY"]
+            modify_targets = [
+                target
+                for target in contract.targets
+                if target.action == "MODIFY" and not has_path_placeholder(target.path)
+            ]
 
             if not modify_targets:
                 # No MODIFY targets at all -- genuinely not applicable.
@@ -574,8 +588,13 @@ async def _collect_ruff_syntax(
     """Collect syntax error count using Ruff."""
     async with semaphore:
         try:
-            # Get Python targets (both CREATE and MODIFY)
-            python_paths = [target.path for target in contract.targets if target.path.endswith((".py", ".pyi"))]
+            # Get Python targets (both CREATE and MODIFY). Literal `<NNN>`
+            # CREATE targets do not exist yet and must never reach ruff.
+            python_paths = [
+                target.path
+                for target in contract.targets
+                if target.path.endswith((".py", ".pyi")) and not has_path_placeholder(target.path)
+            ]
 
             if not python_paths:
                 # No Python files to analyze
