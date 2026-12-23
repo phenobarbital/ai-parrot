@@ -37,14 +37,14 @@
       "feature": "fixgroup-5c4a2828388c",
       "feature_id": "FEAT-1084",
       "spec": "sdd/specs/fixgroup-5c4a2828388c.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Modifies background.py and test_background_task_tier.py only; no shared mutable state with other tasks.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T16:17:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6802-multipage-verdict-reader.md"
     },
@@ -55,7 +55,7 @@
       "feature": "fixgroup-5c4a2828388c",
       "feature_id": "FEAT-1084",
       "spec": "sdd/specs/fixgroup-5c4a2828388c.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -64,7 +64,7 @@
       "parallel": true,
       "parallelism_notes": "Depends on TASK-6802 for VerdictArtifactReadError exported from background.py; touches engine.py and test_engine_validation_gate.py only.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-23T16:17:19+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6803-verdict-engine-error-routing.md"
     }
