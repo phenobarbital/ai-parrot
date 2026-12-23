@@ -371,7 +371,7 @@ async def _ignored_declared_paths(declared: List[str], *, cwd: str) -> List[str]
     Exact paths are passed literally to ``git ls-files --others --ignored``; a placeholder
     declaration (``migrations/<NNN>_init.sql``) never reaches git: only its concrete parent
     directory (``.`` at the repo root) is queried, and the returned candidates are filtered
-    through ``match_declared_paths`` so each placeholder matches at most one file.
+    through ``is_declared_path``. The one-file-per-placeholder limit is the caller's to enforce.
 
     Args:
         declared: Repo-relative declared paths (protected entries already removed).
@@ -395,8 +395,9 @@ async def _ignored_declared_paths(declared: List[str], *, cwd: str) -> List[str]
         candidates.extend(p for p in out.split("\0") if p)
     if not candidates:
         return []
-    matched = match_declared_paths(declared, list(dict.fromkeys(candidates)))
-    return [p for p in candidates if p in matched]
+    # Every matching file is returned, excess ones included: cardinality is judged by the caller,
+    # so a second ignored file for one placeholder is reported instead of silently dropped.
+    return [p for p in dict.fromkeys(candidates) if is_declared_path(p, declared)]
 
 
 def _protected_note(paths: List[str]) -> str:
@@ -4903,14 +4904,15 @@ class SddCoderEngine:
         # the declared paths git would otherwise hide. Missing or tracked declared paths
         # simply produce no entry (verified: rc 0, no stderr). A `<NNN>` placeholder never
         # reaches git: only its concrete parent directory is queried and the candidates are
-        # filtered through `match_declared_paths`.
+        # filtered through `is_declared_path`.
         ignored_declared: List[str] = await _ignored_declared_paths(sorted(declared), cwd=path) if declared else []
         if not dirty and not ignored_declared:
             return None
 
         # Exact declarations win over placeholders and each placeholder stages at most one
-        # file: a second dirty/ignored file matching the same placeholder stays unmatched,
-        # remains dirty and is reported below as an undeclared leftover (fidelity_violation).
+        # file: a second dirty/ignored file matching the same placeholder stays unmatched and
+        # is reported below as an undeclared leftover (fidelity_violation). An ignored one never
+        # shows in `git status`, so it is added to the leftovers explicitly.
         matched = match_declared_paths(sorted(declared), list(dict.fromkeys(dirty + ignored_declared)))
         # dict.fromkeys: preserve git's order while dropping the duplicate a rename
         # produces when both of its ends are declared.
@@ -4949,7 +4951,8 @@ class SddCoderEngine:
                 )
 
         _rc, status, _err = await _git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path)
-        leftover = sorted(set(self._dirty_paths(status)))
+        excess_ignored = [p for p in ignored_declared if p not in matched]
+        leftover = sorted(set(self._dirty_paths(status)) | set(excess_ignored))
         if leftover:
             return TaskResult(
                 task_id=task.task_id,

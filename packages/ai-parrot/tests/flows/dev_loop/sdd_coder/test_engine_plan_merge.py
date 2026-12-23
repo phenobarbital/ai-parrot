@@ -1400,6 +1400,31 @@ async def test_engine_stages_ignored_placeholder_migration(git_sandbox_feature, 
         assert all("<NNN>" not in str(arg) for arg in call), call
 
 
+async def test_engine_refuses_second_ignored_placeholder_migration(git_sandbox_feature, noop_probe):
+    """AC 3: two ignored files for one `<NNN>` slot are a fidelity violation, never a silent drop."""
+    worktree, _feature_branch, base_path, _index_path = git_sandbox_feature
+    (worktree / ".gitignore").write_text("artifacts/\nmigrations/\n")
+    rc, _out, err = await _git("commit", "-am", "ignore migrations/", cwd=worktree)
+    assert rc == 0, err
+    await _declare_for_task_0002(worktree, "| `migrations/<NNN>_init.sql` | CREATE | numbered migration |")
+    engine = SddCoderEngine(
+        roster=RosterConfig(seats=[RosterSeat(label="h", kind="native")]),
+        probe=noop_probe,
+        worktree_base_path=str(base_path),
+    )
+    ctx = await engine._resolve_feature("demo", str(worktree))
+    manager = engine._manager_for(ctx, "TASK-0002", 1)
+    path = Path(await manager.create("TASK-0002.a1"))
+    (path / "migrations").mkdir()
+    for name in ("201_init.sql", "202_init.sql"):
+        (path / "migrations" / name).write_text("create table t (id int);\n")
+
+    result = await engine.merge("demo", str(worktree), "TASK-0002")
+
+    assert result.outcome == "fidelity_violation", result.diagnostics
+    assert result.unexpected_files == ["migrations/202_init.sql"]
+
+
 async def test_recovery_inventory_and_capture_with_placeholder(tmp_path, monkeypatch):
     """AC 9: `RecoveryStore` captures an ignored file matching `<NNN>` and never passes literal `<NNN>` to git."""
     from parrot.flows.dev_loop.sdd_coder import recovery as recovery_mod

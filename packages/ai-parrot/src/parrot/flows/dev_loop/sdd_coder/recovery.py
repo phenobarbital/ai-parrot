@@ -36,7 +36,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set,
 
 from parrot.flows.dev_loop.procs import git_env
 from parrot.flows.dev_loop.sdd_coder.evidence import ATTEMPT_UID_PATTERN, ExecutionEvidenceStore
-from parrot.flows.dev_loop.sdd_coder.fidelity import match_declared_paths, partition_declared_paths
+from parrot.flows.dev_loop.sdd_coder.fidelity import is_declared_path, partition_declared_paths
 from parrot.flows.dev_loop.sdd_coder.models import (
     RecoveryBlob,
     RecoveryExcluded,
@@ -184,7 +184,7 @@ async def _ignored_declared(path: str, declared: Sequence[str]) -> List[str]:
     Exact paths are passed literally to ``git ls-files --others --ignored``; a placeholder
     declaration (``migrations/<NNN>_init.sql``) never reaches git: only its concrete parent
     directory (``.`` at the repo root) is queried, and the returned candidates are filtered
-    through ``match_declared_paths`` so each placeholder matches at most one file.
+    through ``is_declared_path``. The one-file-per-placeholder limit is the caller's to enforce.
 
     Args:
         path: Attempt worktree to query.
@@ -218,8 +218,9 @@ async def _ignored_declared(path: str, declared: Sequence[str]) -> List[str]:
         )
     if not candidates:
         return []
-    matched = match_declared_paths(list(declared), list(dict.fromkeys(candidates)))
-    return [p for p in candidates if p in matched]
+    # Every matching file is returned, excess ones included: cardinality is judged by the caller,
+    # so a second ignored file for one placeholder is reported instead of silently dropped.
+    return [p for p in dict.fromkeys(candidates) if is_declared_path(p, declared)]
 
 
 async def _inventory(path: str, declared: Sequence[str]) -> str:
@@ -583,8 +584,8 @@ class RecoveryStore:
                 patch_data.append((layer, data))
 
         untracked = _split_nul(await _git_bytes(["ls-files", "-z", "--others", "--exclude-standard"], path))
-        # `_ignored_declared` already filters through `match_declared_paths`, so every entry
-        # here is declared (exactly or through one `<NNN>` placeholder slot).
+        # `_ignored_declared` already filters through `is_declared_path`, so every entry here
+        # matches a declaration (excess placeholder matches are captured too).
         ignored: List[str] = await _ignored_declared(path, declared) if declared else []
         wanted: List[Tuple[RecoveryLayer, str]] = [("untracked", n) for n in untracked] + [
             ("ignored", n) for n in ignored
