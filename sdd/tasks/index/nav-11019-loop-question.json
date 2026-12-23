@@ -113,7 +113,7 @@
       "feature_id": "FEAT-1083",
       "feature": "nav-11019-loop-question",
       "spec": "sdd/specs/nav-11019-loop-question.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -121,8 +121,9 @@
       "parallelism_notes": "no dependency",
       "assigned_to": null,
       "started_at": "2026-12-23T04:15:03+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6792-rules-inside-an-entry.md"
+      "completed_at": "2026-12-23T04:19:22+00:00",
+      "file": "sdd/tasks/completed/TASK-6792-rules-inside-an-entry.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6793",
