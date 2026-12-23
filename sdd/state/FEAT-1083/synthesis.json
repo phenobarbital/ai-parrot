@@ -508,17 +508,6 @@
       ]
     },
     {
-      "question": "Do photo questions inside a Loop ship in the first version?",
-      "owner": "Juan",
-      "resolves": [
-        "C7"
-      ],
-      "plausible_answers": [
-        "a) yes, with the new photo link in scope (recommended: the ticket allows any child question)",
-        "b) the designer does not offer photo questions inside a Loop until a later version"
-      ]
-    },
-    {
       "question": "Is RepeatConfig on FormField acceptable, or should the block live elsewhere?",
       "owner": "formdesigner maintainer",
       "resolves": [
@@ -571,6 +560,20 @@
       "user_answer": "Not for now.",
       "resolves": [
         "C1"
+      ]
+    },
+    {
+      "question": "Do photo questions inside a Loop ship in the first version?",
+      "user_answer": "Yes. A photo in any entry must be shown, counted and downloadable, and must survive a revision.",
+      "resolves": [
+        "C7"
+      ]
+    },
+    {
+      "question": "The Array submit defect: separate hotfix or here?",
+      "user_answer": "Here. It is repaired completely as part of this feature, with no separate hotfix.",
+      "resolves": [
+        "C6"
       ]
     },
     {

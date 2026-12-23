@@ -106,7 +106,7 @@ A Loop is a container: a set of questions that the rep answers several times in 
 
 - **The server accepts invalid rows** (*reproduced*, 3.0.2 and 3.1.2). An empty row, a missing required child, text in a number and a value below the minimum all pass. A count of 3 with one row also passes. *Implication*: the web app cannot be the only check. *Evidence*: F003
 - **No condition runs per row** (*reproduced* in the web app). *Implication*: both engines need the same scope rule: own entry first, then the form. *Evidence*: F004
-- **A row error does not stop the submit** (*reproduced*). `handleSubmit` drops errors whose id is not a visible field id, and row errors are named `names[0]`. *Implication*: this affects `Array` fields already in use; it can be fixed before the Loop. *Evidence*: F006
+- **A row error does not stop the submit** (*reproduced*). `handleSubmit` drops errors whose id is not a visible field id, and row errors are named `names[0]`. *Implication*: this affects `Array` fields already in use, and is repaired in this feature: row errors must block the submit, and the screen must scroll to the entry. *Evidence*: F006
 - **A group inside a row leaks into the form** (*reproduced*). Its children write their answers to the form root as well, so the entries overwrite each other there. *Implication*: only a group **inside a row** may stop doing this. For an ordinary group, root answers are the contract that the server validator and the FieldSync photo code rely on. *Evidence*: F003, F006, F009
 - **`FormField` forbids unknown keys.** *Implication*: a formdesigner without `RepeatConfig` rejects a form that has it. FieldSync must run the new release before the designer can save a Loop. *Evidence*: F002
 - **`form_data` accepts several rows per question.** Its key is `(submission_id, column_name, column_id)` in the shape FieldSync creates. *Implication*: `column_id` must stay unique and deterministic once rows multiply, and adopted tenants need a catalog check. *Evidence*: F007
@@ -138,7 +138,7 @@ A Loop is a container: a set of questions that the rep answers several times in 
 - **navigator-svelte response detail** — entries shown as numbered cards with question labels. *Evidence*: F008
 - **fieldsync `project_answers` and the form-table mapper** — expand a Loop into one row per question and entry. `FormDataRow` and `FsAnswerRecord` must carry `entry_number` too: `answer_records` copies only declared fields and would drop it silently. The complete answer stays in `form_information.data`. *Evidence*: F007
 - **fieldsync answer readers, `nextstop/answers.py` included** — must not multiply or mix entries. *Evidence*: F007
-- **fieldsync attachments and their web consumers** — if photos are in scope (§5): count them in rows, and address each one by `photo_uuid` instead of field and index, in the detail, the download endpoint and the export links. *Evidence*: F009
+- **fieldsync attachments and their web consumers** — count photos in rows, show them in their entry, and address each one by `photo_uuid` instead of field and index, in the detail, the download endpoint and the export links. *Evidence*: F009
 
 ### Behaviour agreed with the product owner
 
@@ -153,6 +153,7 @@ Mock: `artifacts/nav-11019-loop/loop-mock.html` in fieldsync (local file, not co
 | Numbering | Entries are always 1..N; removing one renumbers the rest |
 | Conditions | Evaluated inside each entry |
 | Submit | Blocked while any visible required question of any entry is empty |
+| Photos | Shown in their entry, counted, downloadable, and kept on a revision |
 | Server | Rejects invalid entries, and a number that does not match the entries |
 
 Example of `form_data` for two sales:
@@ -224,6 +225,10 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
   *Resolves claims*: C8
 - [x] **A Loop inside a Loop?** — *Resolved*: Not for now.
   *Resolves claims*: C1
+- [x] **Do photo questions inside a Loop ship in the first version?** — *Resolved*: Yes. A photo in any entry must be shown, counted and downloadable, and must survive a revision.
+  *Resolves claims*: C7
+- [x] **The Array submit defect: separate hotfix or here?** — *Resolved*: Here. It is repaired completely as part of this feature, with no separate hotfix.
+  *Resolves claims*: C6
 - [x] **Two additions shown in the mock** — *Resolved*: Approved: a configurable maximum of entries, and Remove also lowers the number when the loop is driven by a number.
   *Resolves claims*: C6
 
@@ -232,9 +237,6 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
 - [ ] **CSV has no sheets: what does a CSV export contain for a form with a Loop?** — *Owner*: Juan
   *Blocks claims*: C5
   *Plausible answers*: a) the main CSV as today plus a second CSV per Loop, in one ZIP (recommended) · b) XLSX only for Loops, the CSV keeps JSON in the cell
-- [ ] **Do photo questions inside a Loop ship in the first version?** — *Owner*: Juan
-  *Blocks claims*: C7
-  *Plausible answers*: a) yes, with the new photo link in scope (recommended: the ticket allows any child question) · b) the designer does not offer photo questions inside a Loop until a later version
 - [ ] **Is `RepeatConfig` on `FormField` acceptable, or should the block live elsewhere?** — *Owner*: formdesigner maintainer
   *Blocks claims*: C9
   *Plausible answers*: a) typed key on `FormField` (recommended: validated, and its reference can be resolved to a uid) · b) a key in `meta` (no release dependency, but nothing validates it)
@@ -247,7 +249,6 @@ Distribution: **8** high, **1** medium, **0** low. Overall is medium because C4 
 
 ### Alternatives
 
-- **Fix the Array submit defect first**, as a small navigator-svelte fix. It affects forms today and does not depend on the Loop.
 - **`/sdd-brainstorm FEAT-1083`** if the maintainer prefers a different model for the repetition.
 
 ### Design Compliance (fieldsync ARCHITECTURE.md)
