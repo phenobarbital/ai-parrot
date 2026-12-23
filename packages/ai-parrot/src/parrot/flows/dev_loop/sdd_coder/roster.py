@@ -556,8 +556,9 @@ def advance_reservation_ring(
     """Record one turn of *label* in its ring.
 
     A weighted seat stays at the head until its quota is spent; otherwise the ring
-    starts at the seat's successor. A cycle ends when every positive live seat spent
-    its quota; a turn taken beyond the quota is carried into the next cycle.
+    starts at the seat's successor. A cycle ends once the positive live seats took as
+    many turns as their weights add up to; turns beyond a quota are carried into the
+    next cycle and unused quota is dropped.
 
     Args:
         rings: Reservation rings, rotated in place.
@@ -573,7 +574,9 @@ def advance_reservation_ring(
                 used[label] = used.get(label, 0) + 1
                 keep = used[label] < seat.weight
                 active = [s for s in ring if s.weight and (live is None or s.label in live)]
-                if all(used.get(s.label, 0) >= s.weight for s in active):
+                # Counted in turns, not per seat: an ineligible or busy seat that never spends its
+                # quota must not keep the cycle open and freeze the weights of the others.
+                if sum(used.get(s.label, 0) for s in active) >= sum(s.weight for s in active):
                     for member in ring:
                         carried = min(member.weight, used.pop(member.label, 0) - member.weight)
                         if carried > 0:

@@ -679,6 +679,22 @@ async def _admit_next(pool: ExecutionPool) -> str:
     return label
 
 
+@pytest.mark.parametrize("third", ["ineligible", "busy"])
+async def test_an_idle_third_seat_does_not_freeze_the_weighted_share(mock_suspension_store: Mock, third: str) -> None:
+    pool = _weighted_pool(mock_suspension_store, {"a": 3, "b": 1, "c": 1})
+    if third == "busy":
+        await pool.admit("HELD", ModelKey(backend="codex", model="c"))
+    picked = []
+    for _ in range(24):
+        assigner = pool.assigner()
+        assert assigner is not None
+        chunks = assigner.assign([TaskRef(id="T", status="pending")], {}, eligible_labels={"T": {"a", "b"}})
+        label = chunks[0].tasks[0].seat_label
+        await pool.release(await pool.admit("T", ModelKey(backend="codex", model=label)))
+        picked.append(label)
+    assert picked.count("a") == 18 and picked.count("b") == 6
+
+
 async def test_weighted_share_planning_and_failed_admission_keep_the_cursor(mock_suspension_store: Mock) -> None:
     pool = _weighted_pool(mock_suspension_store, {"a": 3, "b": 1})
     picked = []
