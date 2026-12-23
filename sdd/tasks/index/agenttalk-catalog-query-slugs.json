@@ -179,7 +179,7 @@
       "feature_id": "FEAT-1082",
       "feature": "agenttalk-catalog-query-slugs",
       "spec": "sdd/specs/agenttalk-catalog-query-slugs.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
@@ -187,8 +187,9 @@
       "parallelism_notes": "Uses existing session-local DatasetEntry and DatasetManager read boundaries. TASK-6762 installs the request-bound check.",
       "assigned_to": null,
       "started_at": "2026-12-23T00:31:53+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6761-guard-associated-dataset-access.md"
+      "completed_at": "2026-12-23T00:54:56+00:00",
+      "file": "sdd/tasks/completed/TASK-6761-guard-associated-dataset-access.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6762",

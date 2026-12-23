@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -109,4 +109,15 @@ Protect materialized and lazy associated frames across every read path. Verify t
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6761
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: a433e68c28a9d805a55aad409cc5bee76f3a00ab
+- Closed at (UTC): 2026-12-23T00:54:56+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 616s · Tokens: n/a |
