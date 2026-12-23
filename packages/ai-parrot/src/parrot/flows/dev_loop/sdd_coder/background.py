@@ -971,14 +971,7 @@ class ValidationSupervisor:
         else:
             artifact_id = evidence_ref.artifact_id
 
-        try:
-            artifact_content = await self._read_verdict_artifact(execution_id, artifact_id)
-        except VerdictArtifactReadError:
-            raise
-        except (OSError, ValueError, RuntimeError) as exc:
-            raise VerdictArtifactReadError(
-                f"Failed to read verdict artifact {artifact_id!r}"
-            ) from exc
+        artifact_content = await self._read_verdict_artifact(execution_id, artifact_id)
 
         try:
             envelope = json.loads(artifact_content)

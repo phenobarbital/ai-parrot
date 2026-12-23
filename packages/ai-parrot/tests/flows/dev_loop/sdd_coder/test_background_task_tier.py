@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import json
 import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from pydantic import BaseModel
 
 from parrot.flows.dev_loop.sdd_coder import background as background_module
 from parrot.flows.dev_loop.sdd_coder.background import (
@@ -244,267 +241,161 @@ async def test_task_tier_schema_and_runner_guard_agree(tmp_path: Path, monkeypat
 # -----------------------------------------------------------------------------
 
 
-def _make_large_passed_verdict(size_target: int) -> ValidationVerdict:
-    """Build a passed verdict with notes large enough to exceed size_target bytes."""
-    notes = []
-    current_size = 0
-    note_template = "This is a note to pad the verdict size for testing multi-page reads. "
-    while current_size < size_target:
-        note = f"{note_template} [{len(notes)}]"
-        notes.append(note)
-        current_size += len(note.encode("utf-8"))
+def _verdict(
+    *, status: str = "passed", notes: tuple[str, ...] = (), failures: tuple[Failure, ...] = ()
+) -> ValidationVerdict:
+    """Build a minimal task-tier verdict."""
     return ValidationVerdict(
         schema=1,
-        status="passed",
-        tier="task",
-        runners=(
-            RunnerSummary(
-                runner="pytest",
-                suite="pytest:ai-parrot",
-                tests=10,
-                passed=10,
-                failed=0,
-                errors=0,
-                skipped=0,
-                cached=0,
-                duration_s=1.0,
-                exit_code=0,
-                status="ok",
-            ),
-        ),
-        failures=(),
-        cached=(),
-        notes=tuple(notes),
-        evidence=(),
-    )
-
-
-def _make_large_failed_verdict(size_target: int) -> ValidationVerdict:
-    """Build a failed verdict with many failures large enough to exceed size_target bytes."""
-    failures = []
-    current_size = 0
-    excerpt_template = "AssertionError: expected X but got Y in test assertion. "
-    while current_size < size_target:
-        excerpt = f"{excerpt_template} [{len(failures)}]"
-        failures.append(
-            Failure(
-                runner="pytest",
-                nodeid=f"tests/test_example.py::test_failure_{len(failures)}",
-                verdict="failed",
-                excerpt=excerpt,
-            )
-        )
-        current_size += len(excerpt.encode("utf-8"))
-    return ValidationVerdict(
-        schema=1,
-        status="failed",
-        tier="task",
-        runners=(
-            RunnerSummary(
-                runner="pytest",
-                suite="pytest:ai-parrot",
-                tests=len(failures),
-                passed=0,
-                failed=len(failures),
-                errors=0,
-                skipped=0,
-                cached=0,
-                duration_s=10.0,
-                exit_code=1,
-                status="failed",
-            ),
-        ),
-        failures=tuple(failures),
-        cached=(),
-        notes=(),
-        evidence=(),
-    )
-
-
-async def test_wait_verdict_reads_passed_verdict_over_16kib(tmp_path: Path) -> None:
-    """Passed verdict > 16 KiB reads across multiple pages and returns intact."""
-    supervisor, _registry, _worktree = _supervisor(tmp_path)
-    execution_id = str(uuid.uuid4())
-
-    # Create a verdict larger than 16 KiB
-    verdict = _make_large_passed_verdict(size_target=20000)
-    payload = {"payload": verdict_to_json(verdict)}
-    envelope_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    assert len(envelope_bytes) > MAX_READ_LIMIT
-
-    # Store as artifact
-    class _VerdictEnvelope(BaseModel):
-        payload: dict
-
-    envelope_model = _VerdictEnvelope(payload=verdict_to_json(verdict))
-    ref = await supervisor.store.put_artifact(execution_id, envelope_model)
-
-    # Read back via _read_verdict_artifact
-    content = await supervisor._read_verdict_artifact(execution_id, ref.artifact_id)
-    recovered = json.loads(content)
-    assert recovered["payload"]["status"] == "passed"
-    assert len(recovered["payload"]["notes"]) == len(verdict.notes)
-
-
-async def test_wait_verdict_reads_failed_verdict_over_16kib(tmp_path: Path) -> None:
-    """Failed verdict > 16 KiB reads across multiple pages with every failure intact."""
-    supervisor, _registry, _worktree = _supervisor(tmp_path)
-    execution_id = str(uuid.uuid4())
-
-    # Create a failed verdict larger than 16 KiB
-    verdict = _make_large_failed_verdict(size_target=20000)
-    payload = {"payload": verdict_to_json(verdict)}
-    envelope_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    assert len(envelope_bytes) > MAX_READ_LIMIT
-
-    # Store as artifact
-    class _VerdictEnvelope2(BaseModel):
-        payload: dict
-
-    envelope_model = _VerdictEnvelope2(payload=verdict_to_json(verdict))
-    ref = await supervisor.store.put_artifact(execution_id, envelope_model)
-
-    # Read back via _read_verdict_artifact
-    content = await supervisor._read_verdict_artifact(execution_id, ref.artifact_id)
-    recovered = json.loads(content)
-    assert recovered["payload"]["status"] == "failed"
-    assert len(recovered["payload"]["failures"]) == len(verdict.failures)
-
-
-async def test_wait_verdict_handles_multibyte_utf8_on_page_boundary(tmp_path: Path) -> None:
-    """Multi-byte UTF-8 characters straddling byte 16384 decode losslessly."""
-    supervisor, _registry, _worktree = _supervisor(tmp_path)
-    execution_id = str(uuid.uuid4())
-
-    # Build content where a multi-byte character straddles the 16384 boundary
-    # 3-byte euro sign (€) and 4-byte rocket (🚀) placed around the boundary
-    prefix = "A" * (MAX_READ_LIMIT - 2)  # Leave 2 bytes before boundary
-    # Add euro (3 bytes: 0xE2 0x82 0xAC) which will straddle byte 16384
-    middle = "€" + "B" * 10 + "🚀" + "C" * 100
-    content = prefix + middle
-
-    # Verify the euro sign straddles the boundary
-    prefix_bytes = prefix.encode("utf-8")
-    assert len(prefix_bytes) == MAX_READ_LIMIT - 2
-    euro_bytes = "€".encode("utf-8")
-    assert len(euro_bytes) == 3
-
-    # Create a verdict with this content in notes
-    verdict = ValidationVerdict(
-        schema=1,
-        status="passed",
+        status=status,
         tier="task",
         runners=(),
-        failures=(),
+        failures=failures,
         cached=(),
-        notes=(content,),
+        notes=notes,
         evidence=(),
     )
 
-    class _VerdictEnvelope3(BaseModel):
-        payload: dict
 
-    envelope_model = _VerdictEnvelope3(payload=verdict_to_json(verdict))
-    ref = await supervisor.store.put_artifact(execution_id, envelope_model)
-
-    # Read back and verify content is intact
-    recovered_content = await supervisor._read_verdict_artifact(execution_id, ref.artifact_id)
-    recovered = json.loads(recovered_content)
-    assert recovered["payload"]["notes"][0] == content
-    assert "€" in recovered["payload"]["notes"][0]
-    assert "🚀" in recovered["payload"]["notes"][0]
-
-
-async def test_wait_verdict_rejects_verdict_above_ceiling(tmp_path: Path) -> None:
-    """Verdict exceeding MAX_VERDICT_ARTIFACT_BYTES raises VerdictArtifactReadError."""
-    supervisor, _registry, _worktree = _supervisor(tmp_path)
+async def _stored(
+    supervisor: ValidationSupervisor, monkeypatch: pytest.MonkeyPatch, payload: dict
+) -> tuple[str, str]:
+    """Persist *payload* as the verdict of a settled handle; return (execution_id, artifact_id)."""
     execution_id = str(uuid.uuid4())
+    ref = await supervisor.store.put_artifact(execution_id, background_module._VerdictArtifact(payload=payload))
+    supervisor._verdict_refs[(execution_id, "handle")] = ref
 
-    # Create a verdict that would exceed the ceiling when stored
-    # We need to simulate this by creating a large artifact directly
-    large_content = "X" * (MAX_VERDICT_ARTIFACT_BYTES + 1000)
-    verdict = ValidationVerdict(
-        schema=1,
-        status="passed",
-        tier="task",
-        runners=(),
-        failures=(),
-        cached=(),
-        notes=(large_content,),
-        evidence=(),
+    async def settled(*_args: object, **_kwargs: object) -> bool:
+        return True
+
+    async def finished(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(state="finished")
+
+    monkeypatch.setattr(supervisor, "wait", settled)
+    monkeypatch.setattr(supervisor.registry, "status", finished)
+    return execution_id, ref.artifact_id
+
+
+def _tamper(supervisor: ValidationSupervisor, monkeypatch: pytest.MonkeyPatch, **overrides: object) -> None:
+    """Override fields of every page after the first one returned by the store."""
+    real_read = supervisor.store.read_artifact
+
+    async def read(execution_id: str, artifact_id: str, offset: int = 0, limit: int = 8192) -> dict[str, object]:
+        page = await real_read(execution_id, artifact_id, offset=offset, limit=limit)
+        return {**page, **overrides} if offset else page
+
+    monkeypatch.setattr(supervisor.store, "read_artifact", read)
+
+
+_LARGE_NOTES = ("x" * 40_000,)
+
+
+async def test_wait_verdict_reads_passed_verdict_over_16kib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A passed verdict spanning several pages is returned intact."""
+    supervisor, _registry, _worktree = _supervisor(tmp_path)
+    verdict = _verdict(notes=_LARGE_NOTES)
+    execution_id, artifact_id = await _stored(supervisor, monkeypatch, verdict_to_json(verdict))
+
+    result = await supervisor.wait_verdict(execution_id, "handle", 5)
+
+    assert result.status == "passed"
+    assert result.notes == _LARGE_NOTES
+    assert result.evidence == (artifact_id,)
+
+
+async def test_wait_verdict_reads_failed_verdict_over_16kib(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed verdict spanning several pages keeps every failure."""
+    supervisor, _registry, _worktree = _supervisor(tmp_path)
+    failures = tuple(Failure("pytest", f"tests/test_x.py::test_{n}", "failed", "boom " * 40) for n in range(200))
+    execution_id, _artifact_id = await _stored(
+        supervisor, monkeypatch, verdict_to_json(_verdict(status="failed", failures=failures))
     )
 
-    class _VerdictEnvelope4(BaseModel):
-        payload: dict
+    result = await supervisor.wait_verdict(execution_id, "handle", 5)
 
-    envelope_model = _VerdictEnvelope4(payload=verdict_to_json(verdict))
-    ref = await supervisor.store.put_artifact(execution_id, envelope_model)
-
-    # Should raise when reading due to size check
-    with pytest.raises(VerdictArtifactReadError):
-        await supervisor._read_verdict_artifact(execution_id, ref.artifact_id)
+    assert result.status == "failed"
+    assert result.failures == failures
 
 
-async def test_wait_verdict_rejects_snapshot_mismatch_across_pages(tmp_path: Path) -> None:
-    """Different size_bytes on subsequent page raises VerdictArtifactReadError."""
+@pytest.mark.parametrize("char", ["€", "🚀"])
+async def test_wait_verdict_handles_multibyte_utf8_on_page_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, char: str
+) -> None:
+    """A multi-byte character spanning byte 16384 of the stored artifact decodes losslessly."""
     supervisor, _registry, _worktree = _supervisor(tmp_path)
-    execution_id = str(uuid.uuid4())
+    # Locate where the note starts in the canonical serialization, then pad up to the boundary.
+    probe_id, probe_artifact = await _stored(supervisor, monkeypatch, verdict_to_json(_verdict(notes=("@",))))
+    probe = await supervisor.store.read_artifact(probe_id, probe_artifact, limit=MAX_READ_LIMIT)
+    note_start = str(probe["content"]).encode("utf-8").index(b"@")
+    note = "a" * (MAX_READ_LIMIT - 1 - note_start) + char + "tail"
+    execution_id, artifact_id = await _stored(supervisor, monkeypatch, verdict_to_json(_verdict(notes=(note,))))
+    first_page = await supervisor.store.read_artifact(execution_id, artifact_id, limit=MAX_READ_LIMIT)
+    assert first_page["next_offset"] == MAX_READ_LIMIT - 1, "the character must straddle the page boundary"
 
-    # Create a verdict larger than 16 KiB to ensure multiple pages
-    verdict = _make_large_passed_verdict(size_target=20000)
+    result = await supervisor.wait_verdict(execution_id, "handle", 5)
 
-    class _VerdictEnvelope5(BaseModel):
-        payload: dict
-
-    envelope_model = _VerdictEnvelope5(payload=verdict_to_json(verdict))
-    ref = await supervisor.store.put_artifact(execution_id, envelope_model)
-
-    # Manually corrupt the artifact file to simulate size mismatch
-    # by creating a fake second artifact with different content
-    artifact_path = (
-        supervisor.store.root
-        / "executions"
-        / execution_id
-        / "artifacts"
-        / f"{ref.artifact_id}.json"
-    )
-    original_data = artifact_path.read_bytes()
-
-    # The artifact is valid; we need to test that the read logic detects
-    # inconsistencies. Since the store is content-addressed and immutable,
-    # we verify the sha256 check works by testing with a wrong artifact_id
-    wrong_id = "a" * 64
-    with pytest.raises(VerdictArtifactReadError):
-        await supervisor._read_verdict_artifact(execution_id, wrong_id)
+    assert result.notes == (note,)
 
 
-async def test_wait_verdict_rejects_missing_or_corrupt_artifact(tmp_path: Path) -> None:
-    """Missing artifact file raises VerdictArtifactReadError."""
+async def test_wait_verdict_rejects_verdict_above_ceiling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A verdict larger than the documented ceiling raises the typed error."""
     supervisor, _registry, _worktree = _supervisor(tmp_path)
-    execution_id = str(uuid.uuid4())
+    notes = ("x" * (MAX_VERDICT_ARTIFACT_BYTES + 1),)
+    execution_id, _artifact_id = await _stored(supervisor, monkeypatch, verdict_to_json(_verdict(notes=notes)))
 
-    # Try to read a non-existent artifact
-    fake_id = "a" * 64
-    with pytest.raises(VerdictArtifactReadError):
-        await supervisor._read_verdict_artifact(execution_id, fake_id)
-
-
-async def test_evidence_max_read_limit_preserved() -> None:
-    """MAX_READ_LIMIT is 16384 and read_artifact rejects limit=16385."""
-    assert MAX_READ_LIMIT == 16384
+    with pytest.raises(VerdictArtifactReadError, match="exceeds"):
+        await supervisor.wait_verdict(execution_id, "handle", 5)
 
 
-async def test_read_artifact_rejects_limit_above_max(tmp_path: Path) -> None:
-    """read_artifact with limit > MAX_READ_LIMIT raises ValueError."""
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"sha256": "b" * 64}, "sha256 mismatch"),
+        ({"size_bytes": 1}, "snapshot size changed"),
+        ({"eof": False, "next_offset": 0}, "invalid cursor"),
+        ({"eof": False, "next_offset": True}, "next_offset"),
+    ],
+)
+async def test_wait_verdict_rejects_inconsistent_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overrides: dict, message: str
+) -> None:
+    """A later page that changes the snapshot or stalls the cursor raises the typed error."""
+    supervisor, _registry, _worktree = _supervisor(tmp_path)
+    execution_id, _artifact_id = await _stored(supervisor, monkeypatch, verdict_to_json(_verdict(notes=_LARGE_NOTES)))
+    _tamper(supervisor, monkeypatch, **overrides)
+
+    with pytest.raises(VerdictArtifactReadError, match=message):
+        await supervisor.wait_verdict(execution_id, "handle", 5)
+
+
+async def test_wait_verdict_rejects_missing_artifact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A settled handle whose artifact is gone raises the typed error."""
+    supervisor, _registry, _worktree = _supervisor(tmp_path)
+    execution_id, artifact_id = await _stored(supervisor, monkeypatch, verdict_to_json(_verdict()))
+    next(supervisor.store.root.rglob(f"{artifact_id}.json")).unlink()
+
+    with pytest.raises(VerdictArtifactReadError, match="Failed to read"):
+        await supervisor.wait_verdict(execution_id, "handle", 5)
+
+
+@pytest.mark.parametrize("payload", [{}, {"schema": None, "runners": [], "failures": []}])
+async def test_wait_verdict_rejects_invalid_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: dict
+) -> None:
+    """A readable artifact that is not a verdict raises the typed error."""
+    supervisor, _registry, _worktree = _supervisor(tmp_path)
+    execution_id, _artifact_id = await _stored(supervisor, monkeypatch, payload)
+
+    with pytest.raises(VerdictArtifactReadError, match="invalid payload"):
+        await supervisor.wait_verdict(execution_id, "handle", 5)
+
+
+async def test_evidence_max_read_limit_preserved(tmp_path: Path) -> None:
+    """MAX_READ_LIMIT stays 16384 and the agent-facing reader still rejects more."""
     store = ExecutionEvidenceStore(tmp_path / "evidence")
     execution_id = str(uuid.uuid4())
+    ref = await store.put_artifact(execution_id, background_module._VerdictArtifact(payload={}))
 
-    # Store a small artifact first
-    class _SmallPayload(BaseModel):
-        data: str
-
-    ref = await store.put_artifact(execution_id, _SmallPayload(data="test"))
-
-    # Should raise with limit above MAX_READ_LIMIT
-    with pytest.raises(ValueError, match="limit must be an int in 1"):
-        await store.read_artifact(execution_id, ref.artifact_id, offset=0, limit=MAX_READ_LIMIT + 1)
+    assert MAX_READ_LIMIT == 16384
+    with pytest.raises(ValueError, match="limit must be"):
+        await store.read_artifact(execution_id, ref.artifact_id, limit=MAX_READ_LIMIT + 1)
