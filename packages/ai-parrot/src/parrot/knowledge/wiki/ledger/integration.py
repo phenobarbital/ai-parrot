@@ -446,7 +446,7 @@ class LedgerIntegrator:
         try:
             # From the primary checkout: a feature worktree may carry the push guard.
             if await dispatch(await self._primary_root(), self.branch):
-                self.logger.warning("Jira publication is pending; retry with parrot.sdd.jira_auto dispatch")
+                self.logger.warning("Jira publication is pending; retry with `parrot sdd jira dispatch`")
         except Exception as exc:  # noqa: BLE001 — the ledger is delivered; intents stay recoverable
             self.logger.warning("Jira dispatch failed, intents stay pending: %s", type(exc).__name__)
 
