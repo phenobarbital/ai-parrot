@@ -41,7 +41,7 @@ When `wait_verdict` raises `RuntimeError`, `SddCoderEngine._task_tier_gate` (`pa
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:549383f600bd3b0b90a435bc1ff7827c6d1ba859ac95b5e11cde6d91aad0366c evaluation_digest=sha256:1894b6e4c33d894e0ea6cc4b0853673186751607cb83acca3331dd0978814a4e rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a53e8cc5c0bc9a6f33b1cded6692538009e58c270ac39ede38548139cd65ce54 evaluation_digest=sha256:a31c0f262c7d2f343ab7e49d95cc8adc42afb0265236715f8b0e70844b67069a rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -172,8 +172,6 @@ tests:
 - packages/ai-parrot/tests/flows/dev_loop/sdd_coder/test_engine_validation_gate.py
 markers: none
 
----
-
 ## 5. Acceptance Criteria
 
 - [ ] `ValidationSupervisor.wait_verdict` reads all pages of a persisted verdict artifact up to `MAX_VERDICT_ARTIFACT_BYTES` (1 MiB) and verifies consistent `sha256`, `size_bytes`, and strictly advancing `next_offset` across every page.
@@ -274,7 +272,7 @@ None (stdlib + existing workspace modules only).
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:549383f600bd3b0b90a435bc1ff7827c6d1ba859ac95b5e11cde6d91aad0366c evaluation_digest=sha256:1894b6e4c33d894e0ea6cc4b0853673186751607cb83acca3331dd0978814a4e rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:a53e8cc5c0bc9a6f33b1cded6692538009e58c270ac39ede38548139cd65ce54 evaluation_digest=sha256:a31c0f262c7d2f343ab7e49d95cc8adc42afb0265236715f8b0e70844b67069a rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -328,10 +326,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/fixgroup-5c4a2828388c.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:1894b6e4c33d894e0ea6cc4b0853673186751607cb83acca3331dd0978814a4e",
+  "evaluation_digest": "sha256:a31c0f262c7d2f343ab7e49d95cc8adc42afb0265236715f8b0e70844b67069a",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:549383f600bd3b0b90a435bc1ff7827c6d1ba859ac95b5e11cde6d91aad0366c",
+  "input_digest": "sha256:a53e8cc5c0bc9a6f33b1cded6692538009e58c270ac39ede38548139cd65ce54",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
