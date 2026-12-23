@@ -37,7 +37,7 @@ The worker spends Sonnet tokens reading verbose logs and drafting routine text. 
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:083ec7a8ab351fde0f98605ec1789f2c3474dc981420deff9f826f3c0d662ab9 evaluation_digest=sha256:d470f51199ac99f5f3852fe7332f75dc3a17ce6af5c2c70d9f97c11f40c8f5ea rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:992d2db9262ef81a754255f793ce7dc4b94681553da98a6e5a532cebef70dc0b evaluation_digest=sha256:8ca03743994ac06f873db26e121559a0e75a5a44afb79dc5d105328d09bc81c9 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -75,8 +75,8 @@ Two new tools below. Add `utility_candidates` (action, self count, fallback coun
 
 | Module | Rung | Reuses (evidence) | Serves | New code | Est. LOC |
 |---|---|---|---|---|---|
-| M1 candidates | R7 | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py:84`, §6 gap `UtilityCandidate` (rg UtilityCandidate) | AC1–2 | typed events, tool, replay, worker instructions | 110 |
-| M2 condensation | R7 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:238`, §6 gap `coder_condense_validation` (rg coder_condense_validation) | AC3–6 | bounded operation, reporting and worker rules | 155 |
+| M1 candidates | R7 | `packages/ai-parrot/src/parrot/knowledge/wiki/ledger/coder_feedback.py:84`. Nothing covers it: Does NOT Exist `UtilityCandidate` (query: `rg UtilityCandidate packages/ai-parrot/src/parrot/flows/dev_loop packages/ai-parrot/src/parrot/knowledge/wiki/ledger` → 0 matches) | AC1–2 | typed events, tool, replay, worker instructions | 110 |
+| M2 condensation | R7 | `packages/ai-parrot/src/parrot/flows/dev_loop/sdd_coder/toolkit.py:238`. Nothing covers it: Does NOT Exist `coder_condense_validation` (query: `rg coder_condense_validation packages/ai-parrot/src/parrot/flows/dev_loop packages/ai-parrot/src/parrot/knowledge/wiki/ledger` → 0 matches) | AC3–6 | bounded operation, reporting and worker rules | 155 |
 
 Totals: 2 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single change 0 · new 2 · deferred 2 · est. new LOC 265
 
@@ -261,7 +261,7 @@ No exclusive resources.
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:083ec7a8ab351fde0f98605ec1789f2c3474dc981420deff9f826f3c0d662ab9 evaluation_digest=sha256:d470f51199ac99f5f3852fe7332f75dc3a17ce6af5c2c70d9f97c11f40c8f5ea rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:992d2db9262ef81a754255f793ce7dc4b94681553da98a6e5a532cebef70dc0b evaluation_digest=sha256:8ca03743994ac06f873db26e121559a0e75a5a44afb79dc5d105328d09bc81c9 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -317,10 +317,10 @@ Coverage:
       "path": "/home/jesuslara/proyectos/ai-parrot/sdd/specs/sdd-coder-utility-seat.spec.md"
     }
   ],
-  "evaluation_digest": "sha256:d470f51199ac99f5f3852fe7332f75dc3a17ce6af5c2c70d9f97c11f40c8f5ea",
+  "evaluation_digest": "sha256:8ca03743994ac06f873db26e121559a0e75a5a44afb79dc5d105328d09bc81c9",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:083ec7a8ab351fde0f98605ec1789f2c3474dc981420deff9f826f3c0d662ab9",
+  "input_digest": "sha256:992d2db9262ef81a754255f793ce7dc4b94681553da98a6e5a532cebef70dc0b",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
