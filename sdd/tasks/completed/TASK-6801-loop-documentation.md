@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1083 — Loop question — a group of questions that repeats inside a form
 **Spec**: `sdd/specs/nav-11019-loop-question.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: TASK-6790, TASK-6795, TASK-6796, TASK-6797, TASK-6799
@@ -154,4 +154,8 @@ Also: `parrot sdd techwiki check --spec sdd/specs/nav-11019-loop-question.spec.m
 
 ## Completion Note
 
-*(Agent fills this in when done)*
+Created `wiki/outputs/formdesigner-loop-question.md` from the template, describing the merged code.
+
+- The page's YAML, answers and 422 body were executed against the code, and the 2.7 count statement too.
+- `parrot sdd techwiki check`: `Docs: required — ok`. `test_audit_trail_docs.py` passed; the audit-trail page from TASK-6793 still matches.
+- "Every new test was seen failing" does not apply: documentation only.
