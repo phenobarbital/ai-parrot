@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1082 - Agent-scoped QuerySource catalog associations
 **Spec**: `sdd/specs/agenttalk-catalog-query-slugs.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S
 **Depends-on**: none
@@ -111,4 +111,15 @@ Separate the agent-write, source-read and destination-specific source-attach rul
 
 ## Completion Note
 
-Record the changed files, validation outcome and any deviations when completing this task.
+
+- Task: TASK-6756
+- Feature: agenttalk-catalog-query-slugs
+- Implementation SHA: 2e96bc2aa9a1ede0f4976abb3f8837b241725ca4
+- Closed at (UTC): 2026-12-23T00:55:33+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-luna · Backend: codex · Model: gpt-5.6-luna · Attempts: 1 · Duration: 119s · Tokens: n/a |

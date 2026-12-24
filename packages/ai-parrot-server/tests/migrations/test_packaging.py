@@ -159,8 +159,8 @@ def test_all_migration_files_load() -> None:
             assert sql_checksum == m.checksum, f"SQL checksum mismatch for {m.migration_set}/{m.filename}"
             assert check_checksum == m.check_checksum, f"Check checksum mismatch for {m.migration_set}/{m.filename}"
 
-    # 6 bots + 7 server = 13 total
-    assert total_migrations == 13, f"Expected 13 migrations, got {total_migrations}"
+    # 6 bots + 8 server = 14 total
+    assert total_migrations == 14, f"Expected 14 migrations, got {total_migrations}"
 
 
 def test_server_sets_have_correct_packages() -> None:

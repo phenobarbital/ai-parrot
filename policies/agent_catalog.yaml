@@ -1,0 +1,20 @@
+version: "1.0"
+policies:
+  - name: verizon_agent_catalog_write
+    effect: allow
+    resources: ["agent:verizon_analyst"]
+    actions: ["agent:catalog:write"]
+    subjects:
+      groups: [verizon_catalog_editors]
+  - name: verizon_agent_catalog_read
+    effect: allow
+    resources: ["source:query_slug:public:verizon_visits_analysis_html"]
+    actions: ["source:read"]
+    subjects:
+      groups: [verizon_catalog_readers, verizon_catalog_editors]
+  - name: verizon_agent_catalog_attach
+    effect: allow
+    resources: ["source:query_slug:public:verizon_visits_analysis_html:to:verizon:verizon_analyst"]
+    actions: ["source:catalog:attach"]
+    subjects:
+      groups: [verizon_catalog_editors]
