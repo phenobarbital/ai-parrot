@@ -40,14 +40,14 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [],
       "parallel": false,
       "parallelism_notes": "Exclusive access to both package manifests, uv.lock and dependency resolution. Schedule first. A compatible published QuerySource release is an external prerequisite.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6809-cdp-playwright-release.md"
     },
@@ -58,14 +58,14 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "DriverConfig is independent of the Playwright dataclass. Only this task changes toolkit_models.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6810-cdp-driver-config.md"
     },
@@ -76,14 +76,14 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "Only the Playwright dataclass changes. It has no import dependency on DriverConfig or the live browser.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6811-cdp-playwright-config.md"
     },
@@ -94,7 +94,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -105,7 +105,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6809 supplies Playwright 1.60.0 and compatible lock. TASK-6810 supplies DriverConfig.connection_mode and merge protection. TASK-6811 supplies PlaywrightConfig.connection_mode validation.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6812-cdp-external-lifecycle.md"
     },
@@ -116,7 +116,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -125,7 +125,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6812 supplies external lifecycle in playwright_driver.py and test_browsing_cdp.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6813-cdp-tab-identity.md"
     },
@@ -136,7 +136,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -145,7 +145,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6813 supplies InspectionConfig, ConsoleEntry, NetworkEntry, FrameEntry, CapturePage and shared unit tests.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6814-cdp-capture-journal.md"
     },
@@ -156,14 +156,14 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
       "parallel": true,
       "parallelism_notes": "The optional driver guard is inert on the base. This task owns only _dispatch_step and the private violation signal in executor.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6815-cdp-dispatch-guard.md"
     },
@@ -174,7 +174,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "S",
       "depends_on": [
@@ -183,7 +183,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6815 supplies private violation signal and earlier executor.py edit.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6816-cdp-extraction-guard.md"
     },
@@ -194,7 +194,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -205,7 +205,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6812 supplies WebScrapingToolkit configuration and earlier scraping/toolkit.py edits. TASK-6813 supplies enumerate_tabs, bind_tab, InspectionConfig and TabInfo. TASK-6814 supplies CaptureJournal and test_browsing_cdp.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6817-cdp-session-tools.md"
     },
@@ -216,7 +216,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -227,7 +227,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6813 supplies earlier browsing/models.py edits and live Page binding. TASK-6816 supplies execute_plan_steps guard propagation and final extraction check. TASK-6817 supplies selection guard, browsing/toolkit.py and shared unit file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6818-cdp-catalog-pinning.md"
     },
@@ -238,7 +238,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -249,7 +249,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6814 supplies CaptureJournal frame lifetimes, snapshots and weak response references. TASK-6817 supplies capture validation and instance discovery. TASK-6818 supplies guarded browsing/toolkit.py and shared unit tests.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6819-cdp-evidence-tools.md"
     },
@@ -260,7 +260,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -270,7 +270,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6817 supplies unlocked cleanup and selection lifetime. TASK-6819 supplies diagnostics.py, capture views, discovery and shared unit file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6820-cdp-routes-metrics.md"
     },
@@ -281,7 +281,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -291,7 +291,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6819 supplies export_har, get_response_json and list_websocket_frames. TASK-6820 supplies complete tools, route cleanup and test_browsing_cdp.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6821-cdp-stdio-proof.md"
     },
@@ -302,7 +302,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -317,7 +317,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6812 supplies external attach lifecycle and no_defaults contract. TASK-6813 supplies enumerate_tabs, bind_tab and InspectionConfig. TASK-6814 supplies CaptureJournal retention semantics. TASK-6817 supplies nine inspection tools. TASK-6818 supplies catalog capture_id inputs. TASK-6819 supplies HAR, body and frame methods. TASK-6820 supplies interception and metrics tools.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-26T19:57:36+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6822-cdp-operator-guide.md"
     }
