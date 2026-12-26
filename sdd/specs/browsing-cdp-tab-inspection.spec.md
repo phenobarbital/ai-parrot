@@ -17,7 +17,7 @@ docs:
 **Feature ID**: FEAT-1087
 **Date**: 2026-12-26
 **Author**: Jesus Lara
-**Status**: draft
+**Status**: approved
 **Target version**: next minor
 
 ## 1. Motivation & Business Requirements
@@ -44,6 +44,8 @@ already shares a browser session. Its Playwright launch path cannot adopt this t
   WebSocket frames, reversible request interception and page performance metrics.
 - G6 — Prove the complete workflow through local MCP stdio and a real isolated Chromium fixture.
   Ship configuration examples and an operator troubleshooting guide.
+- G7 — Coordinate the Playwright 1.60.0 upgrade with QuerySource and preserve the external
+  context's existing settings using `connect_over_cdp(no_defaults=True)`.
 
 ### Non-Goals (explicitly out of scope)
 
@@ -54,7 +56,7 @@ phases are an implementation order. Both are required for acceptance.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:59d5c005e84edf4d3118f5081de491532e1419f2b4fcf4253a0554d06e2777dc evaluation_digest=sha256:7b7806d32dd41c8280a8678876fab082b101c73edf6dd98754388d5b25829c06 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0bb9380f316a23d84cd1d61ecd0c0913c14174bc58013939eff895ff9ecb7f7f evaluation_digest=sha256:2e3a9704d2a17da9ac655b9e01bc688649b71ff47b26e9ac65726f1b85d9a098 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -89,7 +91,8 @@ mode. Ignore launch-only `headless`. Accept only a literal loopback HTTP endpoin
 1–65535 and optional trailing slash. Reject credentials, paths, query, fragments, redirects and
 non-loopback debugger addresses. Resolve `/json/version` with bounded async aiohttp, validate the
 returned browser websocket against the configured loopback address and port, then connect to that
-validated websocket. No client-supplied endpoint or fallback to launch. Keep the existing Obscura
+validated websocket with `no_defaults=True`. This option is mandatory for external Chrome.
+No client-supplied endpoint or fallback to launch. Keep the existing Obscura
 endpoint behavior unchanged. See section 7 for Playwright constraints.
 
 ### Component Diagram
@@ -240,8 +243,9 @@ Paths below use the verified files in section 6. Private implementation helpers 
 | M5: Diagnostics | R7 | Page.route and CDP session. Does NOT Exist `TabDiagnostics` (query: `rg 'class TabDiagnostics' packages/ai-parrot-tools`) | G5, AC7–9 | six tools and scoped effects | ~290 |
 | M6: Integration proof | R7 | pytest, local stdio server. Does NOT Exist `test_cdp_tab_isolation` (query: `rg 'def test_cdp_tab_isolation' packages/ai-parrot-tools`) | G6, AC10 | test-only browser and MCP fixture | ~0 |
 | M7: Operator guide | R2 | browsing template — verified: `packages/ai-parrot/src/parrot/mcp/_toolkit_templates/browsing.yaml:7` | G6, AC11 | examples in existing docs | ~0 |
+| M8: Coordinated upgrade | R5 | Playwright `chromium.connect_over_cdp` — `packages/ai-parrot/pyproject.toml:471` and `packages/ai-parrot-tools/pyproject.toml:74` | G7, AC12 | version constraints and generated lock | ~0 |
 
-Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single change 0 · new 6 · deferred 0 · est. new LOC 1065
+Totals: 8 modules — reuse 1 · stdlib/platform 0 · dependency 1 · single change 0 · new 6 · deferred 0 · est. new LOC 1065
 
 #### Delegation-eligible modules
 
@@ -254,12 +258,13 @@ Totals: 7 modules — reuse 1 · stdlib/platform 0 · dependency 0 · single cha
 | M5 | no | Six names, explicit permission model | Sensitive data and temporary interception |
 | M6 | yes | Fixed scenarios, fixture and teardown below | — |
 | M7 | yes | Update existing wiki and YAML examples only | — |
+| M8 | no | Resolve the real QuerySource release and verify the workspace lock | Cross-project release dependency |
 
 ### Module 1: Attach to externally owned Chrome
 
 - **Path**: `packages/ai-parrot-tools/src/parrot_tools/scraping/toolkit_models.py`, `packages/ai-parrot-tools/src/parrot_tools/scraping/driver_context.py`, `packages/ai-parrot-tools/src/parrot_tools/scraping/drivers/playwright_config.py`,
   `packages/ai-parrot-tools/src/parrot_tools/scraping/drivers/playwright_driver.py` and `packages/ai-parrot-tools/src/parrot_tools/scraping/toolkit.py`.
-**Depends on** — existing Playwright setup. Preserve engine values. Append
+**Depends on** — M8 for Playwright 1.60.0. Preserve engine values. Append
 `connection_mode: Literal["launch","attach"] = "launch"` to DriverConfig and PlaywrightConfig.
 Forward endpoint only on trusted attach. Reject per-call injection of attachment mode into
 DriverConfig.merge from scrape. Do not change the driver factory's launch defaults.
@@ -272,7 +277,7 @@ async def get_driver(self) -> AbstractDriver:
     """Forward validated mode to Playwright, skipping binary resolution for external Chrome."""
 # verified: packages/ai-parrot-tools/src/parrot_tools/scraping/drivers/playwright_driver.py:81
 async def start(self) -> None:
-    """Validate endpoint, connect within default_timeout and unwind partial resources on failure."""
+    """Validate endpoint, attach with no_defaults=True within default_timeout and unwind on failure."""
 # verified: packages/ai-parrot-tools/src/parrot_tools/scraping/drivers/playwright_driver.py:159
 async def quit(self) -> None:
     """Idempotently disconnect on attach without closing external contexts, tabs or process."""
@@ -452,6 +457,20 @@ async def test_cdp_diagnostics(tmp_path: Path) -> None:
 Document the section 2 keys in commented examples. Keep launch enabled in shipped defaults.
 No public Python additions.
 
+### Module 8: Coordinate the Playwright and QuerySource upgrade
+
+- **Path**: `packages/ai-parrot/pyproject.toml`, `packages/ai-parrot-tools/pyproject.toml`, `uv.lock`.
+- **Depends on** — a published QuerySource release whose metadata permits Playwright 1.60.0.
+  Schedule first, with exclusive lockfile ownership. Do not assign an unverified QuerySource
+  release number or change its repository from this feature.
+
+**Interface Skeleton** — dependency declarations only. Pin `ai-parrot[agents]` to
+`playwright==1.60.0` (verified: `packages/ai-parrot/pyproject.toml:471`). Raise the
+`ai-parrot-tools[scraping]` lower bound to `playwright>=1.60.0` (verified:
+`packages/ai-parrot-tools/pyproject.toml:74`). Resolve QuerySource from the configured index
+within the existing constraints. Regenerate `uv.lock` with uv and verify the selected pair.
+No Python compatibility shim or new dependency.
+
 
 ## 4. Test Specification
 
@@ -460,7 +479,7 @@ No public Python additions.
 | Test | Module | Description |
 |---|---|---|
 | `test_attach_validation` | M1 | Reject malformed URL, redirect, remote websocket, incompatible profile/video/backend and override injection before effects. |
-| `test_attach_cleanup` | M1 | Timeout, partial startup, cancellation, empty contexts, ownership and double quit. Assert no launch or implicit page. Exercise both version branches. |
+| `test_attach_cleanup` | M1 | Timeout, partial startup, cancellation, empty contexts, ownership and double quit. Assert no launch or implicit page. Require no_defaults=True on attach and reject an unsupported client without retry. |
 | `test_tab_identity` | M2 | Duplicate URL/title, filters, context isolation, reordered pages, popup, navigation, close during title retrieval, unknown and expired IDs. |
 | `test_event_versions` | M3 | Logs, page errors, redirection, duplicate URLs, abort, orphan events, pending→finished after cursor and concurrent completion. |
 | `test_capture_bounds` | M3 | Invalid cursor, mismatched filters, zero/maximum limits, eviction gaps, TTL, byte overflow, oversized entries and late callbacks. |
@@ -479,6 +498,7 @@ No public Python additions.
 | Concurrent ownership | Independent observer verifies Chrome and tab A survive B's closure, process EOF, explicit disconnect and reconnection. A second MCP process has distinct IDs and cannot use the first process's cursors. |
 | Diagnostics | Use a local aiohttp fixture with redirect, JSON, abort, 401/404/500, echo socket and counters. Check that interception changes only the approved request and normal delivery resumes. |
 | Compatibility | Run existing registry, Playwright, screencast, catalog and web-task tests. Keep Obscura-specific connect and quit tests. No fixture may use the operator's Chrome. |
+| Coordinated upgrade | Verify real QuerySource metadata and Playwright 1.60.0 in the lock, run a QuerySource browser smoke test and compare the fixture's media preferences and focus before and after attachment from an independent observer. |
 
 ### Validation Contract
 
@@ -531,13 +551,16 @@ prerequisites leave the gate pending. No live model or exploratory scenario is r
 - [ ] AC9 — Confirmed interception affects only the approved path and tab and is removed on every
   terminal path. Other handlers remain. Unapproved and disabled calls have zero effects.
 - [ ] AC10 — Unit, integration, regression and all three deterministic scenarios pass on the
-  supported baseline. No dependency override or unplanned public API, package or file is added.
+  Playwright 1.60.0 baseline. No dependency override or unplanned public API, package or file is added.
 - [ ] AC11 — Shipped launch configuration stays compatible. The documentation in section 10
   passes `parrot sdd techwiki check` and explains the Playwright compatibility decision.
+- [ ] AC12 — A published QuerySource release and Playwright 1.60.0 resolve together without a
+  Playwright override or synthetic metadata. `uv lock --check` passes. External attachment uses
+  `no_defaults=True` and preserves the observed context settings. No retry drops this flag.
 
 ## 6. Codebase Contract
 
-Verified against `c9ace6715c4ed702d666671b9f1b3fe40077e319` (dev, after ID reservation).
+Verified against `486a0c11f855fdccb2ff82aff536eaa398a41342` (dev, revision 0.2).
 
 ### Verified Imports
 
@@ -627,10 +650,13 @@ It cannot start native recording retroactively. The registry wrapper at
 
 ### Edit Sites (Blueprint Anchors)
 
-Verified against `c9ace6715c4ed702d666671b9f1b3fe40077e319`. M3 creates the journal and M5 extends it in the same feature.
+Verified against `486a0c11f855fdccb2ff82aff536eaa398a41342`. M3 creates the journal and M5 extends it in the same feature.
 
 | File | Action | Verbatim anchor line | Verified at | Occurrences |
 |---|---|---|---|---|
+| `packages/ai-parrot/pyproject.toml` | MODIFY | `    "playwright==1.52.0",` | `packages/ai-parrot/pyproject.toml:471` | 1 |
+| `packages/ai-parrot-tools/pyproject.toml` | MODIFY | `scraping = ["selenium>=4.35", "undetected-chromedriver>=3.5", "webdriver-manager>=4.0", "playwright>=1.52", "rapidfuzz>=3.0"]` | `packages/ai-parrot-tools/pyproject.toml:74` | 1 |
+| `uv.lock` | MODIFY | `version = "1.52.0"` | `uv.lock:10578` | 1 |
 | `packages/ai-parrot-tools/src/parrot_tools/browsing/toolkit.py` | MODIFY | `class WebBrowsingToolkit(WebScrapingToolkit):` | `packages/ai-parrot-tools/src/parrot_tools/browsing/toolkit.py:64` | 1 |
 | `packages/ai-parrot-tools/src/parrot_tools/browsing/models.py` | MODIFY | `class WebTaskRequest(BaseModel):` | `packages/ai-parrot-tools/src/parrot_tools/browsing/models.py:315` | 1 |
 | `packages/ai-parrot-tools/src/parrot_tools/scraping/drivers/playwright_driver.py` | MODIFY | `class PlaywrightDriver(AbstractDriver):` | `packages/ai-parrot-tools/src/parrot_tools/scraping/drivers/playwright_driver.py:47` | 1 |
@@ -662,10 +688,10 @@ invalidation, then schedule bounded cleanup. Never submit callbacks into an unbo
 
 ### Known Risks / Gotchas
 
-- On the 1.52 baseline the default context may receive Playwright overrides during connection.
-  Require a dedicated debug profile, expose `context_defaults_preserved=false` and a warning
-  for this path. No promise of zero browser-level changes. Never reconfigure downloads, focus,
-  media or viewport explicitly. The E2E suite must verify process and tab survival independently.
+- Require a dedicated debugging profile and Playwright 1.60.0 or newer for attachment.
+  Return `unsupported_mode` with the required version if the client lacks `no_defaults`.
+  Never reconfigure downloads, focus, media or viewport explicitly. Verify process and tab
+  survival independently. The launch and Obscura paths keep their existing connection options.
 - URLs and arbitrary free text can carry secrets. Remove sensitive assignments and entire header
   lines before applying OutputScrubber. Scrubbing cannot guarantee recognition of unlabeled
   secrets. Keep advanced capture opt-in, bound data and avoid raw exception logging.
@@ -687,38 +713,36 @@ invalidation, then schedule bounded cleanup. Never submit callbacks into an unbo
 
 | Package | Version | Reason |
 |---|---|---|
-| `playwright` | 1.52.0 baseline | `packages/ai-parrot/pyproject.toml:471` pins agents, `packages/ai-parrot-tools/pyproject.toml:74` allows >=1.52. Lock at `uv.lock:10577`. |
-| `querysource` | 5.3.0 locked | Existing dependency, `packages/ai-parrot/pyproject.toml:239` and `uv.lock:12550`. Controls upgrade feasibility. |
+| `playwright` | 1.60.0 workspace, >=1.60.0 standalone scraping | M8 changes the agents pin at `packages/ai-parrot/pyproject.toml:471`, scraping floor at `packages/ai-parrot-tools/pyproject.toml:74` and lock at `uv.lock:10578`. |
+| `querysource` | Published release compatible with Playwright 1.60.0 | Resolve within `>=5.3.0` at `packages/ai-parrot/pyproject.toml:239`, `packages/ai-parrot/pyproject.toml:728` and `packages/ai-parrot-tools/pyproject.toml:78`. The current lock at `uv.lock:12550` selects incompatible 5.3.0. |
 | `aiohttp` | 3.14.5 locked | Discovery and local fixture, `uv.lock:2751` and `packages/ai-parrot-tools/src/parrot_tools/scraping/page_snapshot.py:26`. |
 | `pydantic` | >=2.12.5,<3 | Existing model validation at `packages/ai-parrot/pyproject.toml:54`. |
 
 ### Playwright upgrade decision
 
-**No version increase is necessary for the requested tool contracts.** Keep the current lock for
-FEAT-1087 and require a dedicated debugging profile. Prefer 1.60.0 as the first upgrade candidate
-for `connect_over_cdp(no_defaults=True)`. Detect support from the installed public signature before
-connecting, pass the option when available and expose the effective mode in status. Never retry
-a failed connection with weaker options. See [Playwright 1.60 release notes](https://playwright.dev/python/docs/release-notes#version-160)
+**Playwright 1.60.0 is the approved workspace target.** QuerySource will adopt the same version
+in its own release. Always pass `no_defaults=True` to `connect_over_cdp` for external Chrome.
+Report the installed version in status. Never retry a failed connection with weaker options.
+See [Playwright 1.60 release notes](https://playwright.dev/python/docs/release-notes#version-160)
 and [the connection contract](https://playwright.dev/python/docs/api/class-browsertype#browser-type-connect-over-cdp).
 
 **Resolution evidence, 2026-12-26.** In an isolated workspace copy, uv 0.13.7 on Linux with
 CPython 3.13.14 tested core `playwright==1.60.0` and tools `playwright>=1.60` via `uv lock --dry-run`.
 Real metadata failed because `ai-parrot[all]` also requires `querysource>=5.3.0` and the available
-QuerySource pins `playwright==1.52.0`. Installed 5.3.0 metadata confirms the exact pin. A second
-simulation changed only that one QuerySource requirement in temporary dependency metadata to
-`playwright>=1.52,<2`. It resolved 861 packages and proposed only the Playwright 1.52.0 → 1.60.0
-version change. This proves conditional resolver feasibility. It does not certify runtime compatibility
-or indicate that such a release exists. No permanent override, manifest or lock change is authorized
-by this spec.
+QuerySource pins `playwright==1.52.0`. Refreshing QuerySource with `--upgrade-package querysource`
+confirmed the conflict. Simulating the agreed `playwright==1.60.0` pin in an isolated copy of
+QuerySource 5.3.0 metadata resolved 861 packages. Only Playwright changed version in that
+simulation. The real upgrade must also select the new QuerySource release. Simulated metadata
+cannot satisfy AC12 or establish runtime compatibility.
 
 **Upgrade checklist for a coordinated release.**
 
-1. QuerySource must publish a tested compatible dependency range. Verify its Playwright service
-   against both ends of the supported range, including the removed `expose_binding(handle=...)`
-   option. Do not edit the sibling repository from this worktree.
-2. Select that real release, align the agents pin and scraping floor if requiring 1.60 features,
-   regenerate `uv.lock` without metadata patches and verify the full workspace across supported
-   Python 3.11–3.13. Check the standalone scraping extra and the aggregate installation.
+1. Verify the published QuerySource metadata accepts 1.60.0. Check its browser service for
+   use of the removed `expose_binding(handle=...)` option. If the release is unavailable,
+   keep M8 pending and leave both manifests and the lock consistent.
+2. Apply the M8 declarations together. Run `uv lock --upgrade-package querysource --upgrade-package playwright`
+   and `uv lock --check`. Review the diff for unrelated churn. Test standalone scraping and
+   aggregate installation on Python 3.11–3.13 in isolated environments. Never repoint the shared venv.
 3. Refresh matching [Playwright Chromium binaries](https://playwright.dev/python/docs/browsers)
    in clean CI images. Run section 4, QuerySource integration, recording, Obscura and an installed
    Chrome smoke test. Verify `no_defaults=True` leaves context defaults alone. Roll back the
@@ -752,7 +776,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:59d5c005e84edf4d3118f5081de491532e1419f2b4fcf4253a0554d06e2777dc evaluation_digest=sha256:7b7806d32dd41c8280a8678876fab082b101c73edf6dd98754388d5b25829c06 rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:0bb9380f316a23d84cd1d61ecd0c0913c14174bc58013939eff895ff9ecb7f7f evaluation_digest=sha256:2e3a9704d2a17da9ac655b9e01bc688649b71ff47b26e9ac65726f1b85d9a098 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -801,10 +825,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:7b7806d32dd41c8280a8678876fab082b101c73edf6dd98754388d5b25829c06",
+  "evaluation_digest": "sha256:2e3a9704d2a17da9ac655b9e01bc688649b71ff47b26e9ac65726f1b85d9a098",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:59d5c005e84edf4d3118f5081de491532e1419f2b4fcf4253a0554d06e2777dc",
+  "input_digest": "sha256:0bb9380f316a23d84cd1d61ecd0c0913c14174bc58013939eff895ff9ecb7f7f",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
@@ -830,21 +854,22 @@ Coverage:
 ## 8. Open Questions
 
 - [x] Which scope belongs here? Both delivery phases, including all six advanced tools.
-- [x] Is Playwright 1.60 required? The pinned 1.52 path supports the feature with the disclosed
-  dedicated-profile constraint. The workspace upgrade is blocked by QuerySource as detailed above.
+- [x] Which Playwright version should ship? The user approved 1.60.0 and confirmed QuerySource
+  will adopt it. M8 verifies publication before changing the workspace lock.
 - [x] May attach mode silently disable recording? Reject the combination with an actionable
   configuration error. Existing launch-mode video behavior remains unchanged.
 
 ## Worktree Strategy
 
 **Isolation**: per-spec. One feature worktree, with task sub-worktrees for independent work.
-Direct edges (dependent → prerequisite) are M2 → M1 (driver lifecycle), M3 → M2 (entry schemas),
+Direct edges (dependent → prerequisite) are M1 → M8 (required CDP option),
+M2 → M1 (driver lifecycle), M3 → M2 (entry schemas),
 M4 → M2 (tab binding), M4 → M3 (journal), M5 → M3 (frame storage), M5 → M4 (capture guard),
 M6 → M5 (complete tools) and M7 → M5 (documented inputs). M6 and M7 are independent.
 Serialize shared edits to the driver (M1/M2), scraping toolkit (M1/M4), models (M2/M4),
-browsing toolkit (M4/M5), capture file (M3/M5) and unit test file. No exclusive resources,
-dependency rebuilds, lock mutations or cross-feature prerequisites. Use isolated ephemeral
-ports and profiles per test.
+browsing toolkit (M4/M5), capture file (M3/M5) and unit test file. M8 owns both manifests
+and the generated lock exclusively (`parallel: false`). Its external prerequisite is the
+compatible QuerySource release. Use isolated ephemeral ports and profiles per test.
 
 ## 9. Design Research Cross-Check
 
@@ -872,3 +897,4 @@ proposal or completed intake artifact for an independent design review).
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-26 | Jesus Lara | Initial two-phase contract and Playwright resolution findings |
+| 0.2 | 2026-12-26 | Jesus Lara | Require Playwright 1.60.0 and coordinate the upgrade with QuerySource |
