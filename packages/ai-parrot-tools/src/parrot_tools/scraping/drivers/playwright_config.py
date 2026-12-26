@@ -1,10 +1,31 @@
 """Playwright browser configuration dataclass."""
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 _VALID_BROWSER_TYPES = frozenset({"chromium", "firefox", "webkit"})
 _VALID_ENGINES = frozenset({"playwright", "obscura"})
+_VALID_CONNECTION_MODES = frozenset({"launch", "attach"})
+# Settings that would launch, emulate or record; meaningless or harmful on an externally owned Chrome.
+_ATTACH_FORBIDDEN_FIELDS = (
+    "viewport",
+    "locale",
+    "timezone",
+    "geolocation",
+    "permissions",
+    "mobile",
+    "device_name",
+    "proxy",
+    "ignore_https_errors",
+    "extra_http_headers",
+    "http_credentials",
+    "record_video_dir",
+    "record_har_path",
+    "storage_state",
+    "user_data_dir",
+    "channel",
+    "executable_path",
+)
 
 
 @dataclass
@@ -60,7 +81,7 @@ class PlaywrightConfig:
             ``chromium.connect_over_cdp()`` instead of launching a
             browser, preserving all other driver methods unchanged.
         cdp_endpoint_url: Explicit CDP endpoint to connect to when
-            ``engine="obscura"``, e.g. ``"http://127.0.0.1:9222"``. When
+            ``engine="obscura"`` or ``connection_mode="attach"``, e.g. ``"http://127.0.0.1:9222"``. When
             unset, the endpoint is derived from ``obscura_port`` on
             ``127.0.0.1``.
         obscura_binary: Path to (or ``PATH``-resolvable name of) the
@@ -75,6 +96,12 @@ class PlaywrightConfig:
         obscura_allow_private_network: Obscura
             ``--allow-private-network`` flag, carried through for process
             supervision callers; unused by this driver directly.
+        connection_mode: ``"launch"`` (default) starts or connects as
+            described above; ``"attach"`` targets an externally owned
+            Chrome at ``cdp_endpoint_url``. Attach requires
+            ``engine="playwright"`` and ``browser_type="chromium"``, rejects
+            profile, binary, context, emulation and recording settings, and
+            ignores ``headless``.
     """
 
     browser_type: str = "chromium"
@@ -104,6 +131,7 @@ class PlaywrightConfig:
     obscura_port: int = 9222
     obscura_stealth: bool = False
     obscura_allow_private_network: bool = False
+    connection_mode: Literal["launch", "attach"] = "launch"
 
     def __post_init__(self) -> None:
         """Validate configuration after initialization."""
@@ -122,3 +150,28 @@ class PlaywrightConfig:
             # a defense-in-depth check for direct PlaywrightConfig
             # construction that bypasses both.
             raise ValueError("engine='obscura' requires browser_type='chromium' " f"(got {self.browser_type!r})")
+        if self.connection_mode not in _VALID_CONNECTION_MODES:
+            raise ValueError(
+                f"Invalid connection_mode '{self.connection_mode}'. "
+                f"Must be one of: {', '.join(sorted(_VALID_CONNECTION_MODES))}"
+            )
+        if self.connection_mode == "attach":
+            self._validate_attach()
+
+    def _validate_attach(self) -> None:
+        """Reject settings that conflict with attaching to an external Chrome.
+
+        Raises:
+            ValueError: If the engine or browser type is unsupported, the
+                endpoint is missing, or a launch or context setting is set.
+        """
+        if self.engine != "playwright":
+            raise ValueError(f"connection_mode='attach' requires engine='playwright' (got {self.engine!r})")
+        if self.browser_type != "chromium":
+            raise ValueError(f"connection_mode='attach' requires browser_type='chromium' (got {self.browser_type!r})")
+        if not self.cdp_endpoint_url:
+            raise ValueError("connection_mode='attach' requires cdp_endpoint_url")
+        conflicting = [name for name in _ATTACH_FORBIDDEN_FIELDS if getattr(self, name)]
+        if conflicting:
+            # Names only: several of these values carry credentials.
+            raise ValueError(f"connection_mode='attach' does not allow: {', '.join(conflicting)}; unset them")
