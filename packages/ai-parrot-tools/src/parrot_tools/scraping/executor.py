@@ -265,6 +265,10 @@ async def _wait_until(predicate: Any, timeout: int, poll: float = 0.25) -> None:
 # ═══════════════════════════════════════════════════════════════════════
 
 
+class _CaptureViolation(Exception):
+    """Stop catalog execution immediately when the pinned target is invalid."""
+
+
 async def _dispatch_step(
     driver: AbstractDriver,
     step: ScrapingStep,
@@ -290,7 +294,17 @@ async def _dispatch_step(
 
     Returns:
         ``True`` if the step succeeded.
+
+    Raises:
+        _CaptureViolation: When the driver's optional ``_capture_guard`` denies
+            this step or any step nested inside it.
     """
+    # Checked per dispatch, so loop/conditional/authenticate children are
+    # covered too: they all come back through this function.
+    guard = getattr(driver, "_capture_guard", None)
+    if guard is not None:
+        guard(step)
+
     action = step.action
     action_type = action.get_action_type()
 
@@ -358,16 +372,27 @@ async def _dispatch_step(
     elif action_type == "authenticate":
         # Recursive closure: forwards custom_steps (oauth/custom methods)
         # back through this same dispatcher, exactly like loop/conditional.
+        # exec_authenticate turns any Exception into ``False``, so a capture
+        # violation raised by a custom step is kept here and raised again.
+        violations: List[_CaptureViolation] = []
+
         async def _dispatch(d, s, u, t, _caller_se):
             # Ignore the callee-supplied accumulator on purpose: we forward the
             # enclosing ``step_extracted`` so nested extracts share one dict.
-            return await _dispatch_step(
-                d, s, u, t, step_extracted, credential_resolver=credential_resolver, channel=channel
-            )
+            try:
+                return await _dispatch_step(
+                    d, s, u, t, step_extracted, credential_resolver=credential_resolver, channel=channel
+                )
+            except _CaptureViolation as exc:
+                violations.append(exc)
+                raise
 
-        return await exec_authenticate(
+        success = await exec_authenticate(
             driver, action, _dispatch, credential_resolver=credential_resolver, timeout=timeout
         )
+        if violations:
+            raise violations[0]
+        return success
     elif action_type == "get_cookies":
         return await _action_get_cookies(driver, action, step, step_extracted)
     elif action_type == "set_cookies":
