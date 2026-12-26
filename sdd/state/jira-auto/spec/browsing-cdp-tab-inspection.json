@@ -1,0 +1,7 @@
+{
+  "identity": "browsing-cdp-tab-inspection",
+  "issue_type": "New Feature",
+  "namespace": "spec",
+  "project": "NAV",
+  "source": "sdd/specs/browsing-cdp-tab-inspection.spec.md"
+}
