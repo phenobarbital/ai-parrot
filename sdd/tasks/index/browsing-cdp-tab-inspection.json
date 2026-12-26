@@ -157,7 +157,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -165,8 +165,9 @@
       "parallelism_notes": "The optional driver guard is inert on the base. This task owns only _dispatch_step and the private violation signal in executor.py.",
       "assigned_to": null,
       "started_at": "2026-12-26T19:57:36+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6815-cdp-dispatch-guard.md"
+      "completed_at": "2026-12-26T20:07:53+00:00",
+      "file": "sdd/tasks/completed/TASK-6815-cdp-dispatch-guard.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6816",
