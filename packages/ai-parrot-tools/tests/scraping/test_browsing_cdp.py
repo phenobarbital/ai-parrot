@@ -1803,7 +1803,7 @@ def test_common_credential_names_are_redacted(text: str) -> None:
 
     assert "SYNTHETIC1" not in journal._sanitize_text(text, 4096)[0]
     keys = ("access_token", "id_token", "csrfToken", "accessToken", "user_password")
-    body = journal._sanitize_json({**{key: "SYNTHETIC1" for key in keys}, "note": [text], "name": "ok"}, 4096)
+    body = journal._sanitize_json({**dict.fromkeys(keys, "SYNTHETIC1"), "note": [text], "name": "ok"}, 4096)
     assert "SYNTHETIC1" not in json.dumps(body)
     assert body["name"] == "ok"
 
