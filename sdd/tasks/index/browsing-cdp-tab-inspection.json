@@ -120,7 +120,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -129,7 +129,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6812 supplies external lifecycle in playwright_driver.py and test_browsing_cdp.py.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-27T02:43:04+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6813-cdp-tab-identity.md"
     },
