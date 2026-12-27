@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +109,8 @@ class DriverConfig(BaseModel):
         obscura_stealth: Obscura stealth-mode flag.
         obscura_allow_private_network: Obscura
             ``--allow-private-network`` flag.
+        connection_mode: Whether to launch a browser or attach to an
+            externally owned Chrome instance.
     """
 
     driver_type: Literal["selenium", "playwright", "obscura"] = "playwright"
@@ -134,6 +136,28 @@ class DriverConfig(BaseModel):
     obscura_allow_private_network: bool = False
     record_video_dir: Optional[str] = None
     """Session recording directory; consumed only by the Playwright backend."""
+    connection_mode: Literal["launch", "attach"] = "launch"
+
+    @model_validator(mode="after")
+    def _validate_attach(self) -> DriverConfig:
+        """Validate trusted configuration for external Chrome attachment.
+
+        Returns:
+            The validated configuration.
+
+        Raises:
+            ValueError: If attach mode does not target Playwright Chrome or
+                lacks its trusted CDP endpoint.
+        """
+        if self.connection_mode != "attach":
+            return self
+        if self.driver_type != "playwright":
+            raise ValueError("connection_mode='attach' requires driver_type='playwright'")
+        if self.browser != "chrome":
+            raise ValueError("connection_mode='attach' requires browser='chrome'")
+        if not self.cdp_endpoint_url:
+            raise ValueError("connection_mode='attach' requires cdp_endpoint_url")
+        return self
 
     def merge(self, overrides: Optional[Dict[str, Any]] = None) -> DriverConfig:
         """Return a new DriverConfig with overrides applied.
@@ -149,6 +173,10 @@ class DriverConfig(BaseModel):
         """
         if not overrides:
             return self.model_copy()
+        if "connection_mode" in overrides:
+            raise ValueError("Scrape overrides may not change connection_mode")
+        if self.connection_mode == "attach" and "cdp_endpoint_url" in overrides:
+            raise ValueError("Scrape overrides may not change the attach cdp_endpoint_url")
         data = self.model_dump()
         data.update(overrides)
         return DriverConfig.model_validate(data)
