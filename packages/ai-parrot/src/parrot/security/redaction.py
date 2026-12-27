@@ -26,19 +26,21 @@ CREDENTIAL_NAME_PATTERN = (
     r"(?:password|passwd|pwd|token|secret|api[_-]?key|private[_-]?key|access[_-]?key|"
     r"authorization|cookie|credential|session[_-]?id|csrf|xsrf)"
 )
-#: Compound names such as ``access_token`` or ``csrfToken``. Anchored at the end, and ``token`` needs a
-#: credential qualifier, so ``max_tokens`` or ``next_page_token`` stay readable.
+#: Compound names such as ``access_token`` or ``csrfToken``. Anchored at the end, and ``token`` and
+#: ``secret`` need a credential qualifier, so ``next_page_token`` or ``kubernetes_secret`` stay readable.
 _COMPOUND_KEY_RE = re.compile(
-    r"(?:^|[_-])(?:password|passwd|secret|api[_-]?key|private[_-]?key|secret[_-](?:access[_-])?key|"
-    r"(?:access|refresh|id|auth|api|bearer|session|csrf|xsrf)[_-]?token|csrf|xsrf)$"
+    r"(?:^|[_-])(?:passwords?|passwd|pwd|credentials|api[_-]?key|private[_-]?key|secret[_-](?:access[_-])?key|"
+    r"(?:client|app|jwt|webhook|signing|consumer|api)[_-]?secrets?|(?:session|set|auth)[_-]cookies?|session[_-]id|"
+    r"(?:access|refresh|id|auth|api|bearer|session|csrf|xsrf|bot|github|gitlab|client|jwt|oauth|slack)[_-]?token|"
+    r"csrf|xsrf)$"
 )
-_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 _ASSIGNMENT_RE = re.compile(
     r"(?i)(\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|"
     r"CREDENTIALS?|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|ACCESS[_-]?KEY|"
     r"REFRESH[_-]?TOKEN|COOKIE|AUTHORIZATION)[A-Z0-9_]*\b\s*[:=]\s*)"
-    r"(['\"]?)([^,'\"\s})\]]{4,})(['\"]?)"
+    r"(['\"]?)(?!\[REDACTED\])([^,'\"\s})\]]{4,})(['\"]?)"
 )
 
 _DICT_ITEM_RE = re.compile(
@@ -67,6 +69,11 @@ def looks_sensitive_key(key: Any) -> bool:
     return bool(_COMPOUND_KEY_RE.search(_CAMEL_BOUNDARY_RE.sub("_", name).lower()))
 
 
+def _is_secret_item(key: Any, value: Any) -> bool:
+    """A credential-named entry holds a secret unless it is a flag such as ``has_api_key: false``."""
+    return value is not None and not isinstance(value, bool) and looks_sensitive_key(key)
+
+
 def redact_text(text: str) -> str:
     """Redact common secret assignments and token-like values in text."""
     redacted = _DICT_ITEM_RE.sub(rf"\1\2{REDACTION_MARKER}\4", text)
@@ -86,7 +93,7 @@ def redact_secrets(value: Any) -> Any:
     if isinstance(value, dict):
         result: dict[Any, Any] = {}
         for key, item in value.items():
-            if looks_sensitive_key(key):
+            if _is_secret_item(key, item):
                 result[key] = REDACTION_MARKER
             else:
                 result[key] = redact_secrets(item)
@@ -230,7 +237,7 @@ class OutputScrubber:
             return {
                 k: (
                     self._emit_tag(_REASON_SECRET_KV, tool_name)
-                    if looks_sensitive_key(k)
+                    if _is_secret_item(k, v)
                     else self._scrub_value(v, tool_name)
                 )
                 for k, v in value.items()

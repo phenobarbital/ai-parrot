@@ -222,3 +222,16 @@ def test_compound_credential_keys_are_sensitive(key):
 @pytest.mark.parametrize("key", ["max_tokens", "input_tokens", "token_count", "next_page_token", "tokenizer"])
 def test_token_accounting_keys_stay_readable(key):
     assert not looks_sensitive_key(key)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["bot_token", "GITHUB_TOKEN", "jwt_token", "db_pwd", "session_cookie", "aws_credentials", "OpenAIApiKey"],
+)
+def test_more_compound_credential_keys_are_sensitive(key):
+    assert looks_sensitive_key(key)
+
+
+def test_flags_and_secret_objects_stay_readable(scrubber):
+    value = {"has_api_key": False, "require_csrf": True, "kubernetes_secret": "metadata"}
+    assert scrubber.scrub(value) == value

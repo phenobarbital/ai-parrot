@@ -7,6 +7,7 @@ import gc
 import json
 import signal
 import sys
+import time
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1905,3 +1906,50 @@ def test_largest_possible_entry_still_paginates() -> None:
 
     assert len(result.items) == 1 and result.has_more is False
     assert len(result.model_dump_json().encode("utf-8")) <= capture_module._MAX_PAGE_BYTES
+
+
+@pytest.mark.parametrize("unit", ["a-", "token", "-/", "password:", "x?"])
+def test_hostile_text_is_sanitized_quickly(unit: str) -> None:
+    """Page-controlled text must not make a pattern backtrack and stall the event loop."""
+    text = unit * (65536 // len(unit))
+    started = time.perf_counter()
+
+    sanitize_text(text, 65536)
+
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"authorization":"Bearer SYNTHETIC1"}',
+        '{"Authorization": "Basic SYNTHETIC1"}',
+        '{"token": "Bearer SYNTHETIC1"}',
+        '{"password": "my SYNTHETIC1 phrase"}',
+        '{"password": "a,SYNTHETIC1"}',
+        "Request failed, Authorization: Bearer SYNTHETIC1",
+        "retry callback?code=SYNTHETIC1 and ./cb?code=SYNTHETIC1",
+    ],
+)
+def test_quoted_credentials_are_redacted_whole(text: str) -> None:
+    """No part of a quoted or scheme-prefixed credential survives."""
+    assert "SYNTHETIC1" not in sanitize_text(text, 4096)[0]
+
+
+def test_json_keys_stay_distinct_and_accounting_stays_readable() -> None:
+    """Keys that sanitize alike keep both values, and token counts are not credentials."""
+    body = sanitize_json({"/a?x=1": 1, "/a?x=2": 2, "max_tokens": 5, "token_type": "x", "secretary": "y"}, 4096)
+
+    assert body == {"/a": 1, "/a#2": 2, "max_tokens": 5, "token_type": "x", "secretary": "y"}
+
+
+def test_third_party_frame_page_errors_are_omitted() -> None:
+    """An exception raised by a third-party iframe script is not retained."""
+    journal, page = _subscribed_journal("https://a.test/app")
+    child = MagicMock()
+    child.url = "https://ads.test/widget"
+    page.frames = [page.main_frame, child]
+    page.emit("pageerror", _PageError("frame", "at f (https://ads.test/frame.js:1:1)"))
+    page.emit("pageerror", _PageError("own", "at f (https://a.test/app.js:1:1)"))
+
+    assert [item.message for item in journal.read("console", {}, None, 100).items] == ["own"]

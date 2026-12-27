@@ -71,6 +71,11 @@ _COOKIE_PAIR_RE = re.compile(r"^\s*([^=;]+)=(.*)$")
 # ── Authentication ──────────────────────────────────────────────────
 
 
+def _raw_errors_allowed(driver: Any) -> bool:
+    """Attached browser errors can quote URLs and typed values: only launch runs may log them."""
+    return getattr(driver, "_capture_guard", None) is None
+
+
 async def exec_authenticate(
     driver: AbstractDriver,
     action: Authenticate,
@@ -175,8 +180,7 @@ async def exec_authenticate(
         logger.error("Unknown authentication method: %r", action.method)
         return False
     except Exception as exc:
-        if getattr(driver, "_capture_guard", None) is not None:
-            # Attached browser errors can quote URLs and typed credentials: keep the type only.
+        if not _raw_errors_allowed(driver):
             logger.error("Authentication failed (method=%s): %s", action.method, type(exc).__name__)
         else:
             logger.exception("Authentication failed (method=%s)", action.method)
@@ -209,10 +213,9 @@ async def _authenticate_form(
     try:
         await driver.wait_for_load_state(timeout=timeout)
     except Exception:
-        # An attached browser error can quote URLs and typed credentials.
         logger.debug(
             "wait_for_load_state raised after form submission; continuing",
-            exc_info=getattr(driver, "_capture_guard", None) is None,
+            exc_info=_raw_errors_allowed(driver),
         )
 
     logger.info("Form authentication submitted via %s", action.username_selector)
@@ -456,7 +459,7 @@ async def _check_human_condition(driver: AbstractDriver, condition_type: str, ta
     except Exception:
         # Debug-only: this runs on every poll iteration, so logging at a
         # higher level would spam a multi-minute wait's log output.
-        logger.debug("await_human condition check raised", exc_info=True)
+        logger.debug("await_human condition check raised", exc_info=_raw_errors_allowed(driver))
         return False
     return False
 
@@ -643,7 +646,7 @@ async def exec_await_browser_event(driver: AbstractDriver, action: AwaitBrowserE
     try:
         await driver.execute_script(inject_script)
     except Exception:
-        logger.debug("Failed injecting the await_browser_event listener script", exc_info=True)
+        logger.debug("Failed injecting the await_browser_event listener script", exc_info=_raw_errors_allowed(driver))
 
     logger.info(
         "Awaiting browser event: key combo, floating button, custom event, " "or localStorage flag will resume."
@@ -658,7 +661,7 @@ async def exec_await_browser_event(driver: AbstractDriver, action: AwaitBrowserE
                     "if(window.__scrapeSignal){window.__scrapeSignal.ready=false}"
                 )
             except Exception:
-                logger.debug("Failed clearing the browser-event signal", exc_info=True)
+                logger.debug("Failed clearing the browser-event signal", exc_info=_raw_errors_allowed(driver))
             logger.info("Browser event received; resuming automation")
             return True
         await asyncio.sleep(0.3)
@@ -682,7 +685,7 @@ async def _check_browser_event_ready(driver: AbstractDriver, predicate_js: Optio
     except Exception:
         # Debug-only: this runs on every poll iteration, so logging at a
         # higher level would spam a multi-minute wait's log output.
-        logger.debug("await_browser_event readiness check raised", exc_info=True)
+        logger.debug("await_browser_event readiness check raised", exc_info=_raw_errors_allowed(driver))
         return False
 
 
@@ -773,7 +776,11 @@ async def exec_upload_file(driver: AbstractDriver, action: UploadFile) -> bool:
     try:
         await driver.fill(action.selector, value)
     except Exception:
-        logger.exception("Failed to upload file(s) via selector %s", action.selector)
+        logger.error(
+            "Failed to upload file(s) via selector %s",
+            action.selector,
+            exc_info=_raw_errors_allowed(driver),
+        )
         return False
 
     logger.info("Uploaded %d file(s) via %s", len(resolved_paths), action.selector)

@@ -34,12 +34,20 @@ _EXPIRY_INTERVAL_SECONDS = 60
 
 _HEADER_LINE_RE = re.compile(r"(?im)^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:.*$")
 _SENSITIVE_NAME_RE = re.compile(CREDENTIAL_NAME_PATTERN, re.IGNORECASE)
+#: Key names that only look like credentials; removed before testing a JSON key.
+_HARMLESS_NAME_RE = re.compile(
+    r"(?i)(?:max|input|output|total|prompt|completion)[_-]?tokens|token[_-]?(?:count|type)|secretar[a-z]*"
+)
+#: The lookbehind and lookahead let each name be tried only once: page text must not cause backtracking.
 _SENSITIVE_ASSIGNMENT_RE = re.compile(
-    rf"(?i)\b([\w-]*{CREDENTIAL_NAME_PATTERN}[\w-]*)[\"']?\s*[:=]\s*[\"']?[^\s,;&\"']+[\"']?"
+    rf"(?i)(?<![\w-])(?=[\w-]*?{CREDENTIAL_NAME_PATTERN})([\w-]+)[\"']?\s*[:=]\s*"
+    r"""(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s,;&"']+)"""
 )
 #: Query and fragment of a relative URL; absolute URLs are handled by ``_EMBEDDED_URL_RE``.
-_RELATIVE_QUERY_RE = re.compile(r"(?<![\w:/.])(/[\w.~%/-]*)[?#][^\s\"'<>]+")
-_BEARER_VALUE_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+\S+")
+_RELATIVE_QUERY_RE = re.compile(r"(?<![\w:/.~%-])((?:\.{1,2})?/[\w.~%/-]*)[?#][^\s\"'<>]+")
+#: The same for a bare relative name such as ``callback?code=...``.
+_BARE_QUERY_RE = re.compile(r"(?<![\w:/.~%-])([\w.~%-]+)\?(?=[\w-]+=)[^\s\"'<>]+")
+_BEARER_VALUE_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+[^\s\"']+")
 _LONG_TOKEN_RE = re.compile(r"\S{513,}")
 _EMBEDDED_URL_RE = re.compile(r"(?:https?|wss?)://[^\s<>'\"\\]+", re.IGNORECASE)
 _MIME_RE = re.compile(r"^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$")
@@ -96,10 +104,11 @@ def sanitize_text(value: Any, limit: int) -> tuple[str, bool]:
     truncated = len(text) > limit
     text = text[:limit]
     text = _HEADER_LINE_RE.sub("[REDACTED HEADER]", text)
-    text = _SENSITIVE_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[REDACTED]", text)
     text = _BEARER_VALUE_RE.sub("Bearer [REDACTED]", text)
+    text = _SENSITIVE_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[REDACTED]", text)
     text = _EMBEDDED_URL_RE.sub(_sanitize_embedded_url, text)
     text = _RELATIVE_QUERY_RE.sub(r"\1", text)
+    text = _BARE_QUERY_RE.sub(r"\1", text)
     oversized_token = _LONG_TOKEN_RE.search(text) is not None
     text = _LONG_TOKEN_RE.sub("[REDACTED OVERSIZE TOKEN]", text)
     scrubbed = _scrub_chunks(text)
@@ -109,12 +118,16 @@ def sanitize_text(value: Any, limit: int) -> tuple[str, bool]:
 def sanitize_json(value: Any, limit: int) -> Any:
     """Apply key redaction and the text sanitizer to every node of parsed JSON."""
     if isinstance(value, dict):
-        return {
-            sanitize_text(key, limit)[0]: (
-                "[REDACTED]" if _SENSITIVE_NAME_RE.search(str(key)) else sanitize_json(item, limit)
-            )
-            for key, item in value.items()
-        }
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            name = sanitize_text(key, limit)[0]
+            unique, number = name, 1
+            while unique in result:
+                number += 1
+                unique = f"{name}#{number}"
+            secret = _SENSITIVE_NAME_RE.search(_HARMLESS_NAME_RE.sub("", str(key)))
+            result[unique] = "[REDACTED]" if secret else sanitize_json(item, limit)
+        return result
     if isinstance(value, list):
         return [sanitize_json(item, limit) for item in value]
     return sanitize_text(value, limit)[0] if isinstance(value, str) else value
@@ -370,11 +383,11 @@ class CaptureJournal:
         level = {"warn": "warning", "warning": "warning"}.get(raw_level, raw_level)
         if level not in {"debug", "info", "log", "warning", "error"}:
             level = "log"
-        text, truncated = sanitize_text(getattr(message, "text", ""), _MAX_STRING)
         location = getattr(message, "location", None)
         location = location if isinstance(location, dict) else {}
         if self._is_third_party(location.get("url")):
             return
+        text, truncated = sanitize_text(getattr(message, "text", ""), _MAX_STRING)
         url = _sanitize_optional_url(location.get("url"))
         entry = ConsoleEntry(
             id=self._opaque_id("console"),
@@ -414,6 +427,9 @@ class CaptureJournal:
     def _record_pageerror(self, error: Any) -> None:
         """Retain a scrubbed uncaught exception without logging the raw object."""
         if not self._config.capture_console:
+            return
+        source = _EMBEDDED_URL_RE.search(str(getattr(error, "stack", None) or "")[:_MAX_STACK])
+        if source is not None and self._is_third_party(source.group(0)):
             return
         raw_message = getattr(error, "message", None)
         message, truncated = sanitize_text(raw_message if raw_message is not None else str(error), _MAX_STRING)
