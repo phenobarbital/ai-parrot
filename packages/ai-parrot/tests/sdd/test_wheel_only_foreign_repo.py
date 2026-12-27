@@ -482,6 +482,7 @@ SCENARIOS: dict[str, Scenario] = {
     ),
     "heal_orphans": Scenario(prepare=_seed_feature, expect_exit=_ANY_CLEAN),
     "install_hooks": Scenario(prepare=_seed_feature),
+    "prune_branches": Scenario(prepare=_seed_worktree),
     "reserve_ids": Scenario(
         prepare=_seed_on_dev,  # reserve_ids must run with the base branch checked out
         # a new slug: the fixture feature already owns FEAT-001 and the allocator refuses a second reservation

@@ -273,6 +273,11 @@ do not run task closure again on base_branch and do not clean worktrees with unk
       after step 11); remove the worktree ONLY when both passes exited 0 and `LEDGER_DELIVERY_PENDING` is
       unset, otherwise retain it and report "closeout incomplete: ledger delivery pending"
     - remove the worktree only after successful push/PR or merge path
+    - for FEAT closeout only, after successful delivery and a clean tracked-file check,
+      before parking untracked files (including any `.sdd-coder/` journals), run
+      `parrot sdd closeout prune-branches "$FEAT_ID" --root "$WORKTREE_PATH" --apply`.
+      Report deleted and retained coder branches with reasons. On refusal warn and continue
+      without manual deletion. Skip this step for briefs and `--dry-run`.
     - untracked leftovers (e.g. logs or scratch files a tool left behind) are parked under
       `${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/<FEAT-ID>/worktree-leftovers/` before
       `git worktree remove`; changes to tracked files stop the cleanup and are reported — never `--force`

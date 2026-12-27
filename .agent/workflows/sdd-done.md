@@ -905,6 +905,10 @@ else
     if git -C "$WT" status --porcelain | grep -q '^[^?]'; then
         echo "⚠️  Worktree has uncommitted changes to tracked files — not removing it."
     else
+        # FEAT closeouts only, while execution journals are still available. Report kept branches and reasons.
+        if [[ "$FEAT_ID" =~ ^FEAT-[0-9]+$ ]]; then
+            parrot sdd closeout prune-branches "$FEAT_ID" --root "$WT" --apply || echo "⚠️  Coder branch cleanup pending"
+        fi
         LEFTOVERS="${SDD_HOOKS_ARTIFACT_ROOT:-/tmp/claude-$(id -u)/sdd-hooks}/$FEAT_ID/worktree-leftovers"
         git -C "$WT" ls-files --others --exclude-standard -z | while IFS= read -r -d '' f; do
             mkdir -p "$LEFTOVERS/$(dirname "$f")" && mv "$WT/$f" "$LEFTOVERS/$f"
@@ -914,6 +918,8 @@ else
     fi
 fi
 ```
+The helper checks verified task tips against the pushed feature and base refs. Report its counts and reasons
+in Step 12. Never force-delete retained branches or run the helper on a brief or during `--dry-run`.
 The removal runs ONLY inside the `else` above, i.e. when both delivery passes exited 0 and nothing is pending.
 This also works with `IN_WORKTREE=1` (git allows removing the current
 worktree, and the sandbox binds `$WORKTREES_DIR` writable), but the shell's

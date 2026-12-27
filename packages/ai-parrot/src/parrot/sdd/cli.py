@@ -386,6 +386,7 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
         "context": ("hook_context", (), "Write the /sdd-done closeout hook context JSON."),
         "check-secrets": ("check_secret_leaks", (), "Block a push that would publish a value from env/."),
         "resolve-issues": ("close_resolved_issues", (), "Close the ledger issues a finished feature fixed."),
+        "prune-branches": ("prune_branches", (), "Clean up delivered local coder branches for one feature."),
     },
     "techwiki": {
         "api": ("techwiki_api", (), "Generate the markdown API reference for the configured packages."),
@@ -436,7 +437,8 @@ VERBS: dict[str, dict[str, tuple[str, tuple[str, ...], str]]] = {
 # `native_claude_sandbox.main()` serves the `launch-worker` script entry; its CLI is `parrot sdd launch worker`.
 # `shell_prefix.main()` is the host-configured shell prefix and replaces the current process.
 # `worker_notification.main()` is invoked as a host lifecycle hook, not as an operator-facing SDD command.
-_UNMOUNTED: frozenset[str] = frozenset({"native_claude_sandbox", "shell_prefix", "worker_notification"})
+# `codex_review.main()` is the private helper embedded by native_claude_sandbox.
+_UNMOUNTED: frozenset[str] = frozenset({"native_claude_sandbox", "shell_prefix", "worker_notification", "codex_review"})
 _PASSTHROUGH = {"ignore_unknown_options": True, "allow_interspersed_args": False}
 
 
