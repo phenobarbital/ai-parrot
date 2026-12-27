@@ -923,9 +923,7 @@ async def _assert_inspection_identity(monkeypatch: pytest.MonkeyPatch, tmp_path:
     closing.close_during_title = True
     internal = _InspectionPage("chrome://settings", "Checkout")
     other = _InspectionPage("https://example.test/a", "Checkout")
-    browser = _InspectionBrowser(
-        [_InspectionContext([first, second, closing, internal]), _InspectionContext([other])]
-    )
+    browser = _InspectionBrowser([_InspectionContext([first, second, closing, internal]), _InspectionContext([other])])
     toolkit, _ = _inspection_toolkit(monkeypatch, browser, tmp_path)
 
     listed = (await toolkit.list_tabs(title="checkOUT"))["result"]["tabs"]
@@ -983,9 +981,7 @@ async def test_capture_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     foreign = _InspectionPage("https://foreign.test/")
     broken = _InspectionPage("http://localhost:5173/broken", fail_on="framenavigated")
     browser = _InspectionBrowser([_InspectionContext([page, other, foreign, broken])])
-    toolkit, started = _inspection_toolkit(
-        monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"]
-    )
+    toolkit, started = _inspection_toolkit(monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"])
 
     names = set(toolkit.list_tool_names())
     assert set(_INSPECTION_NAMES) <= names
@@ -1009,9 +1005,7 @@ async def test_capture_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     ):
         with pytest.raises(ValueError, match="invalid_config"):
             _inspection_toolkit(monkeypatch, browser, tmp_path, **override)
-    toolkit, started = _inspection_toolkit(
-        monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"]
-    )
+    toolkit, started = _inspection_toolkit(monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"])
     for call in (toolkit.scrape("http://localhost:5173"), toolkit.crawl("http://localhost:5173")):
         with pytest.raises(ValueError, match="unsupported_mode"):
             await call

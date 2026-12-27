@@ -131,7 +131,6 @@ class _Selection:
             CaptureJournal._remove_listener(self.page, event, callback)
 
 
-
 class WebBrowsingToolkit(WebScrapingToolkit):
     """Toolkit for catalogued, deterministic site automation.
 
@@ -574,9 +573,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
 
     # ── Inspection helpers ────────────────────────────────────────────
 
-    async def _inspect(
-        self, operation: Callable[[], Awaitable[Any]], *, mutation: bool = False
-    ) -> dict[str, Any]:
+    async def _inspect(self, operation: Callable[[], Awaitable[Any]], *, mutation: bool = False) -> dict[str, Any]:
         """Run one inspection operation and convert its outcome to the wire envelope."""
         try:
             if not self._attached:
