@@ -109,9 +109,7 @@ def _har_entry(hop: NetworkEntry) -> dict[str, Any]:
     }
 
 
-def _har_envelope(
-    entries: list[dict[str, Any]], *, omitted: int, loss: int, truncated: bool
-) -> dict[str, Any]:
+def _har_envelope(entries: list[dict[str, Any]], *, omitted: int, loss: int, truncated: bool) -> dict[str, Any]:
     """Wrap HAR entries with bounded out-of-band completeness metadata."""
     return {
         "log": {

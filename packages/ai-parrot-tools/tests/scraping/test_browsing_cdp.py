@@ -365,7 +365,9 @@ async def test_advanced_limits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         page.emit("requestfinished", request)
         if retain:
             retained.append(response)
-        request_id = next(item.request_id for item in journal._finished_hops() if item.url == journal._sanitize_url(request.url))
+        request_id = next(
+            item.request_id for item in journal._finished_hops() if item.url == journal._sanitize_url(request.url)
+        )
         return request_id, response
 
     valid_id, valid = record_response("/valid", b'{"token":"private","ok":true}')
