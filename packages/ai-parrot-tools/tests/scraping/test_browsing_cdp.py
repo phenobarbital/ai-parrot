@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
@@ -13,6 +14,7 @@ import pytest
 
 from parrot.mcp.adapter import MCPToolAdapter
 from parrot_tools.browsing import capture as capture_module
+from parrot_tools.browsing import diagnostics as diagnostics_module
 from parrot_tools.browsing.capture import CaptureJournal
 from parrot_tools.browsing.models import (
     CapturePage,
@@ -41,6 +43,9 @@ _INSPECTION_NAMES = (
     "get_network_request",
     "clear_browser_logs",
     "reload_tab",
+    "export_har",
+    "get_response_json",
+    "list_websocket_frames",
 )
 
 
@@ -147,10 +152,25 @@ class _JournalRequest:
 class _JournalResponse:
     """Weak-referenceable response metadata for journal tests."""
 
-    def __init__(self, request: _JournalRequest, status: int, headers: dict[str, str]) -> None:
+    def __init__(
+        self,
+        request: _JournalRequest,
+        status: int,
+        headers: dict[str, str],
+        body: bytes = b"{}",
+    ) -> None:
         self.request = request
         self.status = status
         self.headers = headers
+        self.body = AsyncMock(return_value=body)
+
+
+class _JournalSocket(_EventPage):
+    """WebSocket event double with an inspectable sanitized URL."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__()
+        self.url = url
 
 
 class _ConsoleMessage:
@@ -293,6 +313,154 @@ async def test_attach_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert registry_driver.config.connection_mode == "attach"
     assert registry_driver.config.cdp_endpoint_url == "http://127.0.0.1:9222"
     assert registry_driver.config.executable_path is None
+
+
+@pytest.mark.asyncio
+async def test_advanced_limits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Denied, malformed, binary, expired, compressed and oversized JSON."""
+    monkeypatch.setattr(capture_module, "_MAX_FRAMES", 3)
+    site = "http://localhost:5173"
+    page = _InspectionPage(f"{site}/app")
+    browser = _InspectionBrowser([_InspectionContext([page])])
+    toolkit, _ = _inspection_toolkit(
+        monkeypatch,
+        browser,
+        tmp_path,
+        allowed_origins=[site],
+        allow_json_bodies=True,
+        capture_websockets=True,
+        max_network_requests=500,
+    )
+    names = set(toolkit.list_tool_names())
+    assert set(_INSPECTION_NAMES) <= names
+    assert toolkit.get_tool("export_har").routing_meta["requires_confirmation"] is True
+    assert toolkit.get_tool("get_response_json").routing_meta["requires_confirmation"] is True
+
+    tab_id = (await toolkit.list_tabs())["result"]["tabs"][0]["tab_id"]
+    capture_id = (await toolkit.select_tab(tab_id))["result"]["capture_id"]
+    journal = toolkit._selection.journal
+    assert "websocket" in page.listeners
+    retained: list[_JournalResponse] = []
+
+    def record_response(
+        path: str,
+        body: bytes,
+        *,
+        mime: str = "application/json",
+        encoding: str | None = None,
+        declared_size: int | None = None,
+        retain: bool = True,
+    ) -> tuple[str, _JournalResponse]:
+        """Record one finished response and return its opaque request identity."""
+        request = _JournalRequest(path if "://" in path else f"{site}{path}")
+        headers = {
+            "content-type": mime,
+            "content-length": str(len(body) if declared_size is None else declared_size),
+        }
+        if encoding is not None:
+            headers["content-encoding"] = encoding
+        response = _JournalResponse(request, 200, headers, body)
+        page.emit("request", request)
+        page.emit("response", response)
+        page.emit("requestfinished", request)
+        if retain:
+            retained.append(response)
+        request_id = next(item.request_id for item in journal._finished_hops() if item.url == journal._sanitize_url(request.url))
+        return request_id, response
+
+    valid_id, valid = record_response("/valid", b'{"token":"private","ok":true}')
+    unconfirmed = await MCPToolAdapter(toolkit.get_tool("get_response_json")).execute(
+        {"capture_id": capture_id, "request_id": valid_id}
+    )
+    assert unconfirmed["isError"] is True
+    valid.body.assert_not_awaited()
+    parsed = (await toolkit.get_response_json(capture_id, valid_id))["result"]
+    assert parsed["ok"] is True and parsed["token"] != "private"
+    valid.body.assert_awaited_once()
+
+    binary_id, binary = record_response("/binary", b"binary", mime="application/octet-stream")
+    compressed_id, compressed = record_response("/compressed", b"{}", encoding="gzip")
+    oversized_id, oversized = record_response("/oversized", b"{}", declared_size=64 * 1024 + 1)
+    foreign_id, foreign = record_response("https://foreign.test/data", b"{}")
+    malformed_id, malformed = record_response("/malformed", b"not-json")
+    for request_id in (binary_id, compressed_id, oversized_id):
+        assert _code(await toolkit.get_response_json(capture_id, request_id)) == "body_unavailable"
+    binary.body.assert_not_awaited()
+    compressed.body.assert_not_awaited()
+    oversized.body.assert_not_awaited()
+    assert _code(await toolkit.get_response_json(capture_id, foreign_id)) == "origin_denied"
+    foreign.body.assert_not_awaited()
+    assert _code(await toolkit.get_response_json(capture_id, malformed_id)) == "body_unavailable"
+    malformed.body.assert_awaited_once()
+
+    expired_id, expired = record_response("/expired", b"{}", retain=False)
+    expired.body.assert_not_awaited()
+    del expired
+    gc.collect()
+    assert _code(await toolkit.get_response_json(capture_id, expired_id)) == "body_unavailable"
+
+    allowed_socket = _JournalSocket("ws://localhost:5173/socket?token=private")
+    foreign_socket = _JournalSocket("wss://foreign.test/socket")
+    page.emit("websocket", allowed_socket)
+    page.emit("websocket", foreign_socket)
+    allowed_socket.emit("framesent", f"password=private {'x' * 600}")
+    allowed_socket.emit("framereceived", b"\x00\x01")
+    foreign_socket.emit("framereceived", "private foreign payload")
+    frames = (await toolkit.list_websocket_frames(capture_id))["result"]
+    assert len(frames["items"]) == 3
+    allowed_text = next(item for item in frames["items"] if item["direction"] == "sent")
+    assert allowed_text["truncated"] is True and len(allowed_text["preview"]) <= 512
+    assert "private" not in allowed_text["preview"]
+    assert next(item for item in frames["items"] if item["kind"] == "binary")["preview"] is None
+    assert next(item for item in frames["items"] if "foreign.test" in item["url"])["preview"] is None
+    socket_id = allowed_text["socket_id"]
+    sent = (await toolkit.list_websocket_frames(capture_id, socket_id=socket_id, direction="sent"))["result"]
+    assert [item["direction"] for item in sent["items"]] == ["sent"]
+    allowed_socket.emit("framesent", "overflow")
+    status = (await toolkit.get_browser_status())["result"]
+    assert status["capabilities"]["json_bodies"] is True
+    assert status["capabilities"]["websockets"] is True
+    assert status["counts"]["frames"] == 3 and status["dropped"]["frames"] >= 1
+
+    base_sequence = journal._sequence
+    for index in range(160):
+        entry = NetworkEntry(
+            request_id=f"har-{index}",
+            seq=base_sequence + index + 1,
+            timestamp=datetime.now(timezone.utc),
+            navigation=0,
+            method="GET",
+            url=f"{site}/{'x' * 3900}/{index}",
+            resource_type="fetch",
+            state="finished",
+            status=200,
+            mime="application/json",
+            duration_ms=1.0,
+            size_bytes=2,
+            intercepted=False,
+        )
+        journal._store("network", entry.request_id, entry)
+    journal._dropped["network"] += 2
+    har = (await toolkit.export_har(capture_id))["result"]
+    assert har["log"]["version"] == "1.2"
+    assert har["log"]["creator"]["name"] == "ai-parrot"
+    assert har["omitted"] > 0 and har["loss"] >= 2 and har["truncated"] is True
+    assert len(json.dumps(har).encode("utf-8")) <= diagnostics_module._MAX_HAR_BYTES
+    assert all(entry["request"]["headers"] == [] for entry in har["log"]["entries"])
+    assert all("postData" not in entry["request"] for entry in har["log"]["entries"])
+    assert all("text" not in entry["response"]["content"] for entry in har["log"]["entries"])
+
+    allowed_socket.emit("close", allowed_socket)
+    assert all(emitter is not allowed_socket for emitter, _, _ in journal._socket_handlers)
+    await toolkit.stop()
+    assert all(not callbacks for callbacks in foreign_socket.listeners.values())
+
+    disabled, _ = _inspection_toolkit(monkeypatch, browser, tmp_path / "disabled", allowed_origins=[site])
+    disabled_names = set(disabled.list_tool_names())
+    assert "get_response_json" not in disabled_names and "list_websocket_frames" not in disabled_names
+    assert _code(await disabled.get_response_json("missing", "missing")) == "capability_disabled"
+    assert _code(await disabled.list_websocket_frames("missing")) == "capability_disabled"
+    await disabled.stop()
 
 
 @pytest.mark.asyncio
@@ -984,7 +1152,8 @@ async def test_capture_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     toolkit, started = _inspection_toolkit(monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"])
 
     names = set(toolkit.list_tool_names())
-    assert set(_INSPECTION_NAMES) <= names
+    assert set(_INSPECTION_NAMES) - {"get_response_json", "list_websocket_frames"} <= names
+    assert not {"get_response_json", "list_websocket_frames"} & names
     assert not {"scrape", "crawl", "plan_create"} & names
     for name in ("reload_tab", "clear_browser_logs", "run_site_action"):
         assert toolkit.get_tool(name).routing_meta["requires_confirmation"] is True

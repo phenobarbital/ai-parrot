@@ -89,6 +89,8 @@ class CaptureJournal:
             ("requestfinished", "network", self._record_request_finished),
             ("requestfailed", "network", self._record_request_failed),
         )
+        if self._config.capture_websockets:
+            registrations = (*registrations, ("websocket", "frames", self._record_websocket))
         try:
             for event, stream, handler in registrations:
                 callback = self._make_callback(generation, stream, handler)
@@ -355,6 +357,114 @@ class CaptureJournal:
         failure, _ = self._sanitize_text(getattr(request, "failure", None), _MAX_STRING)
         self._finish_request(request, "failed", failure or "request_failed")
 
+    def _record_websocket(self, websocket: Any) -> None:
+        """Attach bounded frame listeners to one socket opened during this capture."""
+        if not self._config.capture_websockets:
+            return
+        active_sockets = {id(emitter) for emitter, _, _ in self._socket_handlers}
+        if id(websocket) in active_sockets or len(active_sockets) >= _MAX_FRAMES:
+            self._dropped["frames"] += 1
+            return
+        socket_id = self._opaque_id("socket")
+        url = self._sanitize_url(getattr(websocket, "url", ""))
+        preview_allowed = self._websocket_preview_allowed(getattr(websocket, "url", ""))
+        generation = self._generation
+
+        def record_sent(payload: Any) -> None:
+            """Record one outgoing frame under the socket's immutable scope."""
+            self._record_frame(socket_id, url, "sent", payload, preview_allowed)
+
+        def record_received(payload: Any) -> None:
+            """Record one incoming frame under the socket's immutable scope."""
+            self._record_frame(socket_id, url, "received", payload, preview_allowed)
+
+        def detach_socket(*_: Any) -> None:
+            """Release all listeners owned by a closed socket."""
+            self._detach_socket_handlers(websocket)
+
+        installed: list[tuple[Any, str, Callable[..., None]]] = []
+        try:
+            for event, handler in (
+                ("framesent", record_sent),
+                ("framereceived", record_received),
+                ("close", detach_socket),
+            ):
+                callback = self._make_callback(generation, "frames", handler)
+                websocket.on(event, callback)
+                installed.append((websocket, event, callback))
+            self._socket_handlers.extend(installed)
+        except Exception:
+            for emitter, event, callback in installed:
+                self._remove_listener(emitter, event, callback)
+            self._dropped["frames"] += 1
+
+    def _record_frame(
+        self,
+        socket_id: str,
+        url: str,
+        direction: str,
+        payload: Any,
+        preview_allowed: bool,
+    ) -> None:
+        """Retain metadata and only an explicitly authorized sanitized text preview."""
+        if isinstance(payload, str):
+            kind = "text"
+            size_bytes = len(payload.encode("utf-8"))
+            preview, truncated = self._sanitize_text(payload, 512)
+            if not preview_allowed:
+                preview = None
+                truncated = True
+        elif isinstance(payload, bytes):
+            kind = "binary"
+            size_bytes = len(payload)
+            preview = None
+            truncated = False
+        else:
+            raise ValueError("invalid_frame")
+        entry = FrameEntry(
+            id=self._opaque_id("frame"),
+            seq=self._next_sequence(),
+            timestamp=datetime.now(timezone.utc),
+            navigation=self._navigation,
+            socket_id=socket_id,
+            url=url,
+            direction=direction,
+            kind=kind,
+            size_bytes=size_bytes,
+            preview=preview,
+            truncated=truncated,
+        )
+        self._store("frames", entry.id, entry)
+
+    def _websocket_preview_allowed(self, url: Any) -> bool:
+        """Require an explicit HTTP(S) origin match before retaining socket text."""
+        if not self._config.allowed_origins:
+            return False
+        try:
+            parsed = urlsplit(str(url))
+            scheme = {"ws": "http", "wss": "https"}.get(parsed.scheme)
+            host = parsed.hostname
+            port = parsed.port
+        except ValueError:
+            return False
+        if scheme is None or not host:
+            return False
+        serialized_host = f"[{host.lower()}]" if ":" in host else host.lower()
+        origin = f"{scheme}://{serialized_host}"
+        if port is not None and port != {"http": 80, "https": 443}[scheme]:
+            origin = f"{origin}:{port}"
+        return origin in self._config.allowed_origins
+
+    def _detach_socket_handlers(self, websocket: Any) -> None:
+        """Remove only listeners installed on one socket and release its handle."""
+        retained: list[tuple[Any, str, Callable[..., None]]] = []
+        for emitter, event, callback in self._socket_handlers:
+            if emitter is websocket:
+                self._remove_listener(emitter, event, callback)
+            else:
+                retained.append((emitter, event, callback))
+        self._socket_handlers = retained
+
     def _finish_request(self, request: Any, state: str, failure: str | None) -> None:
         """Write a terminal version for a correlated request."""
         request_id = self._request_id(request)
@@ -416,6 +526,30 @@ class CaptureJournal:
                 self._request_refs.pop(key, None)
         self._request_started.pop(request_id, None)
         self._response_refs.pop(request_id, None)
+
+    def _finished_hops(self) -> list[NetworkEntry]:
+        """Snapshot retained completed HTTP responses in sequence order."""
+        self._ensure_live()
+        self._prune()
+        return sorted(
+            (
+                entry.model_copy(deep=True)
+                for entry in self._streams["network"].values()
+                if isinstance(entry, NetworkEntry) and entry.state == "finished" and entry.status is not None
+            ),
+            key=lambda entry: entry.seq,
+        )
+
+    def _response_ref(self, request_id: str) -> Any:
+        """Resolve a still-live weak response reference in this capture."""
+        self._ensure_live()
+        self._prune()
+        entry = self._streams["network"].get(request_id)
+        reference = self._response_refs.get(request_id)
+        response = reference() if reference is not None else None
+        if not isinstance(entry, NetworkEntry) or entry.state != "finished" or response is None:
+            raise ValueError("body_unavailable")
+        return response
 
     def _store(self, stream: str, entry_id: str, entry: EvidenceEntry) -> bool:
         """Store the latest version and enforce count, byte and age budgets."""
