@@ -46,6 +46,9 @@ _INSPECTION_NAMES = (
     "export_har",
     "get_response_json",
     "list_websocket_frames",
+    "start_request_interception",
+    "stop_request_interception",
+    "get_page_metrics",
 )
 
 
@@ -329,6 +332,7 @@ async def test_advanced_limits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         allowed_origins=[site],
         allow_json_bodies=True,
         capture_websockets=True,
+        allow_interception=True,
         max_network_requests=500,
     )
     names = set(toolkit.list_tool_names())
@@ -1001,6 +1005,23 @@ class _InspectionPage(_EventPage):
         self.closed = False
         self.close_during_title = False
         self.reload = AsyncMock()
+        self.routes: list[tuple[object, object]] = []
+        self.fail_route = False
+        self.fail_unroute = False
+        self.context: _InspectionContext
+
+    async def route(self, matcher: object, handler: object) -> None:
+        """Install one synthetic keyed Page route."""
+        if self.fail_route:
+            raise RuntimeError("route failed")
+        self.routes.append((matcher, handler))
+
+    async def unroute(self, matcher: object, handler: object) -> None:
+        """Remove only the matching synthetic callback."""
+        if self.fail_unroute:
+            raise RuntimeError("unroute failed")
+        if (matcher, handler) in self.routes:
+            self.routes.remove((matcher, handler))
 
     def is_closed(self) -> bool:
         """Return the synthetic close state."""
@@ -1024,6 +1045,9 @@ class _InspectionContext:
 
     def __init__(self, pages: list[_InspectionPage]) -> None:
         self.pages = pages
+        self.new_cdp_session = AsyncMock()
+        for page in pages:
+            page.context = self
 
 
 class _InspectionBrowser:
@@ -1154,8 +1178,14 @@ async def test_capture_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     toolkit, started = _inspection_toolkit(monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"])
 
     names = set(toolkit.list_tool_names())
-    assert set(_INSPECTION_NAMES) - {"get_response_json", "list_websocket_frames"} <= names
-    assert not {"get_response_json", "list_websocket_frames"} & names
+    disabled_names = {
+        "get_response_json",
+        "list_websocket_frames",
+        "start_request_interception",
+        "stop_request_interception",
+    }
+    assert set(_INSPECTION_NAMES) - disabled_names <= names
+    assert not disabled_names & names
     assert not {"scrape", "crawl", "plan_create"} & names
     for name in ("reload_tab", "clear_browser_logs", "run_site_action"):
         assert toolkit.get_tool(name).routing_meta["requires_confirmation"] is True
@@ -1457,3 +1487,224 @@ async def test_session_races(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert _code(await unlisted.run_site_action("local", "go", capture_id=capture_id)) == "origin_denied"
     page.goto.assert_not_awaited()
     await unlisted.stop()
+
+
+@pytest.mark.asyncio
+async def test_route_release(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Exact match, fallback, timeout, failures, cleanup, foreign routes and CDP detach."""
+    site = "http://localhost:5173"
+    page = _InspectionPage(f"{site}/app")
+    other = _InspectionPage(f"{site}/other")
+    context = _InspectionContext([page, other])
+    browser = _InspectionBrowser([context])
+    toolkit, _ = _inspection_toolkit(
+        monkeypatch,
+        browser,
+        tmp_path,
+        allowed_origins=[site],
+        allow_interception=True,
+    )
+    capture_id = await _select(toolkit)
+
+    names = set(toolkit.list_tool_names())
+    assert {"start_request_interception", "stop_request_interception", "get_page_metrics"} <= names
+    for name in ("start_request_interception", "stop_request_interception"):
+        assert toolkit.get_tool(name).routing_meta["requires_confirmation"] is True
+    status = (await toolkit.get_browser_status())["result"]
+    assert status["capabilities"]["interception"] is True and status["active_rule"] is None
+
+    unconfirmed = await MCPToolAdapter(toolkit.get_tool("start_request_interception")).execute(
+        {"capture_id": capture_id, "path": "/blocked", "ttl_seconds": 30}
+    )
+    assert unconfirmed["isError"] is True and page.routes == []
+    for path in (
+        "relative",
+        "//user:pass@example.test/x",
+        "/api?token=x",
+        "/api#fragment",
+        "/../private",
+        "/%2e%2e/private",
+        "/%252e%252e/private",
+        "/a/*",
+        "/a/{b,c}",
+        "/a\\b",
+    ):
+        assert _code(await toolkit.start_request_interception(capture_id, path)) == "invalid_argument"
+    for ttl in (0, 61, True):
+        assert _code(await toolkit.start_request_interception(capture_id, "/blocked", ttl)) == "invalid_argument"
+    assert page.routes == []
+
+    foreign_handler = object()
+    page.routes.append(("**/*", foreign_handler))
+    started = (await toolkit.start_request_interception(capture_id, "/blocked", 30))["result"]
+    rule_id = started["rule_id"]
+    matcher, handler = page.routes[-1]
+    assert matcher == f"{site}/blocked" and started["hits"] == 0 and started["expires_at"].endswith("Z")
+    assert _code(await toolkit.start_request_interception(capture_id, "/other")) == "route_busy"
+    assert len(page.routes) == 2
+
+    matching_route = MagicMock()
+    matching_route.abort = AsyncMock()
+    matching_route.fallback = AsyncMock()
+    matching_route.continue_ = AsyncMock()
+    await handler(matching_route, _JournalRequest(f"{site}/blocked"))
+    matching_route.abort.assert_awaited_once()
+    matching_route.fallback.assert_not_awaited()
+    active = (await toolkit.get_browser_status())["result"]["active_rule"]
+    assert active["rule_id"] == rule_id and active["hits"] == 1
+
+    for request in (
+        _JournalRequest(f"{site}/different"),
+        _JournalRequest(f"{site}/blocked", method="POST"),
+        _JournalRequest(f"{site}/blocked", resource_type="document"),
+    ):
+        route = MagicMock()
+        route.abort = AsyncMock()
+        route.fallback = AsyncMock()
+        route.continue_ = AsyncMock()
+        await handler(route, request)
+        route.fallback.assert_awaited_once()
+        route.abort.assert_not_awaited()
+
+    assert _code(await toolkit.stop_request_interception(capture_id, "rule-foreign")) == "invalid_argument"
+    stopped = (await toolkit.stop_request_interception(capture_id, rule_id))["result"]
+    assert stopped["rule_id"] == rule_id and stopped["hits"] == 1 and stopped["stopped"] is True
+    assert page.routes == [("**/*", foreign_handler)]
+    assert (await toolkit.stop_request_interception(capture_id, rule_id))["status"] == "ok"
+
+    broken = (await toolkit.start_request_interception(capture_id, "/broken"))["result"]
+    _, broken_handler = page.routes[-1]
+    failed_route = MagicMock()
+    failed_route.abort = AsyncMock(side_effect=RuntimeError("abort failed"))
+    failed_route.fallback = AsyncMock()
+    failed_route.continue_ = AsyncMock()
+    await broken_handler(failed_route, _JournalRequest(f"{site}/broken"))
+    failed_route.fallback.assert_awaited_once()
+    assert page.routes == [("**/*", foreign_handler)]
+    assert (await toolkit.stop_request_interception(capture_id, broken["rule_id"]))["status"] == "ok"
+
+    page.fail_route = True
+    assert _code(await toolkit.start_request_interception(capture_id, "/install-failure")) == "cdp_unavailable"
+    page.fail_route = False
+    assert page.routes == [("**/*", foreign_handler)]
+
+    guarded = (await toolkit.start_request_interception(capture_id, "/guarded"))["result"]
+    _, guarded_handler = page.routes[-1]
+    page.fail_unroute = True
+    other_tab_id = (await toolkit.list_tabs(url="/other"))["result"]["tabs"][0]["tab_id"]
+    assert _code(await toolkit.select_tab(other_tab_id)) == "cleanup_failed"
+    assert toolkit._selection.page is page
+    stale_route = MagicMock()
+    stale_route.abort = AsyncMock()
+    stale_route.fallback = AsyncMock()
+    stale_route.continue_ = AsyncMock()
+    await guarded_handler(stale_route, _JournalRequest(f"{site}/guarded"))
+    stale_route.fallback.assert_awaited_once()
+    stale_route.abort.assert_not_awaited()
+    assert ("**/*", foreign_handler) in page.routes
+    page.fail_unroute = False
+    assert (await toolkit.stop_request_interception(capture_id, guarded["rule_id"]))["status"] == "ok"
+
+    capture_id = await _select(toolkit, "/other")
+    other_foreign = object()
+    other.routes.append(("**/*", other_foreign))
+    expiring = (await toolkit.start_request_interception(capture_id, "/expires", 1))["result"]
+    await asyncio.sleep(1.05)
+    assert other.routes == [("**/*", other_foreign)]
+    assert (await toolkit.stop_request_interception(capture_id, expiring["rule_id"]))["status"] == "ok"
+
+    capture_id = await _select(toolkit, "/app")
+    await toolkit.start_request_interception(capture_id, "/navigation")
+    page.navigate(f"{site}/next")
+    await asyncio.sleep(0)
+    assert page.routes == [("**/*", foreign_handler)]
+    capture_id = (await toolkit.clear_browser_logs(capture_id))["result"]["capture_id"]
+    await toolkit.start_request_interception(capture_id, "/clear")
+    capture_id = (await toolkit.clear_browser_logs(capture_id))["result"]["capture_id"]
+    assert page.routes == [("**/*", foreign_handler)]
+
+    session = MagicMock()
+    session.send = AsyncMock(
+        side_effect=(
+            {},
+            {
+                "metrics": [
+                    {"name": "JSHeapUsedSize", "value": 2048},
+                    {"name": "Nodes", "value": 12},
+                    {"name": "TaskDuration", "value": 0.25},
+                    {"name": "Documents", "value": float("nan")},
+                    {"name": "Other", "value": 99},
+                ]
+            },
+            {},
+        )
+    )
+    session.detach = AsyncMock()
+    context.new_cdp_session.return_value = session
+    metrics = (await toolkit.get_page_metrics(capture_id))["result"]
+    assert metrics["timestamp"].endswith("Z")
+    assert metrics["metrics"] == {
+        "JSHeapUsedSize": {"value": 2048, "unit": "bytes"},
+        "Nodes": {"value": 12, "unit": "count"},
+        "TaskDuration": {"value": 0.25, "unit": "seconds"},
+    }
+    assert metrics["missing"] == ["Documents", "ScriptDuration"]
+    assert [call.args[0] for call in session.send.await_args_list] == [
+        "Performance.enable",
+        "Performance.getMetrics",
+        "Performance.disable",
+    ]
+    session.detach.assert_awaited_once()
+
+    cleanup_session = MagicMock()
+
+    async def fail_disable(command: str) -> dict[str, object]:
+        """Return metrics, then fail disable so detach must still run."""
+        if command == "Performance.disable":
+            raise RuntimeError("disable failed")
+        return {"metrics": []}
+
+    cleanup_session.send = AsyncMock(side_effect=fail_disable)
+    cleanup_session.detach = AsyncMock()
+    context.new_cdp_session.return_value = cleanup_session
+    assert _code(await toolkit.get_page_metrics(capture_id)) == "cdp_unavailable"
+    cleanup_session.detach.assert_awaited_once()
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    cancelled_session = MagicMock()
+
+    async def block_metrics(command: str) -> dict[str, object]:
+        """Block metric collection until its caller is cancelled."""
+        if command == "Performance.getMetrics":
+            entered.set()
+            await release.wait()
+        return {"metrics": []}
+
+    cancelled_session.send = AsyncMock(side_effect=block_metrics)
+    cancelled_session.detach = AsyncMock()
+    context.new_cdp_session.return_value = cancelled_session
+    pending = asyncio.create_task(toolkit.get_page_metrics(capture_id))
+    await entered.wait()
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert [call.args[0] for call in cancelled_session.send.await_args_list][-1] == "Performance.disable"
+    cancelled_session.detach.assert_awaited_once()
+
+    await toolkit.start_request_interception(capture_id, "/close")
+    assert await toolkit.close_browser() == {"closed": True, "recording_path": None}
+    assert page.routes == [("**/*", foreign_handler)]
+
+    disabled_page = _InspectionPage(f"{site}/disabled")
+    disabled_browser = _InspectionBrowser([_InspectionContext([disabled_page])])
+    disabled, _ = _inspection_toolkit(
+        monkeypatch,
+        disabled_browser,
+        tmp_path / "disabled",
+        allowed_origins=[site],
+    )
+    disabled_capture = await _select(disabled, "/disabled")
+    assert _code(await disabled.start_request_interception(disabled_capture, "/blocked")) == "capability_disabled"
+    assert disabled_page.routes == []
+    await disabled.stop()
