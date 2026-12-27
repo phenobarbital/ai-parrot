@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1087 - Browsing CDP Tab Inspection
 **Spec**: `sdd/specs/browsing-cdp-tab-inspection.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: none
@@ -138,12 +138,21 @@ Work in the feature worktree provisioned by `$sdd-start`. Check prerequisites in
 
 ## Completion Note
 
-Pending implementation and verification.
+Done 2026-12-27 from a host session. Implementation: `65168357fd30008cba5967b3d89825ffeea56fdf`.
 
-Worker finding (2026-12-27, sandboxed run; no task file changed):
+- `ai-parrot[agents]` pins `playwright==1.60.0`; `ai-parrot-tools[scraping]` requires `playwright>=1.60.0`.
+- `uv.lock` selects playwright 1.60.0 and the published querysource 5.3.2 (requires `playwright>=1.60.0`).
+  No override or shim. `uv lock --check` passes.
+- Isolated installs on Python 3.11, 3.12 and 3.13 succeeded for both extras. The standalone scraping
+  install resolves the newest allowed Playwright (1.66.1); the aggregate install resolves 1.60.0.
+- Smoke (all six environments): QuerySource PlaywrightService page load, Chromium and installed Chrome
+  launch, `connect_over_cdp(no_defaults=True)` with the external Chrome surviving close, video recording.
+  Obscura attach passed on 1.60.0 and 1.66.1 (Python 3.12).
+- Tests: task validation 78 passed; the five contract files 120 passed on playwright 1.60.0.
+- Logs: `artifacts/logs/FEAT-1087/TASK-6809-*` (git-ignored, this worktree only).
+- Attachment-specific evidence is deferred to the browser scenarios.
+- No CI workflow or Dockerfile in this repository pins a Playwright browser image, so none changed.
 
-- The shared environment has QuerySource 5.3.2 installed. Its METADATA declares `Requires-Dist: playwright>=1.60.0`,
-  and a search of the installed package found no `expose_binding`. The external prerequisite therefore appears to
-  be met; confirm that 5.3.2 is the published artifact when re-locking.
-- The re-lock cannot run in the sandbox: pypi.org is not on the network allow list, and
-  `uv lock --offline --dry-run` fails for lack of cached metadata. Run this task from a host session with PyPI access.
+**Upstream defect (present in querysource 5.3.0 and 5.3.2):** `querysource.interfaces.playwright_service`
+imports `NotSupported`, `TimeOutError` and `ComponentError`, which `querysource.exceptions` does not define.
+The module cannot be imported as published. The smoke script injected stand-in classes to exercise it.
