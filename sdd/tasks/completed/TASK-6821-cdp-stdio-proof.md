@@ -210,3 +210,11 @@ Work in the feature worktree provisioned by `$sdd-start`. Check prerequisites in
 | fix_commits | 0 |
 | host_deferred | test_browsing_cdp_stdio.py scenarios :: command=pytest packages/ai-parrot-tools/tests/scraping/test_browsing_cdp_stdio.py -q :: prerequisite=Playwright 1.60.0 baseline and installed Chrome; test_browsing_screencast.py::test_real_playwright_session_produces_webm_recording :: command=pytest packages/ai-parrot-tools/tests/scraping/test_browsing_screencast.py -q :: prerequisite=launchable full Chromium (AF_UNIX singleton socket) |
 | seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 440s · Tokens: 202982 |
+
+### Host verification (2026-12-27, /sdd-done)
+
+- Playwright 1.60.0 overlay, bundled Chromium: CDP stdio and screencast tests, 11 passed.
+- Same, with PARROT_TEST_CHROMIUM=/usr/bin/google-chrome (Chrome 153): 11 passed, after two test-only fixes.
+- Test fixes: a lambda dialog listener (1.60.0 rejects `list.append`); wait for focus to settle before the baseline,
+  and let tab B regain focus after the confirmed click. Headless installed Chrome drops page focus about 1.7 s after
+  load with nothing attached.

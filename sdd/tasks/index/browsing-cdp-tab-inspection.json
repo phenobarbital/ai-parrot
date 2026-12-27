@@ -216,7 +216,7 @@
       "started_at": "2026-12-27T03:16:06+00:00",
       "completed_at": "2026-12-27T03:25:06+00:00",
       "file": "sdd/tasks/completed/TASK-6817-cdp-session-tools.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6818",
@@ -239,7 +239,7 @@
       "started_at": "2026-12-27T03:25:08+00:00",
       "completed_at": "2026-12-27T03:33:25+00:00",
       "file": "sdd/tasks/completed/TASK-6818-cdp-catalog-pinning.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6819",
@@ -306,7 +306,7 @@
       "started_at": "2026-12-27T04:02:19+00:00",
       "completed_at": "2026-12-27T04:13:42+00:00",
       "file": "sdd/tasks/completed/TASK-6821-cdp-stdio-proof.md",
-      "verification": "partial"
+      "verification": "verified"
     },
     {
       "id": "TASK-6822",
