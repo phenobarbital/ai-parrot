@@ -738,7 +738,7 @@ async def test_cdp_dialogs_stay_with_user(tmp_path: Path) -> None:
         b = browser["b"]
         opened: list[Any] = []
         # The observer stands for the user; its own listener keeps it from auto-answering.
-        browser["context"].on("dialog", opened.append)
+        browser["context"].on("dialog", lambda dialog: opened.append(dialog))
         async with _client(_write_config(tmp_path / "client", browser)) as client:
             await _ok(client, "select_tab", tab_id=await _tab_of(client, b))
             await b.evaluate("setTimeout(() => { window.answer = confirm('Delete?'); }, 0)")
