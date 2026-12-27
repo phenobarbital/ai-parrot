@@ -13,8 +13,8 @@ docs:
 
 **Feature ID**: FEAT-1089
 **Date**: 2026-12-27
-**Author**: Codex
-**Status**: draft
+**Author**: Jesus Lara
+**Status**: approved
 **Target version**: Próxima versión compatible de AI-Parrot con navigator-auth 1.x
 
 ## 1. Motivation & Business Requirements
