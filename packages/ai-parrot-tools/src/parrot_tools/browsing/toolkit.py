@@ -44,6 +44,7 @@ from parrot_tools.scraping.toolkit import WebScrapingToolkit
 from .capture import CaptureJournal
 from .catalog import ActionCatalog
 from .composer import ResolvedAction, expand_sequence
+from .diagnostics import _export_har, _response_json
 from .models import (
     ActionParam,
     ActionRunSummary,
@@ -79,6 +80,9 @@ _INSPECTION_TOOLS = (
     "get_network_request",
     "clear_browser_logs",
     "reload_tab",
+    "export_har",
+    "get_response_json",
+    "list_websocket_frames",
 )
 #: Tools whose ``{status, ...}`` envelope must reach the caller as JSON.
 _ENVELOPE_TOOLS = frozenset(_INSPECTION_TOOLS) | frozenset(
@@ -103,6 +107,8 @@ _ERROR_MESSAGES = {
     "invalid_cursor": "The cursor is invalid for this query.",
     "entry_unavailable": "The entry is not available.",
     "origin_denied": "The tab origin is not permitted.",
+    "capability_disabled": "This diagnostic capability is disabled.",
+    "body_unavailable": "The response body is not available.",
     "cleanup_failed": "Browser resources could not be released.",
 }
 _RETRYABLE_ERRORS = frozenset({"cdp_unavailable", "cdp_timeout", "disconnected"})
@@ -235,8 +241,16 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         self._attached = attaching
         if attaching:
             # Both sets are instance-local and must be final before tool generation.
-            self.confirming_tools = self.confirming_tools.union({"reload_tab", "clear_browser_logs"})
+            self.confirming_tools = self.confirming_tools.union(
+                {"reload_tab", "clear_browser_logs", "export_har", "get_response_json"}
+            )
             self.exclude_tools = (*self.exclude_tools, "scrape", "crawl", "plan_create")
+            disabled_diagnostics = (
+                *(("export_har",) if not inspection.capture_network else ()),
+                *(("get_response_json",) if not inspection.allow_json_bodies else ()),
+                *(("list_websocket_frames",) if not inspection.capture_websockets else ()),
+            )
+            self.exclude_tools = (*self.exclude_tools, *disabled_diagnostics)
         else:
             self.exclude_tools = (*self.exclude_tools, *_INSPECTION_TOOLS)
         self._selection: Optional[_Selection] = None
@@ -405,7 +419,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 except RuntimeError as exc:
                     state = str(exc)
             live = selection if selection is not None and state is None else None
-            counts = {"console": 0, "network": 0}
+            counts = {"console": 0, "network": 0, "frames": 0}
             dropped = dict(counts)
             if live is not None:
                 live.journal._prune()
@@ -424,9 +438,8 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 "capabilities": {
                     "console": self._inspection.capture_console,
                     "network": self._inspection.capture_network,
-                    # Advanced diagnostics have no tools yet, so none is effective.
-                    "json_bodies": False,
-                    "websockets": False,
+                    "json_bodies": self._inspection.allow_json_bodies,
+                    "websockets": self._inspection.capture_websockets,
                     "interception": False,
                 },
                 "counts": counts,
@@ -534,6 +547,72 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         async def operation() -> dict[str, Any]:
             journal = self._require_capture(capture_id, "network").journal
             return journal.detail("network", request_id).model_dump(mode="json")
+
+        return await self._inspect(operation)
+
+    async def export_har(self, capture_id: str) -> dict[str, Any]:
+        """Return a confirmed bounded sanitized HAR snapshot in memory with omission counts.
+
+        Args:
+            capture_id: Current capture ID returned by ``select_tab``.
+        """
+
+        async def operation() -> dict[str, Any]:
+            if not self._inspection.capture_network:
+                raise RuntimeError("capture_disabled")
+            selection = self._require_capture(capture_id)
+            return _export_har(selection.journal)
+
+        return await self._inspect(operation)
+
+    async def get_response_json(self, capture_id: str, request_id: str) -> dict[str, Any]:
+        """Read one authorized retained JSON response after confirmation or fail without replay.
+
+        Args:
+            capture_id: Current capture ID returned by ``select_tab``.
+            request_id: Retained request ID returned by ``list_network_requests``.
+        """
+
+        async def operation() -> Any:
+            if not self._inspection.allow_json_bodies:
+                raise RuntimeError("capability_disabled")
+            if not isinstance(request_id, str) or not request_id:
+                raise ValueError("invalid_argument")
+            async with self._run_lock:
+                selection = self._require_capture(capture_id)
+                return await _response_json(selection.journal, request_id, selection.page)
+
+        return await self._inspect(operation)
+
+    async def list_websocket_frames(
+        self,
+        capture_id: str,
+        socket_id: str | None = None,
+        direction: str | None = None,
+        cursor: str | None = None,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """Return scoped sanitized frame records for sent or received traffic.
+
+        Args:
+            capture_id: Current capture ID returned by ``select_tab``.
+            socket_id: Optional exact opaque socket ID.
+            direction: Optional ``sent`` or ``received`` direction.
+            cursor: ``next_cursor`` of a previous call with the same filters.
+            limit: 1 to 100.
+        """
+
+        async def operation() -> dict[str, Any]:
+            if not self._inspection.capture_websockets:
+                raise RuntimeError("capability_disabled")
+            selection = self._require_capture(capture_id)
+            return self._read(
+                selection.journal,
+                "frames",
+                {"socket_id": socket_id, "direction": direction},
+                cursor,
+                limit,
+            )
 
         return await self._inspect(operation)
 
