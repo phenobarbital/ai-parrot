@@ -312,6 +312,182 @@ class WebTaskEntry(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
 
 
+def _as_utc(value: datetime) -> datetime:
+    """Normalize an aware timestamp to UTC for deterministic RFC 3339 output."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("timestamp must include a UTC offset")
+    return value.astimezone(timezone.utc)
+
+
+class InspectionConfig(BaseModel):
+    """Validate operator-only settings, origins and bounds, rejecting unknown options."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    connection_mode: Literal["launch", "attach"] = "launch"
+    cdp_endpoint_url: str | None = Field(default=None, max_length=4096)
+    include_other_contexts: bool = False
+    capture_console: bool = True
+    capture_network: bool = True
+    max_console_messages: int = Field(default=1000, ge=1, le=5000)
+    max_network_requests: int = Field(default=500, ge=1, le=5000)
+    allowed_origins: list[str] = Field(default_factory=list)
+    allow_json_bodies: bool = False
+    capture_websockets: bool = False
+    allow_interception: bool = False
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _normalize_origins(cls, origins: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for origin in origins:
+            if len(origin) > 4096:
+                raise ValueError("allowed_origins must contain exact HTTP(S) origins")
+            parsed = urlparse(origin)
+            try:
+                host = parsed.hostname
+                port = parsed.port
+            except ValueError as exc:
+                raise ValueError("allowed_origins must contain exact HTTP(S) origins") from exc
+            if (
+                origin != origin.strip()
+                or parsed.scheme not in {"http", "https"}
+                or not host
+                or "*" in host
+                or port == 0
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.path not in {"", "/"}
+                or parsed.params
+                or parsed.query
+                or parsed.fragment
+            ):
+                raise ValueError("allowed_origins must contain exact HTTP(S) origins")
+            default_port = 80 if parsed.scheme == "http" else 443
+            serialized_host = f"[{host.lower()}]" if ":" in host else host.lower()
+            normalized_origin = f"{parsed.scheme}://{serialized_host}"
+            if port is not None and port != default_port:
+                normalized_origin = f"{normalized_origin}:{port}"
+            if normalized_origin not in normalized:
+                normalized.append(normalized_origin)
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_operator_policy(self) -> "InspectionConfig":
+        if self.connection_mode == "attach" and not self.cdp_endpoint_url:
+            raise ValueError("attach mode requires cdp_endpoint_url")
+        if self.connection_mode == "launch" and self.cdp_endpoint_url is not None:
+            raise ValueError("cdp_endpoint_url is only valid in attach mode")
+        if (self.allow_json_bodies or self.allow_interception) and not self.allowed_origins:
+            raise ValueError("advanced data access requires allowed_origins")
+        if self.allow_json_bodies and not self.capture_network:
+            raise ValueError("allow_json_bodies requires capture_network")
+        return self
+
+
+class TabInfo(BaseModel):
+    """Expose scrubbed metadata for one authorized page."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    tab_id: str = Field(min_length=1, max_length=4096)
+    context_id: str = Field(min_length=1, max_length=4096)
+    title: str = Field(max_length=4096)
+    url: str = Field(max_length=4096)
+    selected: bool
+
+
+class ConsoleEntry(BaseModel):
+    """Represent a bounded console event or uncaught exception."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    id: str = Field(min_length=1, max_length=4096)
+    seq: int = Field(ge=0)
+    timestamp: datetime
+    navigation: int = Field(ge=0)
+    source: Literal["console", "pageerror"]
+    level: Literal["debug", "info", "log", "warning", "error"]
+    message: str = Field(max_length=4096)
+    url: str | None = Field(default=None, max_length=4096)
+    line: int | None = Field(default=None, ge=0)
+    column: int | None = Field(default=None, ge=0)
+    stack: str | None = Field(default=None, max_length=16384)
+    truncated: bool
+
+    _timestamp_utc = field_validator("timestamp")(_as_utc)
+
+
+class NetworkEntry(BaseModel):
+    """Represent the latest sanitized state of one HTTP hop."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    request_id: str = Field(min_length=1, max_length=4096)
+    seq: int = Field(ge=0)
+    timestamp: datetime
+    navigation: int = Field(ge=0)
+    method: str = Field(max_length=4096)
+    url: str = Field(max_length=4096)
+    resource_type: str = Field(max_length=4096)
+    state: Literal["pending", "headers", "finished", "failed"]
+    status: int | None = Field(default=None, ge=100, le=599)
+    mime: str | None = Field(default=None, max_length=4096)
+    duration_ms: float | None = Field(default=None, ge=0)
+    size_bytes: int | None = Field(default=None, ge=0)
+    failure: str | None = Field(default=None, max_length=4096)
+    redirected_from: str | None = Field(default=None, max_length=4096)
+    redirected_to: str | None = Field(default=None, max_length=4096)
+    intercepted: bool
+
+    _timestamp_utc = field_validator("timestamp")(_as_utc)
+
+
+class FrameEntry(BaseModel):
+    """Represent direction, size and permitted sanitized text from one socket."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    id: str = Field(min_length=1, max_length=4096)
+    seq: int = Field(ge=0)
+    timestamp: datetime
+    navigation: int = Field(ge=0)
+    socket_id: str = Field(min_length=1, max_length=4096)
+    url: str = Field(max_length=4096)
+    direction: Literal["sent", "received"]
+    kind: Literal["text", "binary"]
+    size_bytes: int = Field(ge=0)
+    preview: str | None = Field(default=None, max_length=512)
+    truncated: bool
+
+    _timestamp_utc = field_validator("timestamp")(_as_utc)
+
+
+class CapturePage(BaseModel):
+    """Validate a bounded single-stream result, cursor and gap metadata."""
+
+    model_config = {"extra": "forbid", "strict": True}
+
+    capture_id: str = Field(min_length=1, max_length=4096)
+    tab_id: str = Field(min_length=1, max_length=4096)
+    started_at: datetime
+    items: list[ConsoleEntry] | list[NetworkEntry] | list[FrameEntry] = Field(max_length=100)
+    next_cursor: str | None = Field(max_length=4096)
+    has_more: bool
+    dropped: int = Field(ge=0)
+    gap: bool
+
+    _started_at_utc = field_validator("started_at")(_as_utc)
+
+    @model_validator(mode="after")
+    def _validate_stream_and_size(self) -> "CapturePage":
+        if len({type(item) for item in self.items}) > 1:
+            raise ValueError("items must contain exactly one stream type")
+        if len(self.model_dump_json().encode("utf-8")) > 128 * 1024:
+            raise ValueError("serialized capture page exceeds 128 KiB")
+        return self
+
+
 class WebTaskRequest(BaseModel):
     """Structured browsing request an LLM prepares from natural language.
 
