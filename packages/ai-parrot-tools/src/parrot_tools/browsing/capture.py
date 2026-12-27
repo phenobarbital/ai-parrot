@@ -25,12 +25,9 @@ _MAX_CURSORS = 1024
 _ENTRY_TTL_SECONDS = 15 * 60
 _EXPIRY_INTERVAL_SECONDS = 60
 
-_HEADER_LINE_RE = re.compile(
-    r"(?im)^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:.*$"
-)
+_HEADER_LINE_RE = re.compile(r"(?im)^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:.*$")
 _SENSITIVE_ASSIGNMENT_RE = re.compile(
-    r"(?i)\b(password|passwd|token|secret|api[_-]?key|authorization|cookie|set-cookie)"
-    r"\s*[:=]\s*[^\s,;]+"
+    r"(?i)\b(password|passwd|token|secret|api[_-]?key|authorization|cookie|set-cookie)" r"\s*[:=]\s*[^\s,;]+"
 )
 _BEARER_VALUE_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+\S+")
 _LONG_TOKEN_RE = re.compile(r"\S{513,}")
@@ -59,8 +56,8 @@ class CaptureJournal:
         }
         self._stored_at: dict[str, dict[str, float]] = {name: {} for name in self._streams}
         self._sizes: dict[str, dict[str, int]] = {name: {} for name in self._streams}
-        self._dropped = {name: 0 for name in self._streams}
-        self._floors = {name: 0 for name in self._streams}
+        self._dropped = dict.fromkeys(self._streams, 0)
+        self._floors = dict.fromkeys(self._streams, 0)
         self._total_bytes = 0
         self._sequence = 0
         self._navigation = 0
@@ -211,9 +208,7 @@ class CaptureJournal:
         self._prune()
         self._schedule_expiry()
 
-    def _make_callback(
-        self, generation: int, stream: str, handler: Callable[..., None]
-    ) -> Callable[..., None]:
+    def _make_callback(self, generation: int, stream: str, handler: Callable[..., None]) -> Callable[..., None]:
         """Create a generation-fenced callback that cannot leak event failures."""
 
         def callback(*args: Any) -> None:
@@ -505,11 +500,7 @@ class CaptureJournal:
             if value is None:
                 continue
             if key in {"levels", "resource_types"}:
-                if (
-                    not isinstance(value, list)
-                    or len(value) > 100
-                    or not all(isinstance(item, str) for item in value)
-                ):
+                if not isinstance(value, list) or len(value) > 100 or not all(isinstance(item, str) for item in value):
                     raise ValueError("invalid_argument")
                 normalized[key] = tuple(sorted({self._filter_text(item) for item in value}))
             elif key in {"text", "url", "socket_id", "direction"}:
