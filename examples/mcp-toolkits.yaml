@@ -37,6 +37,22 @@ toolkits:
     kwargs:
       catalog_dir: .parrot/browsing_catalog
       headless: true
+      # External inspection is opt-in. Uncomment these settings only in a
+      # trusted, single-client local MCP configuration using a dedicated
+      # Chrome 136+ debugging profile.
+      # driver_type: playwright
+      # browser: chrome
+      # connection_mode: attach
+      # cdp_endpoint_url: http://127.0.0.1:9222
+      # record_video: false
+      # capture_console: true
+      # capture_network: true
+      # max_console_messages: 1000
+      # max_network_requests: 500
+      # allowed_origins: ["http://localhost:5173"]
+      # allow_json_bodies: false
+      # capture_websockets: false
+      # allow_interception: false
 
   memory:
     class: parrot.tools.working_memory.tool.WorkingMemoryToolkit
