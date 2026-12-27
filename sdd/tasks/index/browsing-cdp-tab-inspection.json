@@ -97,7 +97,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -109,8 +109,9 @@
       "parallelism_notes": "TASK-6809 supplies Playwright 1.60.0 and compatible lock. TASK-6810 supplies DriverConfig.connection_mode and merge protection. TASK-6811 supplies PlaywrightConfig.connection_mode validation.",
       "assigned_to": null,
       "started_at": "2026-12-27T02:26:17+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6812-cdp-external-lifecycle.md"
+      "completed_at": "2026-12-27T02:43:03+00:00",
+      "file": "sdd/tasks/completed/TASK-6812-cdp-external-lifecycle.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6813",
