@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1088 — Typed `Authenticate.custom_steps` in the Scraping Models
 **Spec**: `sdd/specs/scraping-models-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: medium
 **Estimated effort**: S (< 2h)
 **Depends-on**: none
@@ -221,10 +221,17 @@ The complete tests are in the Implementation Blueprint.
 
 ## Completion Note
 
-*(Agent fills this in when done)*
 
-**Completed by**:
-**Date**:
-**Notes**:
+- Task: TASK-6823
+- Feature: scraping-models-fixes
+- Implementation SHA: b2e729443890e5e938356ceabc09fd40a1683c3f
+- Closed at (UTC): 2026-12-27T01:55:01+00:00
+- Fix commits: none
 
-**Deviations from spec**:
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| residual_risk | Stored plans with invalid or unknown custom steps are now rejected at parse time; existing stored plans were not checked |
+| reuse | R6, reuses ActionList (same pattern as Loop.actions); one-line annotation change |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 96.5s · Tokens: 81243 total (subagent report) |
