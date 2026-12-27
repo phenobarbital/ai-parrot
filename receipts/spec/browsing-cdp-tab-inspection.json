@@ -1,6 +1,7 @@
 {
   "claim_id": "b82f83cca957d3171b443442",
   "identity": "browsing-cdp-tab-inspection",
+  "key": "NAV-11034",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
