@@ -33,12 +33,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from parrot.tools.abstract import ToolResult
 from parrot_tools.scraping.drivers.abstract import AbstractDriver
-from parrot_tools.scraping.executor import execute_plan_steps
-from parrot_tools.scraping.models import ScrapingResult
+from parrot_tools.scraping.executor import _CaptureViolation, execute_plan_steps
+from parrot_tools.scraping.models import ScrapingResult, ScrapingStep
 from parrot_tools.scraping.toolkit import WebScrapingToolkit
 
 from .capture import CaptureJournal
@@ -106,6 +106,10 @@ _ERROR_MESSAGES = {
     "cleanup_failed": "Browser resources could not be released.",
 }
 _RETRYABLE_ERRORS = frozenset({"cdp_unavailable", "cdp_timeout", "disconnected"})
+#: Catalog actions that reach past the pinned tab (profile cookies, downloads).
+_ATTACH_INCOMPATIBLE_ACTIONS = frozenset({"get_cookies", "set_cookies", "wait_for_download"})
+#: Operator-only settings that no plan or tool input may carry.
+_CONNECTION_KEYS = frozenset({"connection_mode", "cdp_endpoint_url"})
 _CONSOLE_LEVELS = frozenset({"debug", "info", "log", "warning", "error"})
 _MAX_FILTER_LENGTH = 256
 _CLEANUP_TIMEOUT_SECONDS = 5
@@ -658,21 +662,43 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             except Exception:  # noqa: BLE001 -- background cleanup has no caller to inform
                 self.logger.warning("Unable to release the disconnected session")
 
-    def _origin_allowed(self, url: str) -> bool:
-        """Require HTTP(S) and, when configured, an exact scheme, host and effective port."""
+    @staticmethod
+    def _origin_of(url: str) -> Optional[str]:
+        """Return the HTTP(S) scheme, host and non-default port of *url*, or None."""
         try:
             parsed = urlsplit(url)
             host, port = parsed.hostname, parsed.port
         except ValueError:
-            return False
+            return None
         if parsed.scheme not in {"http", "https"} or not host:
-            return False
-        if not self._inspection.allowed_origins:
-            return True
+            return None
         origin = f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}"
         if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
             origin = f"{origin}:{port}"
-        return origin in self._inspection.allowed_origins
+        return origin
+
+    def _origin_allowed(self, url: str) -> bool:
+        """Require HTTP(S) and, when configured, an exact scheme, host and effective port."""
+        origin = self._origin_of(url)
+        if origin is None:
+            return False
+        return not self._inspection.allowed_origins or origin in self._inspection.allowed_origins
+
+    def _destination_allowed(self, url: Any, base_url: str, site_origin: str) -> bool:
+        """Return whether a navigate target stays on the approved site.
+
+        Backslashes, control characters, surrounding blanks and userinfo are
+        refused because browsers and ``urllib`` may read them differently.
+        """
+        if not isinstance(url, str) or url != url.strip() or "\\" in url or not url.isprintable():
+            return False
+        try:
+            target = urljoin(base_url, url)
+            if urlsplit(target).username is not None:
+                return False
+        except ValueError:
+            return False
+        return self._origin_of(target) == site_origin
 
     def _context_eligible(self, driver: Any, page: Any) -> bool:
         """Limit access to the default context unless the operator included the others."""
@@ -1025,6 +1051,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         params: Optional[Dict[str, Any]] = None,
         include_requires: bool = True,
         stop_on_error: bool = True,
+        capture_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Deterministically execute one catalogued action on a site.
 
@@ -1041,21 +1068,27 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             include_requires: Auto-run prerequisite actions first.
             stop_on_error: Abort the remaining sequence when an action
                 fails.
+            capture_id: Current capture ID from ``select_tab``. Mandatory
+                when attached to an external Chrome, ignored otherwise.
 
         Returns:
             A :class:`SequenceRunResult` as a dict: per-action outcomes
-            plus merged extracted data.
+            plus merged extracted data. When attached, a rejected run is a
+            ``{"status": "error", "error": {...}}`` envelope.
         """
-        if self._attached:
-            return self._error_envelope(RuntimeError("unsupported_mode"), mutation=True)
-        sequence = await expand_sequence(
-            self._catalog,
-            site,
-            [{"action": action, "params": params or {}}],
-            include_requires=include_requires,
-        )
+        try:
+            sequence = await expand_sequence(
+                self._catalog,
+                site,
+                [{"action": action, "params": params or {}}],
+                include_requires=include_requires,
+            )
+        except Exception:
+            if not self._attached:
+                raise
+            return self._error_envelope(ValueError("invalid_argument"), mutation=True)
         return await self._run_resolved_sequence(
-            site, [action], sequence, stop_on_error=stop_on_error
+            site, [action], sequence, stop_on_error=stop_on_error, capture_id=capture_id
         )
 
     async def run_site_sequence(
@@ -1065,6 +1098,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         params: Optional[Dict[str, Any]] = None,
         include_requires: bool = True,
         stop_on_error: bool = True,
+        capture_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute an ordered plan of catalogued actions on one session.
 
@@ -1081,25 +1115,31 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 (entry-level params win).
             include_requires: Auto-run prerequisite actions.
             stop_on_error: Abort remaining actions when one fails.
+            capture_id: Current capture ID from ``select_tab``. Mandatory
+                when attached to an external Chrome, ignored otherwise.
 
         Returns:
-            A :class:`SequenceRunResult` as a dict.
+            A :class:`SequenceRunResult` as a dict. When attached, a rejected
+            run is a ``{"status": "error", "error": {...}}`` envelope.
         """
-        if self._attached:
-            return self._error_envelope(RuntimeError("unsupported_mode"), mutation=True)
-        requested = [
-            entry if isinstance(entry, str) else str(entry.get("action"))
-            for entry in plan
-        ]
-        sequence = await expand_sequence(
-            self._catalog,
-            site,
-            plan,
-            shared_params=params,
-            include_requires=include_requires,
-        )
+        try:
+            requested = [
+                entry if isinstance(entry, str) else str(entry.get("action"))
+                for entry in plan
+            ]
+            sequence = await expand_sequence(
+                self._catalog,
+                site,
+                plan,
+                shared_params=params,
+                include_requires=include_requires,
+            )
+        except Exception:
+            if not self._attached:
+                raise
+            return self._error_envelope(ValueError("invalid_argument"), mutation=True)
         return await self._run_resolved_sequence(
-            site, requested, sequence, stop_on_error=stop_on_error
+            site, requested, sequence, stop_on_error=stop_on_error, capture_id=capture_id
         )
 
     async def execute_web_task(
@@ -1127,6 +1167,9 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                       {"action": "register-customer", "data": {...}}],
              "data": {...shared values...}}
 
+        When attached to an external Chrome the request must also carry the
+        current ``capture_id`` returned by ``select_tab``.
+
         Every failure returns a structured, repairable error instead of
         raising: an unknown site lists the known sites, an unknown action
         lists the site's catalog, and missing parameters include each
@@ -1146,9 +1189,6 @@ class WebBrowsingToolkit(WebScrapingToolkit):
 
         def _error(code: str, message: str, **hints: Any) -> Dict[str, Any]:
             return {"status": "error", "error": {"code": code, "message": message, **hints}}
-
-        if self._attached:
-            return self._error_envelope(RuntimeError("unsupported_mode"), mutation=True)
 
         try:
             req = WebTaskRequest.model_validate(request)
@@ -1222,8 +1262,10 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             return _error(code, message, **hints)
 
         result = await self._run_resolved_sequence(
-            site_info.site, requested, sequence, stop_on_error=req.stop_on_error
+            site_info.site, requested, sequence, stop_on_error=req.stop_on_error, capture_id=req.capture_id
         )
+        if self._attached and result.get("status") == "error":
+            return result
         return {"status": "ok", "result": result}
 
     # ── Internal execution helpers ────────────────────────────────────
@@ -1235,35 +1277,160 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         sequence: List[ResolvedAction],
         *,
         stop_on_error: bool,
+        capture_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute an expanded sequence against the session driver.
 
         The whole sequence runs under ``self._run_lock``: the persistent
         browser session drives a single page, so concurrent sequences
         must not interleave their navigations.
-        """
-        site_info = await self._catalog.resolve_site(site)
 
+        When attached, the sequence is pinned to the capture named by
+        *capture_id* and every failure is returned as an error envelope.
+        """
+        if self._attached:
+            return await self._run_pinned_sequence(
+                site, requested, sequence, stop_on_error=stop_on_error, capture_id=capture_id
+            )
+        site_info = await self._catalog.resolve_site(site)
+        async with self._run_lock:
+            driver = await self._ensure_session_driver()
+            return await self._execute_sequence(driver, site_info, requested, sequence, stop_on_error=stop_on_error)
+
+    async def _run_pinned_sequence(
+        self,
+        site: str,
+        requested: List[str],
+        sequence: List[ResolvedAction],
+        *,
+        stop_on_error: bool,
+        capture_id: Optional[str],
+    ) -> Dict[str, Any]:
+        """Run a sequence on the selected external tab only, failing closed.
+
+        The capture, site and steps are all checked under ``_run_lock`` before
+        any effect. A private driver guard then rechecks the target on every
+        dispatch and before extraction, and is removed on every exit path.
+        """
+        try:
+            try:
+                site_info = await self._catalog.resolve_site(site)
+            except (KeyError, ValueError):
+                raise ValueError("invalid_argument") from None
+            async with self._run_lock:
+                selection = self._require_capture(capture_id)
+                driver = selection.driver
+                site_origin = self._origin_of(site_info.base_url)
+                if (
+                    not self._inspection.allowed_origins
+                    or site_origin not in self._inspection.allowed_origins
+                    or self._origin_of(selection.page.url) != site_origin
+                ):
+                    raise RuntimeError("origin_denied")
+                if driver is not self._session_driver or driver._page is not selection.page:
+                    raise RuntimeError("stale_tab")
+                self._preflight_sequence(sequence, site_info.base_url, site_origin)
+                driver._capture_guard = self._capture_guard_for(selection, site_info.base_url, site_origin)
+                try:
+                    return await self._execute_sequence(
+                        driver, site_info, requested, sequence, stop_on_error=stop_on_error
+                    )
+                finally:
+                    driver._capture_guard = None
+        except Exception as exc:  # noqa: BLE001 -- raw browser errors never leave the toolkit
+            return self._error_envelope(exc, mutation=True)
+
+    def _preflight_sequence(self, sequence: List[ResolvedAction], base_url: str, site_origin: str) -> None:
+        """Reject steps an attached run must not perform, nested ones included, before any effect."""
+        for resolved in sequence:
+            if _CONNECTION_KEYS & set(resolved.params):
+                raise ValueError("invalid_argument")
+            try:
+                steps = render_steps(resolved.action.steps, resolved.params)
+                steps = validate_loop_bounds(steps, self._max_loop_iterations, strict=False)
+                for step in steps:
+                    ScrapingStep.from_dict(step)
+            except Exception:  # noqa: BLE001 -- a broken script is rejected before earlier actions run
+                raise ValueError("invalid_argument") from None
+            pending: List[Any] = list(steps)
+            while pending:
+                node = pending.pop()
+                if isinstance(node, list):
+                    pending.extend(node)
+                    continue
+                if not isinstance(node, dict):
+                    continue
+                if _CONNECTION_KEYS & set(node):
+                    raise ValueError("invalid_argument")
+                kind = node.get("action")
+                if isinstance(kind, str):
+                    if kind in _ATTACH_INCOMPATIBLE_ACTIONS:
+                        raise RuntimeError("unsupported_mode")
+                    if kind == "navigate" and not self._destination_allowed(node.get("url"), base_url, site_origin):
+                        raise RuntimeError("origin_denied")
+                pending.extend(node.values())
+
+    def _capture_guard_for(
+        self, selection: _Selection, base_url: str, site_origin: str
+    ) -> Callable[[Optional[ScrapingStep]], None]:
+        """Build the synchronous driver guard that pins one sequence to *selection*."""
+        generation = self._generation
+
+        def guard(step: Optional[ScrapingStep]) -> None:
+            """Check the pinned target before a step, or before extraction when *step* is None."""
+            driver = selection.driver
+            action = None if step is None else step.action
+            kind = None if action is None else action.get_action_type()
+            reason = selection.invalid
+            if reason is None:
+                if selection is not self._selection or generation != self._generation:
+                    reason = "stale_capture"
+                elif not self._is_connected(driver):
+                    reason = "disconnected"
+                elif selection.page.is_closed():
+                    reason = "tab_closed"
+                elif driver._page is not selection.page:
+                    reason = "stale_tab"
+                elif self._origin_of(selection.page.url) != site_origin:
+                    reason = "origin_denied"
+                elif kind in _ATTACH_INCOMPATIBLE_ACTIONS:
+                    reason = "unsupported_mode"
+                elif kind == "navigate" and not self._destination_allowed(action.url, base_url, site_origin):
+                    reason = "origin_denied"
+            if reason is not None:
+                self._fence(selection, reason)
+                raise _CaptureViolation(reason)
+
+        return guard
+
+    async def _execute_sequence(
+        self,
+        driver: AbstractDriver,
+        site_info: SiteInfo,
+        requested: List[str],
+        sequence: List[ResolvedAction],
+        *,
+        stop_on_error: bool,
+    ) -> Dict[str, Any]:
+        """Run each action in order and merge the outcomes; the caller owns ``_run_lock``."""
         executed: List[ActionRunSummary] = []
         merged: Dict[str, Any] = {}
         writers: Dict[str, str] = {}
         stopped_early = False
 
-        async with self._run_lock:
-            driver = await self._ensure_session_driver()
-            for resolved in sequence:
-                summary = await self._run_one(driver, site_info, resolved)
-                executed.append(summary)
-                for key, value in summary.extracted_data.items():
-                    # Later actions win the bare key; a displaced earlier
-                    # value stays reachable under "{earlier_action}.{key}".
-                    if key in merged and merged[key] != value:
-                        merged[f"{writers[key]}.{key}"] = merged[key]
-                    merged[key] = value
-                    writers[key] = summary.action
-                if not summary.success and stop_on_error:
-                    stopped_early = len(executed) < len(sequence)
-                    break
+        for resolved in sequence:
+            summary = await self._run_one(driver, site_info, resolved)
+            executed.append(summary)
+            for key, value in summary.extracted_data.items():
+                # Later actions win the bare key; a displaced earlier
+                # value stays reachable under "{earlier_action}.{key}".
+                if key in merged and merged[key] != value:
+                    merged[f"{writers[key]}.{key}"] = merged[key]
+                merged[key] = value
+                writers[key] = summary.action
+            if not summary.success and stop_on_error:
+                stopped_early = len(executed) < len(sequence)
+                break
 
         result = SequenceRunResult(
             success=all(item.success for item in executed) and not stopped_early,
@@ -1305,6 +1472,10 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                     f"step {first.get('step_index')} "
                     f"({first.get('action')}): {first.get('error')}"
                 )
+            if self._attached and error:
+                # Raw browser errors may carry page data.
+                failed = ", ".join(str(item.get("step_index")) for item in step_errors)
+                error = f"Step(s) {failed} failed." if failed else "The action failed in the attached browser."
             return ActionRunSummary(
                 action=action.name,
                 kind=action.kind,
@@ -1314,15 +1485,18 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 elapsed_ms=int((time.monotonic() - started) * 1000),
                 injected=resolved.injected,
             )
+        except _CaptureViolation:
+            raise
         except Exception as exc:  # noqa: BLE001
+            detail = type(exc).__name__ if self._attached else str(exc)
             self.logger.error(
-                "Action %s/%s failed: %s", site_info.site, action.name, exc
+                "Action %s/%s failed: %s", site_info.site, action.name, detail
             )
             return ActionRunSummary(
                 action=action.name,
                 kind=action.kind,
                 success=False,
-                error=str(exc),
+                error=detail,
                 elapsed_ms=int((time.monotonic() - started) * 1000),
                 injected=resolved.injected,
             )

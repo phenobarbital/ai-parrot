@@ -1011,9 +1011,9 @@ async def test_capture_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
             await call
     with pytest.raises(ValueError, match="unsupported_mode"):
         await toolkit.plan_create("http://localhost:5173", "x")
-    assert _code(await toolkit.run_site_action("site", "action")) == "unsupported_mode"
-    assert _code(await toolkit.run_site_sequence("site", ["action"])) == "unsupported_mode"
-    assert _code(await toolkit.execute_web_task({"site": "s", "action": "a"})) == "unsupported_mode"
+    assert _code(await toolkit.run_site_action("site", "action")) == "invalid_argument"
+    assert _code(await toolkit.run_site_sequence("site", ["action"])) == "invalid_argument"
+    assert _code(await toolkit.execute_web_task({"site": "s", "action": "a"})) == "unknown_site"
 
     await toolkit.start()
     status = (await toolkit.get_browser_status())["result"]
@@ -1089,3 +1089,200 @@ async def test_capture_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
     assert _code(await disabled.list_console_messages(capture_id)) == "capture_disabled"
     assert _code(await disabled.list_network_requests(capture_id)) == "capture_disabled"
     await disabled.stop()
+
+
+_SITE = "http://localhost:5173"
+_FOREIGN = "https://foreign.test/"
+
+
+async def _catalog_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **kwargs: object
+) -> tuple[WebBrowsingToolkit, _InspectionPage, _InspectionPage, _InspectionBrowser]:
+    """Build an attach toolkit with a catalogued site and two tabs on its origin."""
+    page = _InspectionPage(f"{_SITE}/app")
+    other = _InspectionPage(f"{_SITE}/other")
+    for item in (page, other):
+        item.content = AsyncMock(return_value="<html><h1>Ready</h1></html>")
+        item.goto = AsyncMock()
+    browser = _InspectionBrowser([_InspectionContext([page, other])])
+    kwargs.setdefault("allowed_origins", [_SITE])
+    toolkit, _ = _inspection_toolkit(monkeypatch, browser, tmp_path, **kwargs)
+    toolkit._config = toolkit._config.merge({"delay_between_actions": 0})
+    await toolkit.register_site(base_url=_SITE, name="local")
+    await toolkit.register_site(base_url="https://elsewhere.test", name="elsewhere")
+    nested = {"action": "navigate", "url": _FOREIGN}
+    scripts = {
+        "go": [{"action": "navigate", "url": "/next"}, {"action": "extract", "selector": "h1", "name": "title"}],
+        "refresh": [{"action": "refresh"}],
+        "literal-nested": [
+            {"action": "navigate", "url": "/next"},
+            {"action": "loop", "iterations": 1, "actions": [nested]},
+        ],
+        "cookies": [{"action": "navigate", "url": "/next"}, {"action": "get_cookies"}],
+        "dynamic-nested": [{"action": "loop", "values": [_FOREIGN], "actions": [{**nested, "url": "{value}"}]}],
+        "backslash": [{"action": "navigate", "url": "https://foreign.test\\@localhost:5173/"}],
+    }
+    for site in ("local", "elsewhere"):
+        for name, steps in scripts.items():
+            await toolkit.save_site_action(site=site, name=name, description=name, steps=steps)
+    return toolkit, page, other, browser
+
+
+async def _select(toolkit: WebBrowsingToolkit, path: str = "/app") -> str:
+    """Select the tab whose URL contains *path* and return its capture ID."""
+    tab_id = (await toolkit.list_tabs(url=path))["result"]["tabs"][0]["tab_id"]
+    return (await toolkit.select_tab(tab_id))["result"]["capture_id"]
+
+
+def _unguarded(toolkit: WebBrowsingToolkit) -> bool:
+    """Return whether no capture guard remains installed on the session driver."""
+    driver = toolkit._session_driver
+    return driver is None or getattr(driver, "_capture_guard", None) is None
+
+
+@pytest.mark.asyncio
+async def test_session_races(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Race selection with catalog expansion, reload, close and a second client."""
+    toolkit, page, other, browser = await _catalog_session(monkeypatch, tmp_path)
+    capture_id = await _select(toolkit)
+
+    result = await toolkit.run_site_action("local", "go", capture_id=capture_id)
+    assert result["success"] is True and result["extracted_data"] == {"title": "Ready"}
+    page.goto.assert_awaited_once()
+    assert page.goto.await_args.args == (f"{_SITE}/next",)
+    task = await toolkit.execute_web_task({"site": "local", "action": "go", "capture_id": capture_id})
+    assert task["status"] == "ok" and task["result"]["success"] is True
+    assert (await toolkit.run_site_action("local", "refresh", capture_id=capture_id))["success"] is True
+    page.reload.assert_awaited_once()
+    assert _unguarded(toolkit)
+    page.goto.reset_mock()
+
+    # Rejections happen before any effect on all three entry points and keep the capture.
+    for capture, code in ((None, "invalid_argument"), ("capture-other", "stale_capture")):
+        assert _code(await toolkit.run_site_action("local", "go", capture_id=capture)) == code
+        assert _code(await toolkit.run_site_sequence("local", ["go"], capture_id=capture)) == code
+        assert _code(await toolkit.execute_web_task({"site": "local", "action": "go", "capture_id": capture})) == code
+    for site, action, code in (
+        ("elsewhere", "go", "origin_denied"),
+        ("local", "literal-nested", "origin_denied"),
+        ("local", "backslash", "origin_denied"),
+        ("local", "cookies", "unsupported_mode"),
+        ("local", "missing", "invalid_argument"),
+    ):
+        assert _code(await toolkit.run_site_sequence(site, ["go", action], capture_id=capture_id)) == code
+    override = {"action": "go", "params": {"cdp_endpoint_url": "http://127.0.0.1:1"}}
+    assert _code(await toolkit.run_site_sequence("local", [override], capture_id=capture_id)) == "invalid_argument"
+    for name in ("run_site_action", "run_site_sequence", "execute_web_task"):
+        assert toolkit.get_tool(name).routing_meta["requires_confirmation"] is True
+    unconfirmed = await MCPToolAdapter(toolkit.get_tool("run_site_action")).execute(
+        {"site": "local", "action": "go", "capture_id": capture_id}
+    )
+    assert unconfirmed["isError"] is True
+    with pytest.raises(ValueError, match="unsupported_mode"):
+        await toolkit.scrape(_SITE)
+    page.goto.assert_not_awaited()
+    assert (await toolkit.get_browser_status())["result"]["capture_id"] == capture_id
+
+    # A tab switch while the catalog is still expanding cannot retarget the run.
+    release, entered = asyncio.Event(), asyncio.Event()
+    get_action = toolkit._catalog.get_action
+
+    async def delayed(site: str, name: str) -> object:
+        entered.set()
+        await release.wait()
+        return await get_action(site, name)
+
+    monkeypatch.setattr(toolkit._catalog, "get_action", delayed)
+    running = asyncio.create_task(toolkit.run_site_action("local", "go", capture_id=capture_id))
+    await entered.wait()
+    await _select(toolkit, "/other")
+    release.set()
+    assert _code(await running) == "stale_capture"
+    monkeypatch.setattr(toolkit._catalog, "get_action", get_action)
+    page.goto.assert_not_awaited()
+    other.goto.assert_not_awaited()
+
+    # Selection, clear and a second client wait for a running sequence.
+    capture_id = await _select(toolkit)
+    release, entered = asyncio.Event(), asyncio.Event()
+
+    async def blocking(*_: object, **__: object) -> None:
+        entered.set()
+        await release.wait()
+
+    page.goto.side_effect = blocking
+    first = asyncio.create_task(toolkit.run_site_action("local", "go", capture_id=capture_id))
+    await entered.wait()
+    second = asyncio.create_task(toolkit.run_site_action("local", "go", capture_id=capture_id))
+    await asyncio.sleep(0.05)  # Let the second client queue on the run lock ahead of the others.
+    cleared = asyncio.create_task(toolkit.clear_browser_logs(capture_id))
+    switched = asyncio.create_task(_select(toolkit, "/other"))
+    await asyncio.sleep(0.01)
+    assert not (second.done() or cleared.done() or switched.done())
+    release.set()
+    assert (await first)["success"] is True and (await second)["success"] is True
+    assert (await cleared)["status"] == "ok"
+    await switched
+    assert page.goto.await_count == 2
+    other.goto.assert_not_awaited()
+    assert _unguarded(toolkit)
+    assert _code(await toolkit.run_site_action("local", "go", capture_id=capture_id)) == "stale_capture"
+
+    # Violations during execution stop at once, even with stop_on_error=False.
+    async def leave_origin(*_: object, **__: object) -> None:
+        page.navigate(_FOREIGN)
+
+    async def sibling_origin(*_: object, **__: object) -> None:
+        page.url = "http://localhost:9999/"
+
+    async def close_tab(*_: object, **__: object) -> None:
+        page.closed = True
+        page.emit("close", page)
+        raise RuntimeError("SYNTHETIC-SECRET-6818")
+
+    async def lose_browser(*_: object, **__: object) -> None:
+        browser.drop()
+
+    for effect, code in (
+        (leave_origin, "origin_denied"),
+        (sibling_origin, "origin_denied"),
+        (close_tab, "tab_closed"),
+        (lose_browser, "disconnected"),
+    ):
+        page.url, page.closed = f"{_SITE}/app", False
+        capture_id = await _select(toolkit)
+        page.goto.reset_mock()
+        page.content.reset_mock()
+        page.goto.side_effect = effect
+        response = await toolkit.run_site_sequence(
+            "local", ["go", "refresh"], stop_on_error=False, capture_id=capture_id
+        )
+        assert _code(response) == code
+        assert "SYNTHETIC" not in json.dumps(response)
+        page.goto.assert_awaited_once()
+        page.content.assert_not_awaited()
+        assert _unguarded(toolkit)
+        assert toolkit._selection is None or toolkit._selection.invalid == code
+        await asyncio.gather(*toolkit._cleanup_tasks)
+
+    # A destination produced at run time is refused by the dispatch guard.
+    page.url, page.goto.side_effect = f"{_SITE}/app", None
+    capture_id = await _select(toolkit)
+    page.goto.reset_mock()
+    response = await toolkit.execute_web_task({"site": "local", "action": "dynamic-nested", "capture_id": capture_id})
+    assert _code(response) == "origin_denied"
+    page.goto.assert_not_awaited()
+    assert _unguarded(toolkit)
+
+    # An ordinary step failure is reported without the browser's own text.
+    capture_id = await _select(toolkit)
+    page.goto.side_effect = RuntimeError("SYNTHETIC-SECRET-6818")
+    failed = await toolkit.run_site_action("local", "go", capture_id=capture_id)
+    assert failed["success"] is False and "SYNTHETIC" not in json.dumps(failed)
+    await toolkit.stop()
+
+    unlisted, page, _, _ = await _catalog_session(monkeypatch, tmp_path / "unlisted", allowed_origins=[])
+    capture_id = await _select(unlisted)
+    assert _code(await unlisted.run_site_action("local", "go", capture_id=capture_id)) == "origin_denied"
+    page.goto.assert_not_awaited()
+    await unlisted.stop()

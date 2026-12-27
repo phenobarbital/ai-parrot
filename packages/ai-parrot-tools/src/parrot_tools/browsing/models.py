@@ -517,6 +517,7 @@ class WebTaskRequest(BaseModel):
     plan: Optional[List[WebTaskEntry]] = None
     include_requires: bool = True
     stop_on_error: bool = True
+    capture_id: str | None = None
 
     @model_validator(mode="after")
     def _exactly_one_target(self) -> "WebTaskRequest":
