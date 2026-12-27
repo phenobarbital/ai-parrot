@@ -34,6 +34,12 @@ TASK-6817 supplies unlocked cleanup and selection lifetime. TASK-6819 supplies d
 
 ## Codebase Contract (Anti-Hallucination)
 
+> **Added after TASK-6817** (verify in `browsing/toolkit.py`): inspection tools are gated by the module
+> tuples `_INSPECTION_TOOLS` (excluded in launch mode) and `_ENVELOPE_TOOLS` (JSON envelope through
+> `_post_execute`). Register every new tool in them and run it through `_inspect`. `get_browser_status`
+> hard-codes `json_bodies`, `websockets` and `interception` to False and `active_rule` to None: report the
+> real effective values for what this task adds.
+
 ### Verified Imports
 
 ```python

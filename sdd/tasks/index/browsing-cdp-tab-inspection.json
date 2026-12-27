@@ -225,7 +225,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "in-progress",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -236,7 +236,7 @@
       "parallel": true,
       "parallelism_notes": "TASK-6813 supplies earlier browsing/models.py edits and live Page binding. TASK-6816 supplies execute_plan_steps guard propagation and final extraction check. TASK-6817 supplies selection guard, browsing/toolkit.py and shared unit file.",
       "assigned_to": null,
-      "started_at": null,
+      "started_at": "2026-12-27T03:25:08+00:00",
       "completed_at": null,
       "file": "sdd/tasks/active/TASK-6818-cdp-catalog-pinning.md"
     },
