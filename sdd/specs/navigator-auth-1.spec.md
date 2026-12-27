@@ -52,7 +52,7 @@ organizaciones y credenciales aun cuando falle una dependencia.
 
 ## Governing Decisions
 
-<!-- decision-audit: input_digest=sha256:0315fe642400eee0d870093d747fc5754930436eff29f6a9be4d94256168aca3 evaluation_digest=sha256:bf6b78113d7b6d46da33e191830464d70c39b22611a8471add20c1758d499e5a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:7f65229765b73f1d94d10d8598c8e748f400f6f6f6ce608d29e7a9747eeb8ec2 evaluation_digest=sha256:10338d1f5839a755dd9a9a7c3d8f6b0f73a874a4dd4b7a6c59b42b94890390d2 rules_version=1 status=pass -->
 
 ## 2. Architectural Design
 
@@ -750,7 +750,7 @@ entries:
 
 ## Consequences
 
-<!-- decision-audit: input_digest=sha256:0315fe642400eee0d870093d747fc5754930436eff29f6a9be4d94256168aca3 evaluation_digest=sha256:bf6b78113d7b6d46da33e191830464d70c39b22611a8471add20c1758d499e5a rules_version=1 status=pass -->
+<!-- decision-audit: input_digest=sha256:7f65229765b73f1d94d10d8598c8e748f400f6f6f6ce608d29e7a9747eeb8ec2 evaluation_digest=sha256:10338d1f5839a755dd9a9a7c3d8f6b0f73a874a4dd4b7a6c59b42b94890390d2 rules_version=1 status=pass -->
 
 Audit status: `pass` (exit 0)
 
@@ -801,10 +801,10 @@ Coverage:
     ]
   },
   "diagnostics": [],
-  "evaluation_digest": "sha256:bf6b78113d7b6d46da33e191830464d70c39b22611a8471add20c1758d499e5a",
+  "evaluation_digest": "sha256:10338d1f5839a755dd9a9a7c3d8f6b0f73a874a4dd4b7a6c59b42b94890390d2",
   "exit_code": 0,
   "findings": [],
-  "input_digest": "sha256:0315fe642400eee0d870093d747fc5754930436eff29f6a9be4d94256168aca3",
+  "input_digest": "sha256:7f65229765b73f1d94d10d8598c8e748f400f6f6f6ce608d29e7a9747eeb8ec2",
   "snapshot": {
     "approvals_digest": "6e5b5a5fb07d04ec7e7cdbf3afac1a634711ea195aa4061a8261bcf61b19992f",
     "config_digest": "sha256:a6bce9c0800713c30eaa78146ad0c06399f6ec0e9b083129e494abb6fd073343",
