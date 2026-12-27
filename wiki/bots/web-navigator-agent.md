@@ -224,7 +224,7 @@ start_request_interception(capture_id="cB", path="/api/checkout", ttl_seconds=30
   → {status:"ok", result:{rule_id:"rule1", hits:0, expires_at:"..."}}
 stop_request_interception(capture_id="cB", rule_id="rule1", confirm=true)
 get_page_metrics(capture_id="cB")
-  → {status:"ok", result:{metrics:{JSHeapUsedSize:{value:..., unit:"bytes"}, ...}, unavailable:[...]}}
+  → {status:"ok", result:{metrics:{JSHeapUsedSize:{value:..., unit:"bytes"}, ...}, missing:[...], timestamp:"..."}}
 ```
 
 `export_har` returns a bounded HAR 1.2 object inline; it never writes a file,
@@ -248,8 +248,8 @@ failure, or disconnect, and paused requests are always released. Cache and
 service-worker traffic may bypass the route, so the absence of an intercepted
 request is not proof that the server was never called. `get_page_metrics`
 uses only the allowlisted performance counters and detaches its temporary CDP
-session in all cases; it reports units and explicitly names unavailable
-counters.
+session in all cases; it reports units and a `timestamp`, and lists unavailable
+counters in `missing`.
 
 ### Catalog actions on a selected tab
 
