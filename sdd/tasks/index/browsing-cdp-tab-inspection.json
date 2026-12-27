@@ -59,7 +59,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "S",
       "depends_on": [],
@@ -67,8 +67,9 @@
       "parallelism_notes": "DriverConfig is independent of the Playwright dataclass. Only this task changes toolkit_models.py.",
       "assigned_to": null,
       "started_at": "2026-12-27T02:18:22+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6810-cdp-driver-config.md"
+      "completed_at": "2026-12-27T02:25:34+00:00",
+      "file": "sdd/tasks/completed/TASK-6810-cdp-driver-config.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6811",
