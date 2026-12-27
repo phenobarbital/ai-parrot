@@ -418,8 +418,8 @@ async def test_tab_identity(monkeypatch: pytest.MonkeyPatch) -> None:
         dropped=0,
         gap=False,
     )
-    assert '\"timestamp\":\"2026-12-27T12:30:00Z\"' in page.model_dump_json()
-    assert '\"started_at\":\"2026-12-27T12:30:00Z\"' in page.model_dump_json()
+    assert '"timestamp":"2026-12-27T12:30:00Z"' in page.model_dump_json()
+    assert '"started_at":"2026-12-27T12:30:00Z"' in page.model_dump_json()
     assert page.items == [console]
 
     with pytest.raises(ValueError):
