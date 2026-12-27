@@ -750,4 +750,3 @@ async def test_cdp_dialogs_stay_with_user(tmp_path: Path) -> None:
             await asyncio.sleep(1.0)
             await opened[0].accept()
             assert await b.evaluate("window.answer") is True
-

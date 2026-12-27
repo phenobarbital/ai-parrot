@@ -324,7 +324,6 @@ async def test_attach_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert registry_driver.config.executable_path is None
 
 
-
 _FAKE_CHROMIUM = """#!{python}
 import sys
 import time
@@ -431,9 +430,7 @@ async def test_advanced_limits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         page.emit("requestfinished", request)
         if retain:
             retained.append(response)
-        request_id = next(
-            item.request_id for item in journal.finished_hops() if item.url == sanitize_url(request.url)
-        )
+        request_id = next(item.request_id for item in journal.finished_hops() if item.url == sanitize_url(request.url))
         return request_id, response
 
     valid_id, valid = record_response("/valid", b'{"token":"private","ok":true}')
@@ -1809,7 +1806,6 @@ def test_common_credential_names_are_redacted(text: str) -> None:
     assert body["name"] == "ok"
 
 
-
 def _subscribed_journal(url: str, **config: object) -> tuple[CaptureJournal, _EventPage]:
     """Build a journal listening to a synthetic page at *url*."""
     page = _EventPage()
@@ -1861,9 +1857,7 @@ async def test_stalled_page_reads_time_out() -> None:
         await diagnostics_module._metrics(stalled, 0.01)
     session.detach.assert_awaited_once()
 
-    journal, page = _subscribed_journal(
-        "https://a.test/", allowed_origins=["https://a.test"], allow_json_bodies=True
-    )
+    journal, page = _subscribed_journal("https://a.test/", allowed_origins=["https://a.test"], allow_json_bodies=True)
     request = _JournalRequest("https://a.test/data")
     response = _JournalResponse(request, 200, {"content-type": "application/json", "content-length": "2"})
     response.body = AsyncMock(side_effect=stall)
