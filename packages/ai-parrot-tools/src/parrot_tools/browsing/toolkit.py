@@ -260,7 +260,11 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 *(("export_har",) if not inspection.capture_network else ()),
                 *(("get_response_json",) if not inspection.allow_json_bodies else ()),
                 *(("list_websocket_frames",) if not inspection.capture_websockets else ()),
-                *(("start_request_interception", "stop_request_interception") if not inspection.allow_interception else ()),
+                *(
+                    ("start_request_interception", "stop_request_interception")
+                    if not inspection.allow_interception
+                    else ()
+                ),
             )
             self.exclude_tools = (*self.exclude_tools, *disabled_diagnostics)
         else:
@@ -635,9 +639,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
 
         return await self._inspect(operation)
 
-    async def start_request_interception(
-        self, capture_id: str, path: str, ttl_seconds: int = 30
-    ) -> dict[str, Any]:
+    async def start_request_interception(self, capture_id: str, path: str, ttl_seconds: int = 30) -> dict[str, Any]:
         """Install one confirmed expiring abort rule after scope and origin validation.
 
         Args:

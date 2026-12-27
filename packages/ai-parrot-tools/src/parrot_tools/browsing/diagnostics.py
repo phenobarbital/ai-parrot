@@ -177,7 +177,7 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
         deadline=deadline,
         expires_at=(datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)).isoformat().replace("+00:00", "Z"),
     )
-    setattr(journal, "_request_rule", state)
+    journal._request_rule = state
     try:
         await page.route(matcher, handler)
     except BaseException as exc:
@@ -189,7 +189,7 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
             if isinstance(exc, Exception):
                 raise RuntimeError("cleanup_failed") from exc
         else:
-            setattr(journal, "_request_rule", None)
+            journal._request_rule = None
         raise
 
     async def expire() -> None:
@@ -241,9 +241,9 @@ async def _remove_rule(page: Any, journal: CaptureJournal, rule_id: str) -> None
 
     state.removal_error = False
     result = state.result()
-    setattr(journal, "_last_request_rule", result)
+    journal._last_request_rule = result
     if getattr(journal, "_request_rule", None) is state:
-        setattr(journal, "_request_rule", None)
+        journal._request_rule = None
 
 
 async def _release_route(route: Any) -> None:
