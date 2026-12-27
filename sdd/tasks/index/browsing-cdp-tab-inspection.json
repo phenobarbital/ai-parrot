@@ -141,7 +141,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -151,8 +151,9 @@
       "parallelism_notes": "TASK-6813 supplies InspectionConfig, ConsoleEntry, NetworkEntry, FrameEntry, CapturePage and shared unit tests.",
       "assigned_to": null,
       "started_at": "2026-12-27T02:57:15+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6814-cdp-capture-journal.md"
+      "completed_at": "2026-12-27T03:16:05+00:00",
+      "file": "sdd/tasks/completed/TASK-6814-cdp-capture-journal.md",
+      "verification": "verified"
     },
     {
       "id": "TASK-6815",
