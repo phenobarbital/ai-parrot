@@ -202,7 +202,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -214,8 +214,9 @@
       "parallelism_notes": "TASK-6812 supplies WebScrapingToolkit configuration and earlier scraping/toolkit.py edits. TASK-6813 supplies enumerate_tabs, bind_tab, InspectionConfig and TabInfo. TASK-6814 supplies CaptureJournal and test_browsing_cdp.py.",
       "assigned_to": null,
       "started_at": "2026-12-27T03:16:06+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6817-cdp-session-tools.md"
+      "completed_at": "2026-12-27T03:25:06+00:00",
+      "file": "sdd/tasks/completed/TASK-6817-cdp-session-tools.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6818",
