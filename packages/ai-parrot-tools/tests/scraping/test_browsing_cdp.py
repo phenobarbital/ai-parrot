@@ -6,10 +6,12 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parrot.mcp.adapter import MCPToolAdapter
 from parrot_tools.browsing import capture as capture_module
 from parrot_tools.browsing.capture import CaptureJournal
 from parrot_tools.browsing.models import (
@@ -20,13 +22,26 @@ from parrot_tools.browsing.models import (
     NetworkEntry,
     TabInfo,
 )
+from parrot_tools.browsing.toolkit import WebBrowsingToolkit
 from parrot_tools.scraping import driver_context
-from parrot_tools.scraping.driver_context import _PlaywrightSetup
+from parrot_tools.scraping.driver_context import DriverRegistry, _PlaywrightSetup
 from parrot_tools.scraping.drivers import playwright_driver
 from parrot_tools.scraping.drivers.playwright_config import PlaywrightConfig
 from parrot_tools.scraping.drivers.playwright_driver import PlaywrightDriver
 from parrot_tools.scraping.toolkit import WebScrapingToolkit
 from parrot_tools.scraping.toolkit_models import DriverConfig
+
+_INSPECTION_NAMES = (
+    "list_tabs",
+    "select_tab",
+    "get_browser_status",
+    "list_console_messages",
+    "get_console_message",
+    "list_network_requests",
+    "get_network_request",
+    "clear_browser_logs",
+    "reload_tab",
+)
 
 
 class _FakeContent:
@@ -349,7 +364,7 @@ async def test_attach_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_tab_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_tab_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Keep page identities stable and validate strict inspection wire records."""
 
     class _Page:
@@ -540,6 +555,7 @@ async def test_tab_identity(monkeypatch: pytest.MonkeyPatch) -> None:
             message="x" * 4097,
             truncated=False,
         )
+    await _assert_inspection_identity(monkeypatch, tmp_path)
 
 
 @pytest.mark.asyncio
@@ -735,7 +751,9 @@ async def test_capture_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_evidence_privacy(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+async def test_evidence_privacy(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
     """Sanitize credentials and untrusted text before retention or release."""
     assert monkeypatch is not None
     secret = "SYNTHETIC-SECRET-6814"
@@ -799,3 +817,275 @@ async def test_evidence_privacy(monkeypatch: pytest.MonkeyPatch, caplog: pytest.
     assert all(secret not in entry.model_dump_json() for entry in journal._streams["network"].values())
     assert secret not in caplog.text
     journal.dispose()
+    await _assert_inspection_privacy(monkeypatch, tmp_path)
+    assert "SYNTHETIC-SECRET-6817" not in caplog.text
+
+
+class _InspectionPage(_EventPage):
+    """Journal page double with the identity, title, reload and close surface the toolkit uses."""
+
+    def __init__(self, url: str, title: str = "Title", fail_on: str | None = None) -> None:
+        super().__init__(fail_on=fail_on)
+        self.url = url
+        self.title_text = title
+        self.closed = False
+        self.close_during_title = False
+        self.reload = AsyncMock()
+
+    def is_closed(self) -> bool:
+        """Return the synthetic close state."""
+        return self.closed
+
+    async def title(self) -> str:
+        """Return the title, optionally closing the page while the lookup is pending."""
+        await asyncio.sleep(0)
+        if self.close_during_title:
+            self.closed = True
+        return self.title_text
+
+    def navigate(self, url: str) -> None:
+        """Change the top-level URL and report the main-frame navigation."""
+        self.url = url
+        self.emit("framenavigated", self.main_frame)
+
+
+class _InspectionContext:
+    """Ordered pages of one browser context."""
+
+    def __init__(self, pages: list[_InspectionPage]) -> None:
+        self.pages = pages
+
+
+class _InspectionBrowser:
+    """Connected browser with disconnect listeners."""
+
+    def __init__(self, contexts: list[_InspectionContext]) -> None:
+        self.contexts = contexts
+        self.connected = True
+        self.listeners: list[object] = []
+        self.close = AsyncMock()
+
+    def is_connected(self) -> bool:
+        """Return the synthetic transport state."""
+        return self.connected
+
+    def on(self, event: str, callback: object) -> None:
+        """Retain a disconnect listener."""
+        self.listeners.append(callback)
+
+    def drop(self) -> None:
+        """Simulate a lost transport."""
+        self.connected = False
+        for callback in list(self.listeners):
+            callback(self)
+
+
+def _inspection_toolkit(
+    monkeypatch: pytest.MonkeyPatch, browser: _InspectionBrowser, tmp_path: Path, **kwargs: object
+) -> tuple[WebBrowsingToolkit, list[PlaywrightDriver]]:
+    """Build an attach toolkit whose registry yields real drivers over a synthetic browser."""
+    started: list[PlaywrightDriver] = []
+
+    def factory(config: DriverConfig) -> object:
+        class _Setup:
+            async def get_driver(self) -> PlaywrightDriver:
+                driver = PlaywrightDriver(_attach_config())
+                driver._browser = browser
+                driver._external_attached = True
+                started.append(driver)
+                browser.connected = True
+                return driver
+
+        return _Setup()
+
+    monkeypatch.setattr(DriverRegistry, "get", lambda _: factory)
+    toolkit = WebBrowsingToolkit(
+        catalog_dir=tmp_path,
+        plans_dir=tmp_path / "plans",
+        connection_mode="attach",
+        cdp_endpoint_url="http://127.0.0.1:9222",
+        **kwargs,
+    )
+    return toolkit, started
+
+
+def _code(response: dict[str, object]) -> str:
+    """Return the error code of an error envelope."""
+    assert response["status"] == "error", response
+    return response["error"]["code"]
+
+
+async def _assert_inspection_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Cover sanitized filters, close-during-title, duplicates and the context policy."""
+    first = _InspectionPage("https://example.test/a?token=hidden", "Checkout token=SYNTHETIC")
+    second = _InspectionPage("https://example.test/a", "Checkout")
+    closing = _InspectionPage("https://example.test/closing", "Checkout")
+    closing.close_during_title = True
+    internal = _InspectionPage("chrome://settings", "Checkout")
+    other = _InspectionPage("https://example.test/a", "Checkout")
+    browser = _InspectionBrowser([_InspectionContext([first, second, closing, internal]), _InspectionContext([other])])
+    toolkit, _ = _inspection_toolkit(monkeypatch, browser, tmp_path)
+
+    listed = (await toolkit.list_tabs(title="checkOUT"))["result"]["tabs"]
+    assert [tab["url"] for tab in listed] == ["https://example.test/a"] * 2
+    assert len({tab["tab_id"] for tab in listed}) == 2
+    assert "SYNTHETIC" not in json.dumps(listed)
+    assert (await toolkit.list_tabs(url="hidden"))["result"]["tabs"] == []
+    assert (await toolkit.list_tabs(title="synthetic"))["result"]["tabs"] == []
+    assert _code(await toolkit.list_tabs(title="x" * 257)) == "invalid_argument"
+    await toolkit.stop()
+
+    toolkit, _ = _inspection_toolkit(monkeypatch, browser, tmp_path, include_other_contexts=True)
+    closing.closed = False
+    assert len((await toolkit.list_tabs())["result"]["tabs"]) == 3
+    await toolkit.stop()
+
+
+async def _assert_inspection_privacy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Cover titles, errors and serialized MCP responses."""
+    secret = "SYNTHETIC-SECRET-6817"
+    page = _InspectionPage(f"https://user:{secret}@example.test/p?token={secret}", f"password={secret}")
+    browser = _InspectionBrowser([_InspectionContext([page])])
+    toolkit, started = _inspection_toolkit(monkeypatch, browser, tmp_path)
+
+    async def call(name: str, **arguments: object) -> str:
+        response = await MCPToolAdapter(toolkit.get_tool(name)).execute(arguments)
+        assert response["isError"] is False, response
+        return response["content"][0]["text"]
+
+    listed = await call("list_tabs")
+    assert secret not in listed
+    assert json.loads(listed)["status"] == "ok"
+    tab_id = json.loads(listed)["result"]["tabs"][0]["tab_id"]
+    selected = json.loads(await call("select_tab", tab_id=tab_id))["result"]
+    page.emit("console", _ConsoleMessage("error", f"token={secret}"))
+    console = await call("list_console_messages", capture_id=selected["capture_id"])
+    assert secret not in console
+    failed = await call("list_console_messages", capture_id=secret)
+    assert json.loads(failed)["error"]["code"] == "stale_capture"
+    assert secret not in failed
+
+    started[0].reload = AsyncMock(side_effect=RuntimeError(f"net error at {page.url}"))
+    reload_failed = await call("reload_tab", capture_id=selected["capture_id"], confirm=True)
+    assert json.loads(reload_failed)["error"]["code"] == "cdp_unavailable"
+    assert secret not in reload_failed
+    assert "127.0.0.1" not in await call("get_browser_status")
+    await toolkit.stop()
+
+
+@pytest.mark.asyncio
+async def test_capture_control(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Same-tab idempotence, listener rollback, clear rotation, disabled streams, status and stale details."""
+    page = _InspectionPage("http://localhost:5173/app")
+    other = _InspectionPage("http://localhost:5173/other")
+    foreign = _InspectionPage("https://foreign.test/")
+    broken = _InspectionPage("http://localhost:5173/broken", fail_on="framenavigated")
+    browser = _InspectionBrowser([_InspectionContext([page, other, foreign, broken])])
+    toolkit, started = _inspection_toolkit(monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"])
+
+    names = set(toolkit.list_tool_names())
+    assert set(_INSPECTION_NAMES) <= names
+    assert not {"scrape", "crawl", "plan_create"} & names
+    for name in ("reload_tab", "clear_browser_logs", "run_site_action"):
+        assert toolkit.get_tool(name).routing_meta["requires_confirmation"] is True
+    launch = WebBrowsingToolkit(catalog_dir=tmp_path, plans_dir=tmp_path / "plans")
+    launch_names = set(launch.list_tool_names())
+    assert not set(_INSPECTION_NAMES) & launch_names
+    assert {"scrape", "crawl", "plan_create", "close_browser"} <= launch_names
+    assert _code(await launch.list_tabs()) == "unsupported_mode"
+    for override in (
+        {"confirm_runs": False},
+        {"session_based": False},
+        {"user_data_dir": str(tmp_path)},
+        {"profile_directory": "Default"},
+        {"browser_channel": "chrome"},
+        {"browser_binary": "/bin/chrome"},
+        {"custom_user_agent": "x"},
+        {"record_video": True},
+    ):
+        with pytest.raises(ValueError, match="invalid_config"):
+            _inspection_toolkit(monkeypatch, browser, tmp_path, **override)
+    toolkit, started = _inspection_toolkit(monkeypatch, browser, tmp_path, allowed_origins=["http://localhost:5173"])
+    for call in (toolkit.scrape("http://localhost:5173"), toolkit.crawl("http://localhost:5173")):
+        with pytest.raises(ValueError, match="unsupported_mode"):
+            await call
+    with pytest.raises(ValueError, match="unsupported_mode"):
+        await toolkit.plan_create("http://localhost:5173", "x")
+    assert _code(await toolkit.run_site_action("site", "action")) == "unsupported_mode"
+    assert _code(await toolkit.run_site_sequence("site", ["action"])) == "unsupported_mode"
+    assert _code(await toolkit.execute_web_task({"site": "s", "action": "a"})) == "unsupported_mode"
+
+    await toolkit.start()
+    status = (await toolkit.get_browser_status())["result"]
+    assert status["connected"] is False and status["capture_id"] is None
+    assert started == []
+    assert _code(await toolkit.select_tab("tab-1")) == "unknown_tab"
+    assert _code(await toolkit.list_console_messages("capture-x")) == "no_tab_selected"
+    assert started == []
+
+    listed = (await toolkit.list_tabs())["result"]
+    ids = {tab["url"].rsplit("/", 1)[-1]: tab["tab_id"] for tab in listed["tabs"]}
+    assert set(ids) == {"app", "other", "broken"}
+    selected = (await toolkit.select_tab(ids["app"]))["result"]
+    capture_id = selected["capture_id"]
+    assert selected["started_at"].endswith("Z")
+    assert (await toolkit.select_tab(ids["app"]))["result"] == selected
+
+    assert _code(await toolkit.select_tab(ids["broken"])) == "cdp_unavailable"
+    assert all(not callbacks for callbacks in broken.listeners.values())
+    assert toolkit._selection is None and started[0]._page is None
+    assert _code(await toolkit.list_console_messages(capture_id)) == "no_tab_selected"
+
+    capture_id = (await toolkit.select_tab(ids["app"]))["result"]["capture_id"]
+    page.emit("console", _ConsoleMessage("error", "boom"))
+    record = (await toolkit.list_console_messages(capture_id, levels=["error"]))["result"]["items"][0]
+    detail = (await toolkit.get_console_message(capture_id, record["id"]))["result"]
+    assert detail["message"] == "boom"
+    for arguments in ({"levels": ["fatal"]}, {"limit": 0}, {"since": "2026-01-01"}):
+        assert _code(await toolkit.list_console_messages(capture_id, **arguments)) == "invalid_argument"
+    assert _code(await toolkit.list_network_requests(capture_id, status_min=99)) == "invalid_argument"
+    assert _code(await toolkit.get_network_request(capture_id, record["id"])) == "entry_unavailable"
+    status = (await toolkit.get_browser_status())["result"]
+    assert status["counts"]["console"] == 1 and status["capture_id"] == capture_id
+
+    assert (await toolkit.reload_tab(capture_id))["result"]["capture_id"] == capture_id
+    started[0]._page.reload.assert_awaited_once()
+
+    cleared = (await toolkit.clear_browser_logs(capture_id))["result"]
+    assert cleared["tab_id"] == ids["app"] and cleared["capture_id"] != capture_id
+    assert _code(await toolkit.get_console_message(capture_id, record["id"])) == "stale_capture"
+    assert _code(await toolkit.get_console_message(cleared["capture_id"], record["id"])) == "entry_unavailable"
+    assert len(page.listeners["console"]) == 1
+
+    page.navigate("https://foreign.test/")
+    assert _code(await toolkit.list_console_messages(cleared["capture_id"])) == "origin_denied"
+    assert all(not callbacks for callbacks in page.listeners.values())
+    page.url = "http://localhost:5173/app"
+    capture_id = (await toolkit.select_tab(ids["app"]))["result"]["capture_id"]
+    page.closed = True
+    page.emit("close", page)
+    assert _code(await toolkit.list_network_requests(capture_id)) == "tab_closed"
+    assert _code(await toolkit.select_tab(ids["app"])) == "tab_closed"
+
+    capture_id = (await toolkit.select_tab(ids["other"]))["result"]["capture_id"]
+    browser.drop()
+    assert _code(await toolkit.list_console_messages(capture_id)) == "disconnected"
+    await asyncio.gather(*toolkit._cleanup_tasks)
+    assert toolkit._session_driver is None
+    assert _code(await toolkit.select_tab(ids["other"])) == "disconnected"
+    assert len(started) == 1
+    reconnected = (await toolkit.list_tabs())["result"]
+    assert reconnected["session_id"] != listed["session_id"]
+    assert _code(await toolkit.select_tab(ids["other"])) == "unknown_tab"
+
+    assert await toolkit.close_browser() == {"closed": True, "recording_path": None}
+    assert await toolkit.close_browser() == {"closed": False, "recording_path": None}
+    await toolkit.stop()
+
+    page.closed = False
+    disabled, _ = _inspection_toolkit(monkeypatch, browser, tmp_path, capture_console=False, capture_network=False)
+    tab_id = (await disabled.list_tabs(url="/app"))["result"]["tabs"][0]["tab_id"]
+    capture_id = (await disabled.select_tab(tab_id))["result"]["capture_id"]
+    assert _code(await disabled.list_console_messages(capture_id)) == "capture_disabled"
+    assert _code(await disabled.list_network_requests(capture_id)) == "capture_disabled"
+    await disabled.stop()
