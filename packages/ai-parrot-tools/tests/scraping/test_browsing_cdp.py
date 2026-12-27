@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import signal
+import sys
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -32,6 +34,9 @@ from parrot_tools.scraping.drivers.playwright_config import PlaywrightConfig
 from parrot_tools.scraping.drivers.playwright_driver import PlaywrightDriver
 from parrot_tools.scraping.toolkit import WebScrapingToolkit
 from parrot_tools.scraping.toolkit_models import DriverConfig
+
+from . import test_browsing_cdp_stdio as stdio_harness
+from .test_browsing_cdp_stdio import _local_browser
 
 _INSPECTION_NAMES = (
     "list_tabs",
@@ -316,6 +321,62 @@ async def test_attach_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     assert registry_driver.config.connection_mode == "attach"
     assert registry_driver.config.cdp_endpoint_url == "http://127.0.0.1:9222"
     assert registry_driver.config.executable_path is None
+
+
+
+_FAKE_CHROMIUM = """#!{python}
+import sys
+import time
+from pathlib import Path
+
+profile = next(arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--user-data-dir="))
+Path(profile, "DevToolsActivePort").write_text("1\\n/devtools/browser/fake\\n")
+time.sleep(600)
+"""
+
+
+@pytest.mark.asyncio
+async def test_fixture_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate startup failure and assert the harness only terminates processes it owns."""
+    executable = tmp_path / "fake-chromium"
+    executable.write_text(_FAKE_CHROMIUM.format(python=sys.executable), encoding="utf-8")
+    executable.chmod(0o700)
+    monkeypatch.setenv("PARROT_TEST_CHROMIUM", str(executable))
+
+    owned: list[asyncio.subprocess.Process] = []
+    listeners: list[str] = []
+    spawn = asyncio.create_subprocess_exec
+    serve = stdio_harness._serve
+
+    async def recording_spawn(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        process = await spawn(*args, **kwargs)
+        if args[0] == str(executable):
+            owned.append(process)
+        return process
+
+    async def recording_serve(*args: object) -> str:
+        listeners.append(await serve(*args))
+        return listeners[-1]
+
+    bystander = await spawn(sys.executable, "-c", "import time; time.sleep(600)", start_new_session=True)
+    try:
+        monkeypatch.setattr(stdio_harness.asyncio, "create_subprocess_exec", recording_spawn)
+        monkeypatch.setattr(stdio_harness, "_serve", recording_serve)
+        # The fake browser listens on no port, so the observer connection fails after every allocation.
+        with pytest.raises(Exception, match="connect_over_cdp"):
+            async with _local_browser(tmp_path):
+                pytest.fail("startup must not succeed")
+
+        assert len(owned) == 1 and owned[0].returncode == -signal.SIGKILL
+        assert bystander.returncode is None
+        assert not (tmp_path / "chromium-profile").exists()
+        assert len(listeners) == 2
+        for listener in listeners:
+            with pytest.raises(OSError):
+                await asyncio.open_connection("127.0.0.1", int(listener.rsplit(":", 1)[1]))
+    finally:
+        bystander.kill()
+        await bystander.wait()
 
 
 @pytest.mark.asyncio
