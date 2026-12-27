@@ -314,7 +314,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "pending",
+      "status": "done",
       "priority": "medium",
       "effort": "M",
       "depends_on": [
@@ -330,8 +330,9 @@
       "parallelism_notes": "TASK-6812 supplies external attach lifecycle and no_defaults contract. TASK-6813 supplies enumerate_tabs, bind_tab and InspectionConfig. TASK-6814 supplies CaptureJournal retention semantics. TASK-6817 supplies nine inspection tools. TASK-6818 supplies catalog capture_id inputs. TASK-6819 supplies HAR, body and frame methods. TASK-6820 supplies interception and metrics tools.",
       "assigned_to": null,
       "started_at": null,
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6822-cdp-operator-guide.md"
+      "completed_at": "2026-12-27T04:10:04+00:00",
+      "file": "sdd/tasks/completed/TASK-6822-cdp-operator-guide.md",
+      "verification": "verified"
     }
   ]
 }
