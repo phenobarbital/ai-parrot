@@ -33,7 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from parrot.tools.abstract import ToolResult
 from parrot_tools.scraping.drivers.abstract import AbstractDriver
@@ -44,7 +44,7 @@ from parrot_tools.scraping.toolkit import WebScrapingToolkit
 from .capture import CaptureJournal
 from .catalog import ActionCatalog
 from .composer import ResolvedAction, expand_sequence
-from .diagnostics import _export_har, _response_json
+from .diagnostics import _export_har, _install_rule, _metrics, _remove_rule, _response_json
 from .models import (
     ActionParam,
     ActionRunSummary,
@@ -83,6 +83,9 @@ _INSPECTION_TOOLS = (
     "export_har",
     "get_response_json",
     "list_websocket_frames",
+    "start_request_interception",
+    "stop_request_interception",
+    "get_page_metrics",
 )
 #: Tools whose ``{status, ...}`` envelope must reach the caller as JSON.
 _ENVELOPE_TOOLS = frozenset(_INSPECTION_TOOLS) | frozenset(
@@ -109,6 +112,7 @@ _ERROR_MESSAGES = {
     "origin_denied": "The tab origin is not permitted.",
     "capability_disabled": "This diagnostic capability is disabled.",
     "body_unavailable": "The response body is not available.",
+    "route_busy": "A request interception rule is already active.",
     "cleanup_failed": "Browser resources could not be released.",
 }
 _RETRYABLE_ERRORS = frozenset({"cdp_unavailable", "cdp_timeout", "disconnected"})
@@ -242,13 +246,25 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         if attaching:
             # Both sets are instance-local and must be final before tool generation.
             self.confirming_tools = self.confirming_tools.union(
-                {"reload_tab", "clear_browser_logs", "export_har", "get_response_json"}
+                {
+                    "reload_tab",
+                    "clear_browser_logs",
+                    "export_har",
+                    "get_response_json",
+                    "start_request_interception",
+                    "stop_request_interception",
+                }
             )
             self.exclude_tools = (*self.exclude_tools, "scrape", "crawl", "plan_create")
             disabled_diagnostics = (
                 *(("export_har",) if not inspection.capture_network else ()),
                 *(("get_response_json",) if not inspection.allow_json_bodies else ()),
                 *(("list_websocket_frames",) if not inspection.capture_websockets else ()),
+                *(
+                    ("start_request_interception", "stop_request_interception")
+                    if not inspection.allow_interception
+                    else ()
+                ),
             )
             self.exclude_tools = (*self.exclude_tools, *disabled_diagnostics)
         else:
@@ -333,7 +349,11 @@ class WebBrowsingToolkit(WebScrapingToolkit):
     async def _stop_unlocked(self) -> None:
         """Dispose capture before releasing the session while the caller owns _run_lock."""
         try:
-            self._drop_selection()
+            try:
+                if self._selection is not None:
+                    await self._remove_selection_rule(self._selection)
+            finally:
+                self._drop_selection()
         finally:
             await self._release_session()
 
@@ -402,6 +422,8 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                         return self._selection_result(current)
                 if not self._origin_allowed(page.url):
                     raise RuntimeError("origin_denied")
+                if current is not None:
+                    await self._remove_selection_rule(current)
                 self._drop_selection()
                 return self._selection_result(self._install_selection(driver, tab_id, raw_id))
 
@@ -427,6 +449,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 dropped = {name: live.journal._dropped[name] for name in dropped}
             driver = self._session_driver
             connected = driver is not None and self._is_connected(driver)
+            active_rule = self._active_rule(live)
             return {
                 "mode": self._inspection.connection_mode,
                 "connected": connected,
@@ -440,11 +463,11 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                     "network": self._inspection.capture_network,
                     "json_bodies": self._inspection.allow_json_bodies,
                     "websockets": self._inspection.capture_websockets,
-                    "interception": False,
+                    "interception": self._inspection.allow_interception,
                 },
                 "counts": counts,
                 "dropped": dropped,
-                "active_rule": None,
+                "active_rule": active_rule,
                 "playwright_version": self._playwright_version(),
             }
 
@@ -616,6 +639,78 @@ class WebBrowsingToolkit(WebScrapingToolkit):
 
         return await self._inspect(operation)
 
+    async def start_request_interception(self, capture_id: str, path: str, ttl_seconds: int = 30) -> dict[str, Any]:
+        """Install one confirmed expiring abort rule after scope and origin validation.
+
+        Args:
+            capture_id: Current capture ID returned by ``select_tab``.
+            path: Exact absolute same-origin path without query or fragment.
+            ttl_seconds: Rule lifetime from 1 through 60 seconds.
+        """
+
+        async def operation() -> dict[str, Any]:
+            if not self._inspection.allow_interception:
+                raise RuntimeError("capability_disabled")
+            validated_path = self._validate_interception_path(path)
+            if not isinstance(ttl_seconds, int) or isinstance(ttl_seconds, bool) or not 1 <= ttl_seconds <= 60:
+                raise ValueError("invalid_argument")
+            async with self._run_lock:
+                selection = self._require_capture(capture_id)
+                page_url = urlsplit(selection.page.url)
+                origin = self._origin_of(selection.page.url)
+                if (
+                    origin is None
+                    or origin not in self._inspection.allowed_origins
+                    or page_url.username is not None
+                    or page_url.password is not None
+                ):
+                    raise RuntimeError("origin_denied")
+                return await _install_rule(selection.page, selection.journal, validated_path, ttl_seconds)
+
+        return await self._inspect(operation, mutation=True)
+
+    async def stop_request_interception(self, capture_id: str, rule_id: str) -> dict[str, Any]:
+        """Remove only the matching confirmed rule, idempotently within its capture.
+
+        Args:
+            capture_id: Capture ID that owns the rule.
+            rule_id: Opaque rule ID returned by ``start_request_interception``.
+        """
+
+        async def operation() -> dict[str, Any]:
+            if not self._inspection.allow_interception:
+                raise RuntimeError("capability_disabled")
+            if not isinstance(rule_id, str) or not rule_id or len(rule_id) > 4096:
+                raise ValueError("invalid_argument")
+            async with self._run_lock:
+                selection = self._require_capture(capture_id)
+                state = getattr(selection.journal, "_request_rule", None)
+                previous = getattr(selection.journal, "_last_request_rule", None)
+                result = state.result() if state is not None and state.rule_id == rule_id else previous
+                await _remove_rule(selection.page, selection.journal, rule_id)
+                return {**result, "stopped": True}
+
+        return await self._inspect(operation, mutation=True)
+
+    async def get_page_metrics(self, capture_id: str) -> dict[str, Any]:
+        """Read allowlisted performance counters and always detach the temporary CDP session.
+
+        Args:
+            capture_id: Current capture ID returned by ``select_tab``.
+        """
+
+        async def operation() -> dict[str, Any]:
+            async with self._run_lock:
+                selection = self._require_capture(capture_id)
+                generation = selection.journal._generation
+                result = await _metrics(selection.page)
+                if self._selection is not selection or selection.journal._generation != generation:
+                    raise RuntimeError("stale_capture")
+                self._revalidate(selection)
+                return result
+
+        return await self._inspect(operation)
+
     async def clear_browser_logs(self, capture_id: str) -> dict[str, Any]:
         """After confirmation rotate capture on the same tab, leaving Chrome logs intact.
 
@@ -626,6 +721,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         async def operation() -> dict[str, Any]:
             async with self._run_lock:
                 selection = self._require_capture(capture_id)
+                await self._remove_selection_rule(selection)
                 self._drop_selection()
                 raw_id = self._driver_tab_id(selection.tab_id)
                 return self._selection_result(self._install_selection(selection.driver, selection.tab_id, raw_id))
@@ -724,6 +820,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         self._generation += 1
         selection = self._selection
         if selection is not None:
+            self._schedule_rule_cleanup(selection)
             selection.invalid = "disconnected"
             selection.detach()
         if schedule:
@@ -843,8 +940,10 @@ class WebBrowsingToolkit(WebScrapingToolkit):
 
             def on_navigated(frame: Any) -> None:
                 """Fence the capture as soon as the top-level origin stops being permitted."""
-                if frame is page.main_frame and not self._origin_allowed(page.url):
-                    self._fence(selection, "origin_denied")
+                if frame is page.main_frame:
+                    self._schedule_rule_cleanup(selection)
+                    if not self._origin_allowed(page.url):
+                        self._fence(selection, "origin_denied")
 
             for event, callback in (("close", on_close), ("framenavigated", on_navigated)):
                 page.on(event, callback)
@@ -860,6 +959,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
     def _fence(self, selection: _Selection, reason: str) -> None:
         """Invalidate one capture immediately; callbacks never wait for _run_lock."""
         if selection.invalid is None:
+            self._schedule_rule_cleanup(selection)
             selection.invalid = reason
             selection.detach()
 
@@ -884,6 +984,86 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 self._fence(selection, "origin_denied")
         if selection.invalid is not None:
             raise RuntimeError(selection.invalid)
+
+    @staticmethod
+    def _active_rule(selection: Optional[_Selection]) -> Optional[Dict[str, Any]]:
+        """Return the effective active rule without exposing its callback or matcher."""
+        if selection is None:
+            return None
+        state = getattr(selection.journal, "_request_rule", None)
+        if state is None or not state.active or asyncio.get_running_loop().time() >= state.deadline:
+            return None
+        return state.result()
+
+    async def _remove_selection_rule(self, selection: _Selection) -> None:
+        """Bound safe removal of the exact route owned by one selection."""
+        state = getattr(selection.journal, "_request_rule", None)
+        if state is None:
+            return
+        try:
+            await asyncio.wait_for(
+                _remove_rule(selection.page, selection.journal, state.rule_id),
+                timeout=_CLEANUP_TIMEOUT_SECONDS,
+            )
+        except TimeoutError as exc:
+            state.active = False
+            raise RuntimeError("cleanup_failed") from exc
+
+    def _schedule_rule_cleanup(self, selection: _Selection) -> None:
+        """Disable a route synchronously, then remove it without acquiring _run_lock."""
+        state = getattr(selection.journal, "_request_rule", None)
+        if state is None:
+            return
+        state.active = False
+        if state.cleanup_task is not None and not state.cleanup_task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(_remove_rule(selection.page, selection.journal, state.rule_id))
+        state.cleanup_task = task
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._finish_rule_cleanup)
+
+    def _finish_rule_cleanup(self, task: asyncio.Task[None]) -> None:
+        """Retrieve background failures and forget the completed cleanup task."""
+        self._cleanup_tasks.discard(task)
+        if task.cancelled():
+            return
+        if task.exception() is not None:
+            self.logger.warning("Unable to remove a scoped request interception rule")
+
+    @staticmethod
+    def _validate_interception_path(path: str) -> str:
+        """Accept one literal absolute path and reject browser/server normalization traps."""
+        if (
+            not isinstance(path, str)
+            or not path
+            or len(path) > 4096
+            or path != path.strip()
+            or not path.startswith("/")
+            or path.startswith("//")
+            or "\\" in path
+            or not path.isprintable()
+            or any(marker in path for marker in ("*", "?", "{", "}", "[", "]"))
+        ):
+            raise ValueError("invalid_argument")
+        parsed = urlsplit(path)
+        if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or parsed.path != path:
+            raise ValueError("invalid_argument")
+        for raw_segment in parsed.path.split("/"):
+            segment = raw_segment
+            for _ in range(8):
+                decoded = unquote(segment)
+                if decoded == segment:
+                    break
+                segment = decoded
+            else:
+                raise ValueError("invalid_argument")
+            if segment in {".", ".."} or "/" in segment or "\\" in segment or not segment.isprintable():
+                raise ValueError("invalid_argument")
+        return path
 
     def _require_capture(self, capture_id: str, stream: Optional[str] = None) -> _Selection:
         """Return the live selection that owns *capture_id*."""
