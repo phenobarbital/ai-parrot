@@ -5,7 +5,7 @@
   "type": "feature",
   "base_branch": "dev",
   "created_at": "2026-12-26T19:37:36Z",
-  "completed_at": null,
+  "completed_at": "2026-12-27T04:13:42+00:00",
   "parallel_semantics": "exclusive",
   "validation_contract": "required",
   "test_contract": {
@@ -293,7 +293,7 @@
       "feature_id": "FEAT-1087",
       "feature": "browsing-cdp-tab-inspection",
       "spec": "sdd/specs/browsing-cdp-tab-inspection.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "high",
       "effort": "M",
       "depends_on": [
@@ -304,8 +304,9 @@
       "parallelism_notes": "TASK-6819 supplies export_har, get_response_json and list_websocket_frames. TASK-6820 supplies complete tools, route cleanup and test_browsing_cdp.py.",
       "assigned_to": null,
       "started_at": "2026-12-27T04:02:19+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6821-cdp-stdio-proof.md"
+      "completed_at": "2026-12-27T04:13:42+00:00",
+      "file": "sdd/tasks/completed/TASK-6821-cdp-stdio-proof.md",
+      "verification": "partial"
     },
     {
       "id": "TASK-6822",
