@@ -1,0 +1,53 @@
+{
+  "feature": "scraping-models-fixes",
+  "feature_id": "FEAT-1088",
+  "spec": "sdd/specs/scraping-models-fixes.spec.md",
+  "type": "feature",
+  "base_branch": "dev",
+  "created_at": "2026-12-27T01:42:04Z",
+  "completed_at": null,
+  "parallel_semantics": "exclusive",
+  "validation_contract": "required",
+  "test_contract": {
+    "schema": 2,
+    "runners": [
+      {
+        "kind": "pytest",
+        "targets": [
+          "packages/ai-parrot-tools/tests/scraping/test_session_actions_auth.py",
+          "packages/ai-parrot-tools/tests/scraping/test_credential_channel_wiring.py",
+          "packages/ai-parrot-tools/tests/scraping/test_advanced_actions.py"
+        ],
+        "settings": {
+          "markers": ""
+        },
+        "tiers": [
+          "task",
+          "merge",
+          "feature"
+        ]
+      }
+    ],
+    "digest": "sha256:faffa6f8ae975ecee36f7345806ab5c585105d19f0f095ddd14a1756af654a2f"
+  },
+  "tasks": [
+    {
+      "id": "TASK-6823",
+      "slug": "typed-custom-steps",
+      "title": "Type Authenticate.custom_steps with the ActionList union",
+      "feature_id": "FEAT-1088",
+      "feature": "scraping-models-fixes",
+      "spec": "sdd/specs/scraping-models-fixes.spec.md",
+      "status": "pending",
+      "priority": "medium",
+      "effort": "S",
+      "depends_on": [],
+      "parallel": true,
+      "parallelism_notes": "Single task; modifies only scraping/models.py and test_session_actions_auth.py.",
+      "assigned_to": null,
+      "started_at": null,
+      "completed_at": null,
+      "file": "sdd/tasks/active/TASK-6823-typed-custom-steps.md"
+    }
+  ]
+}
