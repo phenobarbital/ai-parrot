@@ -96,6 +96,10 @@ async def execute_plan_steps(
 
     Returns:
         ``ScrapingResult`` with extracted data and metadata.
+
+    Raises:
+        _CaptureViolation: When the driver's optional ``_capture_guard`` denies
+            a step or the final page reads. No result is returned.
     """
     cfg = config or DriverConfig()
     delay = cfg.delay_between_actions if cfg.delay_between_actions is not None else _DEFAULT_DELAY
@@ -144,7 +148,11 @@ async def execute_plan_steps(
                 credential_resolver=credential_resolver,
                 channel=channel,
             )
+        except _CaptureViolation:
+            raise
         except Exception as exc:
+            # The step may have failed because the target changed under it.
+            _check_capture(driver)
             logger.error("Step %d failed: %s — %s", idx + 1, step_desc, exc)
             step_errors.append(
                 {
@@ -179,10 +187,15 @@ async def execute_plan_steps(
             await asyncio.sleep(delay)
 
     # ── Extract content ───────────────────────────────────────────────
+    _check_capture(driver)
     try:
         current_url = await _get_current_url(driver)
+        _check_capture(driver)
         page_source = await _get_page_source(driver)
+    except _CaptureViolation:
+        raise
     except Exception as exc:
+        _check_capture(driver)
         logger.error("Failed to retrieve page source: %s", exc)
         return ScrapingResult(
             url=url,
@@ -192,6 +205,9 @@ async def execute_plan_steps(
             error_message=f"Failed to retrieve page after step execution: {exc}",
             metadata={"step_errors": step_errors},
         )
+
+    # Everything below is synchronous, so this covers the release of the data.
+    _check_capture(driver)
 
     soup = BeautifulSoup(page_source, "html.parser")
 
@@ -267,6 +283,25 @@ async def _wait_until(predicate: Any, timeout: int, poll: float = 0.25) -> None:
 
 class _CaptureViolation(Exception):
     """Stop catalog execution immediately when the pinned target is invalid."""
+
+
+def _check_capture(driver: AbstractDriver) -> None:
+    """Run the driver's optional capture guard around page access outside dispatch.
+
+    Args:
+        driver: Browser driver, possibly carrying a ``_capture_guard`` callable.
+
+    Raises:
+        _CaptureViolation: When the guard denies access. An in-flight browser
+            error is suppressed from its traceback.
+    """
+    guard = getattr(driver, "_capture_guard", None)
+    if guard is None:
+        return
+    try:
+        guard(None)
+    except _CaptureViolation as exc:
+        raise exc from None
 
 
 async def _dispatch_step(
