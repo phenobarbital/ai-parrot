@@ -1769,3 +1769,18 @@ async def test_route_release(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert _code(await disabled.start_request_interception(disabled_capture, "/blocked")) == "capability_disabled"
     assert disabled_page.routes == []
     await disabled.stop()
+
+
+@pytest.mark.parametrize("attached", [True, False])
+def test_browser_error_text_is_logged_only_in_launch_mode(attached: bool) -> None:
+    """An attached driver must never have raw browser error text in the logs."""
+    from types import SimpleNamespace
+
+    from parrot_tools.scraping.executor import _loggable_error
+
+    driver = SimpleNamespace(_capture_guard=(lambda: None) if attached else None)
+    error = RuntimeError("https://user:SYNTHETIC-SECRET@host/")
+
+    logged = str(_loggable_error(driver, error))
+
+    assert ("SYNTHETIC-SECRET" in logged) is not attached

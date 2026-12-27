@@ -153,7 +153,7 @@ async def execute_plan_steps(
         except Exception as exc:
             # The step may have failed because the target changed under it.
             _check_capture(driver)
-            logger.error("Step %d failed: %s — %s", idx + 1, step_desc, exc)
+            logger.error("Step %d failed: %s — %s", idx + 1, step_desc, _loggable_error(driver, exc))
             step_errors.append(
                 {
                     "step_index": idx,
@@ -196,7 +196,7 @@ async def execute_plan_steps(
         raise
     except Exception as exc:
         _check_capture(driver)
-        logger.error("Failed to retrieve page source: %s", exc)
+        logger.error("Failed to retrieve page source: %s", _loggable_error(driver, exc))
         return ScrapingResult(
             url=url,
             content="",
@@ -283,6 +283,11 @@ async def _wait_until(predicate: Any, timeout: int, poll: float = 0.25) -> None:
 
 class _CaptureViolation(Exception):
     """Stop catalog execution immediately when the pinned target is invalid."""
+
+
+def _loggable_error(driver: Any, exc: BaseException) -> Any:
+    """Reduce a browser error to its type when the driver is attached to an external Chrome."""
+    return type(exc).__name__ if getattr(driver, "_capture_guard", None) is not None else exc
 
 
 def _check_capture(driver: AbstractDriver) -> None:

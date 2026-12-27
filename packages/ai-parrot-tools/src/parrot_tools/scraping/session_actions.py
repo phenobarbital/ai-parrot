@@ -174,8 +174,12 @@ async def exec_authenticate(
             return await _authenticate_via_custom_steps(driver, action, dispatch_step_fn, timeout)
         logger.error("Unknown authentication method: %r", action.method)
         return False
-    except Exception:
-        logger.exception("Authentication failed (method=%s)", action.method)
+    except Exception as exc:
+        if getattr(driver, "_capture_guard", None) is not None:
+            # Attached browser errors can quote URLs and typed credentials: keep the type only.
+            logger.error("Authentication failed (method=%s): %s", action.method, type(exc).__name__)
+        else:
+            logger.exception("Authentication failed (method=%s)", action.method)
         return False
 
 
