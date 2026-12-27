@@ -36,6 +36,13 @@ TASK-6814 supplies CaptureJournal frame lifetimes, snapshots and weak response r
 
 ## Codebase Contract (Anti-Hallucination)
 
+> **Correction after TASK-6814** (verify in `browsing/capture.py`): `CaptureJournal` subscribes only to
+> console, pageerror, request, response, requestfinished and requestfailed. `_socket_handlers` is never
+> populated and no `FrameEntry` is ever stored, so there is no existing socket path to reuse. Add the
+> per-page `websocket` subscription and per-socket frame listeners in `capture.py` as part of this task
+> (spec §2 and M3 frame lifetimes): generation-fenced, stored in the `frames` stream only when
+> `capture_websockets` is enabled, and detached by `dispose()`. Cover it with a test.
+
 ### Verified Imports
 
 ```python
