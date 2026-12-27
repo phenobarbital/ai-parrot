@@ -42,6 +42,10 @@ local, and the only client using the endpoint. Chrome remains externally
 owned: selecting, clearing, stopping, disconnecting, or reaching EOF does not
 close Chrome, its contexts, or its tabs.
 
+While attached, JavaScript dialogs (`alert`, `confirm`, `prompt`,
+`beforeunload`) stay open for the person at the browser; the toolkit never
+answers them.
+
 ## Public API
 
 - [`WebBrowsingToolkit`](ref:parrot_tools.browsing.toolkit) — catalog replay,
@@ -243,6 +247,9 @@ text preview; binary data remains metadata. `start_request_interception`
 installs one confirmed abort rule for the selected capture only. `path` must
 be an exact same-origin absolute path for GET fetch/XHR traffic, with no
 wildcards, credentials, query, fragment, or traversal; `ttl_seconds` is 1–60.
+Only the exact URL matches: a request that adds a query string to that path is
+delivered normally and is not counted. Aborted requests are listed with
+`intercepted: true`.
 The rule is removed on explicit stop, expiry, navigation, tab switch, clear,
 failure, or disconnect, and paused requests are always released. Cache and
 service-worker traffic may bypass the route, so the absence of an intercepted

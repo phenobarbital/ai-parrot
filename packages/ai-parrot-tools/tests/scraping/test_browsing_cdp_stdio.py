@@ -729,3 +729,25 @@ async def test_cdp_diagnostics(tmp_path: Path) -> None:
             await _until(restored)
             assert (await _ok(client, "get_browser_status"))["active_rule"] is None
             _assert_no_secret(client, config)
+
+
+@pytest.mark.asyncio
+async def test_cdp_dialogs_stay_with_user(tmp_path: Path) -> None:
+    """Attaching must not answer a dialog the person at the browser has not answered yet."""
+    async with _local_browser(tmp_path) as browser:
+        b = browser["b"]
+        opened: list[Any] = []
+        # The observer stands for the user; its own listener keeps it from auto-answering.
+        browser["context"].on("dialog", opened.append)
+        async with _client(_write_config(tmp_path / "client", browser)) as client:
+            await _ok(client, "select_tab", tab_id=await _tab_of(client, b))
+            await b.evaluate("setTimeout(() => { window.answer = confirm('Delete?'); }, 0)")
+
+            async def shown() -> Any:
+                return opened
+
+            await _until(shown)
+            await asyncio.sleep(1.0)
+            await opened[0].accept()
+            assert await b.evaluate("window.answer") is True
+

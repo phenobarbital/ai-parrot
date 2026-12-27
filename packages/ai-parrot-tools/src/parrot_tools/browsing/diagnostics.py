@@ -59,11 +59,13 @@ def _export_har(journal: CaptureJournal) -> dict[str, Any]:
     entries: list[NetworkEntry] = []
     total = len(hops)
     loss = journal._dropped["network"]
+    # Size each entry once: re-serializing the whole list per hop is quadratic and stalls the loop.
+    used = _json_size(_har_envelope([], omitted=total, loss=loss, truncated=True))
     for hop in reversed(hops):
-        candidate = [_har_entry(item) for item in sorted((*entries, hop), key=lambda item: item.seq)]
-        envelope = _har_envelope(candidate, omitted=total, loss=loss, truncated=True)
-        if _json_size(envelope) <= _MAX_HAR_BYTES:
+        cost = _json_size(_har_entry(hop)) + (2 if entries else 0)
+        if used + cost <= _MAX_HAR_BYTES:
             entries.append(hop)
+            used += cost
 
     serialized = [_har_entry(item) for item in sorted(entries, key=lambda item: item.seq)]
     omitted = total - len(serialized)
@@ -150,6 +152,7 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
             await _release_route(route)
             return
         try:
+            journal._mark_intercepted(request)
             await route.abort()
         except asyncio.CancelledError:
             state.active = False
@@ -300,7 +303,7 @@ async def _response_json(journal: CaptureJournal, request_id: str, page: Any) ->
         raise ValueError("body_unavailable") from exc
     if _json_depth(value) > _MAX_JSON_DEPTH:
         raise ValueError("body_unavailable")
-    return journal._scrubber.scrub(value, tool_name="get_response_json")
+    return journal._sanitize_json(value, _MAX_JSON_BYTES)
 
 
 def _har_entry(hop: NetworkEntry) -> dict[str, Any]:

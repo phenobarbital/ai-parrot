@@ -1784,3 +1784,26 @@ def test_browser_error_text_is_logged_only_in_launch_mode(attached: bool) -> Non
     logged = str(_loggable_error(driver, error))
 
     assert ("SYNTHETIC-SECRET" in logged) is not attached
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "session_id=SYNTHETIC1",
+        "sessionId: SYNTHETIC1",
+        '{"access_token": "SYNTHETIC1"}',
+        "csrfToken=SYNTHETIC1",
+        "user_password=SYNTHETIC1",
+        "GET /cb?code=SYNTHETIC1&sig=SYNTHETIC1 failed",
+    ],
+)
+def test_common_credential_names_are_redacted(text: str) -> None:
+    """Prefixed, camel-case and relative-URL credentials leave neither text nor JSON."""
+    journal = CaptureJournal(InspectionConfig(), "tab-1", "capture-1")
+
+    assert "SYNTHETIC1" not in journal._sanitize_text(text, 4096)[0]
+    keys = ("access_token", "id_token", "csrfToken", "accessToken", "user_password")
+    body = journal._sanitize_json({**{key: "SYNTHETIC1" for key in keys}, "note": [text], "name": "ok"}, 4096)
+    assert "SYNTHETIC1" not in json.dumps(body)
+    assert body["name"] == "ok"
+

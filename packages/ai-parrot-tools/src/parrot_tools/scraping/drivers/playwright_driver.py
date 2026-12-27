@@ -60,6 +60,10 @@ def _playwright_supports_no_defaults() -> bool:
     return version >= _MINIMUM_ATTACH_PLAYWRIGHT_VERSION
 
 
+def _leave_dialog_to_user(dialog: Any) -> None:
+    """Do nothing, so the dialog stays open for the person using the attached browser."""
+
+
 class PlaywrightDriver(AbstractDriver):
     """Playwright-based browser automation driver.
 
@@ -204,6 +208,9 @@ class PlaywrightDriver(AbstractDriver):
                 remaining_seconds,
             )
             self._browser.on("disconnected", self._on_browser_disconnected)
+            # Without a listener Playwright answers dialogs itself, in every tab of the user's Chrome.
+            for context in self._browser.contexts:
+                context.on("dialog", _leave_dialog_to_user)
         except asyncio.CancelledError:
             await self._release_failed_attach()
             raise

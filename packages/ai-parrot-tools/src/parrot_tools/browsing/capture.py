@@ -26,9 +26,17 @@ _ENTRY_TTL_SECONDS = 15 * 60
 _EXPIRY_INTERVAL_SECONDS = 60
 
 _HEADER_LINE_RE = re.compile(r"(?im)^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:.*$")
-_SENSITIVE_ASSIGNMENT_RE = re.compile(
-    r"(?i)\b(password|passwd|token|secret|api[_-]?key|authorization|cookie|set-cookie)" r"\s*[:=]\s*[^\s,;]+"
+#: Substrings that mark a name as credential-bearing, also inside ``access_token`` or ``csrfToken``.
+_SENSITIVE_NAME = (
+    r"(?:password|passwd|pwd|token|secret|api[_-]?key|private[_-]?key|access[_-]?key|"
+    r"authorization|cookie|credential|session[_-]?id|csrf|xsrf)"
 )
+_SENSITIVE_NAME_RE = re.compile(_SENSITIVE_NAME, re.IGNORECASE)
+_SENSITIVE_ASSIGNMENT_RE = re.compile(
+    rf"(?i)\b([\w-]*{_SENSITIVE_NAME}[\w-]*)[\"']?\s*[:=]\s*[\"']?[^\s,;&\"']+[\"']?"
+)
+#: Query and fragment of a relative URL; absolute URLs are handled by ``_EMBEDDED_URL_RE``.
+_RELATIVE_QUERY_RE = re.compile(r"(?<![\w:/.])(/[\w.~%/-]*)[?#][^\s\"'<>]+")
 _BEARER_VALUE_RE = re.compile(r"(?i)\b(?:bearer|basic)\s+\S+")
 _LONG_TOKEN_RE = re.compile(r"\S{513,}")
 _EMBEDDED_URL_RE = re.compile(r"(?:https?|wss?)://[^\s<>'\"\\]+", re.IGNORECASE)
@@ -729,10 +737,31 @@ class CaptureJournal:
         text = _SENSITIVE_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[REDACTED]", text)
         text = _BEARER_VALUE_RE.sub("Bearer [REDACTED]", text)
         text = _EMBEDDED_URL_RE.sub(self._sanitize_embedded_url, text)
+        text = _RELATIVE_QUERY_RE.sub(r"\1", text)
         oversized_token = _LONG_TOKEN_RE.search(text) is not None
         text = _LONG_TOKEN_RE.sub("[REDACTED OVERSIZE TOKEN]", text)
         scrubbed = self._scrub_chunks(text)
         return scrubbed[:limit], truncated or oversized_token or len(scrubbed) > limit
+
+    def _sanitize_json(self, value: Any, limit: int) -> Any:
+        """Apply key redaction and the text sanitizer to every node of parsed JSON."""
+        if isinstance(value, dict):
+            return {
+                self._sanitize_text(key, limit)[0]: (
+                    "[REDACTED]" if _SENSITIVE_NAME_RE.search(str(key)) else self._sanitize_json(item, limit)
+                )
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [self._sanitize_json(item, limit) for item in value]
+        return self._sanitize_text(value, limit)[0] if isinstance(value, str) else value
+
+    def _mark_intercepted(self, request: Any) -> None:
+        """Flag a retained hop that the toolkit's own abort rule stopped."""
+        request_id = self._request_id(request)
+        current = self._streams["network"].get(request_id or "")
+        if request_id is not None and isinstance(current, NetworkEntry):
+            self._store("network", request_id, current.model_copy(update={"intercepted": True}))
 
     def _scrub_chunks(self, text: str) -> str:
         """Apply OutputScrubber to bounded lexical chunks without splitting tokens."""
