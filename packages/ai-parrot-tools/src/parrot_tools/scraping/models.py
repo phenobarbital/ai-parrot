@@ -511,7 +511,7 @@ class Authenticate(BrowserAction):
     submit_selector: str = Field(
         default='input[type="submit"], button[type="submit"]', description="CSS selector for submit button"
     )
-    custom_steps: Optional[List[BrowserAction]] = Field(
+    custom_steps: Optional[List["ActionList"]] = Field(
         default=None, description="Custom action sequence for complex authentication"
     )
     token: Optional[str] = Field(default=None, description="The bearer token value (for 'bearer' method)")
