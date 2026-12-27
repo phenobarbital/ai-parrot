@@ -71,9 +71,7 @@ def _attach_config(endpoint: str = "http://127.0.0.1:9222") -> PlaywrightConfig:
     return PlaywrightConfig(connection_mode="attach", cdp_endpoint_url=endpoint)
 
 
-def _install_discovery_response(
-    monkeypatch: pytest.MonkeyPatch, status: int, body: bytes
-) -> list[tuple[str, bool]]:
+def _install_discovery_response(monkeypatch: pytest.MonkeyPatch, status: int, body: bytes) -> list[tuple[str, bool]]:
     """Install one synthetic CDP discovery response and return request calls."""
     calls: list[tuple[str, bool]] = []
     response = _FakeResponse(status, body)
