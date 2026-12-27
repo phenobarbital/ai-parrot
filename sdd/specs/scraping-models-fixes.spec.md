@@ -42,6 +42,7 @@ All dict entry points share the defect: the `Authenticate(...)` constructor, `Sc
   fields, at every nesting level, from the constructor, `ScrapingStep.from_dict` and `BrowserActionTypeAdapter`.
 - G2: An invalid dict step (unknown `action`, missing `action`, missing required field) raises
   `pydantic.ValidationError`, as it does in `Loop.actions`.
+- G3: The browsing catalog's loop cap and literal-password lint apply to steps nested in `custom_steps`.
 
 ### Non-Goals (explicitly out of scope)
 - Changing `Loop`, `Conditional`, `ScrapingStep.from_dict` or the executor.
@@ -110,6 +111,15 @@ Totals: 1 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 
 ---
 
+### Module 2: Catalog walkers cover custom_steps
+- **Path**: `packages/ai-parrot-tools/src/parrot_tools/browsing/templating.py`
+- **Responsibility**: Add `"custom_steps"` to `_NESTED_KEYS`, so `validate_loop_bounds` and
+  `find_literal_credentials` walk it. Added after code review (`issue:9af801477ea5`): once G1 is in place,
+  a loop in `custom_steps` runs, and it was not capped.
+- **Depends on**: Module 1
+
+---
+
 ## 4. Test Specification
 
 ### Unit Tests
@@ -117,6 +127,9 @@ Totals: 1 modules — reuse 0 · stdlib/platform 0 · dependency 0 · single cha
 |---|---|---|
 | `test_nested_loop_keeps_subclass_fields` | Module 1 | A loop step with a nested click keeps `start_index` and `selector` through the constructor, `from_dict` and the type adapter |
 | `test_invalid_custom_step_is_rejected` | Module 1 | Unknown action, missing required field and missing `action` raise `ValidationError` |
+| `test_strict_rejects_excess_loop_in_custom_steps` | Module 2 | An over-cap loop in `custom_steps` is rejected at save time |
+| `test_non_strict_clamps_loop_in_custom_steps` | Module 2 | The same loop is clamped at run time |
+| `test_flags_authenticate_nested_in_custom_steps` | Module 2 | A literal password in a nested `authenticate` is flagged, without echoing it |
 
 ### Integration Tests
 | Test | Description |
@@ -129,6 +142,7 @@ tests:
 - packages/ai-parrot-tools/tests/scraping/test_session_actions_auth.py
 - packages/ai-parrot-tools/tests/scraping/test_credential_channel_wiring.py
 - packages/ai-parrot-tools/tests/scraping/test_advanced_actions.py
+- tests/tools/browsing/test_templating.py
 markers: none
 
 ## 5. Acceptance Criteria
@@ -136,6 +150,7 @@ markers: none
 - [ ] AC 1: Dict steps in `Authenticate.custom_steps` become concrete action instances with all their fields, from all three entry points.
 - [ ] AC 2: Invalid dict steps in `custom_steps` raise `pydantic.ValidationError`.
 - [ ] AC 3: An `authenticate` step with a loop in `custom_steps` runs to completion through `_dispatch_step`.
+- [ ] AC 6: A loop or literal password inside `custom_steps` is treated by the catalog walkers like one in `Loop.actions`.
 - [ ] AC 4: The Validation Contract files pass and `ruff check` is clean on the modified files.
 - [ ] AC 5: No public symbol, file or dependency beyond §3 Interface Skeletons, §6 Edit Sites and §7 External Dependencies.
 
@@ -191,6 +206,9 @@ Verified against: `07cb353eda`
 | `packages/ai-parrot-tools/src/parrot_tools/scraping/models.py` | MODIFY | `    custom_steps: Optional[List[BrowserAction]] = Field(` | `models.py:514` | 1 |
 | `packages/ai-parrot-tools/tests/scraping/test_session_actions_auth.py` | MODIFY | `from parrot_tools.scraping.models import Authenticate, GetCookies, SetCookies` | `test_session_actions_auth.py:9` | 1 |
 | `packages/ai-parrot-tools/tests/scraping/test_session_actions_auth.py` | MODIFY | `class TestCookies:` | `test_session_actions_auth.py:107` | 1 |
+| `packages/ai-parrot-tools/src/parrot_tools/browsing/templating.py` | MODIFY | `_NESTED_KEYS = ("actions", "actions_if_true", "actions_if_false")` | `templating.py:23` | 1 |
+| `tests/tools/browsing/test_templating.py` | MODIFY | `    def test_broker_based_auth_is_clean(self):` | `test_templating.py` | 1 |
+| `tests/tools/browsing/test_templating.py` | MODIFY | `    def test_nested_loops_checked(self):` | `test_templating.py` | 1 |
 
 ---
 
@@ -307,3 +325,4 @@ Status: skipped (no accepted exploration document; the spec comes from a ledger 
 | Version | Date | Author | Change |
 |---|---|---|---|
 | 0.1 | 2026-12-27 | Jesus Lara | Initial draft from `issue:9e04199b55a8` |
+| 0.2 | 2026-12-27 | Jesus Lara | Add Module 2 (`templating.py`) from code review, `issue:9af801477ea5` |
