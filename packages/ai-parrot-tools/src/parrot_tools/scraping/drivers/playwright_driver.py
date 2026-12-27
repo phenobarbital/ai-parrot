@@ -92,6 +92,11 @@ class PlaywrightDriver(AbstractDriver):
         self._owns_context: bool = False
         self._external_attached: bool = False
         self._attach_deadline: float | None = None
+        self._tab_sequence = 0
+        self._context_sequence = 0
+        self._tab_records: Dict[str, tuple[Any, Any, str]] = {}
+        self._context_records: Dict[str, Any] = {}
+        self._invalid_tab_ids: Dict[str, str] = {}
         self.recording_path: Optional[str] = None
 
     # ── Lifecycle ────────────────────────────────────────────────
@@ -118,6 +123,7 @@ class PlaywrightDriver(AbstractDriver):
         binary outside the channel's hardcoded install location).
         """
         self.recording_path = None
+        self._invalidate_tab_identities("stale_tab")
         if self.config.connection_mode == "attach":
             await self._start_external_attach()
             return
@@ -197,6 +203,7 @@ class PlaywrightDriver(AbstractDriver):
                 browser_launcher.connect_over_cdp(websocket, no_defaults=True, timeout=remaining_ms),
                 remaining_seconds,
             )
+            self._browser.on("disconnected", self._on_browser_disconnected)
         except asyncio.CancelledError:
             await self._release_failed_attach()
             raise
@@ -313,6 +320,7 @@ class PlaywrightDriver(AbstractDriver):
         browser = self._browser
         playwright = self._playwright
         external = self._external_attached
+        self._invalidate_tab_identities("stale_tab")
         try:
             if context and self._owns_context and not external:
                 await context.close()
@@ -340,6 +348,111 @@ class PlaywrightDriver(AbstractDriver):
                     self._playwright = None
                     self._external_attached = False
         self.logger.info("PlaywrightDriver closed.")
+
+    # ── External tab identity ────────────────────────────────
+
+    def enumerate_tabs(self) -> list[tuple[str, str, Any]]:
+        """Return internal (tab ID, context ID, Page) triples for live pages without focusing them."""
+        contexts = self._live_browser_contexts()
+        live_pages: list[tuple[Any, Any]] = []
+        for context in contexts:
+            for page in list(context.pages):
+                if not self._page_is_closed(page):
+                    live_pages.append((context, page))
+
+        for tab_id, (context, page, _) in list(self._tab_records.items()):
+            if not any(live_context is context and live_page is page for live_context, live_page in live_pages):
+                reason = "tab_closed" if self._page_is_closed(page) else "stale_tab"
+                self._remember_invalid_tab(tab_id, reason)
+                del self._tab_records[tab_id]
+
+        for context_id, context in list(self._context_records.items()):
+            if not any(live_context is context for live_context in contexts):
+                del self._context_records[context_id]
+
+        tabs: list[tuple[str, str, Any]] = []
+        for context, page in live_pages:
+            context_id = self._context_id_for(context)
+            tab_id = self._tab_id_for(context, page, context_id)
+            tabs.append((tab_id, context_id, page))
+        return tabs
+
+    def bind_tab(self, tab_id: str) -> Any:
+        """Bind the matching live Page and context, rejecting unknown, stale or closed targets."""
+        self.enumerate_tabs()
+        record = self._tab_records.get(tab_id)
+        if record is None:
+            reason = self._invalid_tab_ids.get(tab_id)
+            if reason is not None:
+                raise RuntimeError(reason)
+            raise ValueError("unknown_tab")
+
+        context, page, _ = record
+        if self._page_is_closed(page):
+            del self._tab_records[tab_id]
+            self._remember_invalid_tab(tab_id, "tab_closed")
+            raise RuntimeError("tab_closed")
+
+        self._context, self._page = context, page
+        self._owns_context = False
+        return page
+
+    def _live_browser_contexts(self) -> list[Any]:
+        """Return a snapshot of connected contexts or invalidate the current identity session."""
+        browser = self._browser
+        connected = browser is not None
+        if connected:
+            is_connected = getattr(browser, "is_connected", None)
+            connected = not callable(is_connected) or bool(is_connected())
+        if not connected:
+            self._invalidate_tab_identities("disconnected")
+            raise RuntimeError("disconnected")
+        return list(browser.contexts)
+
+    @staticmethod
+    def _page_is_closed(page: Any) -> bool:
+        """Return whether Playwright reports that a page is closed."""
+        is_closed = getattr(page, "is_closed", None)
+        return bool(is_closed()) if callable(is_closed) else False
+
+    def _context_id_for(self, context: Any) -> str:
+        """Return the stable opaque ID for one live BrowserContext identity."""
+        for context_id, known_context in self._context_records.items():
+            if known_context is context:
+                return context_id
+        self._context_sequence += 1
+        context_id = f"context-{self._context_sequence}"
+        self._context_records[context_id] = context
+        return context_id
+
+    def _tab_id_for(self, context: Any, page: Any, context_id: str) -> str:
+        """Return the stable opaque ID for one live Page identity."""
+        for tab_id, (known_context, known_page, _) in self._tab_records.items():
+            if known_context is context and known_page is page:
+                return tab_id
+        self._tab_sequence += 1
+        tab_id = f"tab-{self._tab_sequence}"
+        self._tab_records[tab_id] = (context, page, context_id)
+        return tab_id
+
+    def _remember_invalid_tab(self, tab_id: str, reason: str) -> None:
+        """Retain a bounded tombstone so bind can distinguish expired identities."""
+        self._invalid_tab_ids[tab_id] = reason
+        while len(self._invalid_tab_ids) > 1024:
+            self._invalid_tab_ids.pop(next(iter(self._invalid_tab_ids)))
+
+    def _invalidate_tab_identities(self, reason: str) -> None:
+        """Invalidate every current tab ID without allowing it to be reused."""
+        for tab_id in self._tab_records:
+            self._remember_invalid_tab(tab_id, reason)
+        self._tab_records.clear()
+        self._context_records.clear()
+
+    def _on_browser_disconnected(self, *_: Any) -> None:
+        """Fence selected resources immediately when the browser transport disconnects."""
+        self._invalidate_tab_identities("disconnected")
+        self._context = None
+        self._page = None
 
     # ── Navigation ───────────────────────────────────────────────
 

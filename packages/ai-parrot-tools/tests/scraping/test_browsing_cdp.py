@@ -5,10 +5,19 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parrot_tools.browsing.models import (
+    CapturePage,
+    ConsoleEntry,
+    FrameEntry,
+    InspectionConfig,
+    NetworkEntry,
+    TabInfo,
+)
 from parrot_tools.scraping import driver_context
 from parrot_tools.scraping.driver_context import _PlaywrightSetup
 from parrot_tools.scraping.drivers import playwright_driver
@@ -252,3 +261,197 @@ async def test_attach_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     with pytest.raises(RuntimeError, match="requires Playwright >= 1.60.0"):
         await unsupported.start()
+
+
+@pytest.mark.asyncio
+async def test_tab_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep page identities stable and validate strict inspection wire records."""
+
+    class _Page:
+        """Minimal live page with observable identity and close state."""
+
+        def __init__(self, url: str, title: str) -> None:
+            self.url = url
+            self.title = title
+            self.closed = False
+
+        def is_closed(self) -> bool:
+            """Return the synthetic close state."""
+            return self.closed
+
+    class _Context:
+        """Minimal browser context holding an ordered page snapshot."""
+
+        def __init__(self, pages: list[_Page]) -> None:
+            self.pages = pages
+
+    class _Browser:
+        """Minimal connected browser with a disconnect callback."""
+
+        def __init__(self, contexts: list[_Context]) -> None:
+            self.contexts = contexts
+            self.connected = True
+            self.listeners: dict[str, object] = {}
+
+        def is_connected(self) -> bool:
+            """Return the synthetic transport state."""
+            return self.connected
+
+        def on(self, event: str, callback: object) -> None:
+            """Retain a browser lifecycle listener."""
+            self.listeners[event] = callback
+
+    first = _Page("https://example.test/duplicate", "Duplicate")
+    second = _Page("https://example.test/duplicate", "Duplicate")
+    other_context_page = _Page("https://example.test/duplicate", "Duplicate")
+    default_context = _Context([first, second])
+    other_context = _Context([other_context_page])
+    browser = _Browser([default_context, other_context])
+    driver = PlaywrightDriver(_attach_config())
+    monkeypatch.setattr(driver, "_browser", browser)
+
+    initial = driver.enumerate_tabs()
+    initial_ids = {page: (tab_id, context_id) for tab_id, context_id, page in initial}
+    assert len(initial_ids) == 3
+    assert len({tab_id for tab_id, _ in initial_ids.values()}) == 3
+    assert initial_ids[first][1] == initial_ids[second][1]
+    assert initial_ids[first][1] != initial_ids[other_context_page][1]
+
+    first.url = "https://example.test/navigated"
+    default_context.pages.reverse()
+    browser.contexts.reverse()
+    reordered = {page: (tab_id, context_id) for tab_id, context_id, page in driver.enumerate_tabs()}
+    assert reordered == initial_ids
+
+    popup = _Page("https://example.test/popup", "Popup")
+    default_context.pages.append(popup)
+    popup_id = next(tab_id for tab_id, _, page in driver.enumerate_tabs() if page is popup)
+    selected_id = initial_ids[second][0]
+    assert driver.bind_tab(selected_id) is second
+    assert driver._page is second
+    assert driver._context is default_context
+
+    popup.closed = True
+    with pytest.raises(RuntimeError, match="tab_closed"):
+        driver.bind_tab(popup_id)
+
+    stale_id = initial_ids[first][0]
+    default_context.pages.remove(first)
+    driver.enumerate_tabs()
+    with pytest.raises(RuntimeError, match="stale_tab"):
+        driver.bind_tab(stale_id)
+    with pytest.raises(ValueError, match="unknown_tab"):
+        driver.bind_tab("tab-never-issued")
+
+    browser.connected = False
+    with pytest.raises(RuntimeError, match="disconnected"):
+        driver.enumerate_tabs()
+    assert driver._tab_records == {}
+    assert driver._context_records == {}
+
+    config = InspectionConfig(
+        connection_mode="attach",
+        cdp_endpoint_url="http://127.0.0.1:9222",
+        allowed_origins=["HTTPS://Example.TEST:443/", "https://example.test"],
+    )
+    assert config.allowed_origins == ["https://example.test"]
+    for invalid_config in (
+        {"include_other_contexts": 1},
+        {"max_console_messages": 0},
+        {"max_network_requests": 5001},
+        {"allowed_origins": ["https://*.example.test"]},
+        {"unknown_setting": True},
+    ):
+        with pytest.raises(ValueError):
+            InspectionConfig(**invalid_config)
+    with pytest.raises(ValueError, match="allowed_origins"):
+        InspectionConfig(allow_json_bodies=True)
+
+    tab = TabInfo(tab_id="tab-1", context_id="context-1", title="Title", url="https://example.test", selected=True)
+    assert tab.selected is True
+
+    observed_at = datetime(2026, 12, 27, 13, 30, tzinfo=timezone(timedelta(hours=1)))
+    console = ConsoleEntry(
+        id="console-1",
+        seq=1,
+        timestamp=observed_at,
+        navigation=0,
+        source="console",
+        level="log",
+        message="ready",
+        truncated=False,
+    )
+    network = NetworkEntry(
+        request_id="request-1",
+        seq=2,
+        timestamp=observed_at,
+        navigation=0,
+        method="GET",
+        url="https://example.test/api",
+        resource_type="fetch",
+        state="finished",
+        status=200,
+        duration_ms=1.5,
+        size_bytes=12,
+        intercepted=False,
+    )
+    frame = FrameEntry(
+        id="frame-1",
+        seq=3,
+        timestamp=observed_at,
+        navigation=0,
+        socket_id="socket-1",
+        url="wss://example.test/socket",
+        direction="received",
+        kind="text",
+        size_bytes=2,
+        preview="ok",
+        truncated=False,
+    )
+    page = CapturePage(
+        capture_id="capture-1",
+        tab_id="tab-1",
+        started_at=observed_at,
+        items=[console],
+        next_cursor=None,
+        has_more=False,
+        dropped=0,
+        gap=False,
+    )
+    assert '"timestamp":"2026-12-27T12:30:00Z"' in page.model_dump_json()
+    assert '"started_at":"2026-12-27T12:30:00Z"' in page.model_dump_json()
+    assert page.items == [console]
+
+    with pytest.raises(ValueError):
+        CapturePage(
+            capture_id="capture-1",
+            tab_id="tab-1",
+            started_at=observed_at,
+            items=[console, network, frame],
+            next_cursor=None,
+            has_more=False,
+            dropped=0,
+            gap=False,
+        )
+    with pytest.raises(ValueError, match="UTC offset"):
+        ConsoleEntry(
+            id="console-2",
+            seq=4,
+            timestamp=datetime(2026, 12, 27),
+            navigation=0,
+            source="pageerror",
+            level="error",
+            message="failed",
+            truncated=False,
+        )
+    with pytest.raises(ValueError):
+        ConsoleEntry(
+            id="console-3",
+            seq=5,
+            timestamp=observed_at,
+            navigation=0,
+            source="console",
+            level="warning",
+            message="x" * 4097,
+            truncated=False,
+        )
