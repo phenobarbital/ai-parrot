@@ -139,3 +139,11 @@ Work in the feature worktree provisioned by `$sdd-start`. Check prerequisites in
 ## Completion Note
 
 Pending implementation and verification.
+
+Worker finding (2026-12-27, sandboxed run; no task file changed):
+
+- The shared environment has QuerySource 5.3.2 installed. Its METADATA declares `Requires-Dist: playwright>=1.60.0`,
+  and a search of the installed package found no `expose_binding`. The external prerequisite therefore appears to
+  be met; confirm that 5.3.2 is the published artifact when re-locking.
+- The re-lock cannot run in the sandbox: pypi.org is not on the network allow list, and
+  `uv lock --offline --dry-run` fails for lack of cached metadata. Run this task from a host session with PyPI access.
