@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1079 — Isolate asyncdb row state and propagate PostgreSQL cancellation in ai-parrot
 **Spec**: `sdd/specs/scheduler-models-fixes.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M
 **Depends-on**: none
@@ -152,3 +152,20 @@ Extend the following regression modules through the normal entry points.
 
 - `pytest packages/ai-parrot-server/tests/scheduler/test_models.py -q`
 - `pytest packages/ai-parrot-server/tests/handlers/test_asyncdb_row_identity.py -q`
+
+## Completion Note
+
+- Task: TASK-6751
+- Feature: scheduler-models-fixes
+- Implementation SHA: ddb75ac09208eee1d2310169bc93353e15a8c888
+- Closed at (UTC): 2026-12-22T16:26:56+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| excluded_models | None. All 12 asyncdb Model subclasses are covered. The comm_center models subclass datamodel.BaseModel and have no update()/delete(). |
+| limits | ProductResponse cannot be constructed (pre-existing, issue:2df917aafdc4), so its test allocates with __new__ and it has no primary key to check. No real database round trip; BigQuery driver path not run. copy.copy of a row shares __values__ (not tested). Engine lint skipped formatting bots.py (formatter expanded beyond authorized lines). |
+| reuse | Reuse Assessment: moved the existing ServiceSchedule per-row initialization into core (parrot/models/asyncdb.py). Decision: R2 plus R7 for the small helper module. |
+| seat_summary | Seat: sonnet · Backend: native · Model: sonnet · Attempts: 1 · Duration: 389s · Tokens: 156299 total |

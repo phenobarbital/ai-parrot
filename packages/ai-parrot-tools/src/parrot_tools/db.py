@@ -29,6 +29,7 @@ from parrot.stores.abstract import AbstractStore
 from parrot.clients.base import AbstractClient
 from parrot.clients.factory import LLMFactory
 from parrot.models import AIMessage
+from parrot.interfaces.database import postgres_query
 
 
 class DatabaseFlavor(str, Enum):
@@ -548,15 +549,9 @@ class DatabaseTool(AbstractTool):
                 WHERE t.table_schema IN ({schemas_list})
                 ORDER BY t.table_schema, t.table_name, c.ordinal_position
             """
-            try:
-                rows = await conn.fetch(query) # Using fetch if available, or query
-            except Exception:
-                # Fallback to query if fetch not available on conn wrapper
-                rows = await conn.query(query)
-
-            # Check if rows is a list of lists (result set wrapper)
-            if rows and isinstance(rows, list) and len(rows) > 0 and isinstance(rows[0], list):
-                rows = rows[0]
+            rows, error = await postgres_query(conn, query)
+            if error:
+                raise RuntimeError(f"PostgreSQL schema extraction failed: {error}")
 
             # Process rows
             grouped = {}

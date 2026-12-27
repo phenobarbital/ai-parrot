@@ -8,12 +8,16 @@ mirroring the ``_FakeAsyncDB``/``_FakeConnCtx`` idiom used by
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+from typing import Any
+from asyncdb.drivers.pg import pg
 import pytest
+from asyncpg.exceptions import QueryCanceledError
 from parrot.handlers.models import ui_surfaces as m
 
 pytestmark = pytest.mark.asyncio
@@ -262,6 +266,52 @@ class _FakeAsyncDB:
         return _FakeConnCtx(_FakeConn(self.state))
 
 
+class _SignalNativeConnection:
+    def __init__(self, error=None):
+        self.error = error
+        self.started = asyncio.Event()
+
+    async def execute(self, sql, *args):
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+        return "OK"
+
+
+class _SignalConnection:
+    def __init__(self, native):
+        self.native = native
+        self.released = False
+
+    def get_connection(self):
+        return self.native
+
+    async def output(self, result, error):
+        return [result, error]
+
+    async def execute(self, sql, *args):
+        try:
+            return [await self.native.execute(sql, *args), None]
+        finally:
+            return [None, None]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        self.released = True
+        return False
+
+
+class _SignalAsyncDB:
+    def __init__(self, conn):
+        self.conn = conn
+
+    async def connection(self):
+        return self.conn
+
+
 @pytest.fixture
 def fake_state():
     return SimpleNamespace(surfaces={}, shares={}, ddl_calls=[])
@@ -314,6 +364,40 @@ async def test_ensure_schema_idempotent(pg_store, fake_state):
     await pg_store.ensure_schema()
     assert pg_store._schema_ensured is True
     assert len(fake_state.ddl_calls) == 2 * len(m._DDL_STATEMENTS)
+
+
+async def test_ensure_schema_propagates_cancellation_and_releases_connection(monkeypatch):
+    native = _SignalNativeConnection()
+    conn = _SignalConnection(native)
+    store = m.PgUISurfaceStore(dsn="postgres://fake/test")
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(conn))
+    task = asyncio.create_task(store.ensure_schema())
+
+    await native.started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert conn.released is True
+    assert store._schema_ensured is False
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (QueryCanceledError("statement timeout"), QueryCanceledError),
+        (ValueError("ordinary failure"), RuntimeError),
+    ],
+)
+async def test_ensure_schema_preserves_timeout_and_ordinary_error_contracts(monkeypatch, error, expected):
+    conn = _SignalConnection(_SignalNativeConnection(error))
+    store = m.PgUISurfaceStore(dsn="postgres://fake/test")
+    monkeypatch.setattr(store, "_get_db", lambda: _SignalAsyncDB(conn))
+
+    with pytest.raises(expected):
+        await store.ensure_schema()
+    assert conn.released is True
+    assert store._schema_ensured is False
 
 
 async def test_save_get_roundtrip_envelope_intact(pg_store):
@@ -553,3 +637,68 @@ async def test_update_visibility_owner_only(pg_store):
     updated = await pg_store.get(record.surface_id)
     assert updated.visibility is m.SurfaceVisibility.groups
     assert updated.allowed_groups == ["epson_fieldsync_manager"]
+
+
+class _SlowNative:
+    """Native asyncpg stand-in behind the real asyncdb ``pg`` wrapper."""
+
+    def __init__(self, error: BaseException | None = None) -> None:
+        self.error = error
+        self.started = asyncio.Event()
+
+    async def _run(self, *args: Any, **kwargs: Any) -> Any:
+        self.started.set()
+        if self.error is not None:
+            raise self.error
+        await asyncio.Event().wait()
+
+    fetchrow = fetchval = fetch = _run
+
+
+class _RealWrapperDB:
+    """``AsyncDB`` stand-in yielding a real ``pg`` wrapper over ``native``."""
+
+    def __init__(self, native: _SlowNative) -> None:
+        self.wrapper = pg(dsn="postgres://u:p@localhost:5432/db")
+        self.wrapper._connection = native
+
+    async def connection(self) -> "_RealWrapperDB":
+        return self
+
+    async def __aenter__(self) -> Any:
+        return self.wrapper
+
+    async def __aexit__(self, *exc_info: Any) -> bool:
+        return False
+
+
+async def _assert_signals_reach_the_caller(monkeypatch: Any, store: Any, call: Any) -> None:
+    """Cancellation and a statement timeout both escape the public method ``call``."""
+    native = _SlowNative()
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(native))
+    task = asyncio.create_task(call(store))
+    await native.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    timeout = QueryCanceledError("statement timeout")
+    monkeypatch.setattr(store, "_get_db", lambda: _RealWrapperDB(_SlowNative(timeout)))
+    with pytest.raises(Exception) as caught:
+        await call(store)
+    assert timeout in (caught.value, caught.value.__cause__)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["get", "save"])
+async def test_get_and_save_keep_cancellation_and_timeout(monkeypatch, operation: str) -> None:
+    store = m.PgUISurfaceStore(dsn="postgres://fake")
+    store._schema_ensured = True
+    surface_id = str(uuid.uuid4())
+
+    async def call(target):
+        if operation == "get":
+            return await target.get(surface_id)
+        return await target.save(_make_record(surface_id=surface_id))
+
+    await _assert_signals_reach_the_caller(monkeypatch, store, call)

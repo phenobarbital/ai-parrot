@@ -16,6 +16,7 @@ from uuid import UUID
 from asyncdb import AsyncDB, AsyncPool
 from navconfig import config
 from parrot.conf import default_dsn
+from parrot.interfaces.database import postgres_ddl
 
 from .models import CatalogEntry, CatalogGrant
 from .store import CatalogVersionConflict
@@ -104,9 +105,9 @@ def _as_uuid(value: Any) -> UUID | None:
         return None
 
 
-async def _exec(conn: Any, sql: str, *args: Any) -> None:
-    """Call ``conn.execute`` and raise if asyncdb returns an error in its result tuple."""
-    result = await conn.execute(sql, *args)
+async def _exec(conn: Any, sql: str) -> None:
+    """Run idempotent DDL and raise if the adapter returns an error in its result tuple."""
+    result = await postgres_ddl(conn, sql)
     if isinstance(result, (list, tuple)) and len(result) == 2 and result[1]:
         error = result[1]
         raise error if isinstance(error, Exception) else RuntimeError(str(error))
