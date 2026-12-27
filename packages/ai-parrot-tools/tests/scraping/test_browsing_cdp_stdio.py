@@ -365,6 +365,28 @@ async def _preferences(page: Any) -> dict[str, Any]:
     )
 
 
+async def _settled_preferences(*pages: Any, quiet: float = 3.0) -> list[dict[str, Any]]:
+    """Read preferences once they stop changing; installed headless Chrome drops page focus shortly after load."""
+    loop = asyncio.get_running_loop()
+    values, since = [], loop.time()
+
+    async def held() -> list[dict[str, Any]] | None:
+        nonlocal values, since
+        current = [await _preferences(page) for page in pages]
+        if current != values:
+            values, since = current, loop.time()
+        return values if loop.time() - since >= quiet else None
+
+    return await _until(held, quiet + _TIMEOUT)
+
+
+async def _assert_after_action(a: Any, b: Any, before: list[dict[str, Any]]) -> None:
+    """Nothing changes after a confirmed click on B, except that B may regain the focus Chrome had dropped."""
+    after_a, after_b = await _preferences(a), await _preferences(b)
+    assert after_a == before[0]
+    assert after_b == {**before[1], "focus": before[1]["focus"] or after_b["focus"]}
+
+
 def _server_processes(config: Path) -> list[int]:
     """Return live processes that were launched with this fixture's configuration."""
     found = []
@@ -388,7 +410,7 @@ async def test_cdp_tab_isolation(tmp_path: Path) -> None:
     """Assert discovery, selection and event isolation with real same-URL pages."""
     async with _local_browser(tmp_path) as browser:
         a, b, base = browser["a"], browser["b"], browser["base"]
-        before = [await _preferences(a), await _preferences(b)]
+        before = await _settled_preferences(a, b)
         assert before[0]["dark"] is True
         config = _write_config(tmp_path / "client", browser)
         async with _client(config) as client:
@@ -443,9 +465,9 @@ async def test_cdp_tab_isolation(tmp_path: Path) -> None:
             assert run["success"] is True, run
             assert await b.evaluate("document.body.dataset.acted") == "1"
             assert await a.evaluate("document.body.dataset.acted || ''") == ""
-            assert [await _preferences(a), await _preferences(b)] == before
+            await _assert_after_action(a, b, before)
             _assert_no_secret(client, config)
-        assert [await _preferences(a), await _preferences(b)] == before
+        await _assert_after_action(a, b, before)
 
 
 async def _ok_catalog(client: ClientSession, base: str) -> None:
