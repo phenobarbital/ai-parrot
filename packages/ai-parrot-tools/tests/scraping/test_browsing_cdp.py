@@ -17,7 +17,7 @@ import pytest
 from parrot.mcp.adapter import MCPToolAdapter
 from parrot_tools.browsing import capture as capture_module
 from parrot_tools.browsing import diagnostics as diagnostics_module
-from parrot_tools.browsing.capture import CaptureJournal
+from parrot_tools.browsing.capture import CaptureJournal, sanitize_json, sanitize_text, sanitize_url
 from parrot_tools.browsing.models import (
     CapturePage,
     ConsoleEntry,
@@ -431,7 +431,7 @@ async def test_advanced_limits(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         if retain:
             retained.append(response)
         request_id = next(
-            item.request_id for item in journal._finished_hops() if item.url == journal._sanitize_url(request.url)
+            item.request_id for item in journal.finished_hops() if item.url == sanitize_url(request.url)
         )
         return request_id, response
 
@@ -1801,9 +1801,107 @@ def test_common_credential_names_are_redacted(text: str) -> None:
     """Prefixed, camel-case and relative-URL credentials leave neither text nor JSON."""
     journal = CaptureJournal(InspectionConfig(), "tab-1", "capture-1")
 
-    assert "SYNTHETIC1" not in journal._sanitize_text(text, 4096)[0]
+    assert "SYNTHETIC1" not in sanitize_text(text, 4096)[0]
     keys = ("access_token", "id_token", "csrfToken", "accessToken", "user_password")
-    body = journal._sanitize_json({**dict.fromkeys(keys, "SYNTHETIC1"), "note": [text], "name": "ok"}, 4096)
+    body = sanitize_json({**dict.fromkeys(keys, "SYNTHETIC1"), "note": [text], "name": "ok"}, 4096)
     assert "SYNTHETIC1" not in json.dumps(body)
     assert body["name"] == "ok"
 
+
+
+def _subscribed_journal(url: str, **config: object) -> tuple[CaptureJournal, _EventPage]:
+    """Build a journal listening to a synthetic page at *url*."""
+    page = _EventPage()
+    page.url = url
+    journal = CaptureJournal(InspectionConfig(**config), "tab-1", "capture-1")
+    journal.subscribe(page)
+    return journal, page
+
+
+@pytest.mark.asyncio
+async def test_launch_web_task_success_is_not_an_mcp_error(tmp_path: Path) -> None:
+    """A successful launch-mode execute_web_task must not reach MCP clients as an error."""
+    toolkit = WebBrowsingToolkit(catalog_dir=tmp_path)
+    ok = await toolkit._post_execute("execute_web_task", {"status": "ok", "result": {"success": True}})
+    assert (ok.status, ok.success) == ("success", True)
+    assert ok.result == {"status": "ok", "result": {"success": True}}
+    failed = await toolkit._post_execute("execute_web_task", {"status": "error", "error": {"code": "unknown_site"}})
+    assert (failed.status, failed.success) == ("success", False)
+
+
+@pytest.mark.asyncio
+async def test_har_reports_unfinished_and_failed_hops() -> None:
+    """Hops without a completed response are counted, not silently left out."""
+    journal, page = _subscribed_journal("https://a.test/")
+    pending = _JournalRequest("https://a.test/pending")
+    failed = _JournalRequest("https://a.test/failed")
+    page.emit("request", pending)
+    page.emit("request", failed)
+    page.emit("requestfailed", failed)
+
+    har = diagnostics_module._export_har(journal)
+
+    assert har["log"]["entries"] == [] and har["omitted"] == 0 and har["incomplete"] == 2
+
+
+@pytest.mark.asyncio
+async def test_stalled_page_reads_time_out() -> None:
+    """Metrics and body reads are bounded, and the CDP session is still released."""
+
+    async def stall(*_: object) -> None:
+        await asyncio.Event().wait()
+
+    session = MagicMock()
+    session.send = AsyncMock(side_effect=stall)
+    session.detach = AsyncMock()
+    stalled = MagicMock()
+    stalled.context.new_cdp_session = AsyncMock(return_value=session)
+    with pytest.raises(TimeoutError):
+        await diagnostics_module._metrics(stalled, 0.01)
+    session.detach.assert_awaited_once()
+
+    journal, page = _subscribed_journal(
+        "https://a.test/", allowed_origins=["https://a.test"], allow_json_bodies=True
+    )
+    request = _JournalRequest("https://a.test/data")
+    response = _JournalResponse(request, 200, {"content-type": "application/json", "content-length": "2"})
+    response.body = AsyncMock(side_effect=stall)
+    page.emit("request", request)
+    page.emit("response", response)
+    page.emit("requestfinished", request)
+    request_id = journal.finished_hops()[0].request_id
+    with pytest.raises(RuntimeError, match="cdp_timeout"):
+        await diagnostics_module._response_json(journal, request_id, page, 0.01)
+
+
+@pytest.mark.parametrize(
+    ("allowed", "kept"),
+    [
+        ([], ["own", "cdn", "inline"]),
+        (["https://a.test", "https://ads.test"], ["own", "cdn", "frame", "inline"]),
+    ],
+)
+def test_console_omits_third_party_frames(allowed: list[str], kept: list[str]) -> None:
+    """A third-party iframe is omitted; the page's own scripts are kept wherever they are served."""
+    journal, page = _subscribed_journal("https://a.test/app", allowed_origins=allowed)
+    child = MagicMock()
+    child.url = "https://ads.test/widget"
+    page.frames = [page.main_frame, child]
+    page.emit("console", _ConsoleMessage("log", "own", {"url": "https://a.test/app.js"}))
+    page.emit("console", _ConsoleMessage("log", "cdn", {"url": "https://cdn.test/bundle.js"}))
+    page.emit("console", _ConsoleMessage("log", "frame", {"url": "https://ads.test/frame.js"}))
+    page.emit("console", _ConsoleMessage("log", "inline"))
+
+    assert [item.message for item in journal.read("console", {}, None, 100).items] == kept
+
+
+def test_largest_possible_entry_still_paginates() -> None:
+    """The string caps keep even a fully escaped entry under the page limit."""
+    journal, page = _subscribed_journal("https://a.test/")
+    control = ("\x01" * 500 + " ") * 40
+    page.emit("pageerror", _PageError(control, control))
+
+    result = journal.read("console", {}, None, 100)
+
+    assert len(result.items) == 1 and result.has_more is False
+    assert len(result.model_dump_json().encode("utf-8")) <= capture_module._MAX_PAGE_BYTES

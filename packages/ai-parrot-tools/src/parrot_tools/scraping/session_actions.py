@@ -209,9 +209,10 @@ async def _authenticate_form(
     try:
         await driver.wait_for_load_state(timeout=timeout)
     except Exception:
+        # An attached browser error can quote URLs and typed credentials.
         logger.debug(
             "wait_for_load_state raised after form submission; continuing",
-            exc_info=True,
+            exc_info=getattr(driver, "_capture_guard", None) is None,
         )
 
     logger.info("Form authentication submitted via %s", action.username_selector)

@@ -41,7 +41,7 @@ from parrot_tools.scraping.executor import _CaptureViolation, execute_plan_steps
 from parrot_tools.scraping.models import ScrapingResult, ScrapingStep
 from parrot_tools.scraping.toolkit import WebScrapingToolkit
 
-from .capture import CaptureJournal
+from .capture import CaptureJournal, sanitize_text, sanitize_url
 from .catalog import ActionCatalog
 from .composer import ResolvedAction, expand_sequence
 from .diagnostics import _export_har, _install_rule, _metrics, _remove_rule, _response_json
@@ -55,6 +55,7 @@ from .models import (
     SiteInfo,
     TabInfo,
     WebTaskRequest,
+    http_origin,
 )
 from .templating import (
     collect_placeholders,
@@ -142,7 +143,7 @@ class _Selection:
         self.journal.dispose()
         listeners, self.listeners = self.listeners, []
         for event, callback in listeners:
-            CaptureJournal._remove_listener(self.page, event, callback)
+            CaptureJournal.remove_listener(self.page, event, callback)
 
 
 class WebBrowsingToolkit(WebScrapingToolkit):
@@ -444,9 +445,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             counts = {"console": 0, "network": 0, "frames": 0}
             dropped = dict(counts)
             if live is not None:
-                live.journal._prune()
-                counts = {name: len(live.journal._streams[name]) for name in counts}
-                dropped = {name: live.journal._dropped[name] for name in dropped}
+                counts, dropped = live.journal.stats()
             driver = self._session_driver
             connected = driver is not None and self._is_connected(driver)
             active_rule = self._active_rule(live)
@@ -603,7 +602,9 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 raise ValueError("invalid_argument")
             async with self._run_lock:
                 selection = self._require_capture(capture_id)
-                return await _response_json(selection.journal, request_id, selection.page)
+                return await _response_json(
+                    selection.journal, request_id, selection.page, self._config.default_timeout
+                )
 
         return await self._inspect(operation)
 
@@ -657,7 +658,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             async with self._run_lock:
                 selection = self._require_capture(capture_id)
                 page_url = urlsplit(selection.page.url)
-                origin = self._origin_of(selection.page.url)
+                origin = http_origin(selection.page.url)
                 if (
                     origin is None
                     or origin not in self._inspection.allowed_origins
@@ -684,8 +685,8 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 raise ValueError("invalid_argument")
             async with self._run_lock:
                 selection = self._require_capture(capture_id)
-                state = getattr(selection.journal, "_request_rule", None)
-                previous = getattr(selection.journal, "_last_request_rule", None)
+                state = selection.journal.request_rule
+                previous = selection.journal.last_request_rule
                 result = state.result() if state is not None and state.rule_id == rule_id else previous
                 await _remove_rule(selection.page, selection.journal, rule_id)
                 return {**result, "stopped": True}
@@ -702,9 +703,9 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         async def operation() -> dict[str, Any]:
             async with self._run_lock:
                 selection = self._require_capture(capture_id)
-                generation = selection.journal._generation
-                result = await _metrics(selection.page)
-                if self._selection is not selection or selection.journal._generation != generation:
+                generation = selection.journal.generation
+                result = await _metrics(selection.page, self._config.default_timeout)
+                if self._selection is not selection or selection.journal.generation != generation:
                     raise RuntimeError("stale_capture")
                 self._revalidate(selection)
                 return result
@@ -778,9 +779,10 @@ class WebBrowsingToolkit(WebScrapingToolkit):
 
     async def _post_execute(self, tool_name: str, result: Any, /, **kwargs: Any) -> Any:
         """Keep the ``{status, ...}`` envelope as JSON instead of a ToolResult status."""
+        # execute_web_task returns {status: ok, result} in both modes; the adapter would read "ok" as an error.
+        enveloped = tool_name == "execute_web_task" or (self._attached and tool_name in _ENVELOPE_TOOLS)
         if (
-            self._attached
-            and tool_name in _ENVELOPE_TOOLS
+            enveloped
             and isinstance(result, dict)
             and result.get("status") in {"ok", "error"}
         ):
@@ -790,7 +792,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
     @staticmethod
     def _is_connected(driver: Any) -> bool:
         """Return whether the driver's browser transport is still up."""
-        browser = getattr(driver, "_browser", None)
+        browser = getattr(driver, "browser", None)
         return browser is not None and bool(browser.is_connected())
 
     async def _connect(self) -> Any:
@@ -806,7 +808,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         if driver is None:
             await WebScrapingToolkit.start(self)
             driver = self._session_driver
-            browser = driver._browser
+            browser = driver.browser
             browser.on("disconnected", lambda *_: self._on_disconnected(driver))
             self._default_context = browser.contexts[0] if browser.contexts else None
             self._session_id = f"session-{secrets.token_urlsafe(9)}"
@@ -838,24 +840,9 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             except Exception:  # noqa: BLE001 -- background cleanup has no caller to inform
                 self.logger.warning("Unable to release the disconnected session")
 
-    @staticmethod
-    def _origin_of(url: str) -> Optional[str]:
-        """Return the HTTP(S) scheme, host and non-default port of *url*, or None."""
-        try:
-            parsed = urlsplit(url)
-            host, port = parsed.hostname, parsed.port
-        except ValueError:
-            return None
-        if parsed.scheme not in {"http", "https"} or not host:
-            return None
-        origin = f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}"
-        if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
-            origin = f"{origin}:{port}"
-        return origin
-
     def _origin_allowed(self, url: str) -> bool:
         """Require HTTP(S) and, when configured, an exact scheme, host and effective port."""
-        origin = self._origin_of(url)
+        origin = http_origin(url)
         if origin is None:
             return False
         return not self._inspection.allowed_origins or origin in self._inspection.allowed_origins
@@ -874,7 +861,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                 return False
         except ValueError:
             return False
-        return self._origin_of(target) == site_origin
+        return http_origin(target) == site_origin
 
     def _context_eligible(self, driver: Any, page: Any) -> bool:
         """Limit access to the default context unless the operator included the others."""
@@ -897,8 +884,6 @@ class WebBrowsingToolkit(WebScrapingToolkit):
     async def _collect_tabs(self, driver: Any, url: Optional[str], title: Optional[str]) -> List[Dict[str, Any]]:
         """Build sanitized records for eligible pages, rechecking each one after its title lookup."""
         selection = self._selection
-        sanitizer = CaptureJournal(self._inspection, "listing", "listing")
-        sanitizer.dispose()  # Only its text and URL scrubbing is used.
         tabs: List[Dict[str, Any]] = []
         for raw_id, context_id, page in driver.enumerate_tabs():
             address = page.url
@@ -913,8 +898,8 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             info = TabInfo(
                 tab_id=self._wire_id(raw_id),
                 context_id=self._wire_id(context_id),
-                title=sanitizer._sanitize_text(raw_title, 4096)[0],
-                url=sanitizer._sanitize_url(address),
+                title=sanitize_text(raw_title, 4096)[0],
+                url=sanitize_url(address),
                 selected=selection is not None and selection.invalid is None and selection.page is page,
             )
             if url is not None and url.lower() not in info.url.lower():
@@ -951,7 +936,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         except Exception:
             if selection is not None:
                 selection.detach()
-            driver._page = driver._context = None
+            driver.unbind_tab()
             raise
         self._selection = selection
         return selection
@@ -971,7 +956,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         try:
             selection.detach()
         finally:
-            selection.driver._page = selection.driver._context = None
+            selection.driver.unbind_tab()
 
     def _revalidate(self, selection: _Selection) -> None:
         """Check liveness, transport and top-level origin, fencing the capture on failure."""
@@ -990,14 +975,14 @@ class WebBrowsingToolkit(WebScrapingToolkit):
         """Return the effective active rule without exposing its callback or matcher."""
         if selection is None:
             return None
-        state = getattr(selection.journal, "_request_rule", None)
+        state = selection.journal.request_rule
         if state is None or not state.active or asyncio.get_running_loop().time() >= state.deadline:
             return None
         return state.result()
 
     async def _remove_selection_rule(self, selection: _Selection) -> None:
         """Bound safe removal of the exact route owned by one selection."""
-        state = getattr(selection.journal, "_request_rule", None)
+        state = selection.journal.request_rule
         if state is None:
             return
         try:
@@ -1011,7 +996,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
 
     def _schedule_rule_cleanup(self, selection: _Selection) -> None:
         """Disable a route synchronously, then remove it without acquiring _run_lock."""
-        state = getattr(selection.journal, "_request_rule", None)
+        state = selection.journal.request_rule
         if state is None:
             return
         state.active = False
@@ -1091,7 +1076,7 @@ class WebBrowsingToolkit(WebScrapingToolkit):
     @staticmethod
     def _started_at(selection: _Selection) -> str:
         """Serialize the capture start as UTC RFC 3339."""
-        return selection.journal._started_at.isoformat().replace("+00:00", "Z")
+        return selection.journal.started_at.isoformat().replace("+00:00", "Z")
 
     def _selection_result(self, selection: _Selection) -> Dict[str, Any]:
         """Build the wire identity of the current selection."""
@@ -1579,14 +1564,14 @@ class WebBrowsingToolkit(WebScrapingToolkit):
             async with self._run_lock:
                 selection = self._require_capture(capture_id)
                 driver = selection.driver
-                site_origin = self._origin_of(site_info.base_url)
+                site_origin = http_origin(site_info.base_url)
                 if (
                     not self._inspection.allowed_origins
                     or site_origin not in self._inspection.allowed_origins
-                    or self._origin_of(selection.page.url) != site_origin
+                    or http_origin(selection.page.url) != site_origin
                 ):
                     raise RuntimeError("origin_denied")
-                if driver is not self._session_driver or driver._page is not selection.page:
+                if driver is not self._session_driver or driver.bound_page is not selection.page:
                     raise RuntimeError("stale_tab")
                 self._preflight_sequence(sequence, site_info.base_url, site_origin)
                 driver._capture_guard = self._capture_guard_for(selection, site_info.base_url, site_origin)
@@ -1648,9 +1633,9 @@ class WebBrowsingToolkit(WebScrapingToolkit):
                     reason = "disconnected"
                 elif selection.page.is_closed():
                     reason = "tab_closed"
-                elif driver._page is not selection.page:
+                elif driver.bound_page is not selection.page:
                     reason = "stale_tab"
-                elif self._origin_of(selection.page.url) != site_origin:
+                elif http_origin(selection.page.url) != site_origin:
                     reason = "origin_denied"
                 elif kind in _ATTACH_INCOMPATIBLE_ACTIONS:
                     reason = "unsupported_mode"

@@ -21,6 +21,19 @@ _SECRET_KEY_RE = re.compile(
     r")\b"
 )
 
+#: Substrings that mark a name as credential-bearing, for callers that prefer over-redaction.
+CREDENTIAL_NAME_PATTERN = (
+    r"(?:password|passwd|pwd|token|secret|api[_-]?key|private[_-]?key|access[_-]?key|"
+    r"authorization|cookie|credential|session[_-]?id|csrf|xsrf)"
+)
+#: Compound names such as ``access_token`` or ``csrfToken``. Anchored at the end, and ``token`` needs a
+#: credential qualifier, so ``max_tokens`` or ``next_page_token`` stay readable.
+_COMPOUND_KEY_RE = re.compile(
+    r"(?:^|[_-])(?:password|passwd|secret|api[_-]?key|private[_-]?key|secret[_-](?:access[_-])?key|"
+    r"(?:access|refresh|id|auth|api|bearer|session|csrf|xsrf)[_-]?token|csrf|xsrf)$"
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
 _ASSIGNMENT_RE = re.compile(
     r"(?i)(\b[A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|"
     r"CREDENTIALS?|PRIVATE[_-]?KEY|CLIENT[_-]?SECRET|ACCESS[_-]?KEY|"
@@ -48,7 +61,10 @@ PROVIDER_TOKEN_RE = re.compile(
 
 def looks_sensitive_key(key: Any) -> bool:
     """Return True when a mapping key/name likely denotes a secret."""
-    return bool(_SECRET_KEY_RE.search(str(key)))
+    name = str(key)
+    if _SECRET_KEY_RE.search(name):
+        return True
+    return bool(_COMPOUND_KEY_RE.search(_CAMEL_BOUNDARY_RE.sub("_", name).lower()))
 
 
 def redact_text(text: str) -> str:

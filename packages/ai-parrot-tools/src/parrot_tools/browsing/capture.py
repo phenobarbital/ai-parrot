@@ -12,9 +12,16 @@ from time import monotonic
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
-from parrot.security.redaction import OutputScrubber
+from parrot.security.redaction import CREDENTIAL_NAME_PATTERN, OutputScrubber
 
-from .models import CapturePage, ConsoleEntry, FrameEntry, InspectionConfig, NetworkEntry
+from .models import (
+    CapturePage,
+    ConsoleEntry,
+    FrameEntry,
+    InspectionConfig,
+    NetworkEntry,
+    http_origin,
+)
 
 _MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
 _MAX_PAGE_BYTES = 128 * 1024
@@ -26,14 +33,9 @@ _ENTRY_TTL_SECONDS = 15 * 60
 _EXPIRY_INTERVAL_SECONDS = 60
 
 _HEADER_LINE_RE = re.compile(r"(?im)^(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:.*$")
-#: Substrings that mark a name as credential-bearing, also inside ``access_token`` or ``csrfToken``.
-_SENSITIVE_NAME = (
-    r"(?:password|passwd|pwd|token|secret|api[_-]?key|private[_-]?key|access[_-]?key|"
-    r"authorization|cookie|credential|session[_-]?id|csrf|xsrf)"
-)
-_SENSITIVE_NAME_RE = re.compile(_SENSITIVE_NAME, re.IGNORECASE)
+_SENSITIVE_NAME_RE = re.compile(CREDENTIAL_NAME_PATTERN, re.IGNORECASE)
 _SENSITIVE_ASSIGNMENT_RE = re.compile(
-    rf"(?i)\b([\w-]*{_SENSITIVE_NAME}[\w-]*)[\"']?\s*[:=]\s*[\"']?[^\s,;&\"']+[\"']?"
+    rf"(?i)\b([\w-]*{CREDENTIAL_NAME_PATTERN}[\w-]*)[\"']?\s*[:=]\s*[\"']?[^\s,;&\"']+[\"']?"
 )
 #: Query and fragment of a relative URL; absolute URLs are handled by ``_EMBEDDED_URL_RE``.
 _RELATIVE_QUERY_RE = re.compile(r"(?<![\w:/.])(/[\w.~%/-]*)[?#][^\s\"'<>]+")
@@ -43,6 +45,86 @@ _EMBEDDED_URL_RE = re.compile(r"(?:https?|wss?)://[^\s<>'\"\\]+", re.IGNORECASE)
 _MIME_RE = re.compile(r"^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$")
 
 EvidenceEntry = ConsoleEntry | NetworkEntry | FrameEntry
+_SCRUBBER = OutputScrubber(tool_name="browser_capture")
+
+
+def _scrub_chunks(text: str) -> str:
+    """Apply OutputScrubber to bounded lexical chunks without splitting tokens."""
+    chunks: list[str] = []
+    current = ""
+    for token in re.findall(r"\s+|\S+", text):
+        if current and len(current) + len(token) > 1024:
+            scrubbed = _SCRUBBER.scrub(current)
+            chunks.append(scrubbed if isinstance(scrubbed, str) else "")
+            current = ""
+        current += token
+    if current:
+        scrubbed = _SCRUBBER.scrub(current)
+        chunks.append(scrubbed if isinstance(scrubbed, str) else "")
+    return "".join(chunks)
+
+
+def sanitize_url(value: Any) -> str:
+    """Remove credentials, query and fragment before scrubbing and truncation."""
+    raw = str(value or "")[:_MAX_STACK]
+    try:
+        parsed = urlsplit(raw)
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = parsed.port
+        netloc = f"{host}:{port}" if port is not None else host
+        raw = urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    except ValueError:
+        raw = raw.split("?", 1)[0].split("#", 1)[0]
+        raw = re.sub(r"(?<=//)[^/@\s]+@", "", raw)
+    return _scrub_chunks(raw[:_MAX_STRING])[:_MAX_STRING]
+
+
+def _sanitize_embedded_url(match: re.Match[str]) -> str:
+    """Sanitize one URL embedded in arbitrary untrusted text."""
+    value = match.group(0)
+    suffix = value[len(value.rstrip(".,);]")) :]
+    return f"{sanitize_url(value.rstrip('.,);]'))}{suffix}"
+
+
+def sanitize_text(value: Any, limit: int) -> tuple[str, bool]:
+    """Strip structural secrets, scrub recursively, and bound one text field."""
+    if value is None:
+        return "", False
+    text = str(value)
+    truncated = len(text) > limit
+    text = text[:limit]
+    text = _HEADER_LINE_RE.sub("[REDACTED HEADER]", text)
+    text = _SENSITIVE_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[REDACTED]", text)
+    text = _BEARER_VALUE_RE.sub("Bearer [REDACTED]", text)
+    text = _EMBEDDED_URL_RE.sub(_sanitize_embedded_url, text)
+    text = _RELATIVE_QUERY_RE.sub(r"\1", text)
+    oversized_token = _LONG_TOKEN_RE.search(text) is not None
+    text = _LONG_TOKEN_RE.sub("[REDACTED OVERSIZE TOKEN]", text)
+    scrubbed = _scrub_chunks(text)
+    return scrubbed[:limit], truncated or oversized_token or len(scrubbed) > limit
+
+
+def sanitize_json(value: Any, limit: int) -> Any:
+    """Apply key redaction and the text sanitizer to every node of parsed JSON."""
+    if isinstance(value, dict):
+        return {
+            sanitize_text(key, limit)[0]: (
+                "[REDACTED]" if _SENSITIVE_NAME_RE.search(str(key)) else sanitize_json(item, limit)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [sanitize_json(item, limit) for item in value]
+    return sanitize_text(value, limit)[0] if isinstance(value, str) else value
+
+
+def _sanitize_optional_url(value: Any) -> str | None:
+    """Sanitize a URL while preserving absence."""
+    if value in {None, ""}:
+        return None
+    return sanitize_url(value)
 
 
 class CaptureJournal:
@@ -56,7 +138,6 @@ class CaptureJournal:
         self._tab_id = tab_id
         self._capture_id = capture_id
         self._started_at = datetime.now(timezone.utc)
-        self._scrubber = OutputScrubber(tool_name="browser_capture")
         self._streams: dict[str, OrderedDict[str, EvidenceEntry]] = {
             "console": OrderedDict(),
             "network": OrderedDict(),
@@ -72,6 +153,9 @@ class CaptureJournal:
         self._generation = 0
         self._disposed = False
         self._page: Any | None = None
+        #: Interception rule owned by this capture, and the public state of the last removed one.
+        self.request_rule: Any | None = None
+        self.last_request_rule: dict[str, Any] | None = None
         self._handlers: list[tuple[str, Callable[..., None]]] = []
         self._socket_handlers: list[tuple[Any, str, Callable[..., None]]] = []
         self._request_refs: OrderedDict[int, tuple[weakref.ReferenceType[Any], str]] = OrderedDict()
@@ -80,6 +164,36 @@ class CaptureJournal:
         self._cursors: OrderedDict[str, tuple[str, str, tuple[tuple[str, Any], ...], int]] = OrderedDict()
         self._expiry_handle: asyncio.TimerHandle | None = None
         self._schedule_expiry()
+
+    @property
+    def config(self) -> InspectionConfig:
+        """Operator policy bound to this capture."""
+        return self._config
+
+    @property
+    def page(self) -> Any | None:
+        """Selected page, or None before subscription and after disposal."""
+        return self._page
+
+    @property
+    def generation(self) -> int:
+        """Fence value that changes on every subscription and disposal."""
+        return self._generation
+
+    @property
+    def disposed(self) -> bool:
+        """Whether the evidence has been discarded."""
+        return self._disposed
+
+    @property
+    def started_at(self) -> datetime:
+        """Start of this capture in UTC."""
+        return self._started_at
+
+    def stats(self) -> tuple[dict[str, int], dict[str, int]]:
+        """Return retained and dropped entry counts per stream after pruning."""
+        self._prune()
+        return {name: len(records) for name, records in self._streams.items()}, dict(self._dropped)
 
     def subscribe(self, page: Any) -> None:
         """Register selected-page listeners once and unwind partial setup on error."""
@@ -181,7 +295,7 @@ class CaptureJournal:
         if page is not None:
             self._detach_page_handlers(page)
         for emitter, event, callback in self._socket_handlers:
-            self._remove_listener(emitter, event, callback)
+            self.remove_listener(emitter, event, callback)
         self._socket_handlers.clear()
         for records in self._streams.values():
             records.clear()
@@ -236,10 +350,10 @@ class CaptureJournal:
         """Remove every listener successfully installed on the selected page."""
         handlers, self._handlers = self._handlers, []
         for event, callback in handlers:
-            self._remove_listener(page, event, callback)
+            self.remove_listener(page, event, callback)
 
     @staticmethod
-    def _remove_listener(emitter: Any, event: str, callback: Callable[..., None]) -> None:
+    def remove_listener(emitter: Any, event: str, callback: Callable[..., None]) -> None:
         """Remove one exact callback without disturbing foreign listeners."""
         try:
             remover = getattr(emitter, "remove_listener", None) or getattr(emitter, "off", None)
@@ -256,10 +370,12 @@ class CaptureJournal:
         level = {"warn": "warning", "warning": "warning"}.get(raw_level, raw_level)
         if level not in {"debug", "info", "log", "warning", "error"}:
             level = "log"
-        text, truncated = self._sanitize_text(getattr(message, "text", ""), _MAX_STRING)
+        text, truncated = sanitize_text(getattr(message, "text", ""), _MAX_STRING)
         location = getattr(message, "location", None)
         location = location if isinstance(location, dict) else {}
-        url = self._sanitize_optional_url(location.get("url"))
+        if self._is_third_party(location.get("url")):
+            return
+        url = _sanitize_optional_url(location.get("url"))
         entry = ConsoleEntry(
             id=self._opaque_id("console"),
             seq=self._next_sequence(),
@@ -275,13 +391,33 @@ class CaptureJournal:
         )
         self._store("console", entry.id, entry)
 
+    def _is_third_party(self, url: Any) -> bool:
+        """Tell whether a console source belongs to a third-party iframe of the selected page.
+
+        A console location is the script URL, so a CDN script of the page itself must be kept:
+        only origins of child frames outside the permitted ones are omitted. The permitted origins
+        are the operator allowlist or, when it is empty, the selected page's own. An iframe script
+        served from yet another origin is not recognised.
+        """
+        origin = http_origin(url)
+        if origin is None:
+            return False
+        permitted = self._config.allowed_origins or [http_origin(getattr(self._page, "url", ""))]
+        if origin in permitted:
+            return False
+        main_frame = getattr(self._page, "main_frame", None)
+        return any(
+            frame is not main_frame and http_origin(getattr(frame, "url", "")) == origin
+            for frame in getattr(self._page, "frames", ())
+        )
+
     def _record_pageerror(self, error: Any) -> None:
         """Retain a scrubbed uncaught exception without logging the raw object."""
         if not self._config.capture_console:
             return
         raw_message = getattr(error, "message", None)
-        message, truncated = self._sanitize_text(raw_message if raw_message is not None else str(error), _MAX_STRING)
-        stack, stack_truncated = self._sanitize_text(getattr(error, "stack", None), _MAX_STACK)
+        message, truncated = sanitize_text(raw_message if raw_message is not None else str(error), _MAX_STRING)
+        stack, stack_truncated = sanitize_text(getattr(error, "stack", None), _MAX_STACK)
         entry = ConsoleEntry(
             id=self._opaque_id("console"),
             seq=self._next_sequence(),
@@ -313,9 +449,9 @@ class CaptureJournal:
             seq=self._next_sequence(),
             timestamp=datetime.now(timezone.utc),
             navigation=self._navigation,
-            method=self._sanitize_text(getattr(request, "method", ""), _MAX_STRING)[0],
-            url=self._sanitize_url(getattr(request, "url", "")),
-            resource_type=self._sanitize_text(getattr(request, "resource_type", "other"), _MAX_STRING)[0].lower(),
+            method=sanitize_text(getattr(request, "method", ""), _MAX_STRING)[0],
+            url=sanitize_url(getattr(request, "url", "")),
+            resource_type=sanitize_text(getattr(request, "resource_type", "other"), _MAX_STRING)[0].lower(),
             state="pending",
             redirected_from=predecessor_id,
             intercepted=False,
@@ -362,7 +498,7 @@ class CaptureJournal:
 
     def _record_request_failed(self, request: Any) -> None:
         """Mark a known hop failed before or after response headers."""
-        failure, _ = self._sanitize_text(getattr(request, "failure", None), _MAX_STRING)
+        failure, _ = sanitize_text(getattr(request, "failure", None), _MAX_STRING)
         self._finish_request(request, "failed", failure or "request_failed")
 
     def _record_websocket(self, websocket: Any) -> None:
@@ -374,7 +510,7 @@ class CaptureJournal:
             self._dropped["frames"] += 1
             return
         socket_id = self._opaque_id("socket")
-        url = self._sanitize_url(getattr(websocket, "url", ""))
+        url = sanitize_url(getattr(websocket, "url", ""))
         preview_allowed = self._websocket_preview_allowed(getattr(websocket, "url", ""))
         generation = self._generation
 
@@ -403,7 +539,7 @@ class CaptureJournal:
             self._socket_handlers.extend(installed)
         except Exception:
             for emitter, event, callback in installed:
-                self._remove_listener(emitter, event, callback)
+                self.remove_listener(emitter, event, callback)
             self._dropped["frames"] += 1
 
     def _record_frame(
@@ -418,7 +554,7 @@ class CaptureJournal:
         if isinstance(payload, str):
             kind = "text"
             size_bytes = len(payload.encode("utf-8"))
-            preview, truncated = self._sanitize_text(payload, 512)
+            preview, truncated = sanitize_text(payload, 512)
             if not preview_allowed:
                 preview = None
                 truncated = True
@@ -446,29 +582,19 @@ class CaptureJournal:
 
     def _websocket_preview_allowed(self, url: Any) -> bool:
         """Require an explicit HTTP(S) origin match before retaining socket text."""
-        if not self._config.allowed_origins:
+        # A socket shares the origin of its HTTP(S) counterpart; any other scheme has none.
+        scheme, separator, rest = str(url).partition("://")
+        mapped = {"ws": "http", "wss": "https"}.get(scheme.lower())
+        if not separator or mapped is None:
             return False
-        try:
-            parsed = urlsplit(str(url))
-            scheme = {"ws": "http", "wss": "https"}.get(parsed.scheme)
-            host = parsed.hostname
-            port = parsed.port
-        except ValueError:
-            return False
-        if scheme is None or not host:
-            return False
-        serialized_host = f"[{host.lower()}]" if ":" in host else host.lower()
-        origin = f"{scheme}://{serialized_host}"
-        if port is not None and port != {"http": 80, "https": 443}[scheme]:
-            origin = f"{origin}:{port}"
-        return origin in self._config.allowed_origins
+        return http_origin(f"{mapped}://{rest}") in self._config.allowed_origins
 
     def _detach_socket_handlers(self, websocket: Any) -> None:
         """Remove only listeners installed on one socket and release its handle."""
         retained: list[tuple[Any, str, Callable[..., None]]] = []
         for emitter, event, callback in self._socket_handlers:
             if emitter is websocket:
-                self._remove_listener(emitter, event, callback)
+                self.remove_listener(emitter, event, callback)
             else:
                 retained.append((emitter, event, callback))
         self._socket_handlers = retained
@@ -535,7 +661,14 @@ class CaptureJournal:
         self._request_started.pop(request_id, None)
         self._response_refs.pop(request_id, None)
 
-    def _finished_hops(self) -> list[NetworkEntry]:
+    def mark_intercepted(self, request: Any) -> None:
+        """Flag a retained hop that the toolkit's own abort rule stopped."""
+        request_id = self._request_id(request)
+        current = self._streams["network"].get(request_id or "")
+        if request_id is not None and isinstance(current, NetworkEntry):
+            self._store("network", request_id, current.model_copy(update={"intercepted": True}))
+
+    def finished_hops(self) -> list[NetworkEntry]:
         """Snapshot retained completed HTTP responses in sequence order."""
         self._ensure_live()
         self._prune()
@@ -548,7 +681,17 @@ class CaptureJournal:
             key=lambda entry: entry.seq,
         )
 
-    def _response_ref(self, request_id: str) -> Any:
+    def unfinished_count(self) -> int:
+        """Count retained hops that have no completed response to export."""
+        self._ensure_live()
+        self._prune()
+        return sum(
+            1
+            for entry in self._streams["network"].values()
+            if isinstance(entry, NetworkEntry) and not (entry.state == "finished" and entry.status is not None)
+        )
+
+    def response_ref(self, request_id: str) -> Any:
         """Resolve a still-live weak response reference in this capture."""
         self._ensure_live()
         self._prune()
@@ -725,86 +868,6 @@ class CaptureJournal:
         used = sum(len(item.model_dump_json().encode("utf-8")) for item in items)
         incoming = len(entry.model_dump_json().encode("utf-8"))
         return used + incoming + 4096 > _MAX_PAGE_BYTES
-
-    def _sanitize_text(self, value: Any, limit: int) -> tuple[str, bool]:
-        """Strip structural secrets, scrub recursively, and bound one text field."""
-        if value is None:
-            return "", False
-        text = str(value)
-        truncated = len(text) > limit
-        text = text[:limit]
-        text = _HEADER_LINE_RE.sub("[REDACTED HEADER]", text)
-        text = _SENSITIVE_ASSIGNMENT_RE.sub(lambda match: f"{match.group(1)}=[REDACTED]", text)
-        text = _BEARER_VALUE_RE.sub("Bearer [REDACTED]", text)
-        text = _EMBEDDED_URL_RE.sub(self._sanitize_embedded_url, text)
-        text = _RELATIVE_QUERY_RE.sub(r"\1", text)
-        oversized_token = _LONG_TOKEN_RE.search(text) is not None
-        text = _LONG_TOKEN_RE.sub("[REDACTED OVERSIZE TOKEN]", text)
-        scrubbed = self._scrub_chunks(text)
-        return scrubbed[:limit], truncated or oversized_token or len(scrubbed) > limit
-
-    def _sanitize_json(self, value: Any, limit: int) -> Any:
-        """Apply key redaction and the text sanitizer to every node of parsed JSON."""
-        if isinstance(value, dict):
-            return {
-                self._sanitize_text(key, limit)[0]: (
-                    "[REDACTED]" if _SENSITIVE_NAME_RE.search(str(key)) else self._sanitize_json(item, limit)
-                )
-                for key, item in value.items()
-            }
-        if isinstance(value, list):
-            return [self._sanitize_json(item, limit) for item in value]
-        return self._sanitize_text(value, limit)[0] if isinstance(value, str) else value
-
-    def _mark_intercepted(self, request: Any) -> None:
-        """Flag a retained hop that the toolkit's own abort rule stopped."""
-        request_id = self._request_id(request)
-        current = self._streams["network"].get(request_id or "")
-        if request_id is not None and isinstance(current, NetworkEntry):
-            self._store("network", request_id, current.model_copy(update={"intercepted": True}))
-
-    def _scrub_chunks(self, text: str) -> str:
-        """Apply OutputScrubber to bounded lexical chunks without splitting tokens."""
-        chunks: list[str] = []
-        current = ""
-        for token in re.findall(r"\s+|\S+", text):
-            if current and len(current) + len(token) > 1024:
-                scrubbed = self._scrubber.scrub(current)
-                chunks.append(scrubbed if isinstance(scrubbed, str) else "")
-                current = ""
-            current += token
-        if current:
-            scrubbed = self._scrubber.scrub(current)
-            chunks.append(scrubbed if isinstance(scrubbed, str) else "")
-        return "".join(chunks)
-
-    def _sanitize_embedded_url(self, match: re.Match[str]) -> str:
-        """Sanitize one URL embedded in arbitrary untrusted text."""
-        value = match.group(0)
-        suffix = value[len(value.rstrip(".,);]")) :]
-        return f"{self._sanitize_url(value.rstrip('.,);]'))}{suffix}"
-
-    def _sanitize_url(self, value: Any) -> str:
-        """Remove credentials, query and fragment before scrubbing and truncation."""
-        raw = str(value or "")[:_MAX_STACK]
-        try:
-            parsed = urlsplit(raw)
-            host = parsed.hostname or ""
-            if ":" in host and not host.startswith("["):
-                host = f"[{host}]"
-            port = parsed.port
-            netloc = f"{host}:{port}" if port is not None else host
-            raw = urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
-        except ValueError:
-            raw = raw.split("?", 1)[0].split("#", 1)[0]
-            raw = re.sub(r"(?<=//)[^/@\s]+@", "", raw)
-        return self._scrub_chunks(raw[:_MAX_STRING])[:_MAX_STRING]
-
-    def _sanitize_optional_url(self, value: Any) -> str | None:
-        """Sanitize a URL while preserving absence."""
-        if value in {None, ""}:
-            return None
-        return self._sanitize_url(value)
 
     @staticmethod
     def _normalize_mime(value: Any) -> str | None:

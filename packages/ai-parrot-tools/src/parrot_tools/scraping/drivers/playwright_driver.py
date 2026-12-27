@@ -384,6 +384,20 @@ class PlaywrightDriver(AbstractDriver):
             tabs.append((tab_id, context_id, page))
         return tabs
 
+    @property
+    def browser(self) -> Any:
+        """Connected browser handle, or None."""
+        return self._browser
+
+    @property
+    def bound_page(self) -> Any:
+        """Page that driver actions currently target, or None."""
+        return self._page
+
+    def unbind_tab(self) -> None:
+        """Stop targeting any tab without closing it."""
+        self._page = self._context = None
+
     def bind_tab(self, tab_id: str) -> Any:
         """Bind the matching live Page and context, rejecting unknown, stale or closed targets."""
         self.enumerate_tabs()

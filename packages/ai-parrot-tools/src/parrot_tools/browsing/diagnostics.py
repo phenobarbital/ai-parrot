@@ -9,10 +9,9 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urlsplit
 
-from .capture import CaptureJournal
-from .models import NetworkEntry
+from .capture import CaptureJournal, sanitize_json
+from .models import NetworkEntry, http_origin
 
 _MAX_HAR_BYTES = 512 * 1024
 _MAX_JSON_BYTES = 64 * 1024
@@ -55,12 +54,13 @@ class _RouteRule:
 
 def _export_har(journal: CaptureJournal) -> dict[str, Any]:
     """Build a bounded inline HAR from sanitized completed hops."""
-    hops = journal._finished_hops()
+    hops = journal.finished_hops()
     entries: list[NetworkEntry] = []
     total = len(hops)
-    loss = journal._dropped["network"]
+    loss = journal.stats()[1]["network"]
+    incomplete = journal.unfinished_count()
     # Size each entry once: re-serializing the whole list per hop is quadratic and stalls the loop.
-    used = _json_size(_har_envelope([], omitted=total, loss=loss, truncated=True))
+    used = _json_size(_har_envelope([], omitted=total, incomplete=incomplete, loss=loss, truncated=True))
     for hop in reversed(hops):
         cost = _json_size(_har_entry(hop)) + (2 if entries else 0)
         if used + cost <= _MAX_HAR_BYTES:
@@ -69,23 +69,26 @@ def _export_har(journal: CaptureJournal) -> dict[str, Any]:
 
     serialized = [_har_entry(item) for item in sorted(entries, key=lambda item: item.seq)]
     omitted = total - len(serialized)
-    result = _har_envelope(serialized, omitted=omitted, loss=loss, truncated=omitted > 0)
+    result = _har_envelope(serialized, omitted=omitted, incomplete=incomplete, loss=loss, truncated=omitted > 0)
     if _json_size(result) > _MAX_HAR_BYTES:
         raise RuntimeError("cdp_unavailable")
     return result
 
 
-async def _metrics(page: Any) -> dict[str, Any]:
-    """Read fixed counters and release the temporary Page CDP session."""
-    session = await page.context.new_cdp_session(page)
+async def _metrics(page: Any, timeout: float) -> dict[str, Any]:
+    """Read fixed counters and release the temporary Page CDP session.
+
+    Every CDP call is bounded separately, so a stalled page cannot hang the cleanup either.
+    """
+    session = await asyncio.wait_for(page.context.new_cdp_session(page), timeout)
     try:
         try:
-            await session.send("Performance.enable")
-            response = await session.send("Performance.getMetrics")
+            await asyncio.wait_for(session.send("Performance.enable"), timeout)
+            response = await asyncio.wait_for(session.send("Performance.getMetrics"), timeout)
         finally:
-            await session.send("Performance.disable")
+            await asyncio.wait_for(session.send("Performance.disable"), timeout)
     finally:
-        await session.detach()
+        await asyncio.wait_for(session.detach(), timeout)
 
     available: dict[str, dict[str, Any]] = {}
     raw_metrics = response.get("metrics", []) if isinstance(response, dict) else []
@@ -107,9 +110,9 @@ async def _metrics(page: Any) -> dict[str, Any]:
 
 async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_seconds: int) -> dict[str, Any]:
     """Own exactly one keyed abort callback in the selected capture."""
-    if getattr(journal, "_request_rule", None) is not None:
+    if journal.request_rule is not None:
         raise RuntimeError("route_busy")
-    origin = _origin(getattr(page, "url", ""))
+    origin = http_origin(getattr(page, "url", ""))
     if origin is None:
         raise RuntimeError("origin_denied")
 
@@ -117,7 +120,7 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
     deadline = loop.time() + ttl_seconds
     rule_id = f"rule-{secrets.token_urlsafe(12)}"
     matcher = f"{origin}{path}"
-    generation = journal._generation
+    generation = journal.generation
     state: _RouteRule
 
     async def handler(route: Any, request: Any) -> None:
@@ -126,9 +129,9 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
         stale = (
             not state.active
             or expired
-            or journal._disposed
-            or journal._generation != state.generation
-            or journal._page is not page
+            or journal.disposed
+            or journal.generation != state.generation
+            or journal.page is not page
         )
         if stale:
             state.active = False
@@ -152,7 +155,7 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
             await _release_route(route)
             return
         try:
-            journal._mark_intercepted(request)
+            journal.mark_intercepted(request)
             await route.abort()
         except asyncio.CancelledError:
             state.active = False
@@ -180,7 +183,7 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
         deadline=deadline,
         expires_at=(datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)).isoformat().replace("+00:00", "Z"),
     )
-    journal._request_rule = state
+    journal.request_rule = state
     try:
         await page.route(matcher, handler)
     except BaseException as exc:
@@ -192,7 +195,7 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
             if isinstance(exc, Exception):
                 raise RuntimeError("cleanup_failed") from exc
         else:
-            journal._request_rule = None
+            journal.request_rule = None
         raise
 
     async def expire() -> None:
@@ -211,9 +214,9 @@ async def _install_rule(page: Any, journal: CaptureJournal, path: str, ttl_secon
 
 async def _remove_rule(page: Any, journal: CaptureJournal, rule_id: str) -> None:
     """Disable and unroute only the owned callback."""
-    state = getattr(journal, "_request_rule", None)
+    state = journal.request_rule
     if state is None:
-        previous = getattr(journal, "_last_request_rule", None)
+        previous = journal.last_request_rule
         if isinstance(previous, dict) and previous.get("rule_id") == rule_id:
             return
         raise ValueError("invalid_argument")
@@ -244,9 +247,9 @@ async def _remove_rule(page: Any, journal: CaptureJournal, rule_id: str) -> None
 
     state.removal_error = False
     result = state.result()
-    journal._last_request_rule = result
-    if getattr(journal, "_request_rule", None) is state:
-        journal._request_rule = None
+    journal.last_request_rule = result
+    if journal.request_rule is state:
+        journal.request_rule = None
 
 
 async def _release_route(route: Any) -> None:
@@ -264,34 +267,36 @@ async def _release_route(route: Any) -> None:
             continue
 
 
-async def _response_json(journal: CaptureJournal, request_id: str, page: Any) -> Any:
+async def _response_json(journal: CaptureJournal, request_id: str, page: Any, timeout: float) -> Any:
     """Read an eligible response once and return only scrubbed parsed JSON."""
-    config = journal._config
+    config = journal.config
     if not config.allow_json_bodies or not config.allowed_origins:
         raise RuntimeError("capability_disabled")
-    generation = journal._generation
-    page_origin = _origin(getattr(page, "url", ""))
-    if journal._page is not page or page_origin not in config.allowed_origins:
+    generation = journal.generation
+    page_origin = http_origin(getattr(page, "url", ""))
+    if journal.page is not page or page_origin not in config.allowed_origins:
         raise RuntimeError("origin_denied")
 
     hop = _finished_hop(journal, request_id)
-    if _origin(hop.url) != page_origin:
+    if http_origin(hop.url) != page_origin:
         raise RuntimeError("origin_denied")
     if not _is_json_mime(hop.mime) or hop.size_bytes is None or hop.size_bytes > _MAX_JSON_BYTES:
         raise ValueError("body_unavailable")
-    response = journal._response_ref(request_id)
+    response = journal.response_ref(request_id)
     if not _identity_encoded(response):
         raise ValueError("body_unavailable")
 
     try:
-        body = await response.body()
+        body = await asyncio.wait_for(response.body(), timeout)
+    except TimeoutError:
+        raise RuntimeError("cdp_timeout") from None
     except Exception as exc:
         raise ValueError("body_unavailable") from exc
     if (
-        generation != journal._generation
-        or journal._page is not page
-        or _origin(getattr(page, "url", "")) != page_origin
-        or journal._response_ref(request_id) is not response
+        generation != journal.generation
+        or journal.page is not page
+        or http_origin(getattr(page, "url", "")) != page_origin
+        or journal.response_ref(request_id) is not response
         or not _identity_encoded(response)
         or not isinstance(body, bytes)
         or len(body) > _MAX_JSON_BYTES
@@ -303,7 +308,7 @@ async def _response_json(journal: CaptureJournal, request_id: str, page: Any) ->
         raise ValueError("body_unavailable") from exc
     if _json_depth(value) > _MAX_JSON_DEPTH:
         raise ValueError("body_unavailable")
-    return journal._sanitize_json(value, _MAX_JSON_BYTES)
+    return sanitize_json(value, _MAX_JSON_BYTES)
 
 
 def _har_entry(hop: NetworkEntry) -> dict[str, Any]:
@@ -339,7 +344,9 @@ def _har_entry(hop: NetworkEntry) -> dict[str, Any]:
     }
 
 
-def _har_envelope(entries: list[dict[str, Any]], *, omitted: int, loss: int, truncated: bool) -> dict[str, Any]:
+def _har_envelope(
+    entries: list[dict[str, Any]], *, omitted: int, incomplete: int, loss: int, truncated: bool
+) -> dict[str, Any]:
     """Wrap HAR entries with bounded out-of-band completeness metadata."""
     return {
         "log": {
@@ -348,6 +355,7 @@ def _har_envelope(entries: list[dict[str, Any]], *, omitted: int, loss: int, tru
             "entries": entries,
         },
         "omitted": omitted,
+        "incomplete": incomplete,
         "loss": loss,
         "truncated": truncated,
     }
@@ -362,27 +370,10 @@ def _finished_hop(journal: CaptureJournal, request_id: str) -> NetworkEntry:
     """Find one retained finished hop without exposing foreign identifiers."""
     if not isinstance(request_id, str) or not request_id:
         raise ValueError("body_unavailable")
-    for hop in journal._finished_hops():
+    for hop in journal.finished_hops():
         if hop.request_id == request_id:
             return hop
     raise ValueError("body_unavailable")
-
-
-def _origin(url: Any) -> str | None:
-    """Normalize an HTTP(S) URL to its exact effective origin."""
-    try:
-        parsed = urlsplit(str(url))
-        host = parsed.hostname
-        port = parsed.port
-    except ValueError:
-        return None
-    if parsed.scheme not in {"http", "https"} or not host:
-        return None
-    serialized_host = f"[{host.lower()}]" if ":" in host else host.lower()
-    origin = f"{parsed.scheme}://{serialized_host}"
-    if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
-        origin = f"{origin}:{port}"
-    return origin
 
 
 def _is_json_mime(mime: str | None) -> bool:

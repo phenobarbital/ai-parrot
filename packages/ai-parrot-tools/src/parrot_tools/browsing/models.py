@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -319,6 +319,21 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def http_origin(url: Any) -> str | None:
+    """Normalize a URL to its HTTP(S) scheme, host and non-default port, or None."""
+    try:
+        parsed = urlsplit(str(url))
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in {"http", "https"} or not host:
+        return None
+    origin = f"{parsed.scheme}://[{host}]" if ":" in host else f"{parsed.scheme}://{host}"
+    if port is not None and port != {"http": 80, "https": 443}[parsed.scheme]:
+        origin = f"{origin}:{port}"
+    return origin
+
+
 class InspectionConfig(BaseModel):
     """Validate operator-only settings, origins and bounds, rejecting unknown options."""
 
@@ -363,11 +378,7 @@ class InspectionConfig(BaseModel):
                 or parsed.fragment
             ):
                 raise ValueError("allowed_origins must contain exact HTTP(S) origins")
-            default_port = 80 if parsed.scheme == "http" else 443
-            serialized_host = f"[{host.lower()}]" if ":" in host else host.lower()
-            normalized_origin = f"{parsed.scheme}://{serialized_host}"
-            if port is not None and port != default_port:
-                normalized_origin = f"{normalized_origin}:{port}"
+            normalized_origin = http_origin(origin)
             if normalized_origin not in normalized:
                 normalized.append(normalized_origin)
         return normalized
