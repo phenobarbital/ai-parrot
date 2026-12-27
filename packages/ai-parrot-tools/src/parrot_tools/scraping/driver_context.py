@@ -186,6 +186,7 @@ class _PlaywrightSetup:
 
         browser = (self._config.browser or "chromium").lower()
         pw_browser = _BROWSER_TO_PLAYWRIGHT.get(browser, browser)
+        attaching = self._config.connection_mode == "attach"
         pw_config = PlaywrightConfig(
             browser_type=pw_browser,
             headless=self._config.headless,
@@ -197,10 +198,14 @@ class _PlaywrightSetup:
             ),
             user_data_dir=self._config.user_data_dir,
             channel=self._config.browser_channel,
-            executable_path=resolve_browser_binary(
-                self._config.browser_binary, browser, self._config.browser_channel
-            ),
             record_video_dir=self._config.record_video_dir,
+            connection_mode=self._config.connection_mode,
+            cdp_endpoint_url=self._config.cdp_endpoint_url if attaching else None,
+            executable_path=(
+                None
+                if attaching
+                else resolve_browser_binary(self._config.browser_binary, browser, self._config.browser_channel)
+            ),
         )
         driver = PlaywrightDriver(pw_config)
         await driver.start()

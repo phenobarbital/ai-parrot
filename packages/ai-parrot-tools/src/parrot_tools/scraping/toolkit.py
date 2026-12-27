@@ -331,6 +331,17 @@ class WebScrapingToolkit(AbstractToolkit):
         record_video: bool = False,
         **kwargs: Any,
     ) -> None:
+        connection_mode = kwargs.pop("connection_mode", "launch")
+        if connection_mode == "attach" and (
+            driver_type != "playwright"
+            or browser != "chrome"
+            or not session_based
+            or mobile
+            or mobile_device is not None
+            or record_video
+            or not cdp_endpoint_url
+        ):
+            raise ValueError("invalid_config")
         super().__init__(**kwargs)
 
         self._config = DriverConfig(
@@ -352,6 +363,7 @@ class WebScrapingToolkit(AbstractToolkit):
             obscura_port=obscura_port,
             obscura_stealth=obscura_stealth,
             obscura_allow_private_network=obscura_allow_private_network,
+            connection_mode=connection_mode,
         )
         self._session_based = session_based
         self._session_driver: AbstractDriver | None = None
