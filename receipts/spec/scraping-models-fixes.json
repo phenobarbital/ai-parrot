@@ -1,6 +1,7 @@
 {
   "claim_id": "93cac6289f51fe3d113ddf7e",
   "identity": "scraping-models-fixes",
+  "key": "NAV-11035",
   "namespace": "spec",
-  "status": "sending"
+  "status": "confirmed"
 }
