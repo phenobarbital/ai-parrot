@@ -2,7 +2,7 @@
 
 **Feature**: FEAT-1087 - Browsing CDP Tab Inspection
 **Spec**: `sdd/specs/browsing-cdp-tab-inspection.spec.md`
-**Status**: pending
+**Status**: done
 **Priority**: high
 **Estimated effort**: M (2–4h)
 **Depends-on**: TASK-6817, TASK-6819
@@ -197,4 +197,15 @@ Work in the feature worktree provisioned by `$sdd-start`. Check prerequisites in
 
 ## Completion Note
 
-Pending implementation and verification.
+
+- Task: TASK-6820
+- Feature: browsing-cdp-tab-inspection
+- Implementation SHA: 1ee09662ff14ea686180ee3f2addbf6d2a35bff2
+- Closed at (UTC): 2026-12-27T04:02:17+00:00
+- Fix commits: none
+
+| Metric | Value |
+|---|---|
+| validation_refs | 1 |
+| fix_commits | 0 |
+| seat_summary | Seat: gpt-5.6-sol · Backend: codex · Model: gpt-5.6-sol · Attempts: 1 · Duration: 848s · Tokens: n/a |
