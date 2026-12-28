@@ -525,7 +525,9 @@ def _check_thermometer_targets(comp: dict[str, Any], findings: list[_Finding]) -
             _drop_nested(comp, comp, key, INVALID_PROP_VALUE, f"{key} needs variant 'thermometer'", key, findings)
         return
     if "targetStrip" in present and not comp.get("targetField"):
-        _drop_nested(comp, comp, "targetStrip", INVALID_PROP_VALUE, "targetStrip needs targetField", "targetStrip", findings)
+        _drop_nested(
+            comp, comp, "targetStrip", INVALID_PROP_VALUE, "targetStrip needs targetField", "targetStrip", findings
+        )
 
 
 def _in(value: Any, names: set[str]) -> bool:

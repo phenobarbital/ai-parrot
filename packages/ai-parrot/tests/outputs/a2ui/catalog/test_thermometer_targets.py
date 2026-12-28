@@ -37,8 +37,15 @@ def gate_open(monkeypatch):
 
 def test_fields_validate_with_aliases():
     cfg = StructuredChartConfig.model_validate(
-        {"type": "bar", "x": "k", "y": ["v"], "variant": "thermometer",
-         "targetField": "t", "categoryHeader": True, "targetStrip": True}
+        {
+            "type": "bar",
+            "x": "k",
+            "y": ["v"],
+            "variant": "thermometer",
+            "targetField": "t",
+            "categoryHeader": True,
+            "targetStrip": True,
+        }
     )
     assert (cfg.target_field, cfg.category_header, cfg.target_strip) == ("t", True, True)
 
