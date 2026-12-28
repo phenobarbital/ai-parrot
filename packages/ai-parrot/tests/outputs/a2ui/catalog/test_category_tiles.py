@@ -133,3 +133,28 @@ def test_tiles_allow_point_click(gate_open, monkeypatch):
     monkeypatch.setattr(ix, "ENABLED_FEATURES", ix.ENABLED_FEATURES | {"cross-filter"})
     assert "EVENT_NOT_EMITTED_BY_VARIANT" not in _codes(_click_issues(variant="tiles"))
     assert "EVENT_NOT_EMITTED_BY_VARIANT" in _codes(_click_issues(variant="ranked"))
+
+
+# FEAT-1091 review fixes (independent codex review, 2026-12-28).
+
+
+def test_tiles_keep_category_order(gate_open):
+    """categoryOrder is the tile order on variant 'tiles', so it is kept without category colouring."""
+    comp, findings = _strip(variant="tiles", categoryOrder=["A", "B"])
+    assert comp.get("categoryOrder") == ["A", "B"] and not findings
+
+
+def test_icon_map_keys_named_path_or_call_are_validated(gate_open):
+    """A literal iconMap whose category is literally 'path' or 'call' is still checked, not taken for a binding."""
+    comp, findings = _strip(variant="tiles", iconMap={"path": "red"})
+    assert "iconMap" not in comp and findings
+    comp, findings = _strip(variant="tiles", iconMap={"call": "lucide:phone"})
+    assert comp.get("iconMap") == {"call": "lucide:phone"} and not findings
+
+
+def test_tiles_emit_point_click_only_and_never_drill(gate_open):
+    """The tiles click exception covers pointClick only: blankClick and drill stay refused."""
+    blank = [_chart(variant="tiles", interactions={"blankClick": {"clear": {}}})]
+    assert validate_components(blank, origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
+    drill = [_chart(variant="tiles", x="pos", drill={"levels": ["pos", "name"]})]
+    assert validate_components(drill, origin=LLM, surface_catalog_id=DEFAULT_CATALOG_ID)
