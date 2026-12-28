@@ -128,7 +128,7 @@
       "feature_id": "FEAT-1091",
       "feature": "a2ui-catalog-epson-executive-summary",
       "spec": "sdd/specs/a2ui-catalog-epson-executive-summary.spec.md",
-      "status": "in-progress",
+      "status": "done",
       "priority": "medium",
       "effort": "S",
       "depends_on": [
@@ -139,9 +139,10 @@
       "parallel": true,
       "assigned_to": null,
       "started_at": "2026-12-28T19:32:33+00:00",
-      "completed_at": null,
-      "file": "sdd/tasks/active/TASK-6854-docs-catalog-gates.md",
-      "parallelism_notes": "documents the gates of TASK-6850/6569 and the prose of TASK-6852"
+      "completed_at": "2026-12-28T19:36:49+00:00",
+      "file": "sdd/tasks/completed/TASK-6854-docs-catalog-gates.md",
+      "parallelism_notes": "documents the gates of TASK-6850/6569 and the prose of TASK-6852",
+      "verification": "verified"
     }
   ]
 }
